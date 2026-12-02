@@ -100,10 +100,9 @@ unittest {
         shared bool go = false;
         Throwable[threadCount] failures;
 
-        auto threads = new Thread[threadCount];
-        foreach (t; 0 .. threadCount) {
-            const threadIndex = t;
-            threads[t] = new Thread({
+        // Each call gives the delegate its own copy of the worker index.
+        Thread threadFor(in size_t threadIndex) {
+            return new Thread({
                 atomicOp!"+="(ready, 1);
                 while (!atomicLoad(go)) {}
 
@@ -127,6 +126,11 @@ unittest {
                 } catch (Throwable throwable)
                     failures[threadIndex] = throwable;
             });
+        }
+
+        auto threads = new Thread[threadCount];
+        foreach (t; 0 .. threadCount) {
+            threads[t] = threadFor(t);
             threads[t].start;
         }
 
@@ -210,10 +214,9 @@ unittest {
         shared bool go = false;
         Throwable[sharedThreadCount] failures;
 
-        auto threads = new Thread[sharedThreadCount];
-        foreach (t; 0 .. sharedThreadCount) {
-            const threadIndex = t;
-            threads[t] = new Thread({
+        // Each call gives the delegate its own copy of the worker index.
+        Thread threadFor(in size_t threadIndex) {
+            return new Thread({
                 atomicOp!"+="(ready, 1);
                 while (!atomicLoad(go)) {}
 
@@ -259,6 +262,11 @@ unittest {
                 } catch (Throwable throwable)
                     failures[threadIndex] = throwable;
             });
+        }
+
+        auto threads = new Thread[sharedThreadCount];
+        foreach (t; 0 .. sharedThreadCount) {
+            threads[t] = threadFor(t);
             threads[t].start;
         }
 
