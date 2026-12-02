@@ -12,12 +12,12 @@ benchmarks=(
     tardy@0.0.3
     test_allocator@0.3.4
     unit-threaded@2.2.6
-    vibe-d@0.10.3
+    # vibe-d@0.10.3  # native link: OpenSSL 4 lacks DTLSv1_server_method
     arsd-official@12.1.2
     emsi_containers@0.9.0
     # botan  # inline asm
     # libdparse  # inline asm
-    dcd@0.19.4
+    # dcd@0.19.4  # bench loads sources before dub test generates dubhash.txt
     msgpack-d@1.0.5
     # mir-algorithm  # inline LLVM IR
     dyaml@0.10.0
@@ -25,7 +25,7 @@ benchmarks=(
     dlib@1.8.1
     eventcore@0.9.39
     turtle@0.1.4
-    ddox@0.16.24
+    # ddox@0.16.24  # native link: OpenSSL 4 lacks DTLSv1_server_method
     # from the Buildkite list of dmd/phobos
     libinputvisitor@1.2.2
     # intel-intrinsics@1.14.10  # static assert "Not yet supported" in xmmintrin.d at load
