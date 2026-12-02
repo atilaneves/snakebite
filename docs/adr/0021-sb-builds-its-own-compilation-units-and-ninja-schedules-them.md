@@ -42,6 +42,9 @@ inputs and outputs. A design that puts such work inside another step, or
 that gives `sb` a rule for it, does not follow the model.
 
 [reggae]: https://github.com/atilaneves/reggae/blob/v0.18.0/payload/reggae/rules/d.d
+[1079]:
+  https://github.com/atilaneves/snakebite/issues/1079#issuecomment-7190911417
+[1132]: https://github.com/atilaneves/snakebite/pull/1132
 
 ## Decision
 
@@ -73,18 +76,17 @@ that gives `sb` a rule for it, does not follow the model.
    the dub project. The owner: "The parent gets the directory!" Only the
    stale compilation units go through the frontend. The child gets the
    files of its compilation unit as the files to compile, and no other
-   module is given to it as a file to compile. What the frontend then does
-   with imported modules, with the signature of a function in a different
-   module, and with a declaration that has no body, is what the dmd
-   frontend already does. `sb` adds nothing there.
+   module is given to it as a file to compile. The frontend processes
+   imported modules as dmd does. The compiler asks the frontend for the
+   body of an imported function when it needs it, as dmd does for
+   inlining ([owner decision in #1079][1079]).
 6. The child loads no dependency image. A call to a function that the
-   compile does not define is a call to its name, made from the signature
-   of the function only. The compile does not know or ask where the
-   definition is. When the program is made ready to run (item 10), the
-   name is connected to bytecode when an `.sbc` file defines it, else to
-   native code. The owner: "It's a call to a function defined elsewhere,
-   it's the job of the linker or whatever maps names to actual functions
-   to connect it to bytecode or native."
+   compile does not define is a call to its name. The call uses the
+   signature of the declaration it sees. When the program is made ready
+   to run (item 10), the name is connected to bytecode when an `.sbc` file
+   defines it, else to native code. The owner: "It's a call to a function
+   defined elsewhere, it's the job of the linker or whatever maps names to
+   actual functions to connect it to bytecode or native."
 7. The child writes to the `.sbc` file: the functions and data that the
    modules of its compilation unit define; each template instance that the
    compile made, in the entry of the module that declares the template (as
@@ -122,16 +124,19 @@ that gives `sb` a rule for it, does not follow the model.
     process also holds is taken from native code: that native code cannot
     be made to use the copy of a file, and the program keeps one copy of the
     datum. Two other definitions of one name are an error that
-    names the symbol, as the link of native code that LDC, the compiler of
-    the host, builds one module at a time reports. A `main` in a module of a
-    library that dub tests is such a second definition, because the test
-    runner module of dub defines `main`. dmd gives the error for a variable
-    only: it makes each function a symbol that the linker lets a second
-    definition replace or drop with no error, and its link keeps the first
-    of two functions, also of two `main` functions. In
-    one compile, dmd and LDC report two `main` functions as an error of the
-    compile. A name with no definition is an error only when code that uses
-    it runs (ADR-0017). The order of module constructors and of unit tests
+    names the symbol. This follows LDC, the compiler of the host. The
+    native checks on Linux compiled each module separately before linking.
+    LDC 1.43.0 reported duplicate definitions for the tested function,
+    variable, and `main`. With DMD 2.113.0, the linker reported a duplicate
+    definition for the variable and accepted the two function definitions.
+    DMD emitted weak symbols for the two definitions of `main`, and the
+    linker used the first in object file order. Both compilers rejected
+    two definitions of `main` in a single compile. A `main` in a library
+    module that dub tests is a second definition because dub's test runner
+    defines `main`. See [the native comparison in PR #1132][1132].
+
+    A name with no definition is an error only when code that uses it runs
+    (ADR-0017). The order of module constructors and of unit tests
     of modules that do not import each other is not fixed. Native builds give
     different orders for different ways of building, and the D
     specification says "There is no other order imposed on the execution of
@@ -195,7 +200,7 @@ compilation unit, 4.5 ms for 50 and 8.5 ms for 500.
 
 ## Order of work
 
-1. Five refactor steps on master. Each is its own PR and keeps the behaviour
+1. Four refactor steps on master. Each is its own PR and keeps the behaviour
    of master. The next step can start as soon as the PR of the one before
    it is created.
    1. The start record of a module is made from that module alone, with its
@@ -205,7 +210,6 @@ compilation unit, 4.5 ms for 50 and 8.5 ms for 500.
       elsewhere, not defined here.
    4. A reference to a function of other bytecode is a name that is found
       when the program is made ready.
-   5. A caller uses only the signature of the function that it calls.
 2. The `module` mode, on a new branch.
 3. The `package` mode.
 4. The measurement of the three modes. The owner selects the default.
