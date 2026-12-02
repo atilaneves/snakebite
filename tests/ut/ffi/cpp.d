@@ -913,10 +913,16 @@ static foreach (backend; Matrix!(Omit!(Ctfe, Because.inexpressible,
 
 
 static foreach (backend; Matrix!(
-    Omit!(Ctfe, Because.inexpressible,
-        "CTFE cannot call a function in a loaded native image"),
-    Omit!(Native, Because.inexpressible,
-        "The native linker rejects the missing symbol before execution"),
+    Omit!(
+        Ctfe,
+        Because.inexpressible,
+        "CTFE cannot call a function in a loaded native image",
+    ),
+    Omit!(
+        Native,
+        Because.inexpressible,
+        "The native linker rejects the missing symbol before execution",
+    ),
 )) {
     @("cpp.uninstantiatedTemplate.refusedByName." ~ backend.stringof)
     unittest {
