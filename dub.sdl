@@ -15,8 +15,19 @@ subConfiguration "dub" "library"
 // A dedicated root resolves bench.* without making DUB scan the repository.
 importPaths "source" "bench/source"
 
-// When bumping dmd:frontend, re-run scripts/vendor-dmd-backend.sh to
-// keep vendor/dmd-backend/ in sync with the new version.
+// After you update dmd:frontend, set dmd_version to versions.dmd in
+// dub.selections.json. Run these commands from the repository root.
+// Adjust dmd_src if Dub uses a different cache.
+//
+//	dub fetch "dmd@$dmd_version"
+//	dmd_src="$HOME/.dub/packages/dmd/$dmd_version/dmd/compiler/src/dmd"
+//	vendor_dmd="vendor/dmd-backend/dmd"
+//	rsync -a --delete "$dmd_src/backend/" "$vendor_dmd/backend/"
+//	rsync -a --delete --exclude=/package.d "$dmd_src/iasm/" "$vendor_dmd/iasm/"
+//	cp "$dmd_src/dmsc.d" "$vendor_dmd/dmsc.d"
+//
+// Keep the local dmd.iasm module in source/dmd/iasm/package.d and the
+// dmd.lib stub in vendor/dmd-backend/dmd/lib/package.d.
 subPackage {
     name "dmd-backend-vendor"
     targetType "sourceLibrary"
