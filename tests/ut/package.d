@@ -15,6 +15,25 @@ import std.path: buildPath, dirName;
 import std.stdio: writeln;
 
 
+// unit-threaded removes its default sandbox root when a process starts.
+// Give each thread the root of its process because Sandbox stores it in TLS.
+mixin template TestSandbox(string rootName) {
+    static this() {
+        import unit_threaded.integration: Sandbox;
+
+        Sandbox.setPath(testSandboxPath);
+    }
+
+    private string testSandboxPath() {
+        import core.sys.posix.unistd: getpid;
+        import std.conv: text;
+        import std.path: buildPath;
+
+        return buildPath("tmp", rootName, text(getpid()));
+    }
+}
+
+
 // `--lowmem` for a test runner. unit-threaded's own parser rejects a
 // flag it does not know, so the runner takes this one out first, selects
 // the frontend memory, and adds the flag to unit-threaded's help.

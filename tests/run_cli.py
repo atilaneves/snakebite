@@ -334,11 +334,18 @@ def test_phobos_round_and_trunc_use_resolved_declarations(
 @pytest.mark.parametrize(
     "flags", [[], ["--lowmem"]],
 )
-def test_unit_runner_keeps_other_runner_sandbox(
-    tmp_path: Path, flags: list[str],
+@pytest.mark.parametrize(
+    "binary, selected_test",
+    [
+        ("ut", "ut.process.hostRuntimeOptions"),
+        ("at", "at.dub.fetchProject.usesAPackageThatIsOnDisk"),
+    ],
+)
+def test_runner_keeps_other_runner_sandbox(
+    tmp_path: Path, flags: list[str], binary: str, selected_test: str,
 ) -> None:
-    runner = Path.cwd() / "bin" / "ut"
-    assert runner.is_file(), "bin/ut does not exist; run `ninja bin/ut` first"
+    runner = Path.cwd() / "bin" / binary
+    assert runner.is_file(), f"{runner} does not exist"
     parent = subprocess.Popen(
         [str(runner), *flags, "--list"], cwd=tmp_path,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pipesize=4096,
@@ -348,12 +355,12 @@ def test_unit_runner_keeps_other_runner_sandbox(
         assert select.select([parent.stdout], [], [], 30)[0], "runner did not start"
         assert os.read(parent.stdout.fileno(), 1), "runner printed no tests"
         assert parent.poll() is None, "runner ended before the isolation check"
-        root = tmp_path / "tmp" / "snakebite-ut" / str(parent.pid)
+        root = tmp_path / "tmp" / f"snakebite-{binary}" / str(parent.pid)
         marker = root / "active.txt"
         marker.write_text("still active")
 
         child = subprocess.run(
-            [str(runner), *flags, "--single", "ut.process.hostRuntimeOptions"],
+            [str(runner), *flags, "--single", selected_test],
             cwd=tmp_path, capture_output=True, check=False, text=True, timeout=30,
         )
 

@@ -96,22 +96,6 @@ static import ut.backends.run.main,
     ut.frontend.checks,
     ut.frontend.hostcompiler;
 
-// unit-threaded removes its default sandbox root when a process starts.
-// A second test process must not remove this process's active sandboxes.
-static this() {
-    import unit_threaded.integration: Sandbox;
-
-    Sandbox.setPath(sandboxPath);
-}
-
-private string sandboxPath() {
-    import core.sys.posix.unistd: getpid;
-    import std.conv: text;
-    import std.path: buildPath;
-
-    return buildPath("tmp", "snakebite-ut", text(getpid()));
-}
-
 import unit_threaded.runner.runner: disableDefaultRunner, runTests;
 import unit_threaded.runner.factory: isWantedTest;
 import unit_threaded.runner.options: Options;
@@ -119,7 +103,10 @@ import unit_threaded.runner.reflection: TestData, allTestData;
 import std.algorithm.iteration: filter;
 import std.algorithm.searching: canFind;
 import std.array: array;
+import ut: TestSandbox;
+
 mixin disableDefaultRunner;
+mixin TestSandbox!"snakebite-ut";
 
 // `bin/ut`: prepare the frontend for the selected tests, then run them.
 int run(string[] args) {
@@ -128,7 +115,7 @@ int run(string[] args) {
     import std.file: rmdirRecurse;
     import ut: selectFrontendMemoryFromArguments, selectJitFromArguments;
 
-    scope(exit) rmdirRecurse(sandboxPath);
+    scope(exit) rmdirRecurse(testSandboxPath);
     args = selectFrontendMemoryFromArguments(args);
     args = selectJitFromArguments(args);
     initialize(Snippets.yes);
