@@ -912,42 +912,46 @@ static foreach (backend; Matrix!(Omit!(Ctfe, Because.inexpressible,
 }
 
 
-static foreach (backend; Matrix!(Omit!(Ctfe, Because.inexpressible,
-    "CTFE cannot call a function in a loaded native image"))) {
+static foreach (backend; Matrix!(
+    Omit!(
+        Ctfe,
+        Because.inexpressible,
+        "CTFE cannot call a function in a loaded native image",
+    ),
+    Omit!(
+        Native,
+        Because.inexpressible,
+        "The native linker rejects the missing symbol before execution",
+    ),
+)) {
     @("cpp.uninstantiatedTemplate.refusedByName." ~ backend.stringof)
     unittest {
-        static if (is(backend == Native)) {
-            // Compiled D never reaches this call either: the linker
-            // would refuse the same missing symbol.
-            true.should == true;
-        } else {
-            auto image = cppImage;
-            auto module_ = parseSnippet(cppBindings ~ q{
-                int callUninstantiated() {
-                    return uninstantiated_template!int(3);
-                }
-            });
-            auto program = Program([module_]);
-            program.dependencyImage = &image;
-            auto instance = ownedBackend!backend(program);
-
-            int result;
-            try {
-                instance.call(
-                    findFunction(module_, "callUninstantiated"), &result, []);
-                assert(false, "expected ffi to refuse the missing symbol");
-            } catch (Exception exception) {
-                "it is not in this process".shouldBeIn(exception.msg);
-                // The mangled name itself must be in the message too,
-                // so a mangling change breaks this test loudly instead
-                // of the message quietly going stale (issue #336
-                // review, finding 9). Verified against both dmd's own
-                // mangling of the same template instance and `nm` on a
-                // real g++-compiled translation unit that instantiates
-                // it.
-                "_Z23uninstantiated_templateIiET_S0_".shouldBeIn(
-                    exception.msg);
+        auto image = cppImage;
+        auto module_ = parseSnippet(cppBindings ~ q{
+            int callUninstantiated() {
+                return uninstantiated_template!int(3);
             }
+        });
+        auto program = Program([module_]);
+        program.dependencyImage = &image;
+        auto instance = ownedBackend!backend(program);
+
+        int result;
+        try {
+            instance.call(
+                findFunction(module_, "callUninstantiated"), &result, []);
+            assert(false, "expected ffi to refuse the missing symbol");
+        } catch (Exception exception) {
+            "it is not in this process".shouldBeIn(exception.msg);
+            // The mangled name itself must be in the message too,
+            // so a mangling change breaks this test loudly instead
+            // of the message quietly going stale (issue #336
+            // review, finding 9). Verified against both dmd's own
+            // mangling of the same template instance and `nm` on a
+            // real g++-compiled translation unit that instantiates
+            // it.
+            "_Z23uninstantiated_templateIiET_S0_".shouldBeIn(
+                exception.msg);
         }
     }
 }
