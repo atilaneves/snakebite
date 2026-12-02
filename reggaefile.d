@@ -173,6 +173,13 @@ string hostCompilerRecordDirectory(in string compiler, in string objectSet) {
 // `compiler` as a path: itself when it names a path, else the first file of
 // that name on `PATH`.
 string executablePath(in string compiler) {
+    const path = compiler.findOnPath;
+    enforce(path.length, compiler ~ " is not on PATH");
+    return path;
+}
+
+// Like `executablePath`, and empty when there is no such file.
+string findOnPath(in string compiler) {
     import std.file: exists, isFile;
 
     if (compiler.canFind("/"))
@@ -182,7 +189,7 @@ string executablePath(in string compiler) {
         if (candidate.exists && candidate.isFile)
             return candidate;
     }
-    throw new Exception(compiler ~ " is not on PATH");
+    return "";
 }
 
 // The probe of `compiler`, when its frontend is the one that snakebite links.
@@ -285,6 +292,59 @@ DmdLibraryVersion dmdLibraryVersion() {
         .parseJSON["versions"]["dmd"].str;
     const parts = text.split(".");
     return DmdLibraryVersion(text, parts[0].to!uint * 1000 + parts[1].to!uint);
+}
+
+// The dmd that builds the dmd targets: the frontend that it contains must be
+// the version of the dmd frontend library that snakebite links. The dmd that
+// reggae uses (`--dc`, or the first on the path) when it has that version,
+// else the one that the D install script `install.sh` puts under `~/dlang`,
+// which is installed first when it is not there. Decided at each generation,
+// so that a regeneration that ninja starts gives the same result, also after
+// the version in `dub.selections.json` changes.
+string dmdCompiler() {
+    static string compiler;
+    if (compiler.length)
+        return compiler;
+    if (options.dCompiler.findOnPath.length
+            && compilerProbe(options.dCompiler).frontendVersion
+                == dmdLibraryVersion.number)
+        return compiler = options.dCompiler;
+    return compiler = installedDmd(dmdLibraryVersion.text);
+}
+
+// The dmd of the release `release` that `install.sh` installs under
+// `~/dlang`. Installs it, and `install.sh` first, when they are missing.
+string installedDmd(in string release) {
+    import std.file: exists, mkdirRecurse;
+
+    const dlang = buildPath(environment["HOME"], "dlang");
+    const installer = buildPath(dlang, "install.sh");
+    const compiler = buildPath(
+        dlang, "dmd-" ~ release, "linux", "bin64", "dmd");
+    if (compiler.exists)
+        return compiler;
+    if (!installer.exists) {
+        mkdirRecurse(dlang);
+        runOrStop(["curl", "-fsSL", "-o", installer, installerUrl]);
+    }
+    runOrStop(["bash", installer, "install", "dmd-" ~ release]);
+    enforce(compiler.exists,
+        escapeShellCommand(["bash", installer, "install", "dmd-" ~ release])
+        ~ " did not make " ~ compiler);
+    return compiler;
+}
+
+enum installerUrl = "https://dlang.org/install.sh";
+
+// Runs `command`. When it fails, the generation stops with the command and
+// its output.
+void runOrStop(in string[] command) {
+    import std.conv: text;
+    import std.process: execute;
+
+    const result = execute(command);
+    enforce(result.status == 0, "`" ~ escapeShellCommand(command)
+        ~ "` failed with status " ~ result.status.text ~ ":\n" ~ result.output);
 }
 
 // For an LDC target the frontend is the pinned package source plus the
@@ -398,7 +458,7 @@ Target[] dubTarget(string compiler, string config, string objectSet,
     buildOptions.dubObjsDir = "$builddir/.reggae/objs/bin/"
         ~ objectSet ~ ".objs";
     buildOptions.dCompiler = compiler == "dmd"
-        ? options.dCompiler
+        ? dmdCompiler
         : environment.get("LDC", ldcPath());
     if (compiler != "dmd")
         buildOptions.dubBuildType = "release";
