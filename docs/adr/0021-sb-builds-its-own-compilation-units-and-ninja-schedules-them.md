@@ -79,7 +79,7 @@ that gives `sb` a rule for it, does not follow the model.
    module is given to it as a file to compile. The frontend processes
    imported modules as dmd does. The compiler asks the frontend for the
    body of an imported function when it needs it, as dmd does for
-   inlining ([owner decision in #1079][1079]).
+   inlining. See [the report of the owner's decision in #1079][1079].
 6. The child loads no dependency image. A call to a function that the
    compile does not define is a call to its name. The call uses the
    signature of the declaration it sees. When the program is made ready
@@ -124,8 +124,9 @@ that gives `sb` a rule for it, does not follow the model.
     process also holds is taken from native code: that native code cannot
     be made to use the copy of a file, and the program keeps one copy of the
     datum. Two other definitions of one name are an error that
-    names the symbol. This follows LDC, the compiler of the host. The
-    native checks on Linux compiled each module separately before linking.
+    names the symbol. This follows LDC, the compiler of the host. In a
+    native check on x86-64 Linux, each module compiled separately before
+    linking.
     LDC 1.43.0 reported duplicate definitions for the tested function,
     variable, and `main`. With DMD 2.113.0, the linker reported a duplicate
     definition for the variable and accepted the two function definitions.
@@ -133,7 +134,8 @@ that gives `sb` a rule for it, does not follow the model.
     linker used the first in object file order. Both compilers rejected
     two definitions of `main` in a single compile. A `main` in a library
     module that dub tests is a second definition because dub's test runner
-    defines `main`. See [the native comparison in PR #1132][1132].
+    defines `main`. The [native comparison in PR #1132][1132] reports the
+    same link outcomes for the tested definitions.
 
     A name with no definition is an error only when code that uses it runs
     (ADR-0017). The order of module constructors and of unit tests
