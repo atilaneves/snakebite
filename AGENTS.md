@@ -343,6 +343,8 @@ whole-process time separately.
 
 Each JIT optimisation must save more time than it costs in one invocation
 after an edit. Run the workload once in a fresh process for each sample.
+Do not use warm execution or a run from precompiled bytecode as evidence
+for a JIT performance decision.
 Start Snakebite from the edited D source. You can reuse cached copies of
 unchanged dependencies. For Are We Fast Yet (AWFY), run one outer
 iteration with the prescribed inner work. Apply the same process and
