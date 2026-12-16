@@ -7,8 +7,9 @@ module snakebite.backends.bytecode.runner;
 // imports no frontend module.
 private:
 
+import snakebite.backends.bytecode.jitsetting: JitSetting;
 import snakebite.backends.bytecode.program: Program;
-import snakebite.backends.bytecode.vm: Function, JitSetting, Vm;
+import snakebite.backends.bytecode.vm: Function, Vm;
 import snakebite.ffi.callback: CallbackCall;
 import snakebite.host.executionstates: ExecutionStates;
 import snakebite.start.data: FunctionHandle;

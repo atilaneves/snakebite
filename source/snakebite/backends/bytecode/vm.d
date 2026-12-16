@@ -8,6 +8,7 @@ private:
 
 import snakebite.failure.report: internalFailure;
 import snakebite.backends.bytecode.jit: jitSupported;
+import snakebite.backends.bytecode.jitsetting: JitSetting;
 static if (jitSupported)
     import snakebite.backends.bytecode.jit: ObservedEdge, Scratch;
 
@@ -5834,16 +5835,6 @@ private const(Specialisation)* lookupSpecialisation(
     return null;
 }
 
-
-// What a `Bytecode` backend does with the JIT: `enabled` makes functions
-// count their events and get JIT code when hot; `eager` makes that happen at
-// the first event of every function instead of at the threshold, so that tests
-// run mostly on JIT code.
-public struct JitSetting {
-    public bool enabled = true;
-    public bool eager;
-    public bool perfMap;
-}
 
 // The JIT: tier-up, counting and the classification of handlers. The code
 // generator is `jit.d`; docs/adr/0016-template-jit.md explains the design.

@@ -38,7 +38,7 @@ public int run(string[] args) {
         executeBackend, executeBuilt, executeLoaded, PreparationReport,
         prepareSources, runProject, saveProgram;
     import snakebite.project.loading: EndsProcess;
-    import snakebite.backends.bytecode.vm: JitSetting;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
     import snakebite.build: Build, buildProject, isCommand, runCommand;
     import snakebite.memory.gc: selectFrontendMemory;
     import std.file: exists, isDir;

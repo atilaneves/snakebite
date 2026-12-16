@@ -21,7 +21,7 @@ import snakebite.backends.bytecode.runner: Runner, StartFunction;
 import snakebite.native.address: DatumRef, Target;
 import snakebite.backends.bytecode.vm:
     AssertSite, CallSite, ExceptionHandler,
-    Function, hostCodeAt, Instruction, JitSetting,
+    Function, hostCodeAt, Instruction,
     Role, Roles, rolesOf, wordAt;
 import snakebite.failure.report: internalFailure, SnakebiteException;
 import snakebite.image.dependency: DependencyImage;

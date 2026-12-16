@@ -3,7 +3,8 @@ module ut.loaded;
 
 import snakebite.backends.bytecode: Bytecode;
 import snakebite.backends.bytecode.inspection: functionAt;
-import snakebite.backends.bytecode.vm: Function, JitSetting;
+import snakebite.backends.bytecode.jitsetting: JitSetting;
+import snakebite.backends.bytecode.vm: Function;
 import snakebite.backends.statistics: CompilationStatistics;
 import snakebite.driver.execution: LoadedProgram, loadProgramFile;
 import snakebite.frontend.ast: FuncDeclaration;

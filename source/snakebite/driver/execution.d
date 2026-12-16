@@ -168,8 +168,8 @@ public ExecutionReport executeBackend(
     in imported!"snakebite.image.dependency".TestHooks testHooks,
     in bool collectGarbage = true,
     in bool endsProcess = false,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit =
-        imported!"snakebite.backends.bytecode.vm".JitSetting.init,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit =
+        imported!"snakebite.backends.bytecode.jitsetting".JitSetting.init,
     in bool isSnippet = false,
 ) {
     import snakebite.backends: makeBackend;
@@ -210,7 +210,7 @@ public ExecutionReport executeBackend(
 public void saveProgram(
     imported!"snakebite.backends".Program program,
     in string path,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
     import snakebite.backends.api: Owned;
     import snakebite.backends.bytecode: Bytecode;
@@ -230,7 +230,7 @@ public void saveProgram(
 public ExecutionReport executeLoaded(
     in string path,
     in string[] arguments,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
     import std.stdio: File;
 
@@ -245,7 +245,7 @@ public ExecutionReport executeLoaded(
 public ExecutionReport executeBuilt(
     imported!"snakebite.build".NinjaRun built,
     in string[] arguments,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     in string imagePath,
 ) {
     import snakebite.project.loading: EndsProcess, ProjectDirectory;
@@ -278,7 +278,7 @@ private string imagePathOfHeader(in Header header) {
 private ExecutionReport runLoaded(ImagePathOf)(
     imported!"std.stdio".File[] files,
     in string[] arguments,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     ImagePathOf imagePathOf,
 ) {
     import snakebite.backends.statistics: CompilationStatistics, ExecutionClock;
@@ -339,7 +339,7 @@ public struct LoadedProgram {
 // program runs on the dependency image that the file names, if it names one.
 public LoadedProgram loadProgramFile(
     imported!"std.stdio".File file,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
     return loadFiles([file], jit, &imagePathOfHeader);
 }
@@ -349,7 +349,7 @@ public LoadedProgram loadProgramFile(
 // program, as `loadParts` does.
 private LoadedProgram loadFiles(ImagePathOf)(
     imported!"std.stdio".File[] files,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     ImagePathOf imagePathOf,
 ) {
     import std.algorithm.iteration: map;
@@ -390,7 +390,7 @@ private size_t programFileSize(imported!"std.stdio".File file) {
 // to a new runner with `jit`. It does not change the working directory.
 public LoadedProgram loadProgramFile(
     const(ubyte)[] contents,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
     import std.range: only;
 
@@ -406,7 +406,7 @@ public LoadedProgram loadProgramFile(
 public LoadedProgram loadProgramFile(Parts)(
     Parts parts,
     in size_t size,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
     return loadParts([parts], [size], jit, &imagePathOfHeader);
 }
@@ -419,7 +419,7 @@ public LoadedProgram loadProgramFile(Parts)(
 private LoadedProgram loadParts(Parts, ImagePathOf)(
     Parts[] parts,
     in size_t[] sizes,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     ImagePathOf imagePathOf,
 ) {
     import core.memory: GC;

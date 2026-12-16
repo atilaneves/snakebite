@@ -24,7 +24,7 @@ private alias DependencyImage =
 public struct Repl {
     import snakebite.frontend.ast: Module;
     import snakebite.backends: Backend, BackendName;
-    import snakebite.backends.bytecode.vm: JitSetting;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
     import snakebite.frontend.compiler: checksOf, FrontendFlags;
 
     private BackendName _backendName;
