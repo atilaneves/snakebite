@@ -1,11 +1,16 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
 
 jobs:
   test:
-    name: Dub Test
+    name: ${{ matrix.part }}
     strategy:
+      fail-fast: false
       matrix:
+        part: [unit, release]
         os:
           - ubuntu-24.04
         dc:
@@ -16,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # Before the matrix compiler: setup-dlang's $DC follows whichever
-      # install ran last, and build/ci.sh relies on $DC being the matrix
+      # install ran last, and the build relies on $DC being the matrix
       # dmd. Preserve LDC's absolute path for build/bench.sh before the
       # second setup changes the active compiler environment.
       - name: Install ldc (for the bench)
@@ -46,48 +51,14 @@ jobs:
         run: build/ci-install-packages.sh
 
       - name: Run CI
-        run: build/ci.sh
+        run: build/ci-${{ matrix.part }}.sh
 
-      # build/ci.sh ran the unit tests with the JIT at its default threshold.
-      # These runs cover the handlers alone, and the JIT code of every
-      # function (the test hook makes a function hot at its first event).
-      - name: Unit tests without the JIT
-        run: build/ut-without-build-tools.sh --no-jit
-
-      - name: Unit tests with the JIT at the minimum threshold
-        run: build/ut-without-build-tools.sh --eager-jit
-
-      # kcov was dropped from Ubuntu's repos, so it has to be built
-      # from source. Cached by version: bump the "kcov-43" cache key
-      # (and the --branch below) together to pick up a new release.
-      - name: Cache kcov
-        id: cache-kcov
-        if: matrix.os == 'ubuntu-24.04'
-        uses: actions/cache@v4
-        with:
-          path: ~/kcov-install
-          key: kcov-43-${{ matrix.os }}
-
-      - name: Build kcov
-        if: matrix.os == 'ubuntu-24.04' && steps.cache-kcov.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libdw-dev binutils-dev libcurl4-openssl-dev zlib1g-dev
-          git clone --depth 1 --branch v43 https://github.com/SimonKagstrom/kcov.git /tmp/kcov-src
-          cmake -S /tmp/kcov-src -B /tmp/kcov-build -DCMAKE_INSTALL_PREFIX="$HOME/kcov-install"
-          cmake --build /tmp/kcov-build --parallel
-          cmake --install /tmp/kcov-build
-
-      - name: Add kcov to PATH
-        if: matrix.os == 'ubuntu-24.04'
-        run: echo "$HOME/kcov-install/bin" >> "$GITHUB_PATH"
-
-      - name: Coverage
-        if: matrix.os == 'ubuntu-24.04'
-        run: build/coverage.sh
-
-      - if: matrix.os == 'ubuntu-24.04'
-        uses: codecov/codecov-action@v5.1.2
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage/ldc-bytecode.info
+  # The branch protection of master requires a check with this name.
+  result:
+    name: Dub Test (ubuntu-24.04, dmd-2.113.0)
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check that each part passed
+        run: test "${{ needs.test.result }}" = success

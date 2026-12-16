@@ -337,7 +337,10 @@ def test_phobos_round_and_trunc_use_resolved_declarations(
 @pytest.mark.parametrize(
     "binary, selected_test",
     [
-        ("ut", "ut.process.hostRuntimeOptions"),
+        pytest.param(
+            "ut", "ut.process.hostRuntimeOptions",
+            marks=pytest.mark.unit_binaries,
+        ),
         ("at", "at.dub.fetchProject.usesAPackageThatIsOnDisk"),
     ],
 )
@@ -378,6 +381,7 @@ def test_runner_keeps_other_runner_sandbox(
 
 
 # Ownership scans must stay outside the default parallel unit-test run.
+@pytest.mark.unit_binaries
 def test_unit_runner_excludes_arena_validation(tmp_path: Path) -> None:
     runner = Path.cwd() / "bin" / "ut"
     listed = subprocess.run(
@@ -396,6 +400,7 @@ def test_unit_runner_excludes_arena_validation(tmp_path: Path) -> None:
 
 
 # The arena runner validates the complete corpus in its own process.
+@pytest.mark.unit_binaries
 @pytest.mark.parametrize(
     "args, expected_status", [(["--help"], 0), (["ut.process"], 1)],
 )
@@ -460,6 +465,7 @@ def test_release_internal_failure(tmp_path: Path, mode: str) -> None:
     assert message in result.stderr, output(result)
 
 
+@pytest.mark.unit_binaries
 @pytest.mark.parametrize("backend", ["Bytecode", "Interpreter"])
 @pytest.mark.parametrize("node", ["statement", "expression"])
 def test_unhandled_node_internal_failure(
@@ -477,7 +483,13 @@ def test_unhandled_node_internal_failure(
 
 # The boundary also covers data and TLS, not only function calls. Compare
 # the actual ELF table, so an omitted linker flag cannot pass this check.
-@pytest.mark.parametrize("binary", ["ut", "at", "sb", "sb-repl", "bench"])
+@pytest.mark.parametrize(
+    "binary",
+    [
+        pytest.param("ut", marks=pytest.mark.unit_binaries),
+        "at", "sb", "sb-repl", "bench",
+    ],
+)
 def test_host_dynamic_exports_are_exact(binary: str) -> None:
     root = Path(__file__).resolve().parent.parent
     map_path = root / (
