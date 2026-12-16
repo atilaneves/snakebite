@@ -336,6 +336,21 @@ and only have `Omit` for the ones verified to fail.
 ## Performance work
 
 Measure with the existing tools. Do not write a new benchmark harness.
+For JIT work or a performance gap, measure compilation, execution, and
+whole-process time separately.
+
+### JIT latency after an edit
+
+Each JIT optimisation must save more time than it costs in one invocation
+after an edit. Run the workload once in a fresh process for each sample.
+Start Snakebite from the edited D source. You can reuse cached copies of
+unchanged dependencies. For Are We Fast Yet (AWFY), run one outer
+iteration with the prescribed inner work. Apply the same process and
+workload rules when you compare with another JIT.
+
+Report frontend time and bytecode compilation time separately. Judge a JIT
+change by absolute execution time in milliseconds, with JIT compilation
+included, even when frontend time is greater.
 
 ### Closing a performance gap
 
@@ -347,6 +362,7 @@ Before assigning or starting an implementation, record in the relevant issue:
 
 1. The owner's goal and ONE benchmark selected from the available measurements.
    State the measured gap, versions, conditions, and comparison limits.
+   For JIT work, give the absolute execution time gap in milliseconds.
 2. The hot code actually executed by both backends. An emitted code listing
    alone does not establish execution. Record missing evidence as unresolved;
    the next task then gathers that evidence before implementation.
@@ -356,11 +372,16 @@ Before assigning or starting an implementation, record in the relevant issue:
 4. One small experiment that tests that cause, its predicted code change, and
    the result that would reject the hypothesis. Rank causes by evidence and
    potential contribution to the gap, rather than ease of implementation.
-5. The existing measurement command and correctness checks. Measure execution,
-   compilation, and whole-process time separately. State which compilation
-   work each reported timer includes and excludes.
+5. The exact measurement commands and correctness checks. For each command,
+   record the inputs, the number of processes, and the number of outer
+   iterations per process. Record the start and end of each timer and the
+   compilation work it includes and excludes. For JIT comparisons, state any
+   differences in input and initial work.
 
-The coordinating agent checks this record before dispatching an implementer.
+The coordinating agent checks this record before assigning or starting
+implementation. For JIT work, the check includes the rules for
+[JIT latency after an edit](#jit-latency-after-an-edit). If the measurements
+fail the check, collect measurements that meet the rules first.
 Give the implementer the evidence and hypothesis, not only a proposed edit.
 After each result, revise the causal explanation and select the next experiment
 from it. Keep untested ideas as a backlog, not an automatic execution queue.
