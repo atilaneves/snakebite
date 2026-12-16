@@ -105,3 +105,27 @@ void checkStoredRoute()() {
     assert(buffer.visits == 123 && buffer.tokens == -82);
     assert(buffer.samples == expected[]);
 }
+
+void checkRouteSelection() {
+    short[2] first = [1, 2];
+    short[3] second = [3, 4, 5];
+    short[] selected;
+    enum numRounds = 300;
+    countRouteSelections(selected, first[], second[], numRounds);
+    assert(first == [301, 2] && second == [303, 4, 5]);
+    assert(selected.ptr == second.ptr && selected.length == second.length);
+}
+
+private void countRouteSelections(
+    ref short[] selected,
+    short[] first,
+    short[] second,
+    int numRounds,
+) {
+    do {
+        selected = first;
+        ++selected[0];
+        selected = second;
+        ++selected[0];
+    } while (--numRounds > 0);
+}

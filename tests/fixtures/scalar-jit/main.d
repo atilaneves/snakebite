@@ -3,7 +3,7 @@ module main;
 import core.exception : ArrayIndexError;
 import core.math : sqrt;
 import gauge : checkGauge;
-import routing : checkRouteCopy, checkStoredRoute;
+import routing : checkRouteCopy, checkRouteSelection, checkStoredRoute;
 import survey : checkSurvey;
 import word : checkWord;
 
@@ -301,6 +301,7 @@ int main() {
     checkGauge();
     checkSurvey();
     checkRouteCopy();
+    checkRouteSelection();
     checkStoredRoute();
     checkWord();
 
