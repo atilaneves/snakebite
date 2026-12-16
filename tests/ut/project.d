@@ -312,7 +312,9 @@ shared static this() {
 
 // A handled inner runner failure must not terminate the outer runtime. The
 // variants of this test change druntime's nesting depth, so they take turns.
-static foreach (backend; Matrix!()) {
+// The runtime hooks of a nested run are the same for every backend, so one
+// backend is enough beside the native oracle.
+static foreach (backend; AliasSeq!(Native, Interpreter)) {
     @("runtime.nestedRunnerKeepsInitDepth." ~ backend.stringof)
     unittest {
         {

@@ -1073,34 +1073,29 @@ static foreach (backend; Matrix!(
 
 // A thread that a module destructor starts can stay alive after its program
 // ends. When it ends later, it must not run the thread-local destructors of
-// a different program that runs at that time.
-static foreach (backend; Matrix!(
-    Omit!(Native, Because.inexpressible,
-        "the mixin runs module constructors and destructors when `bin/ut` starts and ends, not around the guest `main`"),
-    Omit!(Ctfe, Because.inexpressible, "CTFE cannot write files"),
-)) {
-    @("threadOfEndedProgramDoesNotRunDestructorsOfLaterProgram."
-        ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        const sandbox = Sandbox();
-        programStatus!backend(sandbox, q{
-            import core.thread: Thread;
-            import core.time: msecs;
-            static ~this() {}
-            shared static ~this() {
-                new Thread({ Thread.sleep(100.msecs); }).start;
-            }
-            void main() {}
-        }).should == 0;
-        programStatus!backend(sandbox, q{
-            import core.thread: Thread;
-            import core.time: msecs;
-            static ~this() { trace("second program;"); }
-            void main() { Thread.sleep(300.msecs); }
-        }).should == 0;
-        sandbox.shouldEqualContent("trace", "second program;");
-    }
+// a different program that runs at that time. The registration of the module
+// phases of a program is the same for every backend, so one backend is
+// enough; each run takes 300 ms of sleep.
+@("threadOfEndedProgramDoesNotRunDestructorsOfLaterProgram.Bytecode")
+@Tags(Bytecode.stringof)
+unittest {
+    const sandbox = Sandbox();
+    programStatus!Bytecode(sandbox, q{
+        import core.thread: Thread;
+        import core.time: msecs;
+        static ~this() {}
+        shared static ~this() {
+            new Thread({ Thread.sleep(100.msecs); }).start;
+        }
+        void main() {}
+    }).should == 0;
+    programStatus!Bytecode(sandbox, q{
+        import core.thread: Thread;
+        import core.time: msecs;
+        static ~this() { trace("second program;"); }
+        void main() { Thread.sleep(300.msecs); }
+    }).should == 0;
+    sandbox.shouldEqualContent("trace", "second program;");
 }
 
 

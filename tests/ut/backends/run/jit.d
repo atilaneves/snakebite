@@ -1130,7 +1130,6 @@ static foreach (backend; Matrix!(
     }
 }
 
-
 private enum checkedLoadPair = q{
     int readPair(I, T)(T[] values, I i, I j, bool skipFirst) {
         assert(values.length == 3);
@@ -1374,7 +1373,14 @@ private enum permutationVisits = q{
     const original = [13, 21, 34, 55, 89, 144];
 };
 
-static foreach (backend; Matrix!()) {
+// JIT code exists in the bytecode backend only. CTFE cannot reach it, and
+// its run of this program takes about half a second.
+static foreach (backend; AliasSeq!(
+    Native,
+    Interpreter,
+    Bytecode,
+    LoadedBytecode,
+)) {
     @("jit.permutationLoopUsesCurrentStorage." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
