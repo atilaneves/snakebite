@@ -590,8 +590,13 @@ string dmdPhobosDirectory(in string compiler) {
 
 Build reggaeBuild() {
     // Function alignment fixes the addresses of the VM handlers.
+    // ThinLTO compiles every module again in each link. The five release
+    // binaries share most modules, and an edit changes few of them, so the
+    // links keep the result for each module in a cache.
     auto releaseFlags = CompilerFlags("-release", "-O", "-flto=thin",
-        "-L-plugin-opt=-align-all-functions=6");
+        "-L-plugin-opt=-align-all-functions=6",
+        "-L-plugin-opt=cache-dir=.reggae/lto-cache",
+        "-L-plugin-opt=cache-policy=cache_size_bytes=1g");
     // `bin/sb` for `perf record --call-graph fp`; see "Performance work" in
     // CLAUDE.md.
     // Not -g: ThinLTO in LDC 1.43 drops the full debug info of member functions.
