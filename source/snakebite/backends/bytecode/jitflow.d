@@ -496,12 +496,21 @@ package struct ScalarRanges {
         predecessors[] = 0;
         // The canonical entry supplies state independently of bytecode edges.
         predecessors[entry] = 1;
-        foreach (ref const step; program.operations[0 .. program.length]) {
-            if (step.next != none)
+        bool hasBackwardEdge;
+        foreach (pc, ref const step; program.operations[0 .. program.length]) {
+            if (step.next != none) {
                 ++predecessors[step.next];
-            if (step.target != none && step.target != step.next)
+                hasBackwardEdge |= step.next <= pc;
+            }
+            if (step.target != none && step.target != step.next) {
                 ++predecessors[step.target];
+                hasBackwardEdge |= step.target <= pc;
+            }
         }
+        // A path with strictly increasing instruction indices cannot loop.
+        if (!hasBackwardEdge)
+            return false;
+
         // A frame address can discover a new scalar component during the
         // first pass. Repeat with the full set so that all overlapping
         // writes are present before results are used.
