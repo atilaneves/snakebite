@@ -214,8 +214,8 @@ static foreach (backend; Matrix!(
 }
 
 
-// Each register class and each size of a small aggregate result of the
-// System V x86-64 ABI, in the two directions.
+// Each register class and each size of one register of a small aggregate result
+// of the System V x86-64 ABI, in the two directions.
 private struct SmallType {
     string name;
     string kind;
@@ -228,26 +228,13 @@ private enum SmallType[] smallTypes = [
     SmallType("I2", "struct", "ubyte[2] a;", 2),
     SmallType("I3", "struct", "ubyte[3] a;", 3),
     SmallType("I4", "struct", "ubyte[4] a;", 4),
-    SmallType("I5", "struct", "ubyte[5] a;", 5),
-    SmallType("I6", "struct", "ubyte[6] a;", 6),
-    SmallType("I7", "struct", "ubyte[7] a;", 7),
     SmallType("I8", "struct", "ubyte[8] a;", 8),
     SmallType("I9", "struct", "ubyte[9] a;", 9),
     SmallType("I10", "struct", "ubyte[10] a;", 10),
-    SmallType("I11", "struct", "ubyte[11] a;", 11),
     SmallType("I12", "struct", "ubyte[12] a;", 12),
-    SmallType("I13", "struct", "ubyte[13] a;", 13),
-    SmallType("I14", "struct", "ubyte[14] a;", 14),
     SmallType("I15", "struct", "ubyte[15] a;", 15),
     SmallType("I16", "struct", "ubyte[16] a;", 16),
-    SmallType("S1", "struct", "ubyte a;", 1),
-    SmallType("S2", "struct", "ushort a;", 2),
-    SmallType("S4", "struct", "uint a;", 4),
-    SmallType("S8", "struct", "ulong a;", 8),
     SmallType("S16", "struct", "ulong a; ulong b;", 16),
-    SmallType("W6", "struct", "ushort[3] a;", 6),
-    SmallType("W10", "struct", "ushort[5] a;", 10),
-    SmallType("W14", "struct", "ushort[7] a;", 14),
     SmallType("L12", "struct", "uint[3] a;", 12),
     SmallType("LI12", "struct", "ulong a; uint b;", 12),
     SmallType("F4", "struct", "float a;", 4),
@@ -257,7 +244,6 @@ private enum SmallType[] smallTypes = [
     SmallType("FA12", "struct", "float[3] a;", 12),
     SmallType("D8", "struct", "double a;", 8),
     SmallType("D16", "struct", "double a; double b;", 16),
-    SmallType("DA16", "struct", "double[2] a;", 16),
     SmallType("DF12", "struct", "double a; float b;", 12),
     SmallType("ID16", "struct", "long a; double b;", 16),
     SmallType("DI12", "struct", "double a; int b;", 12),

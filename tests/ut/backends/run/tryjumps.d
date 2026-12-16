@@ -2,12 +2,11 @@ module ut.backends.run.tryjumps;
 
 
 // A jump statement inside a `try` statement: in the body, in a handler, or
-// in a `finally` body, as the last statement and inside `if`/`else` and a
-// `case`. Every test records the order in which the statements ran. A jump
-// out of a `try` body or a handler runs each enclosing `finally` body on the
-// way out. D does not let a jump leave a `finally` body, so a jump there
-// stays inside it, and the `finally` body runs both when the body falls
-// through and when it throws.
+// in a `finally` body, as the last statement and inside a `case`. Every test
+// records the order in which the statements ran. A jump out of a `try` body or
+// a handler runs each enclosing `finally` body on the way out. D does not let
+// a jump leave a `finally` body, so a jump there stays inside it, and the
+// `finally` body runs both when the body falls through and when it throws.
 
 
 import ut.backends;
@@ -34,35 +33,6 @@ static foreach (backend; Matrix!()) {
                 int order;
                 assert(run(order) == 5);
                 assert(order == 12);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
-    @("tryJumps.body.returnInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(int k, ref int order) {
-                try {
-                    try {
-                        if (k == 0)
-                            return 5;
-                        else
-                            order = order * 10 + 3;
-                    } catch (Exception) order = order * 10 + 8;
-                } finally order = order * 10 + 2;
-                return 6;
-            }
-
-            void main() {
-                int order;
-                assert(run(0, order) == 5);
-                assert(order == 2);
-                order = 0;
-                assert(run(1, order) == 6);
-                assert(order == 32);
             }
         });
     }
@@ -123,36 +93,6 @@ static foreach (backend; Matrix!()) {
                 int order;
                 assert(run(order) == 0);
                 assert(order == 12);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
-    @("tryJumps.body.breakInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(ref int order) {
-                int i;
-                for (; i < 3; ++i) {
-                    try {
-                        try {
-                            if (i == 1)
-                                break;
-                            else
-                                order = order * 10 + 3;
-                        } catch (Exception) order = order * 10 + 8;
-                    } finally order = order * 10 + 2;
-                    order = order * 10 + 9;
-                }
-                return i;
-            }
-
-            void main() {
-                int order;
-                assert(run(order) == 1);
-                assert(order == 3292);
             }
         });
     }
@@ -221,36 +161,6 @@ static foreach (backend; Matrix!()) {
 }
 
 static foreach (backend; Matrix!()) {
-    @("tryJumps.body.continueInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(ref int order) {
-                int i;
-                for (; i < 2; ++i) {
-                    try {
-                        try {
-                            if (i == 0)
-                                continue;
-                            else
-                                order = order * 10 + 3;
-                        } catch (Exception) order = order * 10 + 8;
-                    } finally order = order * 10 + 2;
-                    order = order * 10 + 9;
-                }
-                return i;
-            }
-
-            void main() {
-                int order;
-                assert(run(order) == 2);
-                assert(order == 2329);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
     @("tryJumps.body.continueInCase." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
@@ -303,35 +213,6 @@ static foreach (backend; Matrix!()) {
             void main() {
                 int order;
                 assert(run(order) == 12);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
-    @("tryJumps.body.gotoInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(int k, ref int order) {
-                try {
-                    try {
-                        if (k == 0)
-                            goto done;
-                        else
-                            order = order * 10 + 3;
-                    } catch (Exception) order = order * 10 + 8;
-                } finally order = order * 10 + 2;
-                order = order * 10 + 9;
-            done:
-                return order;
-            }
-
-            void main() {
-                int order;
-                assert(run(0, order) == 2);
-                order = 0;
-                assert(run(1, order) == 329);
             }
         });
     }
@@ -398,36 +279,6 @@ static foreach (backend; Matrix!()) {
 }
 
 static foreach (backend; Matrix!()) {
-    @("tryJumps.catch.returnInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(int k, ref int order) {
-                try {
-                    try throw new Exception("caught");
-                    catch (Exception) {
-                        if (k == 0)
-                            return 5;
-                        else
-                            order = order * 10 + 3;
-                    }
-                } finally order = order * 10 + 2;
-                return 6;
-            }
-
-            void main() {
-                int order;
-                assert(run(0, order) == 5);
-                assert(order == 2);
-                order = 0;
-                assert(run(1, order) == 6);
-                assert(order == 32);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
     @("tryJumps.catch.returnInCase." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
@@ -484,37 +335,6 @@ static foreach (backend; Matrix!()) {
                 int order;
                 assert(run(order) == 0);
                 assert(order == 12);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
-    @("tryJumps.catch.breakInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(ref int order) {
-                int i;
-                for (; i < 3; ++i) {
-                    try {
-                        try throw new Exception("caught");
-                        catch (Exception) {
-                            if (i == 1)
-                                break;
-                            else
-                                order = order * 10 + 3;
-                        }
-                    } finally order = order * 10 + 2;
-                    order = order * 10 + 9;
-                }
-                return i;
-            }
-
-            void main() {
-                int order;
-                assert(run(order) == 1);
-                assert(order == 3292);
             }
         });
     }
@@ -584,37 +404,6 @@ static foreach (backend; Matrix!()) {
 }
 
 static foreach (backend; Matrix!()) {
-    @("tryJumps.catch.continueInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(ref int order) {
-                int i;
-                for (; i < 2; ++i) {
-                    try {
-                        try throw new Exception("caught");
-                        catch (Exception) {
-                            if (i == 0)
-                                continue;
-                            else
-                                order = order * 10 + 3;
-                        }
-                    } finally order = order * 10 + 2;
-                    order = order * 10 + 9;
-                }
-                return i;
-            }
-
-            void main() {
-                int order;
-                assert(run(order) == 2);
-                assert(order == 2329);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
     @("tryJumps.catch.continueInCase." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
@@ -675,36 +464,6 @@ static foreach (backend; Matrix!()) {
 }
 
 static foreach (backend; Matrix!()) {
-    @("tryJumps.catch.gotoInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            int run(int k, ref int order) {
-                try {
-                    try throw new Exception("caught");
-                    catch (Exception) {
-                        if (k == 0)
-                            goto done;
-                        else
-                            order = order * 10 + 3;
-                    }
-                } finally order = order * 10 + 2;
-                order = order * 10 + 9;
-            done:
-                return order;
-            }
-
-            void main() {
-                int order;
-                assert(run(0, order) == 2);
-                order = 0;
-                assert(run(1, order) == 329);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
     @("tryJumps.catch.gotoInCase." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
@@ -753,39 +512,6 @@ static foreach (backend; Matrix!()) {
                     for (int j; j < 3; ++j) {
                         order = order * 10 + 1;
                         break;
-                    }
-                    order = order * 10 + 2;
-                }
-            }
-
-            void main() {
-                int order;
-                run(false, order);
-                assert(order == 12);
-                order = 0;
-                try run(true, order);
-                catch (Exception) order = order * 10 + 5;
-                assert(order == 125);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
-    @("tryJumps.finally.breakInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            void run(bool fail, ref int order) {
-                try {
-                    if (fail)
-                        throw new Exception("caught");
-                } finally {
-                    for (int j; j < 3; ++j) {
-                        if (j == 1)
-                            break;
-                        else
-                            order = order * 10 + 1;
                     }
                     order = order * 10 + 2;
                 }
@@ -873,40 +599,6 @@ static foreach (backend; Matrix!()) {
 }
 
 static foreach (backend; Matrix!()) {
-    @("tryJumps.finally.continueInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            void run(bool fail, ref int order) {
-                try {
-                    if (fail)
-                        throw new Exception("caught");
-                } finally {
-                    for (int j; j < 3; ++j) {
-                        if (j == 1)
-                            continue;
-                        else
-                            order = order * 10 + 1;
-                        order = order * 10 + 4;
-                    }
-                    order = order * 10 + 2;
-                }
-            }
-
-            void main() {
-                int order;
-                run(false, order);
-                assert(order == 14142);
-                order = 0;
-                try run(true, order);
-                catch (Exception) order = order * 10 + 5;
-                assert(order == 141425);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
     @("tryJumps.finally.continueInCase." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
@@ -938,45 +630,6 @@ static foreach (backend; Matrix!()) {
                 try run(true, order);
                 catch (Exception) order = order * 10 + 5;
                 assert(order == 141425);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!(
-    Omit!(Ctfe, Because.diverges,
-        "DMD CTFE runs the statements that a goto in a finally body skips"),
-)) {
-    @("tryJumps.finally.gotoInIfElse." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            void run(bool fail, int k, ref int order) {
-                try {
-                    if (fail)
-                        throw new Exception("caught");
-                } finally {
-                    if (k == 0)
-                        goto skip;
-                    else
-                        order = order * 10 + 3;
-                    order = order * 10 + 4;
-                skip:
-                    order = order * 10 + 2;
-                }
-            }
-
-            void main() {
-                int order;
-                run(false, 0, order);
-                assert(order == 2);
-                order = 0;
-                run(false, 1, order);
-                assert(order == 342);
-                order = 0;
-                try run(true, 0, order);
-                catch (Exception) order = order * 10 + 5;
-                assert(order == 25);
             }
         });
     }

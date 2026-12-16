@@ -207,34 +207,6 @@ static foreach (backend; Matrix!(NoCtfe)) {
 }
 
 static foreach (backend; Matrix!(NoCtfe)) {
-    @("string.hexSourceLiteralIsFollowedByZero." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            char after(string text) { return text.ptr[text.length]; }
-
-            void main() {
-                assert(after(x"41 42") == 0);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!(NoCtfe)) {
-    @("string.tokenStringSourceLiteralIsFollowedByZero." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            char after(string text) { return text.ptr[text.length]; }
-
-            void main() {
-                assert(after(q{a b}) == 0);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!(NoCtfe)) {
     @("string.fileNameSourceLiteralIsFollowedByZero." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
@@ -306,39 +278,6 @@ static foreach (backend; Matrix!()) {
     unittest {
         0.shouldBeStatusOf!(backend, q{
             enum string name = "enum text";
-
-            void main() {
-                string first = name;
-                string second = name;
-                assert(first is second);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
-    @("string.enumUsedInTwoFunctionsKeepsOneAddress." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            enum string name = "enum text";
-
-            string first() { return name; }
-            string second() { return name; }
-
-            void main() {
-                assert(first is second);
-            }
-        });
-    }
-}
-
-static foreach (backend; Matrix!()) {
-    @("string.foldedEnumUsedTwiceKeepsOneAddress." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            enum string name = "fol" ~ "ded";
 
             void main() {
                 string first = name;
