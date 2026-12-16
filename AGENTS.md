@@ -269,9 +269,9 @@ Do work in a git worktree in .worktrees unless instructed otherwise.
 
 Build and run the focussed tests when a change is complete, before a commit or
 a report. Do not build and test after each edit. For a set of small edits,
-make all the edits first, then build and test one time. Run only the focussed
-tests for the code that changed, while you work and when the change is
-complete: pass the relevant test names to `bin/ut`.
+make all the edits first, then build and test one time. While you work, run
+only the focussed tests for the code that changed: pass the relevant test names
+to `bin/ut`.
 
 When a change is complete, build all the default targets with plain `ninja`,
 so that each binary compiles. A focussed test run does not show a binary that
@@ -291,8 +291,8 @@ so fast it doesn't matter.
 If the sandbox blocks these commands, request escalation for the same
 command instead of trying alternate test runners.
 
-Do not run the full test suite or `build/ci.sh` on your machine: they take
-too long. CI runs them. A PR is merged only when its CI run passes.
+Do not run `build/ci.sh` on your machine: it takes too long. CI runs it. A PR
+is merged only when its CI run passes.
 
 Test behaviours, not implementations.
 
