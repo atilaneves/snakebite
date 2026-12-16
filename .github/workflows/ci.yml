@@ -50,6 +50,29 @@ jobs:
       - name: Install libreadline, strace and patch
         run: build/ci-install-packages.sh
 
+      # build/reggae.sh runs reggae with dub, which builds it from source, with
+      # dub as a library, when its own cache does not have it.
+      - name: Cache reggae
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.dub/cache/reggae
+            ~/.dub/cache/dub
+            ~/.dub/packages/reggae
+            ~/.dub/packages/dub
+          key: reggae-${{ matrix.os }}-ldc-1.43.0-${{ hashFiles('build/reggae.sh') }}
+
+      # The links of the release binaries take the modules that did not change
+      # from here (see reggaefile.d). A cache entry cannot change, so each
+      # commit saves its own, and starts from the newest one.
+      - name: Cache the LTO results
+        if: matrix.part == 'release'
+        uses: actions/cache@v4
+        with:
+          path: .reggae/lto-cache
+          key: lto-${{ matrix.os }}-${{ github.sha }}
+          restore-keys: lto-${{ matrix.os }}-
+
       - name: Run CI
         run: build/ci-${{ matrix.part }}.sh
 
