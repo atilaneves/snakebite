@@ -103,6 +103,7 @@ import unit_threaded.runner.reflection: TestData, allTestData;
 import std.algorithm.iteration: filter;
 import std.algorithm.searching: canFind;
 import std.array: array;
+import std.meta: AliasSeq;
 import ut: TestSandbox;
 
 mixin disableDefaultRunner;
@@ -123,7 +124,13 @@ int run(string[] args) {
     auto options = Options(args.dup); // The finalizer pass changes its worker count.
     if (!options.exit)
         prewarmFrontend(options.testsToRun);
-    return runSelectedTests(options, allTestData!(
+    // One instantiation of `allTestData` for each module. For each
+    // instantiation that is not inside a template, dmd keeps one list of the
+    // nested template instances whose semantic analysis waits. It searches
+    // that list linearly before it adds an instance, so one instantiation for
+    // all modules compiles in time quadratic in the number of tests.
+    const(TestData)[] tests;
+    static foreach (moduleName; AliasSeq!(
         "ut.backends.run.main",
         "ut.backends.run.addresses",
         "ut.backends.run.arrays",
@@ -219,7 +226,9 @@ int run(string[] args) {
         "ut.frontend.functions",
         "ut.frontend.checks",
         "ut.frontend.hostcompiler",
-    ));
+    ))
+        tests ~= allTestData!moduleName;
+    return runSelectedTests(options, tests);
 }
 
 // A module-local @Serial still shares the heap with other test modules.
