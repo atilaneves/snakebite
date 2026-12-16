@@ -3,10 +3,10 @@ module snakebite.backends.bytecode.program;
 
 private:
 
+import snakebite.backends.bytecode.jitsetting: JitSetting;
 import snakebite.backends.bytecode.relocation: plain, setBy;
 import snakebite.backends.bytecode.vm: bindHostCode,
-    bindInstructionReferences, Function,
-    JitSetting, prepareForExecution;
+    bindInstructionReferences, Function, prepareForExecution;
 import snakebite.ffi.callplanstore: CallPlanStore;
 import snakebite.host.threads: heapNew;
 import snakebite.image.dependency: DependencyImage;

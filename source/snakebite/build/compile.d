@@ -16,7 +16,7 @@ private:
 // program (`imageSourcePath`), only when that changed, and `FILE.dep`: the
 // files that the frontend read.
 public int compile(string[] args) {
-    import snakebite.backends.bytecode.vm: JitSetting;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
     import snakebite.build: imageSourcePath, writeChanged;
     import snakebite.build.dependencyfile: writeDependencyFile;
     import snakebite.driver.execution: loadedProject, saveProgram;

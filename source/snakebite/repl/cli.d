@@ -31,7 +31,7 @@ public int run(string[] args) {
     import snakebite.driver.execution: runProject;
     import snakebite.project.loading: EndsProcess;
     import snakebite.project.dependencies: prepareStartupDependencies;
-    import snakebite.backends.bytecode.vm: JitSetting;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
     import snakebite.memory.gc: selectFrontendMemory;
     import snakebite.repl: Repl;
     import std.algorithm.iteration: map;

@@ -170,7 +170,8 @@ private ubyte runBranchFunction(Instruction[] instructions, size_t frameSize,
     bool jit, out bool compiled)
 {
     import snakebite.backends.bytecode.jit: jitSupported;
-    import snakebite.backends.bytecode.vm: JitSetting, Vm, prepareForExecution,
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
+    import snakebite.backends.bytecode.vm: Vm, prepareForExecution,
         recordLocalReferences;
     import snakebite.stack.frames: defaultFrameCapacity;
 

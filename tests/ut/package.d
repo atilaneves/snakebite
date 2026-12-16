@@ -2,7 +2,7 @@ module ut;
 
 public import unit_threaded;
 public import snakebite;
-public import snakebite.backends.bytecode.vm: JitSetting;
+public import snakebite.backends.bytecode.jitsetting: JitSetting;
 public import ut.loaded: LoadedBytecode;
 
 import core.runtime: Runtime;

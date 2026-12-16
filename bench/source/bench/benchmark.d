@@ -239,7 +239,7 @@ private BackendReport[] benchmarkAll(
                 options.runs,
                 enterWorkingDirectory,
                 [project.directory.baseName] ~ options.programArguments,
-                imported!"snakebite.backends.bytecode.vm".JitSetting(
+                imported!"snakebite.backends.bytecode.jitsetting".JitSetting(
                     !options.noJit),
             );
         }
@@ -278,8 +278,8 @@ public BackendReport benchmark(
     in uint runs,
     in void delegate() enterWorkingDirectory,
     in string[] arguments,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit =
-        imported!"snakebite.backends.bytecode.vm".JitSetting.init,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit =
+        imported!"snakebite.backends.bytecode.jitsetting".JitSetting.init,
     in bool isSnippet = false,
 ) {
     import bench.capture: captureStdout;

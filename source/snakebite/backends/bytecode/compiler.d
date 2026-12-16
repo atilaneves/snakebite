@@ -173,8 +173,8 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
         FuncDeclaration, SourceModule = Module;
     import snakebite.language.definition: Definition;
     import snakebite.program: SourceProgram = Program;
-    import snakebite.backends.bytecode.vm:
-        Function, JitSetting, prepareForExecution;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
+    import snakebite.backends.bytecode.vm: Function, prepareForExecution;
     import snakebite.backends.bytecode.runner:
         CompileStep, Runner, StartFunction, wire;
     import snakebite.language.layout.frame: FrameLayout;

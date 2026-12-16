@@ -58,8 +58,8 @@ public bool parseBackendName(
 public imported!"snakebite.backends.api".Owned!Backend makeBackend(
     in BackendName name,
     Program program,
-    in imported!"snakebite.backends.bytecode.vm".JitSetting jit =
-        imported!"snakebite.backends.bytecode.vm".JitSetting.init,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit =
+        imported!"snakebite.backends.bytecode.jitsetting".JitSetting.init,
 ) {
     import snakebite.backends.api: Owned;
     import snakebite.backends.interpreter: Interpreter;
