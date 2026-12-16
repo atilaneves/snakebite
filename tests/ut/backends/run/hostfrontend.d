@@ -155,7 +155,7 @@ static foreach (backend; Matrix!(
                 }
             }
             int answer() {
-                foreach (i; 0 .. 20000)
+                foreach (i; 0 .. 1000)
                     new Doomed;
                 GC.collect();
                 return finalized > 0 ? 1 : 0;

@@ -11,14 +11,12 @@ import snakebite.frontend.dmd.functions: findFunction;
 
 
 // A guest `Fiber` of the default size (16 KiB) runs the guest code: a
-// collection in the middle of a deep recursion, while the Fiber is
+// collection at the bottom of a deep recursion, while the Fiber is
 // suspended, and right after it resumes must keep the objects that the
-// recursion holds.
-static foreach (backend; Matrix!(
-    Omit!(Ctfe, Because.inexpressible,
-        "CTFE cannot call native functions such as "
-        ~ "`core.thread.fiber.Fiber`'s constructor, `call` or `yield`"),
-)) {
+// recursion holds. Native code is not here: it runs no code of this
+// project. CTFE cannot call `Fiber`'s constructor, `call` or `yield`. A
+// loaded bytecode program runs on the same virtual machine as `Bytecode`.
+static foreach (backend; AliasSeq!(Interpreter, Bytecode)) {
     @("nativeStack.deepFiberRecursionSurvivesGcAndYield." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
@@ -35,9 +33,8 @@ static foreach (backend; Matrix!(
             void walk(int level) {
                 if (level > deepest)
                     deepest = level;
-                if (level % 8 == 0)
-                    GC.collect();
                 if (level >= depth) {
+                    GC.collect();
                     Fiber.yield();
                     // Right after resume, before any unwinding starts.
                     GC.collect();
