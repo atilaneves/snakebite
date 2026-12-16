@@ -301,7 +301,7 @@ int main() {
     checkGauge();
     checkSurvey();
     checkRouteCopy();
-    checkRouteSelection();
+    checkRouteSelection;
     checkStoredRoute();
     checkWord();
 
