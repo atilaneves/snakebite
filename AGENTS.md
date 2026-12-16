@@ -343,8 +343,8 @@ whole-process time separately.
 
 Each JIT optimisation must save more time than it costs in one invocation
 after an edit. Run the workload once in a fresh process for each sample.
-Do not use warm execution or a run from precompiled bytecode as evidence
-for a JIT performance decision.
+Do not use warm execution or a Snakebite run from precompiled bytecode as
+evidence for a JIT performance decision.
 Start Snakebite from the edited D source. You can reuse cached copies of
 unchanged dependencies. For Are We Fast Yet (AWFY), run one outer
 iteration with the prescribed inner work. Apply the same process and
@@ -377,8 +377,9 @@ Before assigning or starting an implementation, record in the relevant issue:
 5. The exact measurement commands and correctness checks. For each command,
    record the inputs, the number of processes, and the number of outer
    iterations per process. Record the start and end of each timer and the
-   compilation work it includes and excludes. For JIT comparisons, state any
-   differences in input and initial work.
+   compilation work it includes and excludes. For JIT comparisons, state
+   differences in inputs and in the work each runtime does before the
+   execution timer starts.
 
 The coordinating agent checks this record before assigning or starting
 implementation. For JIT work, the check includes the rules for
