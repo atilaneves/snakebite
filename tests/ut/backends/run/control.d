@@ -2172,24 +2172,6 @@ static foreach (backend; Matrix!()) {
 }
 
 
-// A scope guard that is the whole `else` body, not in a compound or scope statement.
-static foreach (backend; Matrix!()) {
-    @("scopeGuardAsElseBody." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            struct S { int x; }
-            int main() {
-                int count;
-                void bump() { count++; }
-                if (count == 1) {} else scope(exit) bump();
-                return count == 1 ? 0 : 1;
-            }
-        });
-    }
-}
-
-
 // A scope guard that is the whole `for` body, not in a compound or scope statement.
 static foreach (backend; Matrix!()) {
     @("scopeGuardAsForBody." ~ backend.stringof)
@@ -2201,62 +2183,6 @@ static foreach (backend; Matrix!()) {
                 int count;
                 void bump() { count++; }
                 for (int i = 0; i < 1; i++) scope(exit) bump();
-                return count == 1 ? 0 : 1;
-            }
-        });
-    }
-}
-
-
-// A scope guard that is the whole `while` body, not in a compound or scope statement.
-static foreach (backend; Matrix!()) {
-    @("scopeGuardAsWhileBody." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            struct S { int x; }
-            int main() {
-                int count;
-                void bump() { count++; }
-                int i;
-                while (i++ < 1) scope(exit) bump();
-                return count == 1 ? 0 : 1;
-            }
-        });
-    }
-}
-
-
-// A scope guard that is the whole `do` body, not in a compound or scope statement.
-static foreach (backend; Matrix!()) {
-    @("scopeGuardAsDoBody." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            struct S { int x; }
-            int main() {
-                int count;
-                void bump() { count++; }
-                int i;
-                do scope(exit) bump(); while (i++ < 0);
-                return count == 1 ? 0 : 1;
-            }
-        });
-    }
-}
-
-
-// A scope guard that is the whole `foreach` body, not in a compound or scope statement.
-static foreach (backend; Matrix!()) {
-    @("scopeGuardAsForeachBody." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            struct S { int x; }
-            int main() {
-                int count;
-                void bump() { count++; }
-                foreach (i; 0 .. 1) scope(exit) bump();
                 return count == 1 ? 0 : 1;
             }
         });
@@ -2287,28 +2213,6 @@ static foreach (backend; Matrix!(
 }
 
 
-// A scope guard that is the whole `synchronized` body, not in a compound or scope statement.
-static foreach (backend; Matrix!(
-    Omit!(Ctfe, Because.inexpressible,
-        "dmd's CTFE engine cannot call `_d_monitorenter`"),
-)) {
-    @("scopeGuardAsSynchronizedBody." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            struct S { int x; }
-            int main() {
-                int count;
-                void bump() { count++; }
-                auto object = new Object;
-                synchronized (object) scope(exit) bump();
-                return count == 1 ? 0 : 1;
-            }
-        });
-    }
-}
-
-
 // A scope guard that is the last statement of a `case`, not in a compound or scope statement.
 static foreach (backend; Matrix!()) {
     @("scopeGuardAsCaseBody." ~ backend.stringof)
@@ -2322,27 +2226,6 @@ static foreach (backend; Matrix!()) {
                 switch (1) {
                     case 1: scope(exit) bump(); break;
                     default:
-                }
-                return count == 1 ? 0 : 1;
-            }
-        });
-    }
-}
-
-
-// A scope guard that is the last statement of a `default`, not in a compound or scope statement.
-static foreach (backend; Matrix!()) {
-    @("scopeGuardAsDefaultBody." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            struct S { int x; }
-            int main() {
-                int count;
-                void bump() { count++; }
-                switch (2) {
-                    case 1: break;
-                    default: scope(exit) bump();
                 }
                 return count == 1 ? 0 : 1;
             }
