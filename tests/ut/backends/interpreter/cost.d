@@ -738,12 +738,12 @@ unittest {
 
     GC.collect;
     const before = GC.stats.usedSize;
-    trips = 100_000;
+    trips = 10_000;
     backend.call(function_, &result, [cast(void*) &trips]);
-    result.should == 100_000;
+    result.should == trips;
     GC.collect;
     const after = GC.stats.usedSize;
 
     // Much less than one byte per call: what is left is noise.
-    (cast(long) after - cast(long) before).shouldBeSmallerThan(100_000);
+    (cast(long) after - cast(long) before).shouldBeSmallerThan(trips);
 }

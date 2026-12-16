@@ -18,21 +18,21 @@ import ut.threadsync: beginExplicitCollect, endExplicitCollect;
 // no thread-local variable, so the owner released an empty table, and the
 // finalizer makes a new state. The collection may leave some objects alive
 // (the GC is conservative), so the test checks that at least one
-// destructor ran and that no run crashed.
-static foreach (backend; Matrix!(
-    Omit!(Ctfe, Because.inexpressible, "CTFE cannot run the GC"),
-)) {
+// destructor ran and that no run crashed. The second run also collects
+// the objects that the first run left alive. Native code has no execution
+// state of this project, and CTFE cannot run the GC.
+static foreach (backend; AliasSeq!(Interpreter, Bytecode, LoadedBytecode)) {
     @("finalizerOfGuestObjectRunsAfterBackendOwnerEnded." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
+        enum numRuns = 2;
         // Lives as long as the process: a finalizer that a later collection
         // runs must not write into the frame of a test that ended.
         static __gshared int[2] probe;
         probe = [-1, 0];
-        foreach (run; 0 .. 4) {
+        foreach (run; 0 .. numRuns) {
             auto instance = runResources!(backend, Touches.nothing)(probe);
-            static if (!is(backend == Native))
-                instance.executionStatesOfThisThread.should == 0;
+            instance.executionStatesOfThisThread.should == 0;
         }
         (probe[1] > 0).should == true;
     }

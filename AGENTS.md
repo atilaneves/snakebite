@@ -305,7 +305,9 @@ Find if an existing test with `Omit` exists for the backend in question
 instead of writing a new test.
 
 A new test should always be attempted on the full matrix of backends
-and only have `Omit` for the ones verified to fail.
+and only have `Omit` for the ones verified to fail. When the other backends
+cannot reach the code under test, do not use `Omit`: name the backends
+directly and say why in a comment.
 
 - Use `shouldThrowWithMessage`, not `shouldThrow`.
 - Use `.should ==`, not `.shouldEqual`.

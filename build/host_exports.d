@@ -43,7 +43,6 @@ version (SnakebiteAcceptanceHostExports) {
 
 import plan = ut.ffi.plan;
 import aggregates = ut.ffi.aggregates;
-import concurrency = ut.ffi.concurrency;
 import symbols = ut.ffi.symbol;
 import ffi = ut.backends.call.ffi;
 import pointers = ut.backends.call.pointers;
@@ -70,7 +69,6 @@ mixin ExportTypeInfo!(routing.RoutingColour, "sharedDefinition.dependencyTypeInf
 mixin ExportClassData!(routing.RoutingBox!int, "sharedDefinition.instanceClassInfo.sameObject");
 mixin Export!(symbols, "snakebite_symbol_dual_definition_test", "symbolAddress.loadedSharedObjectAnswersBeforeExecutable");
 mixin Export!(symbols, "snakebite_symbol_executable_only_test", "symbolAddress.fallsBackToExecutableWhenNothingElseHasIt");
-mixin Export!(concurrency, "snakebite_ut_concurrency_wide", "plan.concurrentFirstPlansOfAFreshStructTypeAgree");
 mixin Export!(plan, "snakebite_ut_plan_executable_only_target", "hasNativeSymbol.findsTheSymbolOfADeclaration");
 mixin Export!(plan, "snakebite_ut_bump", "called.refParameter");
 mixin Export!(plan, "snakebite_ut_cell", "called.refReturn");

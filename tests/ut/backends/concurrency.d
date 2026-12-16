@@ -191,66 +191,64 @@ private long sharedStructExpected() {
     return sum;
 }
 
-static foreach (backend; Matrix!(
-    Omit!(Native, Because.inexpressible,
-        "the race is between threads of one backend and the frontend"),
-    Omit!(Ctfe, Because.inexpressible,
-        "DMD CTFE has no `TypeInfo_Struct` of its own"),
-)) {
-    @("structInfoWhileOtherThreadsAsk." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        import core.atomic: atomicLoad, atomicOp, atomicStore;
-        import core.thread: Thread;
+// Only the interpreter asks for the image while the guest runs. The bytecode
+// compiler asks for it while it compiles, and a compile holds the frontend
+// lock from start to end, so no lock-free read overlaps a build. A loaded
+// bytecode program has no compiler and asks for nothing. Native code and
+// CTFE have no `TypeInfo_Struct` of this project.
+@("structInfoWhileOtherThreadsAsk.Interpreter")
+@Tags(Interpreter.stringof)
+unittest {
+    import core.atomic: atomicLoad, atomicOp, atomicStore;
+    import core.thread: Thread;
 
-        foreach (round; 0 .. sharedStructRounds) {
-            auto guestModule = parseSnippet(sharedStructSource(round));
-            auto program = Program([guestModule]);
-            auto guest = ownedBackend!backend(program);
+    foreach (round; 0 .. sharedStructRounds) {
+        auto guestModule = parseSnippet(sharedStructSource(round));
+        auto program = Program([guestModule]);
+        auto guest = ownedBackend!Interpreter(program);
 
-            shared size_t ready = 0;
-            shared bool go = false;
-            Throwable[sharedStructThreads] failures;
+        shared size_t ready = 0;
+        shared bool go = false;
+        Throwable[sharedStructThreads] failures;
 
-            // One call for each thread: the delegate then has its own
-            // index. A variable of a loop body is shared by every
-            // delegate that the loop makes.
-            Thread threadFor(in size_t threadIndex) {
-                return new Thread({
-                    atomicOp!"+="(ready, 1);
-                    while (!atomicLoad(go)) {}
-                    try {
-                        auto function_ = findFunction(
-                            guestModule, text("f", threadIndex));
-                        long result;
-                        guest.call(function_, &result, []);
-                        if (result != sharedStructExpected)
-                            throw new Exception(text(
-                                "f", threadIndex, "() returned ", result,
-                                ", expected ", sharedStructExpected));
-                    } catch (Throwable throwable)
-                        failures[threadIndex] = throwable;
-                });
-            }
-
-            auto threads = new Thread[sharedStructThreads];
-            foreach (t; 0 .. sharedStructThreads) {
-                threads[t] = threadFor(t);
-                threads[t].start;
-            }
-
-            while (atomicLoad(ready) < sharedStructThreads) {}
-            atomicStore(go, true);
-
-            foreach (thread; threads)
-                thread.join;
-
-            foreach (t; 0 .. sharedStructThreads)
-                if (failures[t] !is null)
-                    throw new UnitTestException(
-                        text("round ", round, ", thread ", t, ": ",
-                            failures[t].msg),
-                        __FILE__, __LINE__);
+        // One call for each thread: the delegate then has its own
+        // index. A variable of a loop body is shared by every
+        // delegate that the loop makes.
+        Thread threadFor(in size_t threadIndex) {
+            return new Thread({
+                atomicOp!"+="(ready, 1);
+                while (!atomicLoad(go)) {}
+                try {
+                    auto function_ = findFunction(
+                        guestModule, text("f", threadIndex));
+                    long result;
+                    guest.call(function_, &result, []);
+                    if (result != sharedStructExpected)
+                        throw new Exception(text(
+                            "f", threadIndex, "() returned ", result,
+                            ", expected ", sharedStructExpected));
+                } catch (Throwable throwable)
+                    failures[threadIndex] = throwable;
+            });
         }
+
+        auto threads = new Thread[sharedStructThreads];
+        foreach (t; 0 .. sharedStructThreads) {
+            threads[t] = threadFor(t);
+            threads[t].start;
+        }
+
+        while (atomicLoad(ready) < sharedStructThreads) {}
+        atomicStore(go, true);
+
+        foreach (thread; threads)
+            thread.join;
+
+        foreach (t; 0 .. sharedStructThreads)
+            if (failures[t] !is null)
+                throw new UnitTestException(
+                    text("round ", round, ", thread ", t, ": ",
+                        failures[t].msg),
+                    __FILE__, __LINE__);
     }
 }
