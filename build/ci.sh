@@ -1,28 +1,7 @@
 #!/usr/bin/env bash
+# All of CI, one part after the other. The workflow runs the parts in parallel.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-# The VM, its runner and the bytecode program must compile with no DMD
-# frontend import paths.
-"${DMD:-dmd}" -o- -i -Isource source/snakebite/backends/bytecode/vm.d \
-    source/snakebite/backends/bytecode/runner.d \
-    source/snakebite/backends/bytecode/program.d \
-    source/snakebite/backends/bytecode/file.d
-
-build/reggae.sh
-ninja
-# One worker keeps the full-suite time stable under strace.
-build/ut-without-build-tools.sh -j 1
-# The default thread count runs tests on several threads at once, which
-# the single-worker run above never does.
-build/ut-without-build-tools.sh
-# Arena scans hold the frontend lock and depend on retained process state.
-# Validate ownership separately so bin/ut can run unit tests in parallel.
-bin/arena
-bin/at
-bin/alone
-build/test-repl.sh
-build/test-cli.sh
-build/test-flags.sh
-bin/sb -b bytecode examples/rt-simple
-build/benches.sh
+build/ci-unit.sh
+build/ci-release.sh
