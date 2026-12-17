@@ -4,9 +4,13 @@ module snakebite.backends.bytecode.emitted;
 private:
 
 
+import snakebite.backends.bytecode.inlining:
+    bindDeferredArguments, copyableBody, DeferredBinding, InlineBody;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
+import snakebite.native.value: TypeFacts;
+import snakebite.stack.frames: ReturnPlace;
 import object: TypeInfo_Class;
 
 
@@ -87,6 +91,100 @@ package struct EmittedCode {
 
     package CompileBuffer!size_t tempSizes;
 
+    // The size and alignment of the frame of the code: the declared storage
+    // of the function, its temporaries and the frames of the copied bodies.
+    package size_t frameSize;
+    package uint frameAlignment;
+    // The storage of the frame that holds a value, in increasing order of
+    // offset.
+    package CompileBuffer!(InlineBody.FrameRange) allocations;
+    // Whether the code makes the address of its whole frame.
+    package bool exposesFrame;
+    package CompileBuffer!(InlineBody.FrameRange) exposedFrames;
+    package CompileBuffer!DeferredBinding deferredBindings;
+    // The farthest that a call window of the code reaches.
+    package size_t windowReach;
+    // The call sites of failure hooks and of cold throw continuations.
+    package size_t hookSites;
+
+    // Bound handler growth while letting LDC inline small unaligned copies.
+    package void emit(
+        Instruction.Handler handler,
+        in size_t destination,
+        in size_t source,
+        in size_t width,
+        in size_t sourceWidth = 0,
+    ) {
+        import snakebite.native.value: CastKind;
+
+        if (width == int.sizeof) {
+            if (handler is &opDivideSigned)
+                handler = &opDivideSigned32;
+            else if (handler is &opModuloSigned)
+                handler = &opModuloSigned32;
+        }
+        if (handler is &opCopy) {
+            static foreach (size; frameCopyWidths) {
+                if (width == size)
+                    handler = &opCopyFixed!size;
+            }
+        }
+        static foreach (size; indirectCopyWidths) {
+            if (width == size) {
+                if (handler is &opLoadIndirect)
+                    handler = &opLoadIndirectFixed!size;
+                else if (handler is &opStoreIndirect)
+                    handler = &opStoreIndirectFixed!size;
+            }
+        }
+        // `narrow`/`widenSigned`/`widenUnsigned` only ever see
+        // `width`/`sourceWidth` in `1`/`2`/`4`/`8` - every D integral's
+        // own byte count - so this is the same peephole as `opCopy`'s
+        // own above, just over both sizes `opCastFixedAs` takes as
+        // template parameters instead of reading off the instruction.
+        static foreach (kind; [
+            CastKind.narrow, CastKind.widenSigned, CastKind.widenUnsigned,
+        ]) {
+            if (handler is &opCastAs!kind) {
+                static foreach (destSize; [1UL, 2, 4, 8])
+                    static foreach (sourceSize; [1UL, 2, 4, 8])
+                        if (width == destSize && sourceWidth == sourceSize)
+                            handler =
+                                &opCastFixedAs!(kind, destSize, sourceSize);
+            }
+        }
+        instructions ~= Instruction(
+            handler, destination, source, width, sourceWidth);
+    }
+
+    // Grows the frame past the declared storage of the function, for a
+    // value that only the code itself reads or writes: an argument of a
+    // call, a return value on its way to the return place, an operand of an
+    // expression.
+    package size_t reserveTemp(in TypeFacts facts) {
+        const offset = reserveStorage(facts);
+        if (facts.size != 0) {
+            tempStarts ~= offset;
+            tempSizes ~= facts.size;
+        }
+        return offset;
+    }
+
+    // Storage like `reserveTemp`, for a value that the VM writes with no
+    // instruction naming it. Copy forwarding does not see it.
+    package size_t reserveStorage(in TypeFacts facts) {
+        import snakebite.native.value: alignUp;
+
+        const offset = alignUp(frameSize, facts.alignment);
+        frameSize = offset + facts.size;
+        if (facts.size != 0)
+            allocations ~= InlineBody.FrameRange(offset, facts.size);
+        if (facts.alignment > frameAlignment)
+            frameAlignment = facts.alignment;
+
+        return offset;
+    }
+
     package void optimizeStaticLoads() {
         foreach (ref instruction; instructions) {
             if (instruction.handler is &opStaticLoad) {
@@ -131,7 +229,7 @@ package struct EmittedCode {
             return;
         // Only operand temporaries are ever looked up, so a value that is
         // not one is not counted. `operandTemps` grows in increasing offset
-        // order (`_tempSize` never shrinks), so the position of an offset in
+        // order (`frameSize` never shrinks), so the position of an offset in
         // it, found by binary search, is a dense index. Cost does not depend
         // on the frame size.
         import std.range: assumeSorted;
@@ -760,4 +858,192 @@ package struct EmittedCode {
         });
     }
 
+}
+
+// What the passes of `finish` need to know of the function, which its code
+// does not say.
+package struct FinishPlan {
+    // Where the caller wants the result, from the layout of the function.
+    ReturnPlace returnPlace;
+    TypeFacts returnFacts;
+    // Whether a return can write its value where the caller wants it. A
+    // void return has no value. The value of a `ref` return is an address
+    // in a slot of the caller, not a copy.
+    bool redirectsReturns;
+    // Whether a caller may copy the code in place of a call.
+    bool copyable;
+    // The function that a call of the code to itself names, or null.
+    const(Function)* recursiveTarget;
+}
+
+// What `finish` makes in addition to the final instructions.
+package struct FinishedCode {
+    // Where the function writes its result for the caller.
+    ReturnPlace resultPlace;
+    // The body that a caller can copy in place of a call, or null.
+    InlineBody* inlineBody;
+}
+
+// Runs the passes on `code` after its last instruction. Branch targets and
+// the bounds of exception handlers stay indices. `makeSelfSite` makes the
+// call site through which the copy of a cold range runs the original
+// function.
+package FinishedCode finish(alias makeSelfSite)(
+    ref EmittedCode code,
+    in FinishPlan plan,
+) {
+    // It needs the complete code, and the copies that it removes keep a
+    // null handler until `removeEmptyLifetimes`.
+    code.bindDeferredArguments;
+    code.forwardCopies;
+    code.removeEmptyLifetimes;
+    // Dispatch tests no end of stream: the last instruction ends the
+    // activation, and no branch may target one past it. A copy of a
+    // function that ends in a throw jumps from its cold range to the
+    // end of the copy.
+    if (code.instructions.length == 0
+            || (code.instructions[$ - 1].handler !is &opReturn
+                && code.instructions[$ - 1].handler !is &opReturnVoid
+                && code.instructions[$ - 1].handler !is &opJump)
+            || code.branchesPastEnd)
+        code.emit(&opReturnVoid, 0, 0, 0);
+    // A copy keeps the returns that `redirectReturns` changes.
+    auto inlineBody = plan.copyable
+        ? code.copyableBody!makeSelfSite(plan.recursiveTarget)
+        : null;
+    const resultPlace = code.redirectReturns(plan);
+    // A cold entry uses the complete original frame, including its
+    // return-place slot. Nested copies already reserve that frame.
+    if (inlineBody !is null && code.cold.length != 0) {
+        inlineBody.frameSize = code.frameSize;
+        inlineBody.frameAlignment = code.frameAlignment;
+    }
+
+    code.optimizeStaticLoads;
+    code.fuseReturns;
+    code.fuseLoadCopies;
+    code.assignRegisters;
+    // The passes before it compare handlers with the generic ones.
+    specialiseHandlers(code.instructions);
+    return FinishedCode(resultPlace, inlineBody);
+}
+
+// Whether a branch instruction targets one past the last instruction.
+// Handler and cleanup ranges may end there; they are not branches.
+private bool branchesPastEnd(ref EmittedCode code) {
+    foreach (ref instruction; code.instructions) {
+        if (instruction.handler is null)
+            continue;
+        if (auto field = branchTargetField(instruction))
+            if (*field >= code.instructions.length)
+                return true;
+    }
+    return false;
+}
+
+// Makes a return leave without a copy, where its value is already written
+// where the caller wants it. A `return` whose value the instruction
+// before it computes in one write has that instruction write the place
+// directly: the place holds the destination of the call, and the write
+// comes after every read of the callee, so the callee still sees the
+// old destination until then. A function whose returns are all of that
+// kind keeps a pointer to the place in a frame slot; the callers store it
+// there. Returns the place of the function.
+private ReturnPlace redirectReturns(ref EmittedCode code, in FinishPlan plan) {
+    const place = plan.returnPlace;
+    if (!plan.redirectsReturns)
+        return place;
+    if (place.offset != size_t.max) {
+        // The value was written through the place already.
+        const written = indirectStorage(place.offset);
+        foreach (ref instruction; code.instructions)
+            if (instruction.handler is &opReturn
+                    && instruction.source == written)
+                instruction.handler = &opReturnVoid;
+        return place;
+    }
+
+    auto targets = new bool[code.instructions.length + 1];
+    code.markTargets(targets);
+
+    size_t slot = size_t.max;
+    foreach (index; 1 .. code.instructions.length) {
+        auto instruction = &code.instructions[index];
+        auto previous = &code.instructions[index - 1];
+        if (instruction.handler !is &opReturn || targets[index]
+                || instruction.source != previous.destination
+                || (instruction.source & (1UL << 63)) != 0)
+            continue;
+        // A call that hands its own place on writes the result of this
+        // function when it returns.
+        const forwardsCall = (previous.handler is &opCallWindowFrame
+                || previous.handler is &opCallIndirectWindowFrame
+                || previous.handler is &opCall)
+            && code.callSites[previous.source].returnWidth
+                == instruction.width;
+        if (!forwardsCall && !writesWholeWord(*previous, instruction.width)
+                && !copiesValue(*previous, instruction.width))
+            continue;
+        if (slot == size_t.max)
+            slot = code.reserveTemp(pointerFacts);
+        previous.destination = indirectStorage(slot);
+        if (previous.handler is &opCallWindowFrame)
+            previous.handler = &opCallWindowIndirect;
+        else if (previous.handler is &opCallIndirectWindowFrame)
+            previous.handler = &opCallIndirectWindowIndirect;
+        instruction.handler = &opReturnVoid;
+    }
+    if (slot == size_t.max)
+        return place;
+    return ReturnPlace(slot, plan.returnFacts.size, plan.returnFacts.alignment);
+}
+
+// Whether `instruction` writes the whole of `destination` with a result
+// of `width` bytes in one machine word or less, from operands that do
+// not include `destination` itself (a two-address instruction reads it).
+// A comparison writes one byte whatever its operand width, so it is not
+// one of them.
+package bool writesWholeWord(in Instruction instruction, in size_t width) {
+    import std.meta: AliasSeq;
+
+    if (width > size_t.sizeof || instruction.width != width)
+        return false;
+    static foreach (operation; AliasSeq!(
+        opCopy, opLoadIndirect,
+        opCopyFixed!1, opCopyFixed!2, opCopyFixed!4, opCopyFixed!8,
+    ))
+        if (instruction.handler is &operation)
+            return true;
+    static foreach (copyWidth; indirectCopyWidths)
+        static if (copyWidth <= size_t.sizeof)
+            if (instruction.handler is &opLoadIndirectFixed!copyWidth)
+                return true;
+    static foreach (index, operation; threeAddressHandlers)
+        static if (index < firstComparisonHandler) {
+            if (instruction.handler is &operation)
+                return true;
+            if (instruction.handler is &threeAddressConstantHandlers[index])
+                return true;
+        }
+    return false;
+}
+
+// Whether `instruction` copies a value of `width` bytes from a frame
+// slot to `destination` in one write. A copy from the frame of the
+// function never overlaps the place of its result.
+private bool copiesValue(in Instruction instruction, in size_t width) {
+    if (instruction.width != width
+            || (instruction.source & (1UL << 63)) != 0)
+        return false;
+    const copyWidth = factsOf(instruction.handler).copyWidth;
+    return instruction.handler is &opCopy
+        || (copyWidth != 0 && copyWidth == width);
+}
+
+// A pointer-sized temporary's facts: the shape every address the compiler
+// computes at run time - a `ref` binding, an array element's, an
+// allocation's result - shares, whatever the value living behind it
+// eventually is.
+package TypeFacts pointerFacts() {
+    return TypeFacts(size_t.sizeof, size_t.sizeof, false, true);
 }

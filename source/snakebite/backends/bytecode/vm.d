@@ -609,9 +609,8 @@ package struct ClosureSlot {
 // `opCall`'s own `pc.destination` operand, when the caller has nowhere for
 // the call's result to go - a `void` callee, or a non-`void` one run at
 // statement level for its effects alone. Not a byte offset any frame ever
-// has, so it cannot collide with one: `_tempSize`/`layout.size` never grow
-// past a compiled function's own frame size, which stays far short of
-// `size_t.max`.
+// has, so it cannot collide with one: the frame of a compiled function
+// stays far short of `size_t.max` bytes.
 public enum discardResult = size_t.max;
 
 
@@ -4596,7 +4595,7 @@ package bool castUnsigned(in size_t packed) @safe pure nothrow @nogc {
 // `storeIntegral`/`loadIntegral` calls see compile-time-constant sizes
 // and fold their own `switch` away entirely, the same straight-line
 // code `opCopyFixed!size` already gets for a plain copy.
-// `snakebite.backends.bytecode.compiler.emit`'s own peephole is what
+// `snakebite.backends.bytecode.emitted.EmittedCode.emit`'s peephole is what
 // actually picks this over `opCastAs!kind`, once it sees both sizes
 // are one of those four.
 package alias opCastFixedAs(CastKind kind, size_t destSize, size_t sourceSize) =
