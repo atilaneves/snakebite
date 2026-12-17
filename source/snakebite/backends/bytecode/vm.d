@@ -5187,8 +5187,8 @@ private template factsOfOperation(alias operation, OperandKind sourceKind,
         enum sourceSize = Parameters[2];
         static if ((kind == CastKind.narrow || kind == CastKind.widenSigned
                 || kind == CastKind.widenUnsigned)
-                && [1, 2, 4, 8].canFind(destinationSize)
-                && [1, 2, 4, 8].canFind(sourceSize))
+                && integralWidths.canFind(destinationSize)
+                && integralWidths.canFind(sourceSize))
             enum factsOfOperation = Facts(Known.operands, S, S,
                 use: Use.pureWriter, destinationExtent: destinationSize,
                 sourceExtent: sourceSize);
@@ -6002,8 +6002,8 @@ shared static this() {
     static foreach (kind; [
         CastKind.narrow, CastKind.widenSigned, CastKind.widenUnsigned,
     ])
-        static foreach (destinationSize; [1UL, 2, 4, 8])
-            static foreach (sourceSize; [1UL, 2, 4, 8])
+        static foreach (destinationSize; integralWidths)
+            static foreach (sourceSize; integralWidths)
                 tables.addAlone(
                     &opCastFixedAs!(kind, destinationSize, sourceSize),
                     factsOfExecuted!(opCastFixedAs!(kind, destinationSize,
@@ -6161,7 +6161,7 @@ package Instruction.Handler withReturnOf(in Instruction.Handler handler)
     @nogc nothrow
 {
     const entry = specialisationTable.find(handler);
-    return entry is null ? null : cast(Instruction.Handler) entry.withReturn;
+    return entry is null ? null : entry.withReturn;
 }
 
 
