@@ -5810,7 +5810,8 @@ private struct Gen {
     {
         import snakebite.backends.bytecode.emitted: EmittedCode;
         import snakebite.backends.bytecode.vm:
-            addressSlotOf, branchTargetField, discardResult, opReturn, opReturnVoid;
+            addressSlotOf, branchTargetField, discardResult, Facts, factsOf,
+            opReturn, opReturnVoid;
         import std.algorithm.sorting: sort;
 
         if (function_.exceptionHandlers.length || function_.closureSize
@@ -5918,8 +5919,9 @@ private struct Gen {
                     // An unclassified operation can expose the frame.
                     return null;
             }
-            const access = EmittedCode.accessOf(ins.handler);
-            if (!access.known || access.takesAddress || access.widthIsSlot)
+            const access = factsOf(ins.handler);
+            if (access.known < Facts.Known.operands || access.takesAddress
+                    || access.widthHoldsIndexSlot)
                 return null;
             foreach (field; EmittedCode.allFields)
                 if (access.namesStorage(field))

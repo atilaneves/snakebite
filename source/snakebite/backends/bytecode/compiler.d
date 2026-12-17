@@ -16,8 +16,7 @@ import object: TypeInfo_Class;
 import snakebite.native.signature: Shape;
 import snakebite.native.staticstore: Placed;
 import snakebite.backends.bytecode.emitted: ColdRange, CompileBuffer,
-    copyOperandsOf, EmittedCode, indirectCopyWidths, inlineOperandsOf, Operand,
-    Operands, PendingExceptionHandler;
+    EmittedCode, indirectCopyWidths, PendingExceptionHandler;
 import snakebite.backends.bytecode.program: Module, Program;
 import snakebite.language.traversal.lowering: LoweringVisitor;
 import snakebite.language.operators.comparison:
@@ -989,7 +988,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         Arg, AssertSite, CallSite, ClosureSlot, castSizeWithSignedness,
         discardResult, Field, indirectStorage,
         ExceptionHandler, Function,
-        Instruction, Role, Roles, addressSlotOf,
+        Facts, factsOf, Instruction, Role, Roles, addressSlotOf,
         branchTargetField, recordLocalReferences, recordRelocs, rolesOf,
         writeHostCodeDistances,
         isFrameOperand, widthHoldsIndexSlot, withAddressSlot,
@@ -1001,15 +1000,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opFloatNotEqual3, opFloatLessThan3, opFloatLessOrEqual3,
         opFloatGreaterThan3, opFloatGreaterOrEqual3,
         CheckedAccess, opIndexPointer, opIndexSlice, opIndexStatic,
-        checkedIndexAccess, checkedIndexHandler, checkedLoadWidth,
-        checkedIndexKind,
+        checkedIndexHandler, checkedLoadWidth,
         opBitAnd3, opBitOr3, opBitXor3, opShiftLeft3, opShiftRightLogical3,
         opShiftRightArithmetic3, opDivideSigned3, opDivideUnsigned3,
         opModuloSigned3, opModuloUnsigned3,
-        CompareKind, Comparison, constantForm, fusedBranchHandler, fusesConstant,
+        CompareKind, Comparison, constantForm, fusedBranchHandler,
         firstComparisonHandler, threeAddressConstantHandlers,
         threeAddressHandlers,
-        decodesIndirect, frameCopyWidths, isFusedBranch, specialiseHandlers,
+        decodesIndirect, frameCopyWidths, specialiseHandlers,
         RegisterFamily, registerFamily,
         fusedRegisterFamily, registerForm, fusedRegisterForm,
         opAdd, opAssert, opBitAnd, opBitOr, opBitXor, opBranchFalse,
@@ -1500,8 +1498,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         foreach (i, instruction; _code.instructions) {
             if (_code.inCold(i))
                 continue;
-            Operands roles;
-            if (!copyOperandsOf(instruction.handler, roles))
+            if (factsOf(instruction.handler).known < Facts.Known.words)
                 return null;
             if (ordinaryCalls != 0 && !recursive) {
                 Instruction probe = instruction;
@@ -1540,10 +1537,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             sites ~= site;
         }
         foreach (i, ref instruction; instructions) {
-            Operands roles;
             if (!_code.inCold(i)
-                    && copyOperandsOf(instruction.handler, roles)
-                    && roles.source == Operand.callSite)
+                    && factsOf(instruction.handler).source
+                        == Facts.Word.callSite)
                 instruction.source = siteMap[instruction.source];
         }
         if (_code.cold.length != 0) {
@@ -1579,50 +1575,27 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     // field unwritten: it only reads it, it is a store through it, or it is
     // a hook call, which writes no frame slot.
     private bool leavesDestination(in Instruction instruction) {
-        import std.meta: AliasSeq;
-
-        const handler = instruction.handler;
-        if (handler is &opCall && instruction.destination == discardResult)
-            return true;
-
-        static foreach (operation; AliasSeq!(
-            opThrow, opColdThrow, opBranchTrue, opBranchFalse, opReturn, opJump,
-            opReturnVoid, opStoreIndirect,
-        ))
-            if (handler is &operation)
-                return true;
-        static foreach (width; indirectCopyWidths)
-            if (handler is &opStoreIndirectFixed!width)
-                return true;
-        CheckedAccess access;
-        if (checkedIndexAccess(handler, access))
-            return access != CheckedAccess.load;
-        return isFusedBranch(handler);
+        const facts = factsOf(instruction.handler);
+        return facts.leavesDestination
+            || (facts.destination == Facts.Word.result
+                && instruction.destination == discardResult);
     }
 
     // Whether the caller's operands can stand for the callee's parameters
     // of `body_`: nothing in it writes through a pointer, and nothing in it
-    // takes the address of a frame slot. Then only its direct writes can
-    // change a parameter or a caller operand.
+    // makes the address of a frame slot that other code can write through.
+    // Then only its direct writes can change a parameter or a caller operand.
+    // The address of an element of a static array exposes a frame address
+    // too, but it reaches only the operands that name it, and each of those
+    // is checked below, so it does not stop the binding.
     private bool bodyWritesOnlyItsFrame(in InlineBody body_) {
-        import std.meta: AliasSeq;
-
         if (body_.callWindow !is null)
             return false;
         foreach (instruction; body_.instructions) {
-            static foreach (operation; AliasSeq!(
-                opStoreIndirect, opFrameAddress,
-            ))
-                if (instruction.handler is &operation)
-                    return false;
-            static foreach (width; indirectCopyWidths)
-                if (instruction.handler is &opStoreIndirectFixed!width)
-                    return false;
-            // A checked store writes through the array.
-            CheckedAccess access;
-            if (checkedIndexAccess(instruction.handler, access)
-                    && (access == CheckedAccess.store
-                        || access == CheckedAccess.storeUnchecked))
+            const facts = factsOf(instruction.handler);
+            const exposesSlot = facts.exposed == Facts.Exposed.source
+                && !facts.indexesElement;
+            if (facts.writesThroughPointer || exposesSlot)
                 return false;
             if (!leavesDestination(instruction)
                     && (instruction.destination & (1UL << 63)) != 0)
@@ -1636,10 +1609,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     private bool bodyWrites(
         in InlineBody body_, in size_t offset, in size_t width,
     ) {
-        import std.meta: AliasSeq;
-
         // An indexing instruction's width field is the element size; it
-        // writes one pointer.
+        // writes one pointer. A checked load writes one element of at most a
+        // word; its width field is packed.
         enum indexWidth = size_t.sizeof;
         foreach (instruction; body_.instructions) {
             if (leavesDestination(instruction))
@@ -1647,15 +1619,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             size_t written = instruction.handler is &opCall
                 ? body_.callSites[instruction.source].returnWidth
                 : instruction.width == 0 ? 1 : instruction.width;
-            static foreach (operation; AliasSeq!(
-                opIndexSlice, opIndexStatic, opIndexPointer,
-            ))
-                if (instruction.handler is &operation)
-                    written = indexWidth;
-            // A checked load writes one element of at most a word; its
-            // width field is packed.
-            CheckedAccess access;
-            if (checkedIndexAccess(instruction.handler, access))
+            const facts = factsOf(instruction.handler);
+            if (facts.indexesElement || facts.widthHoldsIndexSlot)
                 written = indexWidth;
             if (instruction.destination < offset + width
                     && instruction.destination + written > offset)
@@ -1843,9 +1808,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const deferredStart = _deferredBindings.length;
         bool canDefer = !body_.exposesFrame && window is null;
         foreach (instruction; body_.instructions)
-            if (instruction.handler is &opFrameAddress
-                    || instruction.handler is &opIndexStatic
-                    || instruction.handler is &opColdThrow)
+            if (factsOf(instruction.handler).exposed != Facts.Exposed.nothing)
                 canDefer = false;
         size_t boundCount;
         const mayBind = bodyWritesOnlyItsFrame(body_);
@@ -1936,8 +1899,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const end = next;
 
         foreach (i, instruction; instructions) {
-            Operands roles;
-            copyOperandsOf(instruction.handler, roles);
+            const facts = factsOf(instruction.handler);
             const isReturn = instruction.handler is &opReturn;
             if (isReturn || instruction.handler is &opReturnVoid) {
                 if (isReturn && destOffset != discardResult && !direct[i])
@@ -1958,14 +1920,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             Instruction copied = instruction;
             if (isCold)
                 copied.destination = base + instruction.destination;
-            else if (roles.hasStorageDestination(copied.destination))
+            else if (facts.hasStorageDestination(copied.destination))
                 copied.destination = writesDirect[i]
                     ? destOffset : place(copied.destination);
-            if (roles.source == Operand.storage)
+            if (facts.source == Facts.Word.storage)
                 copied.source = place(copied.source);
-            else if (roles.source == Operand.constant)
+            else if (facts.source == Facts.Word.constant)
                 copied.source += constantBase;
-            else if (roles.source == Operand.callSite) {
+            else if (facts.source == Facts.Word.callSite) {
                 auto site = cast(CallSite) body_.callSites[instruction.source];
                 site.args = site.args.dup;
                 foreach (ref arg; site.args)
@@ -1981,7 +1943,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 _code.callSites ~= site;
                 copied.source = _code.callSites.length - 1;
             }
-            if (roles.right == Operand.storage)
+            if (facts.right == Facts.Word.storage)
                 copied.sourceWidth = place(copied.sourceWidth);
             if (widthHoldsIndexSlot(copied.handler)) {
                 const low = 0xffff_ffffUL;
@@ -2189,23 +2151,24 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             const handler = instruction.handler;
             if (handler is null)
                 continue;
-            // The original cold body can expose addresses absent here.
-            if (handler is &opColdThrow)
-                return;
-            if (handler is &opFrameAddress || handler is &opIndexStatic) {
-                if (!expose(instruction.source))
+            const facts = factsOf(handler);
+            final switch (facts.exposed) with (Facts.Exposed) {
+                case nothing:
+                    break;
+                case source:
+                    if (!expose(instruction.source))
+                        return;
+                    continue;
+                case destination:
+                    if (!expose(instruction.destination))
+                        return;
+                    continue;
+                case wholeFrame:
+                    // The original cold body can expose addresses absent
+                    // here.
                     return;
-                continue;
             }
-            bool call;
-            static foreach (operation; AliasSeq!(
-                opCall, opCallWindowFrame, opCallWindowIndirect,
-                opCallWindowDiscard, opCallIndirectWindowFrame,
-                opCallIndirectWindowIndirect, opCallIndirectWindowDiscard,
-            ))
-                if (handler is &operation)
-                    call = true;
-            if (call) {
+            if (facts.isCall) {
                 const site = _code.callSites[instruction.source];
                 if (instruction.destination != discardResult
                         && site.returnWidth != 0
@@ -2230,35 +2193,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 }
                 continue;
             }
-            if (handler is &opTemporaryRegister) {
-                if (!expose(instruction.destination))
-                    return;
-                continue;
-            }
-            if (handler is &opTemporaryArmAddress) {
-                if (!expose(instruction.source))
-                    return;
-                continue;
-            }
-            Operands roles;
-            if (copyOperandsOf(handler, roles))
-                continue;
-            bool known;
-            static foreach (operation; AliasSeq!(
-                opStaticStore, opStaticAddress, opAssert, opAlloca,
-                opTemporaryBegin, opTemporarySuspend, opTemporaryArm,
-                opTemporaryEnd, opDivideSigned, opDivideSigned32,
-                opDivideUnsigned, opModuloSigned, opModuloSigned32,
-                opModuloUnsigned, opFloatAdd, opFloatSubtract,
-                opFloatMultiply, opFloatDivide, opFloatModulo, opFloatNegate,
-                opFloatAbs, opFloatSqrt, opFloatToBool, opFloatWidthCast,
-                opFloatEqual, opFloatNotEqual, opFloatLessThan,
-                opFloatLessOrEqual, opFloatGreaterThan, opFloatGreaterOrEqual,
-                opLoadBitfield, opStoreBitfield,
-            ))
-                if (handler is &operation)
-                    known = true;
-            if (!known)
+            if (facts.known < Facts.Known.exposure)
                 return;
         }
 
@@ -2279,18 +2214,18 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             }
             foreach (ref instruction;
                     _code.instructions[binding.start .. binding.end]) {
-                Operands roles;
-                if (!copyOperandsOf(instruction.handler, roles))
+                const facts = factsOf(instruction.handler);
+                if (facts.known < Facts.Known.words)
                     internalFailure("a deferred inline body has known operands");
-                if (roles.hasStorageDestination(instruction.destination))
+                if (facts.hasStorageDestination(instruction.destination))
                     instruction.destination = place(instruction.destination);
-                if (roles.source == Operand.storage)
+                if (facts.source == Facts.Word.storage)
                     instruction.source = place(instruction.source);
-                else if (roles.source == Operand.callSite)
+                else if (facts.source == Facts.Word.callSite)
                     foreach (ref argument;
                             _code.callSites[instruction.source].args)
                         argument.callerOffset = place(argument.callerOffset);
-                if (roles.right == Operand.storage)
+                if (facts.right == Facts.Word.storage)
                     instruction.sourceWidth = place(instruction.sourceWidth);
                 if (widthHoldsIndexSlot(instruction.handler)) {
                     enum low = 0xffff_ffffUL;
