@@ -166,10 +166,6 @@ private struct Preparation {
                 analysed = _mode == Mode.startup
                     ? withScratchFrontend(() => dependencyAnalysis(program()))
                     : dependencyAnalysis(program());
-                // There are three modes: a live session, a project entry and
-                // a start-up. Only a project entry defers the start of the
-                // modules of the image. The rule is the same as before this
-                // code was moved; its reason is not recorded.
                 analysed.source.defersStartup = analysed.source.defersStartup
                     && _mode == Mode.projectEntry;
                 analysedOnce = true;
@@ -182,7 +178,7 @@ private struct Preparation {
         auto image = new DependencyImage;
         const prepared = cache.prepare(*image,
             () => analysis.source.text,
-            (scope string delegate()) {
+            () {
                 _sources.dependencies.build;
                 DependencyImage built;
                 if (analysis.source.declarations.length
@@ -194,14 +190,14 @@ private struct Preparation {
         return prepared ? image : null;
     }
 
-    // What decides the record of the project before any analysis: the facts
-    // of the build, and the facts that only the project level knows.
+    // What decides the record of the project before any analysis. The text
+    // of `_build` holds each of its fields.
     private string settings() const {
         import std.conv: text;
         import std.json: JSONValue;
         import std.process: environment;
 
-        return text(_build.recipe, JSONValue(_sources.sourceOverrides),
+        return text(_build, JSONValue(_sources.sourceOverrides),
             _sources.dependencies.identity, environment.get("DFLAGS", ""),
             environment.get("LFLAGS", ""),
             "\nprojectEntry:", _mode == Mode.projectEntry);

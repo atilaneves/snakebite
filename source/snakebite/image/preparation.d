@@ -36,13 +36,12 @@ public DependencyImage prepareImage(
     import std.uuid: randomUUID;
 
     const identity = build.identity(source, inputs);
-    // The stamp key holds everything that the content fingerprint holds,
-    // minus file contents. An unchanged compiler, input set and source hits
-    // there without a compiler probe or a content hash: the record was
-    // written after a successful build, and a compiler whose stamp is
-    // unchanged is the one whose binary that build recorded. A CLI run pays
-    // this path once per invocation, so it has to cost a few stats, not a
-    // hash of the whole compiler executable.
+    // An unchanged compiler, input set and source hits the stamp record
+    // without a compiler probe or a content hash: the record was written
+    // after a successful build, and a compiler whose stamp is unchanged is
+    // the one whose binary that build recorded. A CLI run pays this path once
+    // per invocation, so it has to cost a few stats, not a hash of the whole
+    // compiler executable.
     const directory = cacheDirectory.absolutePath;
     const stampKey = identity.stampKey;
     auto stamps = ProjectImageCache(
@@ -61,7 +60,7 @@ public DependencyImage prepareImage(
         const staging = directory.buildPath(text("build-", randomUUID));
         staging.mkdirRecurse;
         scope(exit) staging.rmdirRecurse;
-        const sourcePath = staging.buildPath(ImageIdentity.sourceFileName);
+        const sourcePath = staging.buildPath(ImageBuild.sourceFileName);
         sourcePath.write(sourceText);
         build.make([sourcePath], staging, destination);
     }
@@ -129,10 +128,12 @@ private string startupFact(in bool deferStartup) {
 
 
 // The commands that compile the image sources of an image to one object file
-// and link it with the libraries of the dependencies to the image. Whether the
-// image defers the start of its modules is a fact of its image sources, so
-// the build decides it where it makes the commands.
+// and link it with the libraries of the dependencies to the image.
 public struct ImageBuild {
+    // The names of the files of a build in its staging directory.
+    private enum sourceFileName = "source.d", objectName = "image.o",
+        imageName = "image.so", linkerResponseName = "linker.rsp";
+
     private string _executable;
     private string[] _compileFlags;
     private string[] _linkFlags;
@@ -228,18 +229,6 @@ public struct ImageBuild {
         _linkerArguments = linkerArguments.dup;
     }
 
-    // The text of every fact of the build that does not depend on the image
-    // sources: the compiler, the flags, the linker files and the linker
-    // arguments. A change of any one of them changes the images of all image
-    // sources.
-    public string recipe() const {
-        import std.conv: text;
-
-        return text("snakebite-image-v1\n", _executable, "\n", _compileFlags,
-            "\n", _linkFlags, "\n", _importFlags, "\n", _dependencyFlags,
-            "\n", _linkerArguments);
-    }
-
     // Writes the image module of the image sources at `sourcePaths` to
     // `modulePath(staging)`, compiles it and the image sources to one object
     // file, so that the compiler emits each template instance one time, and
@@ -263,15 +252,14 @@ public struct ImageBuild {
             .array;
         const commands = this.commands(sources, sourcePaths, staging,
             makeDependencies);
-        commands.imageModulePath.write(commands.imageModule);
+        modulePath(staging).write(commands.imageModule);
         runCompiler("compilation", commands.compile);
-        staging.buildPath(Commands.linkerResponseName)
-            .write(commands.linkerResponse);
+        staging.buildPath(linkerResponseName).write(commands.linkerResponse);
         runCompiler("linking", commands.link, staging);
         // Readers must never observe a partially linked image. Concurrent
         // builders publish equivalent complete files with atomic rename.
-        rename(commands.imagePath, destination);
-        return commands.objectPath;
+        rename(staging.buildPath(imageName), destination);
+        return staging.buildPath(objectName);
     }
 
     // The path in the directory `staging` of the image module that `make`
@@ -282,9 +270,8 @@ public struct ImageBuild {
         return staging.buildPath("image.d");
     }
 
-    // What identifies the image of the image source `source` and the extra
-    // input files `inputs`: the text of the commands that `make` runs for it
-    // and of the files that it writes, and the files that it reads.
+    // The identity of the image of `source` whose build also reads the
+    // files `inputs`.
     private ImageIdentity identity(
         in ImageSource source,
         in string[] inputs,
@@ -294,14 +281,12 @@ public struct ImageBuild {
         import std.conv: text;
         import std.path: absolutePath;
 
-        // An empty staging directory makes the paths of the commands
-        // relative, so that no random name is in the text.
-        const sourcePath = ImageIdentity.sourceFileName;
-        const commands = this.commands([source], [sourcePath], "");
+        // With no staging directory, the paths in the commands are relative
+        // and hold no random name. The text of `Commands` holds each of its
+        // fields, so a new one is part of the identity too.
+        const commands = this.commands([source], [sourceFileName], "");
         return ImageIdentity(
-            text("snakebite-image-v1\n", commands.compile, "\n",
-                commands.link, "\n", commands.linkerResponse, "\n",
-                commands.imageModule, "\n", source.text),
+            text("snakebite-image-v1\n", commands, "\n", source.text),
             _executable,
             inputs.map!(input => input.absolutePath).array ~ _linkerFiles,
         );
@@ -330,17 +315,15 @@ public struct ImageBuild {
                 ~ RuntimeEntry.symbols
                     .map!(symbol => "-L--wrap=" ~ symbol).array
             : null;
-        Commands commands;
-        commands.imageModulePath = modulePath(staging);
-        commands.objectPath = staging.buildPath("image.o");
-        commands.imagePath = staging.buildPath("image.so");
-        commands.imageModule = imageModuleText(
-            sources.map!(source => source.moduleName).array, deferStartup);
+        const objectPath = staging.buildPath(objectName);
         const dependencyFlag = makeDependencies.length
             ? ["-makedeps=" ~ makeDependencies] : null;
+        Commands commands;
+        commands.imageModule = imageModuleText(
+            sources.map!(source => source.moduleName).array, deferStartup);
         commands.compile = [_executable] ~ _compileFlags ~ _importFlags
-            ~ dependencyFlag ~ [commands.imageModulePath] ~ sourcePaths
-            ~ ["-of=" ~ commands.objectPath];
+            ~ dependencyFlag ~ [modulePath(staging)] ~ sourcePaths
+            ~ ["-of=" ~ objectPath];
         commands.linkerResponse = _dependencyFlags.map!(argument =>
             "\"" ~ argument.replace("\\", "\\\\").replace("\"", "\\\"")
             ~ "\"").join("\n");
@@ -353,44 +336,35 @@ public struct ImageBuild {
         const libraryArguments = _linkerArguments.filter!isLibrary.array;
         commands.link = [_executable] ~ _linkFlags ~ startupFlags
             ~ otherArguments
-            ~ ["-Xcc=-Wl,@" ~ Commands.linkerResponseName]
-            ~ [commands.objectPath] ~ libraryArguments
-            ~ ["-of=" ~ commands.imagePath];
+            ~ ["-Xcc=-Wl,@" ~ linkerResponseName]
+            ~ [objectPath] ~ libraryArguments
+            ~ ["-of=" ~ staging.buildPath(imageName)];
         return commands;
     }
 }
 
 
-// The commands and the text of the files that one build of an image runs and
-// writes. `ImageBuild.make` runs them and `ImageBuild.identity` reads them, so
-// that no input of the build is in one and not in the other.
+// The commands that one build of an image runs, and the text of the files
+// that it writes. `ImageBuild.make` runs them and `ImageBuild.identity` reads
+// them, so that no input of the build is in one and not in the other.
 private struct Commands {
-    // The name, in the staging directory, of the file that the linker reads
-    // the dependency flags from. The link command runs in that directory.
-    enum linkerResponseName = "linker.rsp";
-
     string[] compile;
     string[] link;
+    // The dependency flags, which the link reads from a file in the staging
+    // directory.
     string linkerResponse;
     string imageModule;
-    string imageModulePath;
-    string objectPath;
-    string imagePath;
 }
 
 
 // What identifies an image: the text of its build, and the files that the
-// build reads. The two levels of the cache differ in what they do with the
-// files only: the cheap level keys on the paths and checks file stamps, the
-// content level hashes the files.
+// build reads. The stamp level of the cache keys on the paths of the files,
+// the content level on their digests.
 private struct ImageIdentity {
-    // The name of the file of the image source in the staging directory.
-    enum sourceFileName = "source.d";
-
-    // The commands and the generated files, as text. The format tag at its
-    // start changes when the way that this text is made changes.
+    // The commands, the text of the files that the build writes, and a
+    // format tag that changes when the way that this text is made changes.
     string description;
-    // The compiler. It is also the first word of each command.
+    // The compiler, which the stamp record keeps apart from the inputs.
     string executable;
     // The input files and the linker files, as absolute paths.
     string[] files;
@@ -404,9 +378,8 @@ private struct ImageIdentity {
     string fingerprint() const {
         import std.conv: text;
 
-        string result = text(description, "\n", executable.length, ":",
-            executable, ":", fileDigest(executable));
-        foreach (file; files)
+        string result = description;
+        foreach (file; executable ~ files)
             result ~= text("\n", file.length, ":", file, ":", fileDigest(file));
         return result;
     }
@@ -540,12 +513,12 @@ public struct ProjectImageCache {
         public string[] inputs;
     }
 
-    // Source is requested only to check a changed root or prepare a cold
+    // Source is requested only to check a changed root or save a cold
     // record. Cold preparation owns its build order and returns host data.
     public bool prepare(
         ref DependencyImage image,
         scope string delegate() source,
-        scope Prepared delegate(scope string delegate()) coldPreparation,
+        scope Prepared delegate() coldPreparation,
     ) {
         string generated;
         bool generatedOnce;
@@ -564,7 +537,7 @@ public struct ProjectImageCache {
         }
 
         // The image contains mutable loader addresses.
-        auto prepared = coldPreparation(&generateSource);
+        auto prepared = coldPreparation();
         image = prepared.image;
         save(image.path, generateSource(), prepared.inputs);
         return image.path.length != 0;
