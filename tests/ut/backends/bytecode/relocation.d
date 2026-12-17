@@ -23,7 +23,8 @@ unittest {
     registerFormsWithChangedRoles.should == 0;
 }
 
-// The handlers that no specialisation covers are registered by hand.
+// The handlers that no specialisation covers state their roles in their
+// facts.
 @("relocation.handRegisteredHandlersHaveRoles")
 unittest {
     handlerRoleMismatches.should == string[].init;

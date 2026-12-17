@@ -35,7 +35,8 @@ import snakebite.native.value:
 import object: Throwable, TypeInfo_Class;
 import core.bitop: bsf;
 import std.meta: AliasSeq, staticIndexOf;
-import std.traits: EnumMembers;
+import std.algorithm.searching: canFind;
+import std.traits: EnumMembers, TemplateArgsOf, TemplateOf;
 
 private alias storeWidth = storeIntegral;
 
@@ -3768,28 +3769,6 @@ shared static this() {
     checkedInstanceOf = cast(immutable) byHandler;
 }
 
-// Whether `handler` is an `opCheckedIndex` instance, and which access and
-// kind of value operand it has.
-package bool checkedIndexKind(
-    in Instruction.Handler handler, out CheckedAccess access,
-    out bool constantValue,
-) {
-    const found = handler in checkedInstanceOf;
-    if (found is null)
-        return false;
-    access = found.access;
-    constantValue = found.constantValue;
-    return true;
-}
-
-// Whether `handler` is an `opCheckedIndex` instance, and which access it has.
-package bool checkedIndexAccess(
-    in Instruction.Handler handler, out CheckedAccess access,
-) {
-    bool constantValue;
-    return checkedIndexKind(handler, access, constantValue);
-}
-
 // The bytes that `handler` writes to its destination when it is a checked
 // load, otherwise 0.
 package size_t checkedLoadWidth(in Instruction.Handler handler) {
@@ -4159,10 +4138,6 @@ static foreach (comparison; EnumMembers!Comparison)
         static assert(fusedKindOf(fusedIndex(comparison, kind, true, true))
             == kind);
 
-// The compiler asks about every instruction it has emitted whether it is a
-// branch, so the handlers are also kept in a hash set.
-private enum fusedSlots = 256;
-static assert(fusedSlots >= 2 * fusedCount);
 private immutable Instruction.Handler[fusedCount] fusedHandlers = () {
     Instruction.Handler[fusedCount] handlers;
     static foreach (comparison; EnumMembers!Comparison)
@@ -4174,28 +4149,6 @@ private immutable Instruction.Handler[fusedCount] fusedHandlers = () {
                         jumpWhen, constant);
     return handlers;
 }();
-// The hash uses a handler address, which is known only at load time.
-private immutable Instruction.Handler[fusedSlots] fusedSet;
-
-static assert((fusedSlots & (fusedSlots - 1)) == 0,
-    "the hash keeps the top bits, so the slot count is a power of two");
-private enum fusedSlotShift = size_t.sizeof * 8 - bsf(fusedSlots);
-
-private size_t fusedSlot(in Instruction.Handler handler) @nogc nothrow {
-    return (cast(size_t) handler * 0x9E37_79B9_7F4A_7C15UL) >> fusedSlotShift;
-}
-
-shared static this() {
-    Instruction.Handler[fusedSlots] set;
-    foreach (handler; fusedHandlers) {
-        auto slot = fusedSlot(handler);
-        while (set[slot] !is null)
-            slot = (slot + 1) % fusedSlots;
-        set[slot] = handler;
-    }
-    fusedSet = set;
-}
-
 package Instruction.Handler fusedBranchHandler(
     in Comparison comparison, in CompareKind kind, in bool jumpWhen,
     in bool constant,
@@ -4203,22 +4156,6 @@ package Instruction.Handler fusedBranchHandler(
     return fusedHandlers[fusedIndex(comparison, kind, jumpWhen, constant)];
 }
 
-// Whether a fused compare-and-branch compares against a constant, so that
-// its `source` is a constant-pool address and not a frame operand.
-package bool fusesConstant(Instruction.Handler handler) @nogc nothrow {
-    foreach (index, candidate; fusedHandlers)
-        if (candidate is handler)
-            return index % 2 == 1;
-    return false;
-}
-
-package bool isFusedBranch(Instruction.Handler handler) @nogc nothrow {
-    for (auto slot = fusedSlot(handler); fusedSet[slot] !is null;
-            slot = (slot + 1) % fusedSlots)
-        if (fusedSet[slot] is handler)
-            return true;
-    return false;
-}
 
 
 // Register forms. A result that only the next instruction reads travels in
@@ -4968,6 +4905,7 @@ package enum Role : ubyte {
     instruction,
 }
 
+// What the loader of a stored image needs from the facts of a handler.
 package struct Roles {
     package Role destination;
     package Role source;
@@ -4976,66 +4914,428 @@ package struct Roles {
     package bool widthHoldsIndexSlot;
 }
 
-// Operations whose instructions hold neither a process address nor an
-// instruction address. An operation that `specialise` meets and that is in
-// no list of `rolesOf` stops the build, so a new operation has to say what
-// its fields hold.
-private alias plainOperations = AliasSeq!(
-    runAdd, runSubtract, runMultiply, runBitAnd, runBitOr, runBitXor,
-    runLessThanSigned, runLessThanUnsigned, runLessOrEqualSigned,
-    runLessOrEqualUnsigned, runGreaterThanSigned, runGreaterThanUnsigned,
-    runGreaterOrEqualSigned, runGreaterOrEqualUnsigned, runEqual, runNotEqual,
-    runShiftLeft, runShiftRightLogical, runShiftRightArithmetic, runCopy,
-    runFrameAddress, runLoadIndirect, runStoreIndirect, runStaticArrayEqual,
-    runConstant, runZero, runNegate, runCastToBool, runLogicalNot, runIndex,
-);
+// Everything that a pass of the compiler or the loader asks about what a
+// handler does. An operation states its facts one time, in `factsOfOperation`;
+// a specialised, counted, register or fused form of the operation does not
+// state them again. `Facts.init` claims nothing.
+package struct Facts {
+    // What one operand field holds.
+    enum Word : ubyte {
+        // The field holds nothing that matters.
+        unused,
+        // A frame offset, or an indirect operand.
+        storage,
+        // An index into the constants of the function.
+        constant,
+        // An index into the call sites of the function.
+        callSite,
+        // The frame offset where a call puts its result, or `discardResult`.
+        result,
+        // A process address.
+        address,
+        // An instruction of the same function.
+        instruction,
+    }
 
-// The operations with a constant right operand in `sourceWidth` or not.
-private alias threeAddressOperations = AliasSeq!(
-    runInt3, runShift3, runDivide3, runFloat3, runCompare3, runFloatCompare3,
-);
+    // How much the passes know about the handler. Each level also knows what
+    // the levels before it know.
+    enum Known : ubyte {
+        // Only the loader reads the words, for the roles of the handler.
+        roles,
+        // The analysis of frame addresses knows what the handler exposes.
+        exposure,
+        // A pass can copy the instruction into another function and move
+        // each field.
+        words,
+        // Each storage operand names one object of at most `width` bytes. The
+        // operand analyses of copy forwarding rely on it.
+        operands,
+    }
 
-private template rolesOfOperation(alias operation, OperandKind sourceKind,
+    // How a handler treats its `destination`.
+    enum Use : ubyte {
+        // Not known well enough to change a field.
+        opaque,
+        // Reads its operands, then writes `destination` alone and reads
+        // nothing from it.
+        pureWriter,
+        // Reads `destination` and writes it with a result of the same width.
+        inPlace,
+        // Writes none of its storage operands.
+        reader,
+    }
+
+    // Which frame address the handler makes visible to code outside the
+    // instruction.
+    enum Exposed : ubyte {
+        nothing,
+        // The address of the slot in `source`.
+        source,
+        // The address of the slot in `destination`.
+        destination,
+        // The handler runs the original function on the copy of its frame.
+        wholeFrame,
+    }
+
+    Known known;
+    Word destination;
+    Word source;
+    // The `sourceWidth` field.
+    Word right;
+    Use use;
+    // The bytes that the handler touches through `destination` or `source`
+    // whatever the width of the instruction, or 0.
+    ubyte destinationExtent;
+    ubyte sourceExtent;
+    // The width of a copy, or 0.
+    ubyte copyWidth;
+    // The low 32 bits of `width` hold the frame offset of an index.
+    bool widthHoldsIndexSlot;
+    // Writes an element address: `width` is an element size.
+    bool indexesElement;
+    Exposed exposed;
+    // Stores through an address that an operand holds.
+    bool writesThroughPointer;
+    // Does not write the slot that `destination` names.
+    bool leavesDestination;
+    // A call that counts for the JIT.
+    bool isCall;
+    // A return that follows the instruction can run in the same handler.
+    bool fusesReturn;
+
+    // The address of `source` is what the handler uses, not its value.
+    package bool takesAddress() @safe @nogc nothrow pure const {
+        return exposed == Exposed.source || indexesElement;
+    }
+
+    package bool isWriter() @safe @nogc nothrow pure const {
+        return use == Use.pureWriter || use == Use.inPlace;
+    }
+
+    // Whether the instruction writes the slot that `destination` names.
+    package bool hasStorageDestination(in size_t operand)
+        @safe @nogc nothrow pure const
+    {
+        return destination == Word.storage
+            || (destination == Word.result && operand != discardResult);
+    }
+
+    // The fields from which the handler only reads a value, as a bit mask of
+    // `1 << Field`.
+    package uint readOnlyFields() @safe @nogc nothrow pure const {
+        if (use == Use.opaque || takesAddress)
+            return 0;
+        uint mask;
+        foreach (field; EnumMembers!Field) {
+            const readsOnly = !(field == Field.destination && isWriter);
+            if (namesStorage(field) && readsOnly)
+                mask |= 1 << cast(int) field;
+        }
+        return mask;
+    }
+
+    // A handler whose operands no pass knows may name storage in every field.
+    package bool namesStorage(in Field field) @safe @nogc nothrow pure const {
+        if (known < Known.operands)
+            return true;
+        final switch (field) {
+            case Field.destination: return destination == Word.storage;
+            case Field.source: return source == Word.storage;
+            case Field.right: return right == Word.storage;
+        }
+    }
+
+    package Roles roles() @safe @nogc nothrow pure const {
+        static Role roleOf(in Word word) {
+            final switch (word) with (Word) {
+                case address: return Role.address;
+                case instruction: return Role.instruction;
+                case unused, storage, constant, callSite, result:
+                    return Role.other;
+            }
+        }
+        return Roles(roleOf(destination), roleOf(source), roleOf(right),
+            widthHoldsIndexSlot);
+    }
+}
+
+// Whether `symbol` is one of `Symbols`.
+private enum isOneOf(alias symbol, Symbols...) =
+    staticIndexOf!(symbol, Symbols) >= 0;
+
+// The facts of an operation and its template parameters. An operation that
+// `specialise` or the module constructor meets and that is not here stops
+// the build, so a new operation has to say what its fields hold and what it
+// does.
+private template factsOfOperation(alias operation, OperandKind sourceKind,
     Parameters...)
 {
-    static if (__traits(isSame, operation, runStaticLoad)
-            || __traits(isSame, operation, runStaticAddress)
-            || __traits(isSame, operation, runTlsLoad)
-            || __traits(isSame, operation, runTlsAddress))
-        enum rolesOfOperation = Roles(Role.other, Role.address, Role.other);
-    else static if (__traits(isSame, operation, runStaticStore)
-            || __traits(isSame, operation, runTlsStore))
-        enum rolesOfOperation = Roles(Role.address, Role.other, Role.other);
-    else static if (__traits(isSame, operation, runCopyFixed))
+    alias Known = Facts.Known;
+    alias Word = Facts.Word;
+    alias Use = Facts.Use;
+    alias Exposed = Facts.Exposed;
+    enum S = Word.storage;
+    enum N = Word.unused;
+
+    static if (__traits(isSame, operation, runStaticLoad))
+        enum factsOfOperation = Facts(Known.operands, S, Word.address,
+            use: Use.pureWriter);
+    else static if (__traits(isSame, operation, runStaticAddress))
+        enum factsOfOperation = Facts(Known.exposure, S, Word.address);
+    else static if (isOneOf!(operation, runTlsLoad, runTlsAddress))
+        enum factsOfOperation = Facts(Known.roles, S, Word.address);
+    else static if (__traits(isSame, operation, runStaticStore))
+        enum factsOfOperation = Facts(Known.exposure, Word.address, S);
+    else static if (__traits(isSame, operation, runTlsStore))
+        enum factsOfOperation = Facts(Known.roles, Word.address, S);
+    else static if (__traits(isSame, operation, runCopyFixed)) {
         // The second parameter is `staticSource`: the source is an address.
-        enum rolesOfOperation = Roles(Role.other,
-            Parameters[1] ? Role.address : Role.other, Role.other);
-    else static if (__traits(isSame, operation, runFusedBranch)
-            || __traits(isSame, operation, runFusedBranchR))
+        static if (Parameters[1])
+            enum factsOfOperation = Facts(Known.roles, S, Word.address,
+                fusesReturn: true);
+        else
+            enum factsOfOperation = Facts(Known.operands, S, S,
+                use: Use.pureWriter, copyWidth: Parameters[0],
+                fusesReturn: true);
+    }
+    else static if (isOneOf!(operation, runFusedBranch, runFusedBranchR)) {
         // With a constant, `source` is the address of a pool constant.
-        enum rolesOfOperation = Roles(Role.other,
-            sourceKind == OperandKind.immediate ? Role.address : Role.other,
-            Role.instruction);
-    else static if (__traits(isSame, operation, runBranchFalse)
-            || __traits(isSame, operation, runBranchTrue))
-        enum rolesOfOperation = Roles(Role.other, Role.instruction, Role.other);
+        enum source = sourceKind == OperandKind.immediate ? Word.address : S;
+        enum factsOfOperation = Facts(Known.operands, S, source,
+            Word.instruction, use: Use.reader, leavesDestination: true);
+    }
+    else static if (isOneOf!(operation, runBranchFalse, runBranchTrue))
+        enum factsOfOperation = Facts(Known.operands, S, Word.instruction,
+            use: Use.reader, leavesDestination: true);
     else static if (__traits(isSame, operation, runJump))
-        enum rolesOfOperation = Roles(Role.instruction, Role.other, Role.other);
-    else static if (staticIndexOf!(operation, threeAddressOperations) >= 0)
+        enum factsOfOperation = Facts(Known.operands, Word.instruction, N,
+            leavesDestination: true);
+    else static if (isOneOf!(operation, runInt3, runShift3, runDivide3,
+            runFloat3, runCompare3, runFloatCompare3))
+    {
         // The last parameter is `constant`: the right operand is the address
         // of a pool constant.
-        enum rolesOfOperation = Roles(Role.other, Role.other,
-            Parameters[$ - 1] ? Role.address : Role.other);
-    else static if (__traits(isSame, operation, runInt3R)
-            || __traits(isSame, operation, runFloat3R))
+        enum right = Parameters[$ - 1] ? Word.address : S;
+        // A comparison writes one byte whatever its operand width.
+        enum ubyte written =
+            isOneOf!(operation, runCompare3, runFloatCompare3) ? 1 : 0;
+        enum factsOfOperation = Facts(Known.operands, S, S, right,
+            use: Use.pureWriter, destinationExtent: written);
+    }
+    else static if (isOneOf!(operation, runInt3R, runFloat3R))
         // The second parameter is `constant`. An operand that travels in a
         // register holds nothing.
-        enum rolesOfOperation = Roles(Role.other, Role.other,
-            Parameters[1] ? Role.address : Role.other);
-    else static if (staticIndexOf!(operation, plainOperations) >= 0)
-        enum rolesOfOperation = Roles.init;
+        enum factsOfOperation = Facts(Known.roles, S, S,
+            Parameters[1] ? Word.address : N);
+    else static if (isOneOf!(operation, runAdd, runSubtract, runMultiply,
+            runBitAnd, runBitOr, runBitXor, runShiftLeft, runShiftRightLogical,
+            runShiftRightArithmetic))
+        enum factsOfOperation = Facts(Known.operands, S, S, use: Use.inPlace);
+    else static if (isOneOf!(operation, runLessThanSigned, runLessThanUnsigned,
+            runLessOrEqualSigned, runLessOrEqualUnsigned, runGreaterThanSigned,
+            runGreaterThanUnsigned, runGreaterOrEqualSigned,
+            runGreaterOrEqualUnsigned, runEqual, runNotEqual))
+        enum factsOfOperation = Facts(Known.operands, S, S);
+    else static if (__traits(isSame, operation, runCopy))
+        enum factsOfOperation = Facts(Known.operands, S, S, fusesReturn: true);
+    else static if (__traits(isSame, operation, runFrameAddress))
+        enum factsOfOperation = Facts(Known.operands, S, S,
+            use: Use.pureWriter, destinationExtent: size_t.sizeof,
+            exposed: Exposed.source, fusesReturn: true);
+    else static if (__traits(isSame, operation, runLoadIndirect)) {
+        // A fixed-width load reads one pointer through `source`.
+        enum ubyte read = Parameters.length == 0 ? 0 : size_t.sizeof;
+        enum factsOfOperation = Facts(Known.operands, S, S,
+            use: read == 0 ? Use.opaque : Use.pureWriter, sourceExtent: read,
+            fusesReturn: true);
+    }
+    else static if (__traits(isSame, operation, runStoreIndirect)) {
+        // A fixed-width store reads one pointer from `destination`.
+        enum ubyte read = Parameters.length == 0 ? 0 : size_t.sizeof;
+        enum factsOfOperation = Facts(Known.operands, S, S,
+            use: read == 0 ? Use.opaque : Use.reader, destinationExtent: read,
+            writesThroughPointer: true, leavesDestination: true);
+    }
+    else static if (__traits(isSame, operation, runIndex)) {
+        // The address of an element of a static array is an address in the
+        // frame. The one of a slice or a pointer is not.
+        enum exposed = Parameters[0] == IndexBase.staticArray
+            ? Exposed.source : Exposed.nothing;
+        enum factsOfOperation = Facts(Known.operands, S, S, S,
+            use: Use.pureWriter, destinationExtent: size_t.sizeof,
+            indexesElement: true, exposed: exposed);
+    }
+    else static if (isOneOf!(operation, runArrayEqual, runStaticArrayEqual))
+        // The left array is read from `destination`, which then takes the
+        // result; `width` is an element size.
+        enum factsOfOperation = Facts(Known.words, S, S);
+    else static if (__traits(isSame, operation, runConstant))
+        enum factsOfOperation = Facts(Known.operands, S, Word.constant,
+            use: Use.pureWriter, fusesReturn: true);
+    else static if (__traits(isSame, operation, runZero))
+        enum factsOfOperation = Facts(Known.operands, S, N,
+            use: Use.pureWriter);
+    else static if (isOneOf!(operation, runNegate, runComplement,
+            runLogicalNot, runCastToBool))
+        enum factsOfOperation = Facts(Known.operands, S, N, use: Use.inPlace);
+    else static if (isOneOf!(operation, runCastWidenSigned,
+            runCastWidenUnsigned))
+        enum factsOfOperation = Facts(Known.operands, S, N);
+    else static if (__traits(isSame, operation, runCastFixedAs)) {
+        enum kind = Parameters[0];
+        enum destinationSize = Parameters[1];
+        enum sourceSize = Parameters[2];
+        static if ((kind == CastKind.narrow || kind == CastKind.widenSigned
+                || kind == CastKind.widenUnsigned)
+                && integralWidths.canFind(destinationSize)
+                && integralWidths.canFind(sourceSize))
+            enum factsOfOperation = Facts(Known.operands, S, S,
+                use: Use.pureWriter, destinationExtent: destinationSize,
+                sourceExtent: sourceSize);
+        else
+            enum factsOfOperation = Facts(Known.roles, S, S);
+    }
+    else static if (__traits(isSame, operation, runCastAs)) {
+        enum known = Parameters[0] == CastKind.sliceToPointer
+            ? Known.words : Known.roles;
+        enum factsOfOperation = Facts(known, S, S);
+    }
+    else static if (isOneOf!(operation, runDivideSigned, runDivideUnsigned,
+            runModuloSigned, runModuloUnsigned, runSigned32))
+        enum factsOfOperation = Facts(Known.words, S, S);
+    else static if (__traits(isSame, operation, runFloatBinary)) {
+        // Modulo does not run in place.
+        enum use = Parameters[0] == "%" ? Use.opaque : Use.inPlace;
+        enum factsOfOperation = Facts(Known.exposure, S, S, use: use);
+    }
+    else static if (__traits(isSame, operation, runFloatUnary)) {
+        enum use = __traits(isSame, Parameters[0], negateOf)
+            ? Use.inPlace : Use.opaque;
+        enum factsOfOperation = Facts(Known.exposure, S, N, use: use);
+    }
+    else static if (__traits(isSame, operation, runCall))
+        enum factsOfOperation = Facts(Known.words, Word.result, Word.callSite);
+    else static if (__traits(isSame, operation, runColdThrow))
+        enum factsOfOperation = Facts(Known.words, S, Word.callSite,
+            exposed: Exposed.wholeFrame, leavesDestination: true);
+    else static if (__traits(isSame, operation, runTemporaryRegister))
+        enum factsOfOperation = Facts(Known.exposure, S, S,
+            exposed: Exposed.destination);
+    else static if (__traits(isSame, operation, runTemporaryArmAddress))
+        enum factsOfOperation = Facts(Known.exposure, S, S,
+            exposed: Exposed.source);
+    else static if (isOneOf!(operation, runAlloca, runAssert,
+            runTemporaryBegin, runTemporarySuspend, runTemporaryArm,
+            runFloatComparison, runFloatToBool, runFloatWidthCast,
+            runLoadBitfield, runStoreBitfield))
+        // No pass changes them, and they expose no frame address.
+        enum factsOfOperation = Facts(Known.exposure);
+    else static if (isOneOf!(operation, runComplex, runComplexNegate,
+            runRangeEndPass, runSliceCopy, runSlicesConform, runSliceFill))
+        // No pass changes them. The analysis of frame addresses does not
+        // know what they expose.
+        enum factsOfOperation = Facts.init;
     else
-        static assert(false, "no operand roles for " ~ __traits(identifier, operation));
+        static assert(false, "no facts for " ~ __traits(identifier, operation));
+}
+
+// The facts of a handler that is an instance of an `execute` template: those
+// of its operation.
+private template factsOfExecuted(alias handler) {
+    alias Arguments = TemplateArgsOf!handler;
+    static if (isOneOf!(TemplateOf!handler, executeWith, executeRegister))
+        enum factsOfExecuted = factsOfOperation!(Arguments[0],
+            Arguments[2], Arguments[5 .. $]);
+    else static if (isOneOf!(TemplateOf!handler, executeOnce, executeCall))
+        enum factsOfExecuted = factsOfOperation!(Arguments[0],
+            Arguments[2], Arguments[3 .. $]);
+    else
+        static assert(false, "not an instance of an execute template");
+}
+
+private enum isExecuted(alias handler) = __traits(compiles, TemplateOf!handler)
+    && isOneOf!(TemplateOf!handler, executeWith, executeRegister, executeOnce,
+        executeCall);
+
+// The facts of a handler that is not an instance of an `execute` template.
+private template factsOfFunction(alias handler) {
+    alias Known = Facts.Known;
+    alias Word = Facts.Word;
+    enum S = Word.storage;
+    enum N = Word.unused;
+
+    static if (isOneOf!(handler, opCall, opCallWindowFrame,
+            opCallWindowIndirect))
+        enum factsOfFunction = Facts(Known.words, Word.result, Word.callSite,
+            isCall: true);
+    else static if (__traits(isSame, handler, opCallWindowDiscard))
+        enum factsOfFunction = Facts(Known.words, N, Word.callSite,
+            isCall: true);
+    else static if (__traits(isSame, handler, opCallIndirectWindowFrame))
+        enum factsOfFunction = Facts(Known.words, S, Word.callSite,
+            isCall: true);
+    else static if (isOneOf!(handler, opCallIndirectWindowIndirect,
+            opCallIndirectWindowDiscard))
+        enum factsOfFunction = Facts(Known.exposure, Word.result,
+            Word.callSite, isCall: true);
+    else static if (__traits(isSame, handler, opReturn))
+        enum factsOfFunction = Facts(Known.operands, N, S,
+            use: Facts.Use.reader, leavesDestination: true);
+    else static if (__traits(isSame, handler, opReturnVoid))
+        enum factsOfFunction = Facts(Known.operands, N, N,
+            leavesDestination: true);
+    else static if (__traits(isSame, handler, opThrow))
+        enum factsOfFunction = Facts(Known.operands, S, N,
+            leavesDestination: true);
+    else static if (__traits(isSame, handler, opTemporaryEnd))
+        enum factsOfFunction = Facts(Known.exposure);
+    else static if (__traits(isSame, handler, opRangeEnd))
+        enum factsOfFunction = Facts.init;
+    else
+        static assert(false, "no facts for " ~ __traits(identifier, handler));
+}
+
+// The names that stand for a handler of the VM: `op`, then a capital letter.
+private enum isHandlerName(string name) = name.length > 2
+    && name[0 .. 2] == "op" && name[2] >= 'A' && name[2] <= 'Z'
+    && __traits(compiles, &__traits(getMember,
+        snakebite.backends.bytecode.vm, name));
+
+// A function that only other handlers call, so that no instruction holds it.
+// An alias to a template instance takes the visibility of the template, so
+// only a plain function can tell.
+private enum isInternalFunction(alias handler) =
+    !__traits(compiles, TemplateArgsOf!handler)
+    && __traits(getVisibility, handler) == "private";
+
+// The facts of one instance of `opCheckedIndex`. A check has no value
+// operand, and a constant value is the address of a pool constant.
+private Facts factsOfChecked(in CheckedInstance instance)
+    @safe @nogc nothrow pure
+{
+    alias Word = Facts.Word;
+    const value = instance.access == CheckedAccess.check
+        ? Word.unused
+        : Word.storage;
+    const destination = instance.constantValue ? Word.address : value;
+    const right = instance.access == CheckedAccess.storeUnchecked
+        ? Word.unused
+        : Word.instruction;
+    // `auto`: the access sets more facts below.
+    auto facts = Facts(Facts.Known.words, destination, Word.storage, right,
+        widthHoldsIndexSlot: true);
+    final switch (instance.access) with (CheckedAccess) {
+        case load:
+            break;
+        case check:
+            facts.leavesDestination = true;
+            break;
+        case store, storeUnchecked:
+            facts.writesThroughPointer = true;
+            facts.leavesDestination = true;
+            break;
+    }
+    return facts;
 }
 
 private struct RoleEntry {
@@ -5280,16 +5580,16 @@ version (unittest)
 public size_t specialisedHandlersWithoutRoles() {
     size_t missing;
     foreach (entry; specialisationTable.entries) {
-        if (entry.general is null || entry.roles == Roles.init)
+        if (entry.general is null || entry.facts.roles == Roles.init)
             continue;
         foreach (frame; entry.handlers)
             foreach (handler; frame)
-                if (!hasRoles(handler, entry.roles))
+                if (!hasRoles(handler, entry.facts.roles))
                     ++missing;
         if (entry.masked !is null)
             foreach (frame; *entry.masked)
                 foreach (handler; frame)
-                    if (!hasRoles(handler, entry.roles))
+                    if (!hasRoles(handler, entry.facts.roles))
                         ++missing;
     }
     return missing;
@@ -5376,7 +5676,9 @@ private struct Specialisation {
     bool right;
     // The fused load-then-copy also runs the next instruction.
     bool pairWithNext;
-    Roles roles;
+    Facts facts;
+    // The handler that runs this one and the return after it, or null.
+    Instruction.Handler withReturn;
 }
 
 private struct SpecialisationTable {
@@ -5384,8 +5686,22 @@ private struct SpecialisationTable {
     size_t count;
     size_t shift;
 
-    size_t slotOf(in Instruction.Handler handler) const {
+    size_t slotOf(in Instruction.Handler handler) const @nogc nothrow {
         return (cast(size_t) handler * 0x9E37_79B9_7F4A_7C15UL) >> shift;
+    }
+
+    const(Specialisation)* find(in Instruction.Handler handler) const
+        @nogc nothrow
+    {
+        if (entries.length == 0)
+            return null;
+        auto slot = slotOf(handler);
+        while (entries[slot].general !is null) {
+            if (entries[slot].general is handler)
+                return &entries[slot];
+            slot = (slot + 1) & (entries.length - 1);
+        }
+        return null;
     }
 
     void insert(Specialisation entry) {
@@ -5422,13 +5738,17 @@ private struct Tables {
     static if (jitSupported)
         CountingTwins twins;
 
-    void addSpecialisation(Specialisation entry, in Roles roles) {
-        entry.roles = roles;
-        // The table keeps only the handlers that hold an address or an
+    void addSpecialisation(Specialisation entry, in Facts facts) {
+        entry.facts = facts;
+        const roles = facts.roles;
+        // The role table keeps only the handlers that hold an address or an
         // instruction address. It is searched for every instruction of a
         // function, so it stays small.
         if (roles != Roles.init)
         {
+            // The fused return keeps the roles of the producer it replaces.
+            if (entry.withReturn !is null)
+                this.roles.add(entry.withReturn, roles);
             foreach (frame; entry.handlers)
                 foreach (handler; frame)
                     if (handler !is null)
@@ -5440,6 +5760,19 @@ private struct Tables {
                             this.roles.add(handler, roles);
         }
         specialisations.insert(entry);
+    }
+
+    // A handler that no specialisation covers has an entry that stands for
+    // itself, so that one lookup finds the facts of every handler that the
+    // compiler emits.
+    void addAlone(Instruction.Handler handler, in Facts facts) {
+        if (specialisations.find(handler) !is null)
+            return;
+        Specialisation entry;
+        entry.general = handler;
+        entry.handlers[0][0] = handler;
+        entry.handlers[1][0] = handler;
+        addSpecialisation(entry, facts);
     }
 }
 
@@ -5502,8 +5835,11 @@ private void specialiseWith(alias executor, alias operation,
     // pointers.
     auto entry = specialisationOf!(false, executor, operation, destinationKind,
         sourceKind, widths, right, Parameters);
-    tables.addSpecialisation(entry,
-        rolesOfOperation!(operation, sourceKind, Parameters));
+    enum facts = factsOfOperation!(operation, sourceKind, Parameters);
+    static if (facts.fusesReturn)
+        entry.withReturn = &opThenReturn!(instance!(false, executor, operation,
+            destinationKind, sourceKind, 0, OperandKind.storage, Parameters));
+    tables.addSpecialisation(entry, facts);
     static if (jitSupported && countsEvents!operation)
         tables.addCountedTwins(entry, specialisationOf!(true, executor,
             operation, destinationKind, sourceKind, widths, right,
@@ -5512,11 +5848,8 @@ private void specialiseWith(alias executor, alias operation,
 
 // The branches that count an event of the function for the JIT when they jump
 // backward.
-private enum countsEvents(alias operation) =
-    __traits(isSame, operation, runBranchFalse)
-    || __traits(isSame, operation, runBranchTrue)
-    || __traits(isSame, operation, runFusedBranch)
-    || __traits(isSame, operation, runFusedBranchR);
+private enum countsEvents(alias operation) = isOneOf!(operation,
+    runBranchFalse, runBranchTrue, runFusedBranch, runFusedBranchR);
 
 private Specialisation specialisationOf(bool counted, alias executor,
     alias operation, OperandKind destinationKind, OperandKind sourceKind,
@@ -5571,24 +5904,8 @@ shared static this() {
     Tables tables;
     enum S = OperandKind.storage;
     enum I = OperandKind.immediate;
-    // Handlers that no specialisation covers.
-    tables.roles.add(&opJump, rolesOfOperation!(runJump, I));
-    tables.roles.add(&opStaticStore, rolesOfOperation!(runStaticStore, S));
-    tables.roles.add(&opStaticAddress, rolesOfOperation!(runStaticAddress, I));
-    tables.roles.add(&opTlsLoad, rolesOfOperation!(runTlsLoad, I));
-    tables.roles.add(&opTlsStore, rolesOfOperation!(runTlsStore, S));
-    tables.roles.add(&opTlsAddress, rolesOfOperation!(runTlsAddress, I));
     foreach (instance; checkedInstances)
-        tables.roles.add(instance.handler,
-            instance.constantValue
-                ? Roles(Role.address, Role.other, Role.instruction, true)
-                : instance.access == CheckedAccess.storeUnchecked
-                    ? Roles(Role.other, Role.other, Role.other, true)
-                    : Roles(Role.other, Role.other, Role.instruction, true));
-    // The fused return keeps the roles of the producer it replaces.
-    static foreach (width; 1 .. 17)
-        tables.roles.add(&opThenReturn!(opCopyFixed!(width, true)),
-            rolesOfOperation!(runCopyFixed, I, width, true));
+        tables.roles.add(instance.handler, factsOfChecked(instance).roles);
     static foreach (triple; threeAddressNames) {{
         static if (triple.family == "opInt3" || triple.family == "opCompare3")
             enum widths = integralWidths;
@@ -5661,7 +5978,7 @@ shared static this() {
             entry.destination = true;
             entry.source = true;
             entry.pairWithNext = true;
-            tables.addSpecialisation(entry, Roles.init);
+            tables.addSpecialisation(entry, Facts.init);
         }}
     }
     static foreach (width; [1, 2, 4, 8, 16])
@@ -5680,13 +5997,33 @@ shared static this() {
             entry.handlers[0][widthSlot(width)] = &returnHandler!(width, false);
             entry.handlers[1][widthSlot(width)] = &returnHandler!(width, true);
         }
-        tables.addSpecialisation(entry, Roles.init);
+        tables.addSpecialisation(entry, factsOfFunction!opReturn);
     }
+    static foreach (kind; [
+        CastKind.narrow, CastKind.widenSigned, CastKind.widenUnsigned,
+    ])
+        static foreach (destinationSize; integralWidths)
+            static foreach (sourceSize; integralWidths)
+                tables.addAlone(
+                    &opCastFixedAs!(kind, destinationSize, sourceSize),
+                    factsOfExecuted!(opCastFixedAs!(kind, destinationSize,
+                        sourceSize)));
+    tables.addAlone(&opCastAs!(CastKind.sliceToPointer),
+        factsOfExecuted!(opCastAs!(CastKind.sliceToPointer)));
+    // A handler that no specialisation covers states its facts here, by the
+    // name that the compiler uses for it. A handler without facts stops the
+    // build.
+    static foreach (name; __traits(allMembers, snakebite.backends.bytecode.vm))
+        static if (isHandlerName!name) {{
+            alias handler = __traits(getMember,
+                snakebite.backends.bytecode.vm, name);
+            static if (isExecuted!handler)
+                tables.addAlone(&handler, factsOfExecuted!handler);
+            else static if (!isInternalFunction!handler)
+                tables.addAlone(&handler, factsOfFunction!handler);
+        }}
     roleTable = cast(immutable) tables.roles;
     specialisationTable = cast(immutable) tables.specialisations;
-    foreach (handler; branchHandlers)
-        if (!holdsInstruction(handler))
-            internalFailure("a branch handler has no instruction role");
     static if (jitSupported) {
         tables.addCounted(&opJump, &countedHandler!opJump);
         static foreach (destination; EnumMembers!Destination) {
@@ -5708,7 +6045,7 @@ shared static this() {
 // flags). It does not check the other families.
 private void checkSpecialised() {
     void check(in Instruction.Handler handler, in string family) {
-        if (lookupSpecialisation(handler) is null)
+        if (specialisationTable.find(handler) is null)
             internalFailure(family ~ " has no specialisation");
     }
     static foreach (handler; threeAddressHandlers)
@@ -5744,27 +6081,12 @@ private void checkSpecialised() {
                             "a register form");
 }
 
-// The handlers that the compiler emits with a branch target. A target that
-// the table does not know would be skipped when the compiler remaps
-// instruction indexes, so the table is checked when the program starts.
-private Instruction.Handler[] branchHandlers() {
-    return [&opJump, &opBranchFalse, &opBranchTrue];
-}
-
-private bool holdsInstruction(in Instruction.Handler handler) {
-    Roles roles;
-    return rolesOf(handler, roles)
-        && (roles.destination == Role.instruction
-            || roles.source == Role.instruction
-            || roles.sourceWidth == Role.instruction);
-}
-
 // The specialised instance of `instruction`'s handler: frame-only when every
 // storage operand it reads is a plain frame offset, and fixed-width when one
 // exists for the instruction's width. Else the handler itself.
 package void specialiseHandlers(Instruction[] instructions) {
     foreach (index, ref instruction; instructions) {
-        const entry = lookupSpecialisation(instruction.handler);
+        const entry = specialisationTable.find(instruction.handler);
         if (entry is null)
             continue;
         const mask = (entry.destination
@@ -5804,7 +6126,7 @@ package void specialiseHandlers(Instruction[] instructions) {
 // Whether the handler reads an indirect operand in `field`. A handler
 // without a specialisation entry is not known to.
 package bool decodesIndirect(in Instruction.Handler handler, in Field field) {
-    const entry = lookupSpecialisation(handler);
+    const entry = specialisationTable.find(handler);
     if (entry is null)
         return false;
     final switch (field) {
@@ -5821,18 +6143,25 @@ package bool widthHoldsIndexSlot(in Instruction.Handler handler) @nogc nothrow {
     return rolesOf(handler, roles) && roles.widthHoldsIndexSlot;
 }
 
-private const(Specialisation)* lookupSpecialisation(
-    in Instruction.Handler handler,
-) {
-    if (specialisationTable.entries.length == 0)
-        return null;
-    auto slot = specialisationTable.slotOf(handler);
-    while (specialisationTable.entries[slot].general !is null) {
-        if (specialisationTable.entries[slot].general is handler)
-            return &specialisationTable.entries[slot];
-        slot = (slot + 1) & (specialisationTable.entries.length - 1);
-    }
-    return null;
+// What `handler` does. Only a handler that the compiler emits has facts: a
+// specialised, counted, register or fused form of it is made after the
+// passes that ask, and has none. Such a handler gets `Facts.init`, which
+// claims nothing.
+package Facts factsOf(in Instruction.Handler handler) @nogc nothrow {
+    if (const entry = specialisationTable.find(handler))
+        return entry.facts;
+    if (const found = handler in checkedInstanceOf)
+        return factsOfChecked(*found);
+    return Facts.init;
+}
+
+// The handler that runs the one in `handler` and the return after it, or
+// null.
+package Instruction.Handler withReturnOf(in Instruction.Handler handler)
+    @nogc nothrow
+{
+    const entry = specialisationTable.find(handler);
+    return entry is null ? null : entry.withReturn;
 }
 
 
@@ -5891,14 +6220,7 @@ static if (jitSupported) {
     }
 
     private bool isCountedCall(in Instruction.Handler handler) nothrow @nogc {
-        static foreach (operation; AliasSeq!(
-            opCall, opCallWindowFrame, opCallWindowIndirect,
-            opCallWindowDiscard, opCallIndirectWindowFrame,
-            opCallIndirectWindowIndirect, opCallIndirectWindowDiscard,
-        ))
-            if (handler is &operation)
-                return true;
-        return false;
+        return factsOf(handler).isCall;
     }
 
     // Whether the code in `function_` runs as JIT code, for tests.
