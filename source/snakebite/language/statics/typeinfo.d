@@ -25,23 +25,33 @@ public struct RuntimeTypes {
     // storage with the original until one side grows.
     @disable this(this);
 
-    import snakebite.frontend.ast: AggregateDeclaration, ClassDeclaration,
-        Declaration, Dsymbol, EnumDeclaration, FuncDeclaration,
-        StructDeclaration, Type;
-    import object:
+    import snakebite.frontend.ast: AggregateDeclaration, BaseClass,
+        ClassDeclaration, Declaration, Dsymbol, EnumDeclaration,
+        FuncDeclaration, StructDeclaration, Type;
+    import object: Interface,
         TypeInfo, TypeInfo_Class, TypeInfo_Interface, TypeInfo_Struct;
     import snakebite.ffi.callplanstore: CallPlanStore;
     import snakebite.language.definition: Definition;
     import snakebite.ffi.names: Linked, Name;
     import snakebite.host.sharedtable: SharedTable;
+    import snakebite.language.statics.classinfo: ClassRuntimeCache;
     import snakebite.language.statics.data: NativeData;
     import snakebite.native.value: TypeFacts;
 
     private Definition delegate(Dsymbol) const _whereDefined;
     private Linked!TypeInfo_Class _throwableInfo;
     private Linked!(void*) delegate(FuncDeclaration, ptrdiff_t) _methodAddress;
-    private Linked!TypeInfo_Class delegate(ClassDeclaration) _classInfo;
+    // Optional. Called with the class information that this built for a
+    // guest class. The interpreter keeps the reverse map, from the class
+    // information to the declaration, because it dispatches a virtual call
+    // through the declaration. The bytecode backend reads the vtable of an
+    // object in native layout and needs no such map, so it gives none.
+    private void delegate(ClassDeclaration, TypeInfo_Class) _classBuilt;
     private NativeData* _data;
+    // A guest class never reaches the code generator of dmd, so nothing
+    // emits its `TypeInfo_Class`, its vtables or its `.init` bytes as linked
+    // data. This builds them once for each class.
+    private ClassRuntimeCache _classRuntime;
     // Read without a lock by every thread that runs guest code
     // (ADR-0006); an entry is built once, under the compiler lock.
     private SharedTable!(Type, Linked!TypeInfo) _types;
@@ -73,13 +83,13 @@ public struct RuntimeTypes {
     public this(
         Definition delegate(Dsymbol) const whereDefined,
         Linked!(void*) delegate(FuncDeclaration, ptrdiff_t) methodAddress,
-        Linked!TypeInfo_Class delegate(ClassDeclaration) classInfo,
+        void delegate(ClassDeclaration, TypeInfo_Class) classBuilt,
         NativeData* data,
     ) {
         _whereDefined = whereDefined;
         enum throwable = "_D" ~ Throwable.mangleof[1 .. $] ~ "7__ClassZ";
         _methodAddress = methodAddress;
-        _classInfo = classInfo;
+        _classBuilt = classBuilt;
         _data = data;
         // A `TypeInfo` or a class information that another object holds is
         // the name of its symbol (`snakebite.ffi.names`): the compile reads
@@ -111,7 +121,7 @@ public struct RuntimeTypes {
     ) {
         if (!isNativeClass(declaration))
             return Linked!(const(void)[]).held(
-                _classInfo(declaration).held.m_init);
+                classInfo(declaration).held.m_init);
         return Linked!(const(void)[]).named(nativeClassSymbol(
             _nativeImages, declaration, initSuffix), declaration.structsize);
     }
@@ -119,17 +129,321 @@ public struct RuntimeTypes {
     // The class information of `declaration`: native, or built by the
     // program.
     public Linked!TypeInfo_Class classInfo(ClassDeclaration declaration) {
-        return _classInfo(declaration);
+        if (auto found = _classRuntime.find(declaration))
+            return *found;
+
+        return buildClassInfo(declaration);
+    }
+
+    // Apart from `classInfo`: the delegate below captures `declaration` and
+    // `this`, so a function that holds it allocates a closure when it
+    // starts, and the lookup of a class that exists must not allocate.
+    private Linked!TypeInfo_Class buildClassInfo(ClassDeclaration declaration) {
+        return _classRuntime.build(() => classRuntimeInfo(declaration));
+    }
+
+    // The initial image of an object of `declaration`, written at `place`.
+    public void writeClassImage(ClassDeclaration declaration, void* place) {
+        _classRuntime.run({ initialImage(declaration, place); });
+    }
+
+    private Linked!TypeInfo_Class classRuntimeInfo(
+        ClassDeclaration declaration,
+    ) {
+        import snakebite.frontend.ast: blake3, hasPointers, isAbstract, STC;
+        import snakebite.frontend.dmd.functions: prettyNameOf;
+
+        if (auto cached = declaration in _classRuntime)
+            return *cached;
+        // A class that the program and another object can both define has the
+        // name of its class information, and this builds the program's own
+        // copy.
+        const ownCopy = hasOwnCopy(declaration);
+        if (!ownCopy) {
+            auto linked = classInfoName(declaration);
+            if (!linked.isNull) {
+                _classRuntime[declaration] = linked;
+                return linked;
+            }
+        }
+
+        auto data = _data;
+        auto info = data.newObject!TypeInfo_Class(declaration);
+
+        const isInterface = declaration.isInterfaceDeclaration !is null;
+        // Same flags as `glue/toobj.d`: a class and an interface differ.
+        with (TypeInfo_Class.ClassFlags) {
+            info.m_flags = cast(TypeInfo_Class.ClassFlags)(
+                hasOffTi | hasTypeInfo | hasNameSig);
+            if (declaration.isCOMclass)
+                info.m_flags |= isCOMclass;
+            if (!isInterface) {
+                info.m_flags |= hasGetMembers;
+                if (declaration.isCPPclass)
+                    info.m_flags |= isCPPclass;
+                if (declaration.ctor !is null)
+                    info.m_flags |= hasCtor;
+                if (declaration.isAbstract)
+                    info.m_flags |= isAbstract;
+            }
+        }
+        data.storeString(&info.name, prettyNameOf(declaration));
+        info.nameSig = *cast(uint[4]*) blake3(
+            cast(const(ubyte)[]) info.name,
+        )[0 .. 16].ptr;
+        if (!isInterface) {
+            for (auto parent = declaration; parent !is null;
+                    parent = parent.baseClass)
+                ++info.depth;
+            bool hasPointerData;
+            for (auto parent = declaration; parent !is null;
+                    parent = parent.baseClass)
+                foreach (field; parent.fields)
+                    hasPointerData |= hasPointers(field);
+            if (!hasPointerData)
+                info.m_flags |= TypeInfo_Class.ClassFlags.noPointers;
+        }
+        data.storeReference(&info.m_RTInfo, rtInfo(declaration));
+        for (auto parent = declaration; parent !is null;
+                parent = parent.baseClass)
+            if (parent.dtor !is null) {
+                info.m_flags |= TypeInfo_Class.ClassFlags.hasDtor;
+                break;
+            }
+        // Compiling a method can read this class's initializer recursively.
+        // Reserve its final storage before publishing the incomplete metadata.
+        if (declaration.isInterfaceDeclaration is null
+                && declaration.structsize != 0) {
+            const alignment = declaration.alignsize == 0
+                ? 1 : declaration.alignsize;
+            data.storeSlice(&info.m_init, data.reserve(
+                TypeFacts(declaration.structsize, alignment), declaration));
+        }
+        // An interface's methods live in the `Interface` tables of the classes
+        // that implement it, not in its own `TypeInfo_Class`. The vtable has
+        // the slots of the bases, so each slot comes from the declaration.
+        const length = isInterface ? 0 : declaration.vtbl.length;
+        if (length != 0)
+            data.storeSlice(&info.vtbl, data.reserve(
+                TypeFacts(length * (void*).sizeof, (void*).alignof),
+                declaration), (void*).sizeof);
+
+        // Register before resolving methods: their bodies can refer to this
+        // same class while its metadata is being built. The name is made with
+        // its own copy.
+        auto result = ownCopy ? ownClassInfo(declaration, info)
+            : Linked!TypeInfo_Class.held(info);
+        _classRuntime[declaration] = result;
+        if (_classBuilt !is null)
+            _classBuilt(declaration, info);
+
+        if (!isInterface && declaration.baseClass !is null)
+            data.storeReference(cast(void*) &info.base,
+                classRuntimeInfo(declaration.baseClass));
+        // An `extern(C++)` class has no classinfo slot: its first virtual
+        // method is at index 0.
+        const firstMethod = declaration.vtblOffset;
+        if (firstMethod && !isInterface)
+            data.storeReference(&info.vtbl[0], cast(void*) info);
+
+        if (!isInterface) {
+            if (declaration.defaultCtor !is null
+                    && !(declaration.defaultCtor.storage_class & STC.disable))
+                data.storeFunction(&info.defaultConstructor,
+                    _methodAddress(declaration.defaultCtor, 0));
+            if (declaration.tidtor !is null)
+                data.storeFunction(&info.destructor,
+                    _methodAddress(declaration.tidtor, 0));
+            // Real compiled D (`glue/toobj.d`'s `ClassInfoToDt`) sets this
+            // class's own `classInvariant` slot to `cd.inv`'s own compiled
+            // address directly - the merged invariant `funcsem.addInvariant`
+            // already builds for this class alone, called with `this` the
+            // same way any other member function is. `_d_invariant`
+            // (`rt.invariant_`) is what walks `.base` to reach every other
+            // class in the hierarchy's own slot in turn; this only fills the
+            // one level `declaration` itself owns.
+            if (declaration.inv !is null)
+                data.storeFunction(&info.classInvariant,
+                    _methodAddress(declaration.inv, 0));
+            foreach (i; firstMethod .. declaration.vtbl.length) {
+                auto method = declaration.vtbl[i].isFuncDeclaration;
+                import snakebite.frontend.ast: isAbstract;
+
+                // DMD leaves bodyless slots empty in an abstract class,
+                // even when the method itself has no abstract attribute.
+                if (method !is null && method.fbody is null
+                        && declaration.isAbstract) {
+                    data.storeFunction(&info.vtbl[i], null);
+                    continue;
+                }
+                if (method !is null)
+                    data.storeFunction(&info.vtbl[i],
+                        _methodAddress(method, 0));
+            }
+        }
+
+        const interfaceCount = declaration.vtblInterfaces.length;
+        if (interfaceCount != 0)
+            data.storeSlice(&info.interfaces, data.reserve(
+                TypeFacts(interfaceCount * Interface.sizeof, (void*).alignof),
+                declaration), Interface.sizeof);
+        foreach (i; 0 .. interfaceCount) {
+            auto base = (*declaration.vtblInterfaces)[i];
+            data.storeReference(cast(void*) &info.interfaces[i].classinfo,
+                classRuntimeInfo(base.sym));
+            info.interfaces[i].offset = base.offset;
+        }
+
+        // An opaque class has no size, so its initialiser has no slots.
+        if (!isInterface && info.m_init.length != 0)
+            writeImage(declaration, cast(ubyte*) info.m_init.ptr,
+                Linked!(const(void)*).held(info.vtbl.ptr), info);
+        return result;
+    }
+
+    // Writes at `place` the initial image of an object of the class
+    // `declaration`, of `declaration.structsize` bytes. A class of the program
+    // has it in its class information. For a native class it comes from the
+    // declarations, as for a class of the program with a native base: nothing
+    // reads the memory of a native class.
+    private void initialImage(
+        ClassDeclaration declaration, void* place,
+    ) {
+        if (!isNativeClass(declaration))
+            return _data.copyBytes(place,
+                classRuntimeInfo(declaration).held.m_init);
+
+        import core.stdc.string: memset;
+
+        memset(place, 0, declaration.structsize);
+        writeImage(declaration, cast(ubyte*) place,
+            nativeVtable(declaration), null);
+    }
+
+    // The words of the image of `declaration` at `place`, with the vtable
+    // `vtable`: the image in the class information `ownInfo` that the
+    // program built for `declaration`, or, with a null `ownInfo`, an image of
+    // a native class. When `declaration` and its base are classes of the
+    // program, the part of the bases is a copy of the image of the base.
+    // Otherwise each field comes from the declarations, and an interface slot
+    // of a native class names the table of that class
+    // (`Target.Kind.interfaceTable`): nothing reads the image or the tables
+    // of a native class here. A table is made here for the interfaces of a
+    // class of the program, and for an interface of a base of which a class
+    // below that base replaces a method.
+    private void writeImage(
+        ClassDeclaration declaration,
+        ubyte* place,
+        Linked!(const(void)*) vtable,
+        TypeInfo_Class ownInfo,
+    ) {
+        import snakebite.native.address: Target;
+
+        auto data = _data;
+        auto base = declaration.baseClass;
+        const isNative = ownInfo is null;
+        const copiesBase = base !is null && !isNative
+            && !isNativeClass(base);
+        if (copiesBase)
+            data.copyBytes(place, classRuntimeInfo(base).held.m_init);
+        data.storeReference(place, vtable);
+
+        for (auto parent = declaration; parent !is null;
+                parent = parent.baseClass) {
+            const own = parent is declaration && !isNative;
+            if (parent is declaration || !copiesBase)
+                data.fillFields(parent, place);
+            auto parentInfo = parent is declaration && !isNative
+                ? Linked!TypeInfo_Class.held(ownInfo)
+                : classRuntimeInfo(parent);
+            const parentIsNative = parent is declaration
+                ? isNative : isNativeClass(parent);
+            foreach (i; 0 .. parent.vtblInterfaces.length) {
+                auto interface_ = (*parent.vtblInterfaces)[i];
+                auto slot = place + interface_.offset;
+                if (!own
+                        && !replaces(declaration, parent, interface_,
+                            copiesBase)) {
+                    if (!copiesBase)
+                        data.storeInterface(slot, Target.Kind.interfaceTable,
+                            parentInfo, i);
+                    continue;
+                }
+                auto table = _interfaceVtable(declaration, interface_);
+                if (table.length != 0 && interface_.sym.vtblOffset) {
+                    if (parentIsNative)
+                        data.storeInterface(&table[0],
+                            Target.Kind.interfaceRecord, parentInfo, i);
+                    else
+                        data.storeReference(&table[0],
+                            &parentInfo.held.interfaces[i]);
+                }
+                if (own)
+                    data.storeSlice(&parentInfo.held.interfaces[i].vtbl, table,
+                        (void*).sizeof);
+                data.storeReference(slot, table.ptr);
+            }
+        }
+    }
+
+    // Whether a class from `declaration` down to the class below `parent`
+    // replaces a method of the interface `interface_` of `parent`, so that the
+    // object has a table that `parent` does not have. When the image of the
+    // base is a copy, only `declaration` is asked: the copy holds the tables
+    // of the bases.
+    private bool replaces(
+        ClassDeclaration declaration, ClassDeclaration parent,
+        BaseClass* interface_,
+        in bool copiesBase,
+    ) {
+        import snakebite.frontend.ast: fillVtbl;
+
+        for (auto below = declaration; below !is parent;
+                below = below.baseClass) {
+            if (interface_.fillVtbl(below, null, 0))
+                return true;
+            if (copiesBase)
+                return false;
+        }
+        return false;
+    }
+
+    private void*[] _interfaceVtable(
+        ClassDeclaration declaration,
+        BaseClass* base,
+    ) {
+        import snakebite.frontend.ast: fillVtbl, FuncDeclarations;
+
+        FuncDeclarations methods;
+        base.fillVtbl(declaration, &methods, 0);
+        if (methods.length == 0)
+            return null;
+        auto data = _data;
+        auto table = cast(void*[]) data.reserve(
+            TypeFacts(methods.length * (void*).sizeof, (void*).alignof),
+            declaration).bytes;
+        // The first word of the table is the `Interface` record: the caller
+        // writes it.
+        foreach (i; base.sym.vtblOffset .. methods.length) {
+            auto method = methods[i];
+            if (method is null)
+                continue;
+            const adjustment = -cast(ptrdiff_t) base.offset
+                + (method.interfaceVirtual is null
+                    ? 0 : method.interfaceVirtual.offset);
+            data.storeFunction(&table[i], _methodAddress(method, adjustment));
+        }
+        return table;
     }
 
     // Whether another object holds the class information of `declaration`,
     // and with it its vtable and its initial image.
-    public bool isNativeClass(ClassDeclaration declaration) {
+    private bool isNativeClass(ClassDeclaration declaration) {
         return !linkedClassInfo(declaration).isNull;
     }
 
     // The name of the vtable of the native class `declaration`.
-    public Linked!(const(void)*) nativeVtable(ClassDeclaration declaration) {
+    private Linked!(const(void)*) nativeVtable(ClassDeclaration declaration) {
         return Linked!(const(void)*).named(nativeClassSymbol(
             _nativeVtables, declaration, vtableSuffix));
     }
@@ -155,7 +469,7 @@ public struct RuntimeTypes {
 
     // What the `m_RTInfo` of `declaration` holds: a flag below a page, or
     // the type information that dmd makes for it.
-    public Linked!(immutable(void)*) rtInfo(AggregateDeclaration declaration) {
+    private Linked!(immutable(void)*) rtInfo(AggregateDeclaration declaration) {
         alias Info = Linked!(immutable(void)*);
 
         import snakebite.frontend.ast: OutBuffer;
@@ -269,7 +583,7 @@ public struct RuntimeTypes {
         if (classType.sym.isInterfaceDeclaration !is null)
             internalFailure("the runtime type of a class is a `TypeInfo_Class`");
 
-        return _classInfo(classType.sym);
+        return classInfo(classType.sym);
     }
 
     private Linked!TypeInfo build(Type type) {
@@ -321,7 +635,7 @@ public struct RuntimeTypes {
     }
 
     // The type information of `type` that the program builds, or for a class
-    // the one that `_classInfo` decides.
+    // the one that `classInfo` decides.
     private Linked!TypeInfo ownInfo(Type type) {
         import snakebite.frontend.ast: nextOf, Taarray, Tarray, Tbool, Tchar,
             Tclass, Tcomplex32, Tcomplex64, Tcomplex80, Tdchar, Tdelegate,
@@ -349,12 +663,12 @@ public struct RuntimeTypes {
 
         TypeInfo info;
         if (classType !is null) {
-            auto classInfo = _classInfo(classType.sym);
+            auto classInformation = classInfo(classType.sym);
             if (classType.sym.isInterfaceDeclaration is null)
-                return Linked!TypeInfo.from(classInfo);
+                return Linked!TypeInfo.from(classInformation);
             auto interfaceInfo =
                 _data.newObject!TypeInfo_Interface(classType.sym);
-            _data.storeReference(cast(void*) &interfaceInfo.info, classInfo);
+            _data.storeReference(cast(void*) &interfaceInfo.info, classInformation);
             info = interfaceInfo;
         }
         else if (structType !is null)
@@ -515,24 +829,24 @@ public struct RuntimeTypes {
     // define it for a class of a dependency template instance
     // (`hasOwnCopy`): the name has the program's copy
     // (`NativeData.nameWithProgramCopy`), which this makes first
-    // (`_classInfo`), and with it the program's vtable and initial image.
-    public Linked!TypeInfo_Class linkedClassInfo(
+    // (`classInfo`), and with it the program's vtable and initial image.
+    private Linked!TypeInfo_Class linkedClassInfo(
         ClassDeclaration declaration,
     ) {
         auto linked = linkedClass(declaration);
-        return linked.ownCopy ? _classInfo(declaration) : linked.name;
+        return linked.ownCopy ? classInfo(declaration) : linked.name;
     }
 
     // Whether the program and another object can both define the class
     // information of `declaration`.
-    public bool hasOwnCopy(ClassDeclaration declaration) {
+    private bool hasOwnCopy(ClassDeclaration declaration) {
         return linkedClass(declaration).ownCopy;
     }
 
     // The name of the class information of `declaration` when only another
     // object defines it, else null: for the code that makes the program's
-    // own (`classinfo.classRuntimeInfo`).
-    public Linked!TypeInfo_Class classInfoName(
+    // own (`classRuntimeInfo`).
+    private Linked!TypeInfo_Class classInfoName(
         ClassDeclaration declaration,
     ) {
         return linkedClass(declaration).name;
@@ -542,7 +856,7 @@ public struct RuntimeTypes {
     // with `info`, which the program built, as its own copy, and the names
     // of its vtable and its initial image with theirs. Each name has its
     // copy from the step that makes it (`NativeData.nameWithProgramCopy`).
-    public Linked!TypeInfo_Class ownClassInfo(
+    private Linked!TypeInfo_Class ownClassInfo(
         ClassDeclaration declaration, TypeInfo_Class info,
     ) {
         Name* classInfoName;
@@ -606,7 +920,7 @@ public struct RuntimeTypes {
             return;
         eachClassDatum(
             declaration,
-            _classInfo(declaration).held,
+            classInfo(declaration).held,
             (string symbol, const(void)* start, NativeNames* table) {
                 _data.defineSymbol(symbol, start, where);
             },

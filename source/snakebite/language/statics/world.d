@@ -19,7 +19,6 @@ public struct StaticWorld {
     import snakebite.ffi.callplanstore: CallPlanStore;
     import snakebite.ffi.names: Linked;
     import snakebite.language.call.selection: CallSelection;
-    import snakebite.language.statics.classinfo: ClassRuntimeCache;
     import snakebite.language.statics.data: NativeData;
     import snakebite.language.statics.typeinfo: RuntimeTypes;
     import snakebite.native.address: Target;
@@ -52,10 +51,6 @@ public struct StaticWorld {
     public CallSelection callSelection;
     public NativeData data;
     public RuntimeTypes types;
-    // A guest class never reaches the code generator of dmd, so nothing
-    // emits its `TypeInfo_Class`, its vtables or its `.init` bytes as linked
-    // data. This builds them once for each class.
-    private ClassRuntimeCache _classRuntime;
     private const Program _program;
     private Backend _backend;
 
@@ -79,7 +74,7 @@ public struct StaticWorld {
             &_program.whereDefined,
             (variable) => _program.linkedVariableOf(variable),
             &constantSymbolAddress,
-            &writeClassImage,
+            &types.writeClassImage,
             (type) => types.get(type),
             backend.blocksOf,
             &callableKind,
@@ -87,9 +82,16 @@ public struct StaticWorld {
         types = RuntimeTypes(
             &_program.whereDefined,
             &callableAddress,
-            &classRuntimeInfo,
+            backend.classBuilt,
             &data,
         );
+    }
+
+    // The class information of a guest class (`RuntimeTypes.classInfo`).
+    public Linked!TypeInfo_Class classRuntimeInfo(
+        ClassDeclaration declaration,
+    ) {
+        return types.classInfo(declaration);
     }
 
     // The function that a call of `function_` runs.
@@ -108,59 +110,6 @@ public struct StaticWorld {
 
         return Linked!(void*).named(
             data.named(nativeSymbolName(symbol), symbol.toString));
-    }
-
-    // The native metadata of a guest class. The vtable is native layout that
-    // host code with a guest object calls through, so each slot is a
-    // callable address.
-    public Linked!TypeInfo_Class classRuntimeInfo(
-        ClassDeclaration declaration,
-    ) {
-        if (auto found = _classRuntime.find(declaration))
-            return *found;
-
-        return buildClassRuntimeInfo(declaration);
-    }
-
-    // Apart from `classRuntimeInfo`: the delegates below capture `this`, so
-    // a function that holds them allocates a closure when it starts, and
-    // the lookup of a class that exists must not allocate.
-    private Linked!TypeInfo_Class buildClassRuntimeInfo(
-        ClassDeclaration declaration,
-    ) {
-        import snakebite.language.statics.classinfo:
-            classRuntimeInfo_ = classRuntimeInfo;
-
-        return _classRuntime.build(() => classRuntimeInfo_(
-            declaration,
-            _classRuntime,
-            hooks,
-        ));
-    }
-
-    // The initial image of an object of `declaration`, written at `place`.
-    private void writeClassImage(ClassDeclaration declaration, void* place) {
-        import snakebite.language.statics.classinfo: initialImage;
-
-        _classRuntime.run({
-            initialImage(declaration, place, _classRuntime, hooks);
-        });
-    }
-
-    private imported!"snakebite.language.statics.classinfo".Hooks hooks() {
-        import snakebite.language.statics.classinfo: Hooks;
-
-        return Hooks(
-            &callableAddress,
-            &types.classInfoName,
-            &types.isNativeClass,
-            &types.nativeVtable,
-            (decl) => types.rtInfo(decl),
-            _backend.classBuilt,
-            &data,
-            &types.hasOwnCopy,
-            &types.ownClassInfo,
-        );
     }
 
     // The callable address of a function: the entry of a vtable slot
