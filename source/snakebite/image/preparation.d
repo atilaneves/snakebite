@@ -47,7 +47,7 @@ public DependencyImage prepareImage(
     const stampKey = identity.stampKey;
     auto stamps = ProjectImageCache(
         directory.buildPath(sourceDigest(stampKey) ~ ".json"), stampKey, null,
-        build._executable);
+        identity.executable);
     // Every record written here names the image it was saved with.
     const sourceText = source.text;
     const recorded = stamps.restore(() => sourceText);
@@ -299,11 +299,11 @@ public struct ImageBuild {
         const sourcePath = ImageIdentity.sourceFileName;
         const commands = this.commands([source], [sourcePath], "");
         return ImageIdentity(
-            text(recipe, "\n", commands.compile, "\n", commands.link, "\n",
-                commands.linkerResponse, "\n", commands.imageModule, "\n",
-                source.text),
-            [_executable] ~ inputs.map!(input => input.absolutePath).array
-                ~ _linkerFiles,
+            text("snakebite-image-v1\n", commands.compile, "\n",
+                commands.link, "\n", commands.linkerResponse, "\n",
+                commands.imageModule, "\n", source.text),
+            _executable,
+            inputs.map!(input => input.absolutePath).array ~ _linkerFiles,
         );
     }
 
@@ -387,8 +387,12 @@ private struct ImageIdentity {
     // The name of the file of the image source in the staging directory.
     enum sourceFileName = "source.d";
 
-    // The commands and the generated files, as text.
+    // The commands and the generated files, as text. The format tag at its
+    // start changes when the way that this text is made changes.
     string description;
+    // The compiler. It is also the first word of each command.
+    string executable;
+    // The input files and the linker files, as absolute paths.
     string[] files;
 
     string stampKey() const {
@@ -400,7 +404,8 @@ private struct ImageIdentity {
     string fingerprint() const {
         import std.conv: text;
 
-        string result = description;
+        string result = text(description, "\n", executable.length, ":",
+            executable, ":", fileDigest(executable));
         foreach (file; files)
             result ~= text("\n", file.length, ":", file, ":", fileDigest(file));
         return result;
@@ -525,7 +530,7 @@ public struct ProjectImageCache {
 
         _path = text(recordPath.stripExtension, "-", generatorKey(generator),
             recordPath.extension);
-        _settings = sourceDigest(text("snakebite-project-image-v3", settings));
+        _settings = sourceDigest(text("snakebite-project-image-v2", __VERSION__, settings));
         _roots = roots.dup;
         _compiler = compilerPath(compiler);
     }

@@ -166,6 +166,10 @@ private struct Preparation {
                 analysed = _mode == Mode.startup
                     ? withScratchFrontend(() => dependencyAnalysis(program()))
                     : dependencyAnalysis(program());
+                // There are three modes: a live session, a project entry and
+                // a start-up. Only a project entry defers the start of the
+                // modules of the image. The rule is the same as before this
+                // code was moved; its reason is not recorded.
                 analysed.source.defersStartup = analysed.source.defersStartup
                     && _mode == Mode.projectEntry;
                 analysedOnce = true;

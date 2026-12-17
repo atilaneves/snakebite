@@ -18,7 +18,24 @@ import snakebite.project.dependencies: prepareStartupDependencies;
 
 
 private ImageSource imageSource(in string declarations) {
-    return ImageSource(ImageSource.soleModuleName, false, declarations);
+    return ImageSource(
+        moduleName: ImageSource.soleModuleName,
+        defersStartup: false,
+        declarations: declarations,
+    );
+}
+
+
+private ImageBuild plainBuild(in string compiler) {
+    return ImageBuild(
+        compiler: compiler,
+        importPaths: null,
+        stringImportPaths: null,
+        compilerArguments: null,
+        linkerFiles: null,
+        linkerArguments: null,
+        optimise: Optimise.no,
+    );
 }
 
 
@@ -32,9 +49,20 @@ private ImageSource imageSource(in string declarations) {
 @("image.versionAndDebugFlags")
 unittest {
     const sandbox = Sandbox();
-    auto image = prepareImage(ImageBuild(defaultCompiler, null, null,
-        ["-version=AtImageFlag", "-debug", "-debug=AtImageDebug"], null, null,
-        Optimise.no), imageSource(q{
+    const build = ImageBuild(
+        compiler: defaultCompiler,
+        importPaths: null,
+        stringImportPaths: null,
+        compilerArguments: [
+            "-version=AtImageFlag",
+            "-debug",
+            "-debug=AtImageDebug",
+        ],
+        linkerFiles: null,
+        linkerArguments: null,
+        optimise: Optimise.no,
+    );
+    auto image = prepareImage(build, imageSource(q{
         export extern(C) int answer() {
             int result;
             version (AtImageFlag)
@@ -90,9 +118,16 @@ unittest {
         dependency, "-of=" ~ objectPath]);
     compiled.status.shouldEqual(0, compiled.output);
 
-    auto image = prepareImage(ImageBuild(defaultCompiler,
-        [sandbox.inSandboxPath("deps")], null, ["-preview=dip1000"], [objectPath],
-        null, Optimise.no), imageSource(q{
+    const build = ImageBuild(
+        compiler: defaultCompiler,
+        importPaths: [sandbox.inSandboxPath("deps")],
+        stringImportPaths: null,
+        compilerArguments: ["-preview=dip1000"],
+        linkerFiles: [objectPath],
+        linkerArguments: null,
+        optimise: Optimise.no,
+    );
+    auto image = prepareImage(build, imageSource(q{
         import image_unused_member;
 
         export extern(C) int answer() { return paintInt(42).get; }
@@ -189,8 +224,8 @@ unittest {
     const directory = sandbox.sandboxPath;
     (() {
         try {
-            auto image = prepareImage(ImageBuild(defaultCompiler, null, null,
-                null, null, null, Optimise.no), imageSource(q{
+            const build = plainBuild(defaultCompiler);
+            auto image = prepareImage(build, imageSource(q{
                 extern(C) int image_missing_dependency();
                 export extern(C) int answer() { return image_missing_dependency(); }
             }), null, directory);
@@ -213,8 +248,8 @@ unittest {
     const directory = sandbox.sandboxPath;
     (() {
         try {
-            auto image = prepareImage(ImageBuild("dmd", null, null, null, null,
-                null, Optimise.no), imageSource(q{
+            const build = plainBuild("dmd");
+            auto image = prepareImage(build, imageSource(q{
                 export extern(C) int answer() { return 42; }
             }), null, directory);
         } catch (SnakebiteException error) {

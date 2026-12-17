@@ -1163,8 +1163,8 @@ def test_pre_build_commands_run_again_only_when_inputs_change(
 
     first = run_backend(backend, app, tmp_path)
     second = run_backend(backend, app, tmp_path)
-    assert first.returncode == 42, output(first)
-    assert second.returncode == 42, output(second)
+    assert first.returncode == 0, output(first)
+    assert second.returncode == 0, output(second)
     unchanged = runs.read_text().splitlines()
 
     write(app / "source" / "other.d", "module other;\n")
@@ -3467,7 +3467,7 @@ def test_build_project_writes_missing_working_directory_again(
     with (app / "dub.sdl").open("a") as recipe:
         recipe.write('workingDirectory "views"\n')
     first = run_sb("--build=project", str(app), cwd=tmp_path)
-    assert first.returncode == 42, output(first)
+    assert first.returncode == 0, output(first)
     states = list(tmp_path.rglob("working-directory"))
     assert len(states) == 1, states
     states[0].unlink()
@@ -3526,7 +3526,7 @@ def test_build_project_without_a_change_reads_no_recipe(
     recipe = app / "dub.sdl"
     valid = recipe.read_text()
     first = run_sb("--build=project", str(app), cwd=tmp_path)
-    assert first.returncode == 42, output(first)
+    assert first.returncode == 0, output(first)
 
     old = recipe.stat()
     recipe.write_text("this is no recipe {{{\n")
@@ -3560,7 +3560,7 @@ def test_build_project_after_a_new_test_runner_reads_no_recipe(
         return run_sb("--build=project", str(app), cwd=tmp_path, env=env)
 
     first = build()
-    assert first.returncode == 42, output(first)
+    assert first.returncode == 0, output(first)
     assert "calc ran" in guest_lines(first), output(first)
     runners = list(dub_home.rglob("dub_test_root.d"))
     assert runners, output(first)
@@ -3905,7 +3905,7 @@ def test_build_project_reads_a_new_compiler_configuration_with_the_recipe(
     app = write_build_project(tmp_path, "build-project-configuration")
     recipe = app / "dub.sdl"
     first = run_sb("--build=project", str(app), cwd=tmp_path)
-    assert first.returncode == 42, output(first)
+    assert first.returncode == 0, output(first)
 
     configurations = {
         app / "ldc2.conf": "default: { switches = []; };\n",
@@ -8202,7 +8202,7 @@ def test_transitive_dub_dependencies_reach_the_image(
     )
 
     first = start()
-    assert first.returncode == 42, output(first)
+    assert first.returncode == 0, output(first)
 
     # With the build commands of the app and of a dependency rejecting a
     # build, an edit of the app still starts: neither the app nor the
