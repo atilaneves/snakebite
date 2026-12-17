@@ -43,9 +43,8 @@ public const(imported!"snakebite.image.dependency".DependencyImage)* prepareStar
 
 
 private struct DependencyAnalysis {
-    string source;
+    imported!"snakebite.image.preparation".ImageSource source;
     string[] inputs;
-    bool deferStartup;
 }
 
 
@@ -53,14 +52,14 @@ private DependencyAnalysis dependencyAnalysis(
     imported!"snakebite.program".Program program,
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
-    import snakebite.project.imagesource: imageDeclarations, imageInputs;
+    import snakebite.image.preparation: ImageSource;
+    import snakebite.project.imagesource: imageInputs;
 
     DependencyAnalysis result;
     withCompilerLock({
         result = DependencyAnalysis(
-            imageDeclarations(program),
+            imageSourceNamed(program, ImageSource.soleModuleName),
             imageInputs(program),
-            defersStartup(program),
         );
     });
     return result;
@@ -74,17 +73,29 @@ public imported!"snakebite.image.preparation".ImageSource imageSource(
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
     import snakebite.image.preparation: ImageSource;
-    import snakebite.project.imagesource: imageDeclarations;
 
     ImageSource source;
     withCompilerLock({
-        source = ImageSource(
-            sourceModuleName(program),
-            defersStartup(program),
-            imageDeclarations(program),
-        );
+        source = imageSourceNamed(program, sourceModuleName(program));
     });
     return source;
+}
+
+
+// The image source of `program` in the module `moduleName`. The caller holds
+// the compiler lock.
+private imported!"snakebite.image.preparation".ImageSource imageSourceNamed(
+    imported!"snakebite.program".Program program,
+    in string moduleName,
+) {
+    import snakebite.image.preparation: ImageSource;
+    import snakebite.project.imagesource: imageDeclarations;
+
+    return ImageSource(
+        moduleName,
+        defersStartup(program),
+        imageDeclarations(program),
+    );
 }
 
 
@@ -119,21 +130,24 @@ private enum Mode { live, projectEntry, startup }
 private struct Preparation {
     import snakebite.program: Program;
     import snakebite.image.dependency: DependencyImage;
-    import snakebite.image.preparation: Optimise;
+    import snakebite.image.preparation: ImageBuild, Optimise;
 
     private const(SourceSet) _sources;
-    private Optimise _optimise;
+    private ImageBuild _build;
     private Mode _mode;
     private string _imageDirectory;
 
     private this(in string directory, in SourceSet sources,
         in Optimise optimise, in Mode mode,
     ) {
+        import snakebite.image.preparation: defaultCompiler;
         import snakebite.project.state: projectStateDirectory;
         import std.path: buildPath;
 
         _sources = sources;
-        _optimise = optimise;
+        _build = ImageBuild(defaultCompiler, sources.importPaths,
+            sources.stringImportPaths, sources.flags.compilerArguments,
+            sources.linkerFiles, sources.linkerFlags, optimise);
         _mode = mode;
         _imageDirectory = buildPath(projectStateDirectory(directory), "images");
     }
@@ -152,6 +166,8 @@ private struct Preparation {
                 analysed = _mode == Mode.startup
                     ? withScratchFrontend(() => dependencyAnalysis(program()))
                     : dependencyAnalysis(program());
+                analysed.source.defersStartup = analysed.source.defersStartup
+                    && _mode == Mode.projectEntry;
                 analysedOnce = true;
             }
             return analysed;
@@ -161,44 +177,37 @@ private struct Preparation {
             buildPath(_imageDirectory, "project.json"), settings, _sources.files);
         auto image = new DependencyImage;
         const prepared = cache.prepare(*image,
-            () => analysis.source,
-            (scope string delegate() source) {
+            () => analysis.source.text,
+            (scope string delegate()) {
                 _sources.dependencies.build;
-                const generated = source();
                 DependencyImage built;
-                if (generated.length || _sources.linkerFiles.length)
-                    built = buildImage(generated, analysis);
+                if (analysis.source.declarations.length
+                        || _sources.linkerFiles.length)
+                    built = buildImage(analysis);
                 return ProjectImageCache.Prepared(built,
                     watchedInputs(analysis.inputs));
             });
         return prepared ? image : null;
     }
 
+    // What decides the record of the project before any analysis: the facts
+    // of the build, and the facts that only the project level knows.
     private string settings() const {
         import std.conv: text;
         import std.json: JSONValue;
         import std.process: environment;
 
-        const projectEntry = _mode == Mode.projectEntry;
-        return text(_sources.flags, _sources.importPaths,
-            _sources.stringImportPaths, _sources.linkerFlags,
-            _sources.linkerFiles, JSONValue(_sources.sourceOverrides),
+        return text(_build.recipe, JSONValue(_sources.sourceOverrides),
             _sources.dependencies.identity, environment.get("DFLAGS", ""),
-            environment.get("LFLAGS", ""), "\noptimise:", _optimise,
-            "\nprojectEntry:", projectEntry,
-            projectEntry ? DependencyImage.entryStartupSettings : "");
+            environment.get("LFLAGS", ""),
+            "\nprojectEntry:", _mode == Mode.projectEntry);
     }
 
-    private DependencyImage buildImage(in string source,
-        in DependencyAnalysis analysis,
-    ) const {
-        import snakebite.image.preparation: defaultCompiler, prepareImage;
+    private DependencyImage buildImage(in DependencyAnalysis analysis) const {
+        import snakebite.image.preparation: prepareImage;
 
-        return prepareImage(source, _imageDirectory, defaultCompiler,
-            analysis.inputs, _sources.importPaths, _sources.stringImportPaths,
-            _sources.flags.compilerArguments, _sources.linkerFiles,
-            _sources.linkerFlags, optimise: _optimise,
-            deferStartup: _mode == Mode.projectEntry && analysis.deferStartup);
+        return prepareImage(_build, analysis.source, analysis.inputs,
+            _imageDirectory);
     }
 
     private string[] watchedInputs(in string[] analysisInputs) const {

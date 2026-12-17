@@ -17,25 +17,16 @@ import snakebite.host.runtimeentry: RuntimeEntry;
 public alias Optimise = imported!"std.typecons".Flag!"optimise";
 
 
-// Builds and loads the image of one image source: the declarations `source`,
-// with no module declaration, in a module that this names. The compiler must
-// be from the host's installation. Inputs lists every
-// imported source or other file supplied by the caller, so edits invalidate
-// the cache. The compiler installation is assumed immutable at a given
-// path and version. No shell interprets source paths or compiler arguments.
-//
+// Builds and loads the image of the image source `source` with the build
+// `build`. `inputs` lists every imported source or other file that the
+// caller supplies, so edits invalidate the cache. The compiler installation is
+// assumed immutable at a given path and version. No shell interprets source
+// paths or compiler arguments.
 public DependencyImage prepareImage(
-    in string source,
+    in ImageBuild build,
+    in ImageSource source,
+    in string[] inputs,
     in string cacheDirectory,
-    in string compiler = defaultCompiler,
-    in string[] inputs = null,
-    in string[] importPaths = null,
-    in string[] stringImportPaths = null,
-    in string[] compilerArguments = null,
-    in string[] linkerFiles = null,
-    in string[] linkerArguments = null,
-    in Optimise optimise = Optimise.yes,
-    in bool deferStartup = false,
 ) {
     import std.conv: text;
     import std.digest.sha: sha256Of;
@@ -43,57 +34,39 @@ public DependencyImage prepareImage(
     import std.file: exists, mkdirRecurse, rmdirRecurse, write;
     import std.path: absolutePath, buildPath;
     import std.uuid: randomUUID;
-    import std.algorithm.iteration: map;
-    import std.array: array;
 
-    const build = ImageBuild(compiler, importPaths, stringImportPaths,
-        compilerArguments, linkerFiles, linkerArguments, optimise,
-        deferStartup);
-    // Everything the content fingerprint below depends on, minus file
-    // contents, keys a stamp record. An unchanged compiler, input set and
-    // source hits there without a compiler probe or a content hash: the
-    // record was written after a successful build, and a compiler whose
-    // stamp is unchanged is the one whose binary that build recorded. A CLI
-    // run pays this path once per invocation, so it has to cost a few
-    // stats, not a hash of the whole compiler executable.
+    const identity = build.identity(source, inputs);
+    // The stamp key holds everything that the content fingerprint holds,
+    // minus file contents. An unchanged compiler, input set and source hits
+    // there without a compiler probe or a content hash: the record was
+    // written after a successful build, and a compiler whose stamp is
+    // unchanged is the one whose binary that build recorded. A CLI run pays
+    // this path once per invocation, so it has to cost a few stats, not a
+    // hash of the whole compiler executable.
     const directory = cacheDirectory.absolutePath;
-    const settings = text("snakebite-image-v1\n", build.executable, "\n",
-        __VERSION__, "\n", build.compileFlags, "\n", build.linkFlags, "\n",
-        build.importFlags, "\n", build.dependencyFlags, "\n",
-        linkerArguments, "\n", inputs.map!(input => input.absolutePath).array,
-        "\n", source.length, ":", source,
-        deferStartup ? DependencyImage.entryStartupSettings : "");
+    const stampKey = identity.stampKey;
     auto stamps = ProjectImageCache(
-        directory.buildPath(sourceDigest(settings) ~ ".json"), settings, null,
-        build.executable);
+        directory.buildPath(sourceDigest(stampKey) ~ ".json"), stampKey, null,
+        build._executable);
     // Every record written here names the image it was saved with.
-    const recorded = stamps.restore(() => source);
+    const sourceText = source.text;
+    const recorded = stamps.restore(() => sourceText);
     if (!recorded.isNull)
         return loadImage(recorded.get);
 
-    string fingerprint = text("snakebite-image-v1\n", build.executable, "\n",
-        fileDigest(build.executable),
-        "\n", __VERSION__, "\n", build.compileFlags, "\n", build.linkFlags,
-        "\n", build.importFlags, "\n", build.dependencyFlags, "\n",
-        linkerArguments, "\n", source.length, ":", source,
-        deferStartup ? DependencyImage.entryStartupSettings : "");
-    foreach (input; inputs ~ linkerFiles)
-        fingerprint ~= text("\n", input.absolutePath.length, ":",
-            input.absolutePath, ":", fileDigest(input));
-
     directory.mkdirRecurse;
-    const destination = directory.buildPath(fingerprint.sha256Of.toHexString ~ ".so");
+    const destination = directory.buildPath(
+        identity.fingerprint.sha256Of.toHexString ~ ".so");
     if (!destination.exists) {
         const staging = directory.buildPath(text("build-", randomUUID));
         staging.mkdirRecurse;
         scope(exit) staging.rmdirRecurse;
-        const sourcePath = staging.buildPath("source.d");
-        enum moduleName = "snakebite_image_source";
-        sourcePath.write(ImageSource(moduleName, deferStartup, source).text);
+        const sourcePath = staging.buildPath(ImageIdentity.sourceFileName);
+        sourcePath.write(sourceText);
         build.make([sourcePath], staging, destination);
     }
     auto image = loadImage(destination); // Returned as mutable: its handle is.
-    stamps.save(destination, source, inputs ~ linkerFiles);
+    stamps.save(destination, sourceText, identity.files);
     return image;
 }
 
@@ -111,6 +84,10 @@ public struct ImageSource {
     public bool defersStartup;
     // The declarations of the module, with no module declaration.
     public string declarations;
+
+    // The module name of the only image source of an image that the cache
+    // builds, so that the root modules of a project do not change its identity.
+    public enum soleModuleName = "snakebite_image_source";
 
     // The module declaration of the text of the file is `keyword`, the module
     // name and `end`.
@@ -152,18 +129,17 @@ private string startupFact(in bool deferStartup) {
 
 
 // The commands that compile the image sources of an image to one object file
-// and link it with the libraries of the dependencies to the image.
+// and link it with the libraries of the dependencies to the image. Whether the
+// image defers the start of its modules is a fact of its image sources, so
+// the build decides it where it makes the commands.
 public struct ImageBuild {
-    public string executable;
-    public string[] compileFlags;
-    public string[] linkFlags;
-    public string[] importFlags;
-    public string[] dependencyFlags;
-    public string[] linkerArguments;
-    // Whether the image defers the start of its modules: the link wraps the
-    // start functions of druntime, and the image module holds the code that
-    // defers them.
-    public bool deferStartup;
+    private string _executable;
+    private string[] _compileFlags;
+    private string[] _linkFlags;
+    private string[] _importFlags;
+    private string[] _dependencyFlags;
+    private string[] _linkerFiles;
+    private string[] _linkerArguments;
 
     public this(
         in string compiler,
@@ -173,7 +149,6 @@ public struct ImageBuild {
         in string[] linkerFiles,
         in string[] linkerArguments,
         in Optimise optimise,
-        in bool deferStartup,
     ) {
         import std.algorithm.iteration: map;
         import std.array: array;
@@ -198,10 +173,10 @@ public struct ImageBuild {
             }
         }
         const arguments = imageArguments;
-        importFlags = arguments.map!imageArgument.array
+        _importFlags = arguments.map!imageArgument.array
             ~ importPaths.map!(path => "-I" ~ path).array
             ~ stringImportPaths.map!(path => "-J" ~ path).array;
-        executable = compilerPath(compiler);
+        _executable = compilerPath(compiler);
 
         // The only image compile flag that exists solely for optimisation is
         // `-O`: `-allinst`/`-linkonce-templates` below are for correctness
@@ -216,25 +191,20 @@ public struct ImageBuild {
         // A BetterC object has no ModuleInfo section for the DSO startup object.
         // Keep the same runtime choice for compilation and linking.
         const runtimeFlags = checks.betterC ? ["-betterC"] : null;
-        const startupFlags = deferStartup
-            ? ["-L--wrap=_d_dso_registry", "-L-Bsymbolic-functions"]
-                ~ RuntimeEntry.symbols
-                    .map!(symbol => "-L--wrap=" ~ symbol).array
-            : null;
 
         // The image must emit transitive template bodies too, including runtime
         // helpers introduced by assertion lowering. No guest object supplies them.
         version (DigitalMars) {
-            compileFlags = ["-c", "-fPIC", "-allinst"] ~ optimiseFlags;
-            linkFlags = ["-shared", "-defaultlib=libphobos2.so",
-                "-L--no-undefined"] ~ runtimeFlags ~ startupFlags;
+            _compileFlags = ["-c", "-fPIC", "-allinst"] ~ optimiseFlags;
+            _linkFlags = ["-shared", "-defaultlib=libphobos2.so",
+                "-L--no-undefined"] ~ runtimeFlags;
         } else version (LDC) {
             // -allinst also analyzes unused template members, which can fail
             // under the project's compiler options. Emit referenced bodies instead.
-            compileFlags = ["-c", "-relocation-model=pic",
+            _compileFlags = ["-c", "-relocation-model=pic",
                 "-linkonce-templates"] ~ optimiseFlags;
-            linkFlags = ["-shared", "-link-defaultlib-shared",
-                "-L--no-undefined"] ~ runtimeFlags ~ startupFlags;
+            _linkFlags = ["-shared", "-link-defaultlib-shared",
+                "-L--no-undefined"] ~ runtimeFlags;
         } else {
             static assert(false, "Dependency images require DMD or LDC");
         }
@@ -245,17 +215,29 @@ public struct ImageBuild {
         bool[string] linked;
         foreach (file; linkerFiles) {
             const path = file.absolutePath;
+            _linkerFiles ~= path;
             if (path in linked)
                 continue;
             linked[path] = true;
             if (path.endsWith(".a"))
-                dependencyFlags ~= ["--whole-archive", path,
+                _dependencyFlags ~= ["--whole-archive", path,
                     "--no-whole-archive"];
             else
-                dependencyFlags ~= path;
+                _dependencyFlags ~= path;
         }
-        this.linkerArguments = linkerArguments.dup;
-        this.deferStartup = deferStartup;
+        _linkerArguments = linkerArguments.dup;
+    }
+
+    // The text of every fact of the build that does not depend on the image
+    // sources: the compiler, the flags, the linker files and the linker
+    // arguments. A change of any one of them changes the images of all image
+    // sources.
+    public string recipe() const {
+        import std.conv: text;
+
+        return text("snakebite-image-v1\n", _executable, "\n", _compileFlags,
+            "\n", _linkFlags, "\n", _importFlags, "\n", _dependencyFlags,
+            "\n", _linkerArguments);
     }
 
     // Writes the image module of the image sources at `sourcePaths` to
@@ -272,47 +254,24 @@ public struct ImageBuild {
         in string makeDependencies = null,
     ) const {
         import std.algorithm.iteration: map;
-        import std.array: array, join;
+        import std.array: array;
         import std.file: readText, rename, write;
         import std.path: buildPath;
-        import std.string: replace;
 
-        const imageModulePath = modulePath(staging);
-        const moduleNames = sourcePaths
-            .map!(path => ImageSource.parse(path.readText).moduleName)
+        const sources = sourcePaths
+            .map!(path => ImageSource.parse(path.readText))
             .array;
-        imageModulePath.write(imageModuleText(moduleNames, deferStartup));
-        const objectPath = staging.buildPath("image.o");
-        const imagePath = staging.buildPath("image.so");
-        const dependencyFlag = makeDependencies.length
-            ? ["-makedeps=" ~ makeDependencies] : null;
-        runCompiler(
-            "compilation",
-            [executable] ~ compileFlags ~ importFlags ~ dependencyFlag
-                ~ [imageModulePath] ~ sourcePaths ~ ["-of=" ~ objectPath],
-        );
-
-        const responsePath = staging.buildPath("linker.rsp");
-        responsePath.write(dependencyFlags.map!(argument =>
-            "\"" ~ argument.replace("\\", "\\\\").replace("\"", "\\\"") ~ "\"")
-            .join("\n"));
-        // A linker that resolves symbols in order, such as GNU ld with
-        // `--as-needed`, drops a library named before the objects that
-        // need it. Libraries therefore follow every object; the other
-        // linker arguments keep their place before them.
-        import std.algorithm: filter, startsWith;
-        bool isLibrary(string argument) { return argument.startsWith("-L-l"); }
-        const otherArguments = linkerArguments.filter!(a => !isLibrary(a)).array;
-        const libraryArguments = linkerArguments.filter!isLibrary.array;
-        runCompiler("linking", [executable] ~ linkFlags
-            ~ otherArguments
-            ~ ["-Xcc=-Wl,@linker.rsp"]
-            ~ [objectPath] ~ libraryArguments
-            ~ ["-of=" ~ imagePath], staging);
+        const commands = this.commands(sources, sourcePaths, staging,
+            makeDependencies);
+        commands.imageModulePath.write(commands.imageModule);
+        runCompiler("compilation", commands.compile);
+        staging.buildPath(Commands.linkerResponseName)
+            .write(commands.linkerResponse);
+        runCompiler("linking", commands.link, staging);
         // Readers must never observe a partially linked image. Concurrent
         // builders publish equivalent complete files with atomic rename.
-        rename(imagePath, destination);
-        return objectPath;
+        rename(commands.imagePath, destination);
+        return commands.objectPath;
     }
 
     // The path in the directory `staging` of the image module that `make`
@@ -321,6 +280,130 @@ public struct ImageBuild {
         import std.path: buildPath;
 
         return staging.buildPath("image.d");
+    }
+
+    // What identifies the image of the image source `source` and the extra
+    // input files `inputs`: the text of the commands that `make` runs for it
+    // and of the files that it writes, and the files that it reads.
+    private ImageIdentity identity(
+        in ImageSource source,
+        in string[] inputs,
+    ) const {
+        import std.algorithm.iteration: map;
+        import std.array: array;
+        import std.conv: text;
+        import std.path: absolutePath;
+
+        // An empty staging directory makes the paths of the commands
+        // relative, so that no random name is in the text.
+        const sourcePath = ImageIdentity.sourceFileName;
+        const commands = this.commands([source], [sourcePath], "");
+        return ImageIdentity(
+            text(recipe, "\n", commands.compile, "\n", commands.link, "\n",
+                commands.linkerResponse, "\n", commands.imageModule, "\n",
+                source.text),
+            [_executable] ~ inputs.map!(input => input.absolutePath).array
+                ~ _linkerFiles,
+        );
+    }
+
+    private Commands commands(
+        in ImageSource[] sources,
+        in string[] sourcePaths,
+        in string staging,
+        in string makeDependencies = null,
+    ) const {
+        import std.algorithm.iteration: filter, map;
+        import std.algorithm.searching: any, startsWith;
+        import std.array: array, join;
+        import std.path: buildPath;
+        import std.string: replace;
+
+        // The image source of each compile says whether the program of the
+        // compile has a C entry point. In a build of each module, only the
+        // compile of the module that defines that entry point says yes, and
+        // the image of the program defers the start of its modules when one
+        // does.
+        const deferStartup = sources.any!(source => source.defersStartup);
+        const startupFlags = deferStartup
+            ? ["-L--wrap=_d_dso_registry", "-L-Bsymbolic-functions"]
+                ~ RuntimeEntry.symbols
+                    .map!(symbol => "-L--wrap=" ~ symbol).array
+            : null;
+        Commands commands;
+        commands.imageModulePath = modulePath(staging);
+        commands.objectPath = staging.buildPath("image.o");
+        commands.imagePath = staging.buildPath("image.so");
+        commands.imageModule = imageModuleText(
+            sources.map!(source => source.moduleName).array, deferStartup);
+        const dependencyFlag = makeDependencies.length
+            ? ["-makedeps=" ~ makeDependencies] : null;
+        commands.compile = [_executable] ~ _compileFlags ~ _importFlags
+            ~ dependencyFlag ~ [commands.imageModulePath] ~ sourcePaths
+            ~ ["-of=" ~ commands.objectPath];
+        commands.linkerResponse = _dependencyFlags.map!(argument =>
+            "\"" ~ argument.replace("\\", "\\\\").replace("\"", "\\\"")
+            ~ "\"").join("\n");
+        // A linker that resolves symbols in order, such as GNU ld with
+        // `--as-needed`, drops a library named before the objects that
+        // need it. Libraries therefore follow every object; the other
+        // linker arguments keep their place before them.
+        bool isLibrary(string argument) { return argument.startsWith("-L-l"); }
+        const otherArguments = _linkerArguments.filter!(a => !isLibrary(a)).array;
+        const libraryArguments = _linkerArguments.filter!isLibrary.array;
+        commands.link = [_executable] ~ _linkFlags ~ startupFlags
+            ~ otherArguments
+            ~ ["-Xcc=-Wl,@" ~ Commands.linkerResponseName]
+            ~ [commands.objectPath] ~ libraryArguments
+            ~ ["-of=" ~ commands.imagePath];
+        return commands;
+    }
+}
+
+
+// The commands and the text of the files that one build of an image runs and
+// writes. `ImageBuild.make` runs them and `ImageBuild.identity` reads them, so
+// that no input of the build is in one and not in the other.
+private struct Commands {
+    // The name, in the staging directory, of the file that the linker reads
+    // the dependency flags from. The link command runs in that directory.
+    enum linkerResponseName = "linker.rsp";
+
+    string[] compile;
+    string[] link;
+    string linkerResponse;
+    string imageModule;
+    string imageModulePath;
+    string objectPath;
+    string imagePath;
+}
+
+
+// What identifies an image: the text of its build, and the files that the
+// build reads. The two levels of the cache differ in what they do with the
+// files only: the cheap level keys on the paths and checks file stamps, the
+// content level hashes the files.
+private struct ImageIdentity {
+    // The name of the file of the image source in the staging directory.
+    enum sourceFileName = "source.d";
+
+    // The commands and the generated files, as text.
+    string description;
+    string[] files;
+
+    string stampKey() const {
+        import std.conv: text;
+
+        return text(description, "\n", files);
+    }
+
+    string fingerprint() const {
+        import std.conv: text;
+
+        string result = description;
+        foreach (file; files)
+            result ~= text("\n", file.length, ":", file, ":", fileDigest(file));
+        return result;
     }
 }
 
@@ -442,7 +525,7 @@ public struct ProjectImageCache {
 
         _path = text(recordPath.stripExtension, "-", generatorKey(generator),
             recordPath.extension);
-        _settings = sourceDigest(text("snakebite-project-image-v2", __VERSION__, settings));
+        _settings = sourceDigest(text("snakebite-project-image-v3", settings));
         _roots = roots.dup;
         _compiler = compilerPath(compiler);
     }

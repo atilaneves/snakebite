@@ -1020,6 +1020,47 @@ def test_dependency_constructor_uses_project_directory(
     ).read_text() == "ran"
 
 
+# A program with a C `main` never starts the D runtime, so the module
+# constructors of its dependencies do not run, as in the native binary. An
+# edit of `main` to a C one changes no declaration that the image needs, yet it
+# must not keep the image of the D `main`.
+@pytest.mark.parametrize("backend", FILE_BACKENDS)
+def test_edit_to_c_main_stops_dependency_constructors(
+    tmp_path: Path, backend: str,
+) -> None:
+    write(
+        tmp_path / "dependency" / "dub.sdl",
+        f'name "{dub_name("cmain-dep")}"\ntargetType "library"\n',
+    )
+    write(
+        tmp_path / "dependency" / "source" / "dep.d",
+        """
+        module dep;
+        import core.stdc.stdio: puts;
+        shared static this() { puts("dependency constructor ran"); }
+        int answer() { return 42; }
+        """,
+    )
+    app = tmp_path / "app"
+    write(
+        app / "dub.sdl",
+        f'name "{dub_name("cmain-app")}"\n'
+        f'dependency "{dub_name("cmain-dep")}" path="../dependency"\n',
+    )
+    main = app / "source" / "app.d"
+    write(main, "module app;\nimport dep;\nint main() { return answer; }\n")
+    first = run_sb(f"--backend={backend}", "--no-optimise-image", ".", cwd=app)
+    assert first.returncode == 42, output(first)
+    assert "dependency constructor ran" in first.stdout
+
+    write(main, "module app;\nimport dep;\n"
+          "extern(C) int main() { return answer; }\n")
+    second = run_sb(f"--backend={backend}", "--no-optimise-image", ".", cwd=app)
+
+    assert second.returncode == 42, output(second)
+    assert "dependency constructor ran" not in second.stdout
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_import_paths_stay_relative_to_caller(
     tmp_path: Path, backend: str,
@@ -1122,8 +1163,8 @@ def test_pre_build_commands_run_again_only_when_inputs_change(
 
     first = run_backend(backend, app, tmp_path)
     second = run_backend(backend, app, tmp_path)
-    assert first.returncode == 0, output(first)
-    assert second.returncode == 0, output(second)
+    assert first.returncode == 42, output(first)
+    assert second.returncode == 42, output(second)
     unchanged = runs.read_text().splitlines()
 
     write(app / "source" / "other.d", "module other;\n")
@@ -3426,7 +3467,7 @@ def test_build_project_writes_missing_working_directory_again(
     with (app / "dub.sdl").open("a") as recipe:
         recipe.write('workingDirectory "views"\n')
     first = run_sb("--build=project", str(app), cwd=tmp_path)
-    assert first.returncode == 0, output(first)
+    assert first.returncode == 42, output(first)
     states = list(tmp_path.rglob("working-directory"))
     assert len(states) == 1, states
     states[0].unlink()
@@ -3485,7 +3526,7 @@ def test_build_project_without_a_change_reads_no_recipe(
     recipe = app / "dub.sdl"
     valid = recipe.read_text()
     first = run_sb("--build=project", str(app), cwd=tmp_path)
-    assert first.returncode == 0, output(first)
+    assert first.returncode == 42, output(first)
 
     old = recipe.stat()
     recipe.write_text("this is no recipe {{{\n")
@@ -3519,7 +3560,7 @@ def test_build_project_after_a_new_test_runner_reads_no_recipe(
         return run_sb("--build=project", str(app), cwd=tmp_path, env=env)
 
     first = build()
-    assert first.returncode == 0, output(first)
+    assert first.returncode == 42, output(first)
     assert "calc ran" in guest_lines(first), output(first)
     runners = list(dub_home.rglob("dub_test_root.d"))
     assert runners, output(first)
@@ -3864,7 +3905,7 @@ def test_build_project_reads_a_new_compiler_configuration_with_the_recipe(
     app = write_build_project(tmp_path, "build-project-configuration")
     recipe = app / "dub.sdl"
     first = run_sb("--build=project", str(app), cwd=tmp_path)
-    assert first.returncode == 0, output(first)
+    assert first.returncode == 42, output(first)
 
     configurations = {
         app / "ldc2.conf": "default: { switches = []; };\n",
@@ -8161,7 +8202,7 @@ def test_transitive_dub_dependencies_reach_the_image(
     )
 
     first = start()
-    assert first.returncode == 0, output(first)
+    assert first.returncode == 42, output(first)
 
     # With the build commands of the app and of a dependency rejecting a
     # build, an edit of the app still starts: neither the app nor the
