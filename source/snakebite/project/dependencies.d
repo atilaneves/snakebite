@@ -145,9 +145,15 @@ private struct Preparation {
         import std.path: buildPath;
 
         _sources = sources;
-        _build = ImageBuild(defaultCompiler, sources.importPaths,
-            sources.stringImportPaths, sources.flags.compilerArguments,
-            sources.linkerFiles, sources.linkerFlags, optimise);
+        _build = ImageBuild(
+            defaultCompiler,
+            sources.importPaths,
+            sources.stringImportPaths,
+            sources.flags.compilerArguments,
+            sources.linkerFiles,
+            sources.linkerFlags,
+            optimise,
+        );
         _mode = mode;
         _imageDirectory = buildPath(projectStateDirectory(directory), "images");
     }

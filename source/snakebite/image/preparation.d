@@ -284,9 +284,10 @@ public struct ImageBuild {
         // With no staging directory, the paths in the commands are relative
         // and hold no random name. The text of `Commands` holds each of its
         // fields, so a new one is part of the identity too.
-        const commands = this.commands([source], [sourceFileName], "");
+        enum noStaging = "";
+        const commands = this.commands([source], [sourceFileName], noStaging);
         return ImageIdentity(
-            text("snakebite-image-v1\n", commands, "\n", source.text),
+            text(ImageIdentity.formatTag, commands, "\n", source.text),
             _executable,
             inputs.map!(input => input.absolutePath).array ~ _linkerFiles,
         );
@@ -318,13 +319,13 @@ public struct ImageBuild {
         const objectPath = staging.buildPath(objectName);
         const dependencyFlag = makeDependencies.length
             ? ["-makedeps=" ~ makeDependencies] : null;
-        Commands commands;
-        commands.imageModule = imageModuleText(
+        Commands result;
+        result.imageModule = imageModuleText(
             sources.map!(source => source.moduleName).array, deferStartup);
-        commands.compile = [_executable] ~ _compileFlags ~ _importFlags
+        result.compile = [_executable] ~ _compileFlags ~ _importFlags
             ~ dependencyFlag ~ [modulePath(staging)] ~ sourcePaths
             ~ ["-of=" ~ objectPath];
-        commands.linkerResponse = _dependencyFlags.map!(argument =>
+        result.linkerResponse = _dependencyFlags.map!(argument =>
             "\"" ~ argument.replace("\\", "\\\\").replace("\"", "\\\"")
             ~ "\"").join("\n");
         // A linker that resolves symbols in order, such as GNU ld with
@@ -332,14 +333,15 @@ public struct ImageBuild {
         // need it. Libraries therefore follow every object; the other
         // linker arguments keep their place before them.
         bool isLibrary(string argument) { return argument.startsWith("-L-l"); }
-        const otherArguments = _linkerArguments.filter!(a => !isLibrary(a)).array;
+        const otherArguments = _linkerArguments
+            .filter!(argument => !isLibrary(argument)).array;
         const libraryArguments = _linkerArguments.filter!isLibrary.array;
-        commands.link = [_executable] ~ _linkFlags ~ startupFlags
+        result.link = [_executable] ~ _linkFlags ~ startupFlags
             ~ otherArguments
             ~ ["-Xcc=-Wl,@" ~ linkerResponseName]
             ~ [objectPath] ~ libraryArguments
             ~ ["-of=" ~ staging.buildPath(imageName)];
-        return commands;
+        return result;
     }
 }
 
@@ -361,15 +363,18 @@ private struct Commands {
 // build reads. The stamp level of the cache keys on the paths of the files,
 // the content level on their digests.
 private struct ImageIdentity {
-    // The commands, the text of the files that the build writes, and a
-    // format tag that changes when the way that this text is made changes.
+    // Changes when the way that `description` is made changes.
+    enum formatTag = "snakebite-image-v1\n";
+
+    // The format tag, the commands and the text of the files that the build
+    // writes.
     string description;
     // The compiler, which the stamp record keeps apart from the inputs.
     string executable;
     // The input files and the linker files, as absolute paths.
     string[] files;
 
-    string stampKey() const {
+    string stampKey() @safe pure const {
         import std.conv: text;
 
         return text(description, "\n", files);
