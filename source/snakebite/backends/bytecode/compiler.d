@@ -15,8 +15,9 @@ import snakebite.frontend.ast: Type;
 import object: TypeInfo_Class;
 import snakebite.native.signature: Shape;
 import snakebite.native.staticstore: Placed;
-import snakebite.backends.bytecode.emitted: ColdRange, CompileBuffer,
-    EmittedCode, indirectCopyWidths, PendingExceptionHandler;
+import snakebite.backends.bytecode.emitted: ColdRange, EmittedCode, finish,
+    FinishPlan, PendingExceptionHandler, pointerFactsOf = pointerFacts;
+import snakebite.backends.bytecode.inlining: appendInlined, InlineBody;
 import snakebite.backends.bytecode.program: Module, Program;
 import snakebite.language.traversal.lowering: LoweringVisitor;
 import snakebite.language.operators.comparison:
@@ -39,16 +40,6 @@ import snakebite.ffi: CallbackCall, PlanCache;
 import snakebite.ffi.callplan: CallPlan;
 import std.typecons: Flag, No, Nullable, Yes;
 
-
-// A pointer-sized temporary's facts: the shape every address this compiler
-// computes at run time - a `ref` binding, an array element's, an
-// allocation's result - shares, whatever the value living behind it
-// eventually is.
-private imported!"snakebite.native.value".TypeFacts pointerFactsOf() {
-    import snakebite.native.value: TypeFacts;
-
-    return TypeFacts(size_t.sizeof, size_t.sizeof, false, true);
-}
 
 // Compiles every function of the root modules that has a body. Named
 // distinctly from the other collectors: see `Collector` in `imagesource.d`.
@@ -654,9 +645,10 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
         return null;
     }
 
-    // Limits of a callee that a caller copies in place of a call. A longer
-    // callee stays a call. The statement budget also bounds compile work
-    // for a callee whose bytecode turns out to be too large to copy.
+    // The most statements of a callee that a caller copies in place of a
+    // call. A longer callee stays a call. The budget also bounds compile
+    // work for a callee whose bytecode turns out to be too large to copy
+    // (`copyableBody`).
     //
     // A compile that only a caller needs must not reach code that a plain
     // call would never reach, because `internalFailure` ends the process.
@@ -668,7 +660,6 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
     // already excluded for any function body. A callee that takes an
     // address throws `SpeculationRejected` instead (`operandAddress`).
     private enum maxSpeculativeStatements = 64;
-    private enum maxInlineInstructions = 100;
 
     // The deepest chain of callees that compile only for a caller. A
     // deeper chain stays a call: the callee at the limit compiles normally,
@@ -923,46 +914,13 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
 }
 
 
-// What a caller needs to copy a small function into its own
-// instruction stream: the instructions before the compiler fuses them and
-// resolves their branches, so a branch target is still an index.
-package struct InlineBody {
-    import snakebite.backends.bytecode.relocation: Reloc;
-    import snakebite.backends.bytecode.vm: CallSite, Instruction;
-
-    package Instruction[] instructions;
-    package long[] constants;
-    package size_t frameSize;
-    package uint frameAlignment;
-    // The addresses in `instructions` and `constants`.
-    package Reloc[] relocs;
-    package CallSite[] callSites;
-    package struct FrameRange {
-        package size_t offset;
-        package size_t size;
-    }
-    package FrameRange[] allocations;
-    package bool exposesFrame;
-    package FrameRange[] exposedFrames;
-
-    package const(CallSite)* callWindow() const {
-        const(CallSite)* farthest;
-        foreach (ref site; callSites)
-            if (site.windowSlot != size_t.max
-                    && (farthest is null || site.windowEnd > farthest.windowEnd))
-                farthest = &site;
-        return farthest;
-    }
-}
-
-
 // Compiles one function's body into bytecode against its already-computed
 // declared-storage layout (`_layout`, shared with the interpreter). Beyond
-// that layout's own `size`, this owns every byte the compiled function
-// needs for its own temporaries - a call's arguments, a return value on
-// its way out, an operand of a nested expression - by growing
-// `_tempSize`/`_tempAlignment` past it; nothing about a temporary slot is
-// ever handed back through `FrameLayout` itself.
+// that layout's own `size`, the emitted code (`_code`) owns every byte the
+// compiled function needs for its own temporaries - a call's arguments, a
+// return value on its way out, an operand of a nested expression - by
+// growing its frame past it; nothing about a temporary slot is ever handed
+// back through `FrameLayout` itself.
 extern(C++) private final class FunctionCompiler: LoweringVisitor {
     import snakebite.ffi.call: CallAdapter;
     import snakebite.frontend.ast: AddExp, AddrExp, AndExp, ArrayLengthExp,
@@ -988,10 +946,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         Arg, AssertSite, CallSite, ClosureSlot, castSizeWithSignedness,
         discardResult, Field, indirectStorage,
         ExceptionHandler, Function,
-        Facts, factsOf, Instruction, Role, Roles, addressSlotOf,
+        Instruction, Role, Roles,
         branchTargetField, recordLocalReferences, recordRelocs, rolesOf,
         writeHostCodeDistances,
-        isFrameOperand, widthHoldsIndexSlot, withAddressSlot,
         opAdd3, opSubtract3, opMultiply3, opFloatAdd3, opFloatSubtract3,
         opFloatMultiply3, opFloatDivide3, opLessThanSigned3,
         opLessThanUnsigned3, opLessOrEqualSigned3, opLessOrEqualUnsigned3,
@@ -1000,14 +957,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opFloatNotEqual3, opFloatLessThan3, opFloatLessOrEqual3,
         opFloatGreaterThan3, opFloatGreaterOrEqual3,
         CheckedAccess, opIndexPointer, opIndexSlice, opIndexStatic,
-        checkedIndexHandler, checkedLoadWidth,
+        checkedIndexHandler,
         opBitAnd3, opBitOr3, opBitXor3, opShiftLeft3, opShiftRightLogical3,
         opShiftRightArithmetic3, opDivideSigned3, opDivideUnsigned3,
         opModuloSigned3, opModuloUnsigned3,
         CompareKind, Comparison, constantForm, fusedBranchHandler,
-        firstComparisonHandler, threeAddressConstantHandlers,
-        threeAddressHandlers,
-        decodesIndirect, frameCopyWidths, specialiseHandlers,
+        decodesIndirect,
         RegisterFamily, registerFamily,
         fusedRegisterFamily, registerForm, fusedRegisterForm,
         opAdd, opAssert, opBitAnd, opBitOr, opBitXor, opBranchFalse,
@@ -1018,8 +973,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opCastAs, opCastFixedAs,
         opCastToBool, opCastWidenSigned, opCastWidenUnsigned, opComplement,
         opAlloca, opArrayEqual, opComplex, opComplexNegate, opConstant, opCopy,
-        opCopyFixed, opLoadThenCopy, opThenReturn, opLoadIndirectFixed, opStoreIndirectFixed,
-        opDivideSigned, opDivideSigned32, opDivideUnsigned,
+        opLoadThenCopy, opThenReturn,
+        opDivideSigned, opDivideUnsigned,
         opEqual,
         opFloatAbs, opFloatAdd, opFloatDivide, opFloatEqual, opFloatGreaterOrEqual,
         opFloatGreaterThan, opFloatLessOrEqual, opFloatLessThan,
@@ -1029,7 +984,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opGreaterOrEqualUnsigned, opGreaterThanSigned, opGreaterThanUnsigned,
         opJump, opLessOrEqualSigned, opLessOrEqualUnsigned, opLessThanSigned,
         opLessThanUnsigned, opLoadBitfield, opLoadIndirect, opLogicalNot,
-        opModuloSigned, opModuloSigned32,
+        opModuloSigned,
         opModuloUnsigned, opMultiply, opNegate, opNotEqual,
         opRangeEnd, opReturn,
         opReturnVoid, opShiftLeft, opShiftRightArithmetic, opShiftRightLogical,
@@ -1038,7 +993,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opTemporaryRegister, opTemporarySuspend,
         opSliceCopy, opSliceFill, opSlicesConform,
         opStaticAddress, opStaticArrayEqual, opStaticLoad, opStaticStore,
-        opStoreBitfield, opStoreIndirect, opSubtract, opThrow, opZero, opColdThrow,
+        opStoreBitfield, opStoreIndirect, opSubtract, opThrow, opZero,
         opTlsAddress, opTlsLoad, opTlsStore;
     import snakebite.language.checks: FailurePlan;
     import snakebite.frontend.typefacts: integerValue;
@@ -1100,20 +1055,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
 
     private size_t _haltSite = size_t.max;
-    private size_t _tempSize;
-    private uint _tempAlignment;
-    // The code that this compiler emitted so far, and its passes.
+    // The code that this compiler emitted so far, and its frame.
     private EmittedCode _code;
-    private CompileBuffer!(InlineBody.FrameRange) _allocations;
-    private bool _exposesFrame;
-    private CompileBuffer!(InlineBody.FrameRange) _exposedFrames;
-    private struct DeferredBinding {
-        size_t copy;
-        Arg arg;
-        size_t start;
-        size_t end;
-    }
-    private CompileBuffer!DeferredBinding _deferredBindings;
     // The frame slot that holds where the call windows start, past the end of
     // this frame, so that nothing the callee of a call can write is a
     // temporary of this function. `size_t.max` until a call needs it.
@@ -1121,7 +1064,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     // How many bytes of the windows around the code being compiled are in
     // use, and the farthest any window reaches.
     private size_t _windowDepth;
-    private size_t _windowReach;
     private const(Function)* _recursiveTarget;
     private const(InlineBody)* _recursiveBody;
     // Where the receiver of the call being compiled is to be written, in the
@@ -1309,10 +1251,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         _returnFacts = returnFacts;
         _isVoidReturn = isVoidReturn;
         _isRefReturn = isRefReturn;
-        _tempSize = layout.size;
-        _tempAlignment = layout.alignment;
+        _code.frameSize = layout.size;
+        _code.frameAlignment = layout.alignment;
         foreach (slot; layout.allocatedSlots)
-            _allocations ~= InlineBody.FrameRange(slot.offset,
+            _code.allocations ~= InlineBody.FrameRange(slot.offset,
                 slot.facts.size == 0 ? 1 : slot.facts.size);
 
         auto closurePlan = closurePlanOf(function_);
@@ -1347,27 +1289,21 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         if (_pendingDefaultJumps.length != 0)
             internalFailure("every `default` a jump targets was compiled");
 
-        bindDeferredArguments;
-        _code.forwardCopies;
-        _code.removeEmptyLifetimes;
-        // Dispatch tests no end of stream: the last instruction ends the
-        // activation, and no branch may target one past it. A copy of a
-        // function that ends in a throw jumps from its cold range to the
-        // end of the copy.
-        if (_code.instructions.length == 0
-                || (_code.instructions[$ - 1].handler !is &opReturn
-                    && _code.instructions[$ - 1].handler !is &opReturnVoid
-                    && _code.instructions[$ - 1].handler !is &opJump)
-                || branchesPastEnd)
-            emit(&opReturnVoid, 0, 0, 0);
-        auto inlineBody = _recursiveBody is null ? inlineBodyOfBuilt : null;
-        const resultPlace = redirectReturns;
-        // A cold entry uses the complete original frame, including its
-        // return-place slot. Nested copies already reserve that frame.
-        if (inlineBody !is null && _code.cold.length != 0) {
-            inlineBody.frameSize = _tempSize;
-            inlineBody.frameAlignment = _tempAlignment;
-        }
+        // A function with a closure, a return place or a variadic
+        // parameter is not copied. No record states the reason.
+        const copyable = _recursiveBody is null
+            && _closureOffset == size_t.max
+            && _layout.returnPlace.offset == size_t.max
+            && _layout.variadicTypes == size_t.max
+            && _layout.variadicCursor == size_t.max;
+        const plan = FinishPlan(
+            _layout.returnPlace,
+            _returnFacts,
+            !_isVoidReturn && !_isRefReturn,
+            copyable,
+            _recursiveTarget,
+        );
+        const finished = _code.finish!(() => selfSite)(plan);
 
         ExceptionHandler[] exceptionHandlers;
         foreach (pending; _code.exceptionHandlers) {
@@ -1382,12 +1318,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             handler.cleanupEndIndex = pending._cleanupEnd;
             exceptionHandlers ~= handler;
         }
-
-        _code.optimizeStaticLoads;
-        _code.fuseReturns;
-        _code.fuseLoadCopies;
-        _code.assignRegisters;
-        specialiseHandlers(_code.instructions);
 
         if (_bytecode.compiledProgram.recordsAddresses)
             foreach (index, ref site; _code.callSites)
@@ -1420,7 +1350,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         auto result = Function(
             _code.instructions, _code.constants, _code.callSites, _code.assertSites,
             exceptionHandlers,
-            _tempSize, _tempAlignment,
+            _code.frameSize, _code.frameAlignment,
             _closureOffset, contextOffset,
             _closureOffset == size_t.max ? 0 : _closureLayout.size,
             _closureOffset == size_t.max ? 1 : _closureLayout.alignment,
@@ -1429,9 +1359,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             _layout.variadicTypes == size_t.max
                 ? _layout.variadicCursor : size_t.max,
             _layout.signature,
-            resultPlace,
+            finished.resultPlace,
         );
-        builtInlineBody = inlineBody;
+        builtInlineBody = finished.inlineBody;
         // No copy: this is the name of the function's identifier, which
         // dmd interns in a table that lives, uncleared, until the process
         // ends (`rebuildIdentifierTable` in frontend/compiler.d), or a
@@ -1442,11 +1372,21 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         if (_bytecode.compiledProgram.recordsAddresses)
             recordRelocs(result.relocs, 0, result);
         result.windowSlot = _windowSlot;
-        result.windowBytes = _windowReach;
+        result.windowBytes = _code.windowReach;
         result.windowCallable = windowFits(_function, _layout);
         recordLocalReferences(result);
         writeHostCodeDistances(result);
         return result;
+    }
+
+    // The call site through which the copy of a cold range runs this
+    // function. The delegate outlives this compiler, so it captures the
+    // backend and not `this`.
+    private CallSite selfSite() {
+        auto bytecode = _bytecode;
+        auto function_ = _function;
+        return CallSite.guest(
+            deferred(() => bytecode.compileFunction(function_)), null, 0);
     }
 
     // dmd normally rejects a non-void function whose end is reachable, but
@@ -1465,518 +1405,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         emit(&opAssert, zero, _code.assertSites.length - 1, size_t.sizeof);
     }
 
-    // The copied call sites: failure hooks and cold throw continuations.
-    private size_t _hookSites;
-
     private ColdRange[] _openCold;
-
-    // The copyable form of the function this compiler just finished, or
-    // null. Called once the instructions are final except for fusing and
-    // the resolution of branch targets to addresses.
-    private InlineBody* inlineBodyOfBuilt() {
-        size_t coldSites, coldHooks;
-        foreach (range; _code.cold) {
-            coldSites += range.siteEnd - range.siteFirst;
-            coldHooks += range.hooks;
-        }
-        const ordinaryCalls = _code.callSites.length - coldSites
-            - (_hookSites - coldHooks);
-        import std.algorithm.searching: any;
-
-        const recursive = _code.callSites.data.any!(site => isSelfWindow(site));
-        if ((!recursive && ordinaryCalls > 1)
-                || (ordinaryCalls != 0 && _code.cold.length != 0)
-                || _code.assertSites.length != 0
-                || _code.exceptionHandlers.length != 0
-                || _closureOffset != size_t.max
-                || _layout.returnPlace.offset != size_t.max
-                || _layout.variadicTypes != size_t.max
-                || _layout.variadicCursor != size_t.max
-                || _code.instructions.length > Bytecode.maxInlineInstructions)
-            return null;
-        size_t delegateCalls;
-        foreach (i, instruction; _code.instructions) {
-            if (_code.inCold(i))
-                continue;
-            if (factsOf(instruction.handler).known < Facts.Known.words)
-                return null;
-            if (ordinaryCalls != 0 && !recursive) {
-                Instruction probe = instruction;
-                const target = branchTargetField(probe);
-                if (target !is null && *target <= i)
-                    return null;
-            }
-            if (instruction.handler is &opCallIndirectWindowFrame) {
-                const site = &_code.callSites[instruction.source];
-                if (site.kind != CallSite.Kind.value || !site.hasContext)
-                    return null;
-                ++delegateCalls;
-            }
-        }
-        if (!recursive && delegateCalls != ordinaryCalls)
-            return null;
-        auto instructions = _code.instructions.dup;
-        CallSite[] sites;
-        auto siteMap = new size_t[_code.callSites.length];
-        foreach (index, site; _code.callSites) {
-            bool cold;
-            foreach (range; _code.cold)
-                cold |= index >= range.siteFirst && index < range.siteEnd;
-            if (cold)
-                continue;
-            if (site.cleanupStartIndex != size_t.max)
-                return null;
-            if (recursive) {
-                const nativeCall = site.kind == CallSite.Kind.native
-                    && site.nativePlan !is null;
-                if (!nativeCall && !isSelfWindow(site))
-                    return null;
-            }
-            siteMap[index] = sites.length;
-            site.args = site.args.dup;
-            sites ~= site;
-        }
-        foreach (i, ref instruction; instructions) {
-            if (!_code.inCold(i)
-                    && factsOf(instruction.handler).source
-                        == Facts.Word.callSite)
-                instruction.source = siteMap[instruction.source];
-        }
-        if (_code.cold.length != 0) {
-            auto bytecode = _bytecode;
-            auto function_ = _function;
-            const selfSite = sites.length;
-            sites ~= CallSite.guest(
-                deferred(() => bytecode.compileFunction(function_)), null, 0);
-            foreach (range; _code.cold) {
-                instructions[range.first] = Instruction(
-                    &opColdThrow, 0, selfSite, range.first);
-                foreach (i; range.first + 1 .. range.end)
-                    instructions[i] = Instruction(&opJump, range.end, 0, 0);
-            }
-        }
-        Reloc[] relocs;
-        foreach (reloc; _code.relocs)
-            if (reloc.place.section != Place.Section.instruction
-                    || !_code.inCold(reloc.place.index))
-                relocs ~= reloc;
-        return new InlineBody(
-            instructions, _code.constants.dup, _tempSize, _tempAlignment,
-            relocs, sites, _allocations.dup, _exposesFrame,
-            _exposedFrames.dup);
-    }
-
-    private bool isSelfWindow(in CallSite site) const {
-        return _recursiveTarget !is null && site.kind == CallSite.Kind.guest
-            && site.callee is _recursiveTarget && site.windowSlot != size_t.max;
-    }
-
-    // Whether an instruction of a copied body leaves its `destination`
-    // field unwritten: it only reads it, it is a store through it, or it is
-    // a hook call, which writes no frame slot.
-    private bool leavesDestination(in Instruction instruction) {
-        const facts = factsOf(instruction.handler);
-        return facts.leavesDestination
-            || (facts.destination == Facts.Word.result
-                && instruction.destination == discardResult);
-    }
-
-    // Whether the caller's operands can stand for the callee's parameters
-    // of `body_`: nothing in it writes through a pointer, and nothing in it
-    // makes the address of a frame slot that other code can write through.
-    // Then only its direct writes can change a parameter or a caller operand.
-    // The address of an element of a static array exposes a frame address
-    // too, but it reaches only the operands that name it, and each of those
-    // is checked below, so it does not stop the binding.
-    private bool bodyWritesOnlyItsFrame(in InlineBody body_) {
-        if (body_.callWindow !is null)
-            return false;
-        foreach (instruction; body_.instructions) {
-            const facts = factsOf(instruction.handler);
-            const exposesSlot = facts.exposed == Facts.Exposed.source
-                && !facts.indexesElement;
-            if (facts.writesThroughPointer || exposesSlot)
-                return false;
-            if (!leavesDestination(instruction)
-                    && (instruction.destination & (1UL << 63)) != 0)
-                return false;
-        }
-        return true;
-    }
-
-    // Whether any instruction of `body_` writes the bytes
-    // `[offset, offset + width)` of its frame.
-    private bool bodyWrites(
-        in InlineBody body_, in size_t offset, in size_t width,
-    ) {
-        // An indexing instruction's width field is the element size; it
-        // writes one pointer. A checked load writes one element of at most a
-        // word; its width field is packed.
-        enum indexWidth = size_t.sizeof;
-        foreach (instruction; body_.instructions) {
-            if (leavesDestination(instruction))
-                continue;
-            size_t written = instruction.handler is &opCall
-                ? body_.callSites[instruction.source].returnWidth
-                : instruction.width == 0 ? 1 : instruction.width;
-            const facts = factsOf(instruction.handler);
-            if (facts.indexesElement || facts.widthHoldsIndexSlot)
-                written = indexWidth;
-            if (instruction.destination < offset + width
-                    && instruction.destination + written > offset)
-                return true;
-        }
-        return false;
-    }
-
-    // Makes a return leave without a copy, where its value is already written
-    // where the caller wants it. A `return` whose value the instruction
-    // before it computes in one write has that instruction write the place
-    // directly: the place holds the destination of the call, and the write
-    // comes after every read of the callee, so the callee still sees the
-    // old destination until then. A function whose returns are all of that
-    // kind keeps a pointer to the place in a frame slot; the callers store it
-    // there. Returns the place of the function.
-    private imported!"snakebite.stack.frames".ReturnPlace
-    redirectReturns() {
-        import snakebite.stack.frames: ReturnPlace;
-
-        auto place = _layout.returnPlace;
-        if (_isVoidReturn || _isRefReturn)
-            return place;
-        if (place.offset != size_t.max) {
-            // The value was written through the place already.
-            const written = indirectStorage(place.offset);
-            foreach (ref instruction; _code.instructions)
-                if (instruction.handler is &opReturn
-                        && instruction.source == written)
-                    instruction.handler = &opReturnVoid;
-            return place;
-        }
-
-        auto targets = new bool[_code.instructions.length + 1];
-        _code.markTargets(targets);
-
-        size_t slot = size_t.max;
-        foreach (index; 1 .. _code.instructions.length) {
-            auto instruction = &_code.instructions[index];
-            auto previous = &_code.instructions[index - 1];
-            if (instruction.handler !is &opReturn || targets[index]
-                    || instruction.source != previous.destination
-                    || (instruction.source & (1UL << 63)) != 0)
-                continue;
-            // A call that hands its own place on writes the result of this
-            // function when it returns.
-            const forwardsCall = (previous.handler is &opCallWindowFrame
-                    || previous.handler is &opCallIndirectWindowFrame
-                    || previous.handler is &opCall)
-                && _code.callSites[previous.source].returnWidth == instruction.width;
-            if (!forwardsCall && !writesWholeWord(*previous, instruction.width)
-                    && !copiesValue(*previous, instruction.width))
-                continue;
-            if (slot == size_t.max)
-                slot = reserveTemp(pointerFacts);
-            previous.destination = indirectStorage(slot);
-            if (previous.handler is &opCallWindowFrame)
-                previous.handler = &opCallWindowIndirect;
-            else if (previous.handler is &opCallIndirectWindowFrame)
-                previous.handler = &opCallIndirectWindowIndirect;
-            instruction.handler = &opReturnVoid;
-        }
-        if (slot == size_t.max)
-            return place;
-        return ReturnPlace(slot, _returnFacts.size, _returnFacts.alignment);
-    }
-
-    // Whether a branch instruction targets one past the last instruction.
-    // Handler and cleanup ranges may end there; they are not branches.
-    private bool branchesPastEnd() {
-        foreach (ref instruction; _code.instructions) {
-            if (instruction.handler is null)
-                continue;
-            if (auto field = branchTargetField(instruction))
-                if (*field >= _code.instructions.length)
-                    return true;
-        }
-        return false;
-    }
-
-    // Whether `instruction` copies a value of `width` bytes from a frame
-    // slot to `destination` in one write. A copy from the frame of the
-    // function never overlaps the place of its result.
-    private bool copiesValue(in Instruction instruction, in size_t width) {
-        import std.meta: AliasSeq;
-
-        if (instruction.width != width
-                || (instruction.source & (1UL << 63)) != 0)
-            return false;
-        if (instruction.handler is &opCopy)
-            return true;
-        static foreach (copyWidth; AliasSeq!(1, 2, 4, 8, 16))
-            if (instruction.handler is &opCopyFixed!copyWidth)
-                return copyWidth == width;
-        return false;
-    }
-
-    // The index of the checked load that is the only way into the return
-    // `returnIndex` of `instructions` and writes the value it returns, or
-    // `size_t.max`. The failure code between them ends in a call. It is a
-    // hook that does not return. A failed load writes nothing, so the
-    // load can write the place of the caller itself.
-    private static size_t checkedLoadBefore(
-        in Instruction[] instructions, in size_t returnIndex,
-    ) {
-        const returned = instructions[returnIndex];
-        if (instructions[returnIndex - 1].handler !is &opCall)
-            return size_t.max;
-        size_t load = size_t.max;
-        foreach (index, instruction; instructions) {
-            Instruction probe = instruction;
-            auto target = branchTargetField(probe);
-            if (target is null || *target != returnIndex)
-                continue;
-            const width = checkedLoadWidth(instruction.handler);
-            if (load != size_t.max || index >= returnIndex || width == 0
-                    || instruction.destination != returned.source
-                    || width != returned.width)
-                return size_t.max;
-            load = index;
-        }
-        return load;
-    }
-
-    // Whether `instruction` writes the whole of `destination` with a result
-    // of `width` bytes in one machine word or less, from operands that do
-    // not include `destination` itself (a two-address instruction reads it).
-    // A comparison writes one byte whatever its operand width, so it is not
-    // one of them.
-    private bool writesWholeWord(in Instruction instruction, in size_t width) {
-        import std.meta: AliasSeq;
-
-        if (width > size_t.sizeof || instruction.width != width)
-            return false;
-        static foreach (operation; AliasSeq!(
-            opCopy, opLoadIndirect,
-            opCopyFixed!1, opCopyFixed!2, opCopyFixed!4, opCopyFixed!8,
-        ))
-            if (instruction.handler is &operation)
-                return true;
-        static foreach (copyWidth; indirectCopyWidths)
-            static if (copyWidth <= size_t.sizeof)
-                if (instruction.handler is &opLoadIndirectFixed!copyWidth)
-                    return true;
-        static foreach (index, operation; threeAddressHandlers)
-            static if (index < firstComparisonHandler) {
-                if (instruction.handler is &operation)
-                    return true;
-                if (instruction.handler
-                        is &threeAddressConstantHandlers[index])
-                    return true;
-            }
-        return false;
-    }
-
-    // Copies `body` into this function in place of a call whose arguments
-    // are already in `args`. Its frame becomes a region of this frame, and
-    // each return copies the result to `destOffset` and jumps past the copy.
-    //
-    // A parameter that nothing in the body writes shares the storage of
-    // the caller's operand instead of a copy of it. `args` is reordered:
-    // the shared arguments move to its front. A value that the last
-    // instruction before a return computes goes straight to `destOffset`.
-    private void emitInlined(
-        in InlineBody body_, Arg[] args, in size_t destOffset,
-    ) {
-        const window = body_.callWindow;
-        const windowSlot = window is null ? size_t.max : windowBaseSlot;
-        if (window !is null && window.windowEnd > _windowReach)
-            _windowReach = window.windowEnd;
-        const base = alignUp(_tempSize, body_.frameAlignment);
-        _tempSize = base + body_.frameSize;
-        if (body_.frameAlignment > _tempAlignment)
-            _tempAlignment = body_.frameAlignment;
-
-        foreach (allocation; body_.allocations)
-            _allocations ~= InlineBody.FrameRange(
-                base + allocation.offset, allocation.size);
-        if (body_.exposesFrame)
-            _exposedFrames ~= InlineBody.FrameRange(base, body_.frameSize);
-        foreach (range; body_.exposedFrames)
-            _exposedFrames ~= InlineBody.FrameRange(
-                base + range.offset, range.size);
-
-        const deferredStart = _deferredBindings.length;
-        bool canDefer = !body_.exposesFrame && window is null;
-        foreach (instruction; body_.instructions)
-            if (factsOf(instruction.handler).exposed != Facts.Exposed.nothing)
-                canDefer = false;
-        size_t boundCount;
-        const mayBind = bodyWritesOnlyItsFrame(body_);
-        foreach (arg; args) {
-            if (mayBind && arg.width != 0
-                    && (arg.callerOffset & (1UL << 63)) == 0
-                    && !bodyWrites(body_, arg.calleeOffset, arg.width))
-                args[boundCount++] = arg;
-            else {
-                if (!mayBind && canDefer && arg.width != 0
-                        && isFrameOperand(arg.callerOffset)
-                        && !bodyWrites(body_, arg.calleeOffset, arg.width))
-                    _deferredBindings ~= DeferredBinding(
-                        _code.instructions.length,
-                        Arg(arg.callerOffset, base + arg.calleeOffset,
-                            arg.width));
-                emit(&opCopy, base + arg.calleeOffset, arg.callerOffset,
-                    arg.width);
-            }
-        }
-        const bound = args[0 .. boundCount];
-        size_t rebase(in size_t offset) {
-            if (window !is null && offset == window.windowSlot)
-                return windowSlot;
-            foreach (arg; bound)
-                if (offset >= arg.calleeOffset
-                        && offset < arg.calleeOffset + arg.width)
-                    return arg.callerOffset + (offset - arg.calleeOffset);
-            return offset + base;
-        }
-        size_t place(in size_t operand) {
-            return isFrameOperand(operand) ? rebase(operand)
-                : withAddressSlot(operand, rebase(addressSlotOf(operand)));
-        }
-
-        const instructions = body_.instructions;
-        // `positions` first marks the branch targets, then holds the new
-        // index of each instruction.
-        auto positions = new size_t[instructions.length + 1];
-        enum targetMark = 1;
-        foreach (instruction; instructions) {
-            Instruction probe = instruction;
-            if (auto target = branchTargetField(probe))
-                positions[*target] = targetMark;
-        }
-        // A return whose copy to `destOffset` the instruction before it
-        // does instead. `direct` is indexed by the return, `writesDirect`
-        // by the instruction that writes the value.
-        auto direct = new bool[instructions.length];
-        auto writesDirect = new bool[instructions.length];
-        foreach (i, instruction; instructions) {
-            if (instruction.handler !is &opReturn || destOffset == discardResult
-                    || i == 0 || (instruction.source & (1UL << 63)) != 0)
-                continue;
-            if (positions[i] != targetMark) {
-                const previous = instructions[i - 1];
-                if (previous.destination == instruction.source
-                        && writesWholeWord(previous, instruction.width)) {
-                    direct[i] = true;
-                    writesDirect[i - 1] = true;
-                }
-                continue;
-            }
-            const load = checkedLoadBefore(instructions, i);
-            if (load != size_t.max) {
-                direct[i] = true;
-                writesDirect[load] = true;
-            }
-        }
-
-        const constantBase = _code.constants.length;
-        _code.constants ~= body_.constants;
-        const start = _code.instructions.length;
-        size_t next = start;
-        foreach (i, instruction; instructions) {
-            positions[i] = next;
-            if (instruction.handler is &opReturn)
-                next += (destOffset != discardResult && !direct[i] ? 1 : 0)
-                    + (i + 1 == instructions.length ? 0 : 1);
-            else if (instruction.handler is &opReturnVoid)
-                next += i + 1 == instructions.length ? 0 : 1;
-            else if (instruction.handler is &opColdThrow)
-                next += bound.length + 1;
-            else
-                ++next;
-        }
-        positions[$ - 1] = next;
-        const end = next;
-
-        foreach (i, instruction; instructions) {
-            const facts = factsOf(instruction.handler);
-            const isReturn = instruction.handler is &opReturn;
-            if (isReturn || instruction.handler is &opReturnVoid) {
-                if (isReturn && destOffset != discardResult && !direct[i])
-                    emit(&opCopy, destOffset, place(instruction.source),
-                        instruction.width);
-                if (i + 1 != instructions.length)
-                    emit(&opJump, end, 0, 0);
-                continue;
-            }
-            const isCold = instruction.handler is &opColdThrow;
-            // The cold entry runs the original function on the callee frame,
-            // which must hold the parameters that share caller operands.
-            if (isCold)
-                foreach (arg; bound) {
-                    emit(&opCopy, base + arg.calleeOffset, arg.callerOffset,
-                        arg.width);
-                }
-            Instruction copied = instruction;
-            if (isCold)
-                copied.destination = base + instruction.destination;
-            else if (facts.hasStorageDestination(copied.destination))
-                copied.destination = writesDirect[i]
-                    ? destOffset : place(copied.destination);
-            if (facts.source == Facts.Word.storage)
-                copied.source = place(copied.source);
-            else if (facts.source == Facts.Word.constant)
-                copied.source += constantBase;
-            else if (facts.source == Facts.Word.callSite) {
-                auto site = cast(CallSite) body_.callSites[instruction.source];
-                site.args = site.args.dup;
-                foreach (ref arg; site.args)
-                    arg.callerOffset = place(arg.callerOffset);
-                if (site.windowSlot != size_t.max)
-                    site.windowSlot = windowSlot;
-                if (copied.handler is &opCallIndirectWindowFrame) {
-                    site.calleeSlotOffset = rebase(site.calleeSlotOffset);
-                    site.nativeArgs = site.args;
-                } else if (site.windowSlot == size_t.max) {
-                    ++_hookSites;
-                }
-                _code.callSites ~= site;
-                copied.source = _code.callSites.length - 1;
-            }
-            if (facts.right == Facts.Word.storage)
-                copied.sourceWidth = place(copied.sourceWidth);
-            if (widthHoldsIndexSlot(copied.handler)) {
-                const low = 0xffff_ffffUL;
-                copied.width = (copied.width & ~low)
-                    | rebase(copied.width & low);
-            }
-            if (auto target = branchTargetField(copied))
-                *target = positions[*target];
-            _code.instructions ~= copied;
-        }
-
-        foreach (ref binding; _deferredBindings[deferredStart .. $]) {
-            binding.start = start;
-            binding.end = end;
-        }
-
-        foreach (original; body_.relocs) {
-            Reloc reloc = original;
-            final switch (reloc.place.section) with (Place.Section) {
-                case instruction:
-                    reloc.place.index = positions[reloc.place.index];
-                    break;
-                case constant:
-                    reloc.place.index += constantBase;
-                    break;
-                case function_, callSite, exceptionHandler, datum:
-                    internalFailure("a copied body has no call or catch site");
-            }
-            _code.relocs ~= reloc;
-        }
-    }
-
-    // Bound handler growth while letting LDC inline small unaligned copies.
 
     private void emit(
         Instruction.Handler handler,
@@ -1985,44 +1414,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         in size_t width,
         in size_t sourceWidth = 0,
     ) {
-        if (width == int.sizeof) {
-            if (handler is &opDivideSigned)
-                handler = &opDivideSigned32;
-            else if (handler is &opModuloSigned)
-                handler = &opModuloSigned32;
-        }
-        if (handler is &opCopy) {
-            static foreach (size; frameCopyWidths) {
-                if (width == size)
-                    handler = &opCopyFixed!size;
-            }
-        }
-        static foreach (size; indirectCopyWidths) {
-            if (width == size) {
-                if (handler is &opLoadIndirect)
-                    handler = &opLoadIndirectFixed!size;
-                else if (handler is &opStoreIndirect)
-                    handler = &opStoreIndirectFixed!size;
-            }
-        }
-        // `narrow`/`widenSigned`/`widenUnsigned` only ever see
-        // `width`/`sourceWidth` in `1`/`2`/`4`/`8` - every D integral's
-        // own byte count - so this is the same peephole as `opCopy`'s
-        // own above, just over both sizes `opCastFixedAs` takes as
-        // template parameters instead of reading off the instruction.
-        static foreach (kind; [
-            CastKind.narrow, CastKind.widenSigned, CastKind.widenUnsigned,
-        ]) {
-            if (handler is &opCastAs!kind) {
-                static foreach (destSize; [1UL, 2, 4, 8])
-                    static foreach (sourceSize; [1UL, 2, 4, 8])
-                        if (width == destSize && sourceWidth == sourceSize)
-                            handler =
-                                &opCastFixedAs!(kind, destSize, sourceSize);
-            }
-        }
-        _code.instructions ~= Instruction(
-            handler, destination, source, width, sourceWidth);
+        _code.emit(handler, destination, source, width, sourceWidth);
     }
 
     // An instruction whose `destination` is an address.
@@ -2106,163 +1498,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         return addConstant(cast(long) address.word);
     }
 
-    // A pointer store cannot change a value whose allocation has never
-    // supplied an address. Check the complete caller, including loop backs
-    // and addresses formed after this inline call.
-    private void bindDeferredArguments() {
-        import std.meta: AliasSeq;
-
-        if (_deferredBindings.length == 0 || _exposesFrame)
-            return;
-        auto exposed = new bool[_allocations.length];
-        size_t allocationOf(in size_t offset, in size_t width) {
-            size_t low;
-            size_t high = _allocations.length;
-            while (low < high) {
-                const middle = low + (high - low) / 2;
-                const allocation = _allocations[middle];
-                if (offset < allocation.offset)
-                    high = middle;
-                else if (offset - allocation.offset >= allocation.size)
-                    low = middle + 1;
-                else
-                    return width <= allocation.size
-                            - (offset - allocation.offset)
-                        ? middle : _allocations.length;
-            }
-            return _allocations.length;
-        }
-        bool expose(in size_t operand) {
-            if (!isFrameOperand(operand))
-                return true;
-            const at = allocationOf(operand, 1);
-            if (at == _allocations.length)
-                return false;
-            exposed[at] = true;
-            return true;
-        }
-        foreach (range; _exposedFrames)
-            foreach (i, allocation; _allocations)
-                if (EmittedCode.overlaps(range.offset, range.size,
-                        allocation.offset, allocation.size))
-                    exposed[i] = true;
-
-        foreach (instruction; _code.instructions) {
-            const handler = instruction.handler;
-            if (handler is null)
-                continue;
-            const facts = factsOf(handler);
-            final switch (facts.exposed) with (Facts.Exposed) {
-                case nothing:
-                    break;
-                case source:
-                    if (!expose(instruction.source))
-                        return;
-                    continue;
-                case destination:
-                    if (!expose(instruction.destination))
-                        return;
-                    continue;
-                case wholeFrame:
-                    // The original cold body can expose addresses absent
-                    // here.
-                    return;
-            }
-            if (facts.isCall) {
-                const site = _code.callSites[instruction.source];
-                if (instruction.destination != discardResult
-                        && site.returnWidth != 0
-                        && !expose(instruction.destination))
-                    return;
-                final switch (site.kind) with (CallSite.Kind) {
-                    case guest:
-                        break;
-                    case native, builtin:
-                        foreach (arg; site.args)
-                            if (arg.width != 0 && !expose(arg.callerOffset))
-                                return;
-                        break;
-                    case indirect, value, named:
-                        foreach (arg; site.nativeArgs)
-                            if (arg.width != 0 && !expose(arg.callerOffset))
-                                return;
-                        foreach (arg; site.value.surplus)
-                            if (arg.width != 0 && !expose(arg.callerOffset))
-                                return;
-                        break;
-                }
-                continue;
-            }
-            if (facts.known < Facts.Known.exposure)
-                return;
-        }
-
-        foreach (binding; _deferredBindings) {
-            const arg = binding.arg;
-            const at = allocationOf(arg.callerOffset, arg.width);
-            if (at == _allocations.length || exposed[at])
-                continue;
-            size_t rebase(in size_t offset) {
-                return offset >= arg.calleeOffset
-                        && offset - arg.calleeOffset < arg.width
-                    ? arg.callerOffset + (offset - arg.calleeOffset)
-                    : offset;
-            }
-            size_t place(in size_t operand) {
-                return isFrameOperand(operand) ? rebase(operand)
-                    : withAddressSlot(operand, rebase(addressSlotOf(operand)));
-            }
-            foreach (ref instruction;
-                    _code.instructions[binding.start .. binding.end]) {
-                const facts = factsOf(instruction.handler);
-                if (facts.known < Facts.Known.words)
-                    internalFailure("a deferred inline body has known operands");
-                if (facts.hasStorageDestination(instruction.destination))
-                    instruction.destination = place(instruction.destination);
-                if (facts.source == Facts.Word.storage)
-                    instruction.source = place(instruction.source);
-                else if (facts.source == Facts.Word.callSite)
-                    foreach (ref argument;
-                            _code.callSites[instruction.source].args)
-                        argument.callerOffset = place(argument.callerOffset);
-                if (facts.right == Facts.Word.storage)
-                    instruction.sourceWidth = place(instruction.sourceWidth);
-                if (widthHoldsIndexSlot(instruction.handler)) {
-                    enum low = 0xffff_ffffUL;
-                    instruction.width = (instruction.width & ~low)
-                        | rebase(instruction.width & low);
-                }
-            }
-            _code.instructions[binding.copy].handler = null;
-        }
-    }
-
-    // Grows this compiled function's own frame past whatever `_layout`
-    // already reserved, for a value only this compiler's own generated
-    // code ever reads or writes - a call's argument, a return value on
-    // its way to `returnPlace`, an expression's operand. Never reachable
-    // through `_layout.offsetOf`, which only ever answers for a declared
-    // parameter or local.
     private size_t reserveTemp(in TypeFacts facts) {
-        const offset = reserveStorage(facts);
-        if (facts.size != 0) {
-            _code.tempStarts ~= offset;
-            _code.tempSizes ~= facts.size;
-        }
-        return offset;
-    }
-
-    // Storage like `reserveTemp`, for a value that the VM writes with no
-    // instruction naming it. Copy forwarding does not see it.
-    private size_t reserveStorage(in TypeFacts facts) {
-        const offset = alignUp(_tempSize, facts.alignment);
-        _tempSize = offset + facts.size;
-        if (facts.size != 0)
-            _allocations ~= InlineBody.FrameRange(offset, facts.size);
-        if (facts.alignment > _tempAlignment)
-            _tempAlignment = facts.alignment;
-
-        return offset;
+        return _code.reserveTemp(facts);
     }
 
     private void compileStatement(Statement statement) {
@@ -2618,7 +1855,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
     protected override void visitThrowBegin() {
         _openCold ~= ColdRange(_code.instructions.length, 0,
-            _code.callSites.length, 0, _hookSites);
+            _code.callSites.length, 0, _code.hookSites);
     }
 
     protected override size_t visitThrowOperand(
@@ -2652,7 +1889,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         _openCold.length--;
         range.end = _code.instructions.length;
         range.siteEnd = _code.callSites.length;
-        range.hooks = _hookSites - range.hooks;
+        range.hooks = _code.hookSites - range.hooks;
         // A nested throw belongs to this complete operand range.
         if (_openCold.length == 0)
             _code.cold ~= range;
@@ -3928,7 +3165,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             if (_closureOffset != size_t.max)
                 return _closureOffset;
 
-            _exposesFrame = true;
+            _code.exposesFrame = true;
             const result = reserveTemp(pointerFacts);
             emit(&opFrameAddress, result, 0, size_t.sizeof);
             return result;
@@ -9311,7 +8548,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             // by an inlined callee that only writes its own frame.
             if (dest == size_t.max) {
                 const inlinable = inlinableBodyOf(callee);
-                if (inlinable !is null && bodyWritesOnlyItsFrame(*inlinable)) {
+                if (inlinable !is null && inlinable.writesOnlyItsFrame) {
                     auto this_ = receiver.expression.isThisExp;
                     if (this_ !is null && this_.type.baseType.ty == Tclass)
                         return hiddenThisOffset(this_.var);
@@ -9503,14 +8740,17 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
         auto preparation = CallAdapter.Arguments.of(type, arguments);
         args ~= compileGuestArguments(preparation, calleeLayout,
-            inlinable !is null && bodyWritesOnlyItsFrame(*inlinable)
+            inlinable !is null && inlinable.writesOnlyItsFrame
                 && argumentsAreSideEffectFree(arguments));
 
         if (type.parameterList.varargs == VarArg.variadic)
             args ~= compileVariadicArguments(arguments, calleeLayout).guest;
 
         if (inlinable !is null) {
-            emitInlined(*inlinable, args, destOffset);
+            const windowSlot = inlinable.callWindow is null
+                ? size_t.max
+                : windowBaseSlot;
+            _code.appendInlined(*inlinable, args, destOffset, windowSlot);
             emitReceiverResult(returnShape, destOffset, receiverOffset);
             return;
         }
@@ -9675,7 +8915,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         if (_windowSlot == size_t.max)
             // The VM writes it when the function starts, with no
             // instruction naming it, so copy forwarding must not see it.
-            _windowSlot = reserveStorage(pointerFacts);
+            _windowSlot = _code.reserveStorage(pointerFacts);
         return _windowSlot;
     }
 
@@ -9694,12 +8934,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const window = CallSite.Window.of(
             windowBaseSlot, _windowDepth, layout.alignment,
             parametersEnd(layout), scratchBytes, scratchAlignment);
-        if (window.alignment > _tempAlignment)
-            _tempAlignment = window.alignment;
-        if (scratchAlignment > _tempAlignment)
-            _tempAlignment = scratchAlignment;
-        if (window.end > _windowReach)
-            _windowReach = window.end;
+        if (window.alignment > _code.frameAlignment)
+            _code.frameAlignment = window.alignment;
+        if (scratchAlignment > _code.frameAlignment)
+            _code.frameAlignment = scratchAlignment;
+        if (window.end > _code.windowReach)
+            _code.windowReach = window.end;
         return window;
     }
 
@@ -10583,7 +9823,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             Arg(lineOffset, 0, uint.sizeof),
         ] ~ extraArgs;
         _code.callSites ~= CallSite.native(plan, args, 0);
-        ++_hookSites;
+        ++_code.hookSites;
         emit(&opCall, discardResult, _code.callSites.length - 1, 0);
     }
 
