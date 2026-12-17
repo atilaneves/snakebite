@@ -14,7 +14,7 @@ module snakebite.ffi.names;
 // A datum that the program and another object can both define (a static
 // variable of a template instance, the type information that dmd emits in
 // each object that needs it) is, in a compile to RAM, a name with the
-// program's own copy (`Names.namedWithOwn`). `CallPlanStore.chosenCopy`
+// program's own copy (`Names.namedWithOwn`). `chosenCopy`
 // decides which copy is used when the program is made ready to run.
 //
 // In a program of several SBC files (a build of each module, issue #1015), a
@@ -27,7 +27,7 @@ module snakebite.ffi.names;
 // them (issue #1115). Two strong definitions of one symbol are an error. A
 // symbol that an SBC file defines goes before the process, as a linker takes
 // object files before libraries, except a weak datum
-// (`SymbolDefinition.usesProcessCopyFirst`).
+// (`asksProcess`).
 private:
 
 import snakebite.ffi.callplan: NativeSignature;
@@ -210,21 +210,39 @@ public struct SymbolDefinition {
     public DefinitionHere definition;
     // Whether the definition is weak, as the glossary says.
     public Flag!"weak" weak;
+}
 
-    // Whether the program uses the copy of the process, when the process has
-    // the symbol, before this definition: only for a weak datum. Native code
-    // in the process uses its own copy of a datum and cannot be made to use
-    // the copy of the program, so one copy of the datum is the copy of the
-    // process. A function has no state: the program runs its own copy, as a
-    // linker takes object files before libraries (ADR-0021).
-    public bool usesProcessCopyFirst() const @safe pure nothrow @nogc {
-        import std.sumtype: match;
 
-        return weak && definition.match!(
-            (in GuestFunction guest) => false,
-            (in DatumRef datum) => true,
-        );
-    }
+// Whether the program asks the process for the symbol whose definition in an
+// SBC file is `here`, or null: yes when no SBC file defines the symbol or a
+// weak datum does, and the copy of the process then goes first. Native
+// code in the process uses its own copy of a datum and cannot be made to use
+// the copy of the program, so one copy of the datum is the copy of the
+// process. A function has no state: the program runs its own copy, as a
+// linker takes object files before libraries (ADR-0021).
+public bool asksProcess(in SymbolDefinition* here) @safe pure nothrow @nogc {
+    import std.sumtype: match;
+
+    return here is null || here.weak && here.definition.match!(
+        (in GuestFunction guest) => false,
+        (in DatumRef datum) => true,
+    );
+}
+
+
+// The copy of a symbol that the program uses, in the order of ADR-0021: the
+// copy of the process, which is null when the process does not have the symbol
+// or is not asked (`asksProcess`); what `copyOf` gives for the definition
+// `here`; the program's own copy `own`. Null when there is none.
+public void* chosenCopy(CopyOf)(
+    in SymbolDefinition* here,
+    void* processCopy,
+    const(void)* own,
+    scope CopyOf copyOf,
+) {
+    if (processCopy !is null)
+        return processCopy;
+    return here is null ? cast(void*) own : copyOf(here.definition);
 }
 
 
@@ -409,7 +427,7 @@ public struct Names {
     // `start`, a datum of the static data of the program, becomes the
     // program's own copy of the symbol of `name`, unless it has one: the
     // copy that the program uses when the process does not have the symbol
-    // (`CallPlanStore.chosenCopy`). Under `_lock`. A copy that comes after
+    // (`chosenCopy`). Under `_lock`. A copy that comes after
     // the copy that the program uses was chosen (`keep`) would not be used:
     // that is a failure of snakebite.
     private void defineOwnLocked(Name* name, const(void)* start) {
