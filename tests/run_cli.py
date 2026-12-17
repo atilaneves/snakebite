@@ -1020,6 +1020,47 @@ def test_dependency_constructor_uses_project_directory(
     ).read_text() == "ran"
 
 
+# A program with a C `main` never starts the D runtime, so the module
+# constructors of its dependencies do not run, as in the native binary. An
+# edit of `main` to a C one changes no declaration that the image needs, yet it
+# must not keep the image of the D `main`.
+@pytest.mark.parametrize("backend", FILE_BACKENDS)
+def test_edit_to_c_main_stops_dependency_constructors(
+    tmp_path: Path, backend: str,
+) -> None:
+    write(
+        tmp_path / "dependency" / "dub.sdl",
+        f'name "{dub_name("cmain-dep")}"\ntargetType "library"\n',
+    )
+    write(
+        tmp_path / "dependency" / "source" / "dep.d",
+        """
+        module dep;
+        import core.stdc.stdio: puts;
+        shared static this() { puts("dependency constructor ran"); }
+        int answer() { return 42; }
+        """,
+    )
+    app = tmp_path / "app"
+    write(
+        app / "dub.sdl",
+        f'name "{dub_name("cmain-app")}"\n'
+        f'dependency "{dub_name("cmain-dep")}" path="../dependency"\n',
+    )
+    main = app / "source" / "app.d"
+    write(main, "module app;\nimport dep;\nint main() { return answer; }\n")
+    first = run_sb(f"--backend={backend}", "--no-optimise-image", ".", cwd=app)
+    assert first.returncode == 42, output(first)
+    assert "dependency constructor ran" in first.stdout
+
+    write(main, "module app;\nimport dep;\n"
+          "extern(C) int main() { return answer; }\n")
+    second = run_sb(f"--backend={backend}", "--no-optimise-image", ".", cwd=app)
+
+    assert second.returncode == 42, output(second)
+    assert "dependency constructor ran" not in second.stdout
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_import_paths_stay_relative_to_caller(
     tmp_path: Path, backend: str,

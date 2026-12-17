@@ -18,12 +18,11 @@ private:
 public int image(string[] args) {
     import snakebite.build.dependencyfile: writeRetargetedDependencyFile;
     import snakebite.image.preparation:
-        defaultCompiler, ImageBuild, ImageSource, Optimise;
+        defaultCompiler, ImageBuild, Optimise;
     import snakebite.project.loading: ProjectDirectory;
-    import std.algorithm.searching: any;
     import std.algorithm.sorting: partition;
     import std.algorithm.mutation: SwapStrategy;
-    import std.file: mkdirRecurse, readText, rmdirRecurse;
+    import std.file: mkdirRecurse, rmdirRecurse;
     import std.getopt: getopt;
     import std.path: buildPath, extension;
 
@@ -53,12 +52,6 @@ public int image(string[] args) {
         .partition!(isImageSource, SwapStrategy.stable);
     const sourcePaths = inputPaths[0 .. $ - linkerFiles.length];
     scope entered = ProjectDirectory(directory);
-    // The image source of each compile says whether the program of the
-    // compile has a C entry point. In a build of each module, only the
-    // compile of the module that defines that entry point says yes, and the
-    // image of the program defers the start of its modules when one does.
-    const deferStartup = sourcePaths
-        .any!(path => ImageSource.parse(path.readText).defersStartup);
     const build = ImageBuild(
         defaultCompiler,
         importPaths,
@@ -67,7 +60,6 @@ public int image(string[] args) {
         linkerFiles,
         linkerArguments,
         Optimise.yes,
-        deferStartup,
     );
 
     const staging = output ~ ".staging";

@@ -653,8 +653,7 @@ unittest {
         ++inputReads;
         return [dependency.idup];
     }
-    ProjectImageCache.Prepared makeImage(scope string delegate() source) {
-        source();
+    ProjectImageCache.Prepared makeImage() {
         return ProjectImageCache.Prepared(loadImage(symbolsLibrary), dependencyInputs());
     }
     cache.prepare(*image,
@@ -662,9 +661,9 @@ unittest {
             ++sources;
             return emptyImageSource;
         },
-        (scope string delegate() source) {
+        () {
             ++builds;
-            return makeImage(source);
+            return makeImage;
         }).should == true;
     builds.should == 1;
     sources.should == 1;
@@ -674,7 +673,7 @@ unittest {
     void failPreparation() {
         throw new Exception("An unchanged image must skip preparation");
     }
-    ProjectImageCache.Prepared failImage(scope string delegate()) {
+    ProjectImageCache.Prepared failImage() {
         failPreparation;
         assert(0);
     }
@@ -695,9 +694,9 @@ unittest {
     sources.should == 2;
     inputReads.should == 1;
     auto changedSettings = ProjectImageCache(record, "other settings", [root]);
-    changedSettings.prepare(hit, () => emptyImageSource, (scope string delegate() source) {
+    changedSettings.prepare(hit, () => emptyImageSource, () {
             ++builds;
-            return makeImage(source);
+            return makeImage;
         }).should == true;
     builds.should == 2;
     inputReads.should == 2;
@@ -706,9 +705,9 @@ unittest {
     const stamp = timeLastModified(dependency);
     sandbox.writeFile("dependency.d", "after!");
     setTimes(dependency, stamp, stamp);
-    changedSettings.prepare(hit, () => emptyImageSource, (scope string delegate() source) {
+    changedSettings.prepare(hit, () => emptyImageSource, () {
             ++builds;
-            return makeImage(source);
+            return makeImage;
         }).should == true;
     builds.should == 3;
     inputReads.should == 3;
@@ -718,9 +717,9 @@ unittest {
             ++sources;
             return emptyImageSource ~ "\nenum changedSource = 1;\n";
         },
-        (scope string delegate() source) {
+        () {
             ++builds;
-            return makeImage(source);
+            return makeImage;
         }).should == true;
     sources.should == 3;
     builds.should == 4;
@@ -728,8 +727,7 @@ unittest {
 
     auto empty = ProjectImageCache(buildPath(directory, "empty.json"),
         "settings", [root]);
-    empty.prepare(hit, () => "", (scope string delegate() source) {
-            source().should == "";
+    empty.prepare(hit, () => "", () {
             return ProjectImageCache.Prepared(DependencyImage.init, dependencyInputs());
         }).should == false;
 }
@@ -750,10 +748,9 @@ unittest {
     string[] dependencyInputs() {
         return [dependency.idup];
     }
-    ProjectImageCache.Prepared coldPreparation(scope string delegate() source) {
-        const generated = source();
+    ProjectImageCache.Prepared coldPreparation(in string source) {
         DependencyImage image;
-        if (generated.length)
+        if (source.length)
             image = loadImage(symbolsLibrary);
         return ProjectImageCache.Prepared(image, dependencyInputs());
     }
@@ -765,30 +762,34 @@ unittest {
     DependencyImage image;
 
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), &coldPreparation)
+        .prepare(image, () => countedSource(""), () => coldPreparation(""))
         .should == false;
     sources.should == 1;
 
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), &coldPreparation)
+        .prepare(image, () => countedSource(""), () => coldPreparation(""))
         .should == false;
     sources.should == 1;
 
     // A root edit that still calls no dependency template.
     sandbox.writeFile("root.d", "changed root");
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), &coldPreparation)
+        .prepare(image, () => countedSource(""), () => coldPreparation(""))
         .should == false;
     sources.should == 2;
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), &coldPreparation)
+        .prepare(image, () => countedSource(""), () => coldPreparation(""))
         .should == false;
     sources.should == 2;
 
     // A root edit that now calls one.
     sandbox.writeFile("root.d", "root that calls a dependency template");
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(emptyImageSource), &coldPreparation)
+        .prepare(
+            image,
+            () => countedSource(emptyImageSource),
+            () => coldPreparation(emptyImageSource),
+        )
         .should == true;
     sources.should == 3;
     image.path.length.should.not == 0;
@@ -796,24 +797,28 @@ unittest {
     // And back again.
     sandbox.writeFile("root.d", "root");
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), &coldPreparation)
+        .prepare(image, () => countedSource(""), () => coldPreparation(""))
         .should == false;
     sources.should == 4;
 
     // A dependency edit asks again, even with the roots unchanged.
     sandbox.writeFile("dependency.d", "after");
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(emptyImageSource), &coldPreparation)
+        .prepare(
+            image,
+            () => countedSource(emptyImageSource),
+            () => coldPreparation(emptyImageSource),
+        )
         .should == true;
     sources.should == 5;
 
     // Settings are an input of the answer too.
     sandbox.writeFile("dependency.d", "before");
     ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), &coldPreparation)
+        .prepare(image, () => countedSource(""), () => coldPreparation(""))
         .should == false;
     ProjectImageCache(record, "other settings", [root])
-        .prepare(image, () => countedSource(""), &coldPreparation)
+        .prepare(image, () => countedSource(""), () => coldPreparation(""))
         .should == false;
     sources.should == 7;
 }
@@ -831,8 +836,7 @@ unittest {
     const record = buildPath(directory, "project.json");
     sandbox.writeFile("generator-stand-in", "generator v1");
     const generator = sandbox.inSandboxPath("generator-stand-in");
-    ProjectImageCache.Prepared makeImage(scope string delegate() source) {
-        source();
+    ProjectImageCache.Prepared makeImage() {
         return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
     }
 
@@ -848,7 +852,7 @@ unittest {
             ++sourceCalls;
             return emptyImageSource;
         },
-        delegate ProjectImageCache.Prepared(scope string delegate()) {
+        delegate ProjectImageCache.Prepared() {
             throw new Exception("An unchanged generator must skip preparation");
         }).should == true;
     hit.path.should == image.path;
@@ -866,9 +870,9 @@ unittest {
             ++regeneratedSourceCalls;
             return emptyImageSource;
         },
-        (scope string delegate() source) {
+        () {
             ++builds;
-            return makeImage(source);
+            return makeImage;
         }).should == true;
     regeneratedSourceCalls.should == 1;
     builds.should == 1;
@@ -889,8 +893,7 @@ unittest {
     sandbox.writeFile("generator-b", "generator b, a different build");
     const generatorA = sandbox.inSandboxPath("generator-a");
     const generatorB = sandbox.inSandboxPath("generator-b");
-    ProjectImageCache.Prepared makeImage(scope string delegate() source) {
-        source();
+    ProjectImageCache.Prepared makeImage() {
         return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
     }
 
@@ -899,9 +902,9 @@ unittest {
         auto cache = ProjectImageCache(record, "settings", [root],
             defaultCompiler, generator);
         DependencyImage image;
-        cache.prepare(image, () => emptyImageSource, (scope string delegate() source) {
+        cache.prepare(image, () => emptyImageSource, () {
                 ++builds;
-                return makeImage(source);
+                return makeImage;
             }).should == true;
     }
 

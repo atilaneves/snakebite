@@ -2,7 +2,8 @@ module at.ffi.image;
 
 
 import ut;
-import snakebite.image.preparation: Optimise, defaultCompiler, prepareImage;
+import snakebite.image.preparation:
+    ImageBuild, ImageSource, Optimise, defaultCompiler, prepareImage;
 import snakebite.failure.report: SnakebiteException;
 import std.array: array;
 import std.conv: text;
@@ -16,6 +17,28 @@ import snakebite.project.loading: sourceSet;
 import snakebite.project.dependencies: prepareStartupDependencies;
 
 
+private ImageSource imageSource(in string declarations) {
+    return ImageSource(
+        moduleName: ImageSource.soleModuleName,
+        defersStartup: false,
+        declarations: declarations,
+    );
+}
+
+
+private ImageBuild plainBuild(in string compiler) {
+    return ImageBuild(
+        compiler: compiler,
+        importPaths: null,
+        stringImportPaths: null,
+        compilerArguments: null,
+        linkerFiles: null,
+        linkerArguments: null,
+        optimise: Optimise.no,
+    );
+}
+
+
 // `bin/at` is built with ldc2, so `defaultCompiler` is ldc2 here. The image
 // compiler invocation differs between ldc2 and dmd: another spelling for
 // version and debug flags, no `-allinst`, and another set of link flags.
@@ -26,7 +49,20 @@ import snakebite.project.dependencies: prepareStartupDependencies;
 @("image.versionAndDebugFlags")
 unittest {
     const sandbox = Sandbox();
-    auto image = prepareImage(q{
+    const build = ImageBuild(
+        compiler: defaultCompiler,
+        importPaths: null,
+        stringImportPaths: null,
+        compilerArguments: [
+            "-version=AtImageFlag",
+            "-debug",
+            "-debug=AtImageDebug",
+        ],
+        linkerFiles: null,
+        linkerArguments: null,
+        optimise: Optimise.no,
+    );
+    auto image = prepareImage(build, imageSource(q{
         export extern(C) int answer() {
             int result;
             version (AtImageFlag)
@@ -37,9 +73,7 @@ unittest {
                 result += 100;
             return result;
         }
-    }, sandbox.inSandboxPath("cache"), defaultCompiler, null, null, null,
-        ["-version=AtImageFlag", "-debug", "-debug=AtImageDebug"],
-        optimise: Optimise.no);
+    }), null, sandbox.inSandboxPath("cache"));
     alias Answer = extern(C) int function();
     (cast(Answer) image.resolve("answer"))().should == 142;
 }
@@ -84,13 +118,20 @@ unittest {
         dependency, "-of=" ~ objectPath]);
     compiled.status.shouldEqual(0, compiled.output);
 
-    auto image = prepareImage(q{
+    const build = ImageBuild(
+        compiler: defaultCompiler,
+        importPaths: [sandbox.inSandboxPath("deps")],
+        stringImportPaths: null,
+        compilerArguments: ["-preview=dip1000"],
+        linkerFiles: [objectPath],
+        linkerArguments: null,
+        optimise: Optimise.no,
+    );
+    auto image = prepareImage(build, imageSource(q{
         import image_unused_member;
 
         export extern(C) int answer() { return paintInt(42).get; }
-    }, sandbox.inSandboxPath("cache"), defaultCompiler, [dependency],
-        [sandbox.inSandboxPath("deps")], null, ["-preview=dip1000"],
-        [objectPath], optimise: Optimise.no);
+    }), [dependency], sandbox.inSandboxPath("cache"));
     alias Answer = extern(C) int function();
     (cast(Answer) image.resolve("answer"))().should == 42;
 }
@@ -183,10 +224,11 @@ unittest {
     const directory = sandbox.sandboxPath;
     (() {
         try {
-            auto image = prepareImage(q{
+            const build = plainBuild(defaultCompiler);
+            auto image = prepareImage(build, imageSource(q{
                 extern(C) int image_missing_dependency();
                 export extern(C) int answer() { return image_missing_dependency(); }
-            }, directory, optimise: Optimise.no);
+            }), null, directory);
         } catch (SnakebiteException error) {
             "Dependency image linking failed".shouldBeIn(error.msg);
             "image_missing_dependency".shouldBeIn(error.msg);
@@ -206,9 +248,10 @@ unittest {
     const directory = sandbox.sandboxPath;
     (() {
         try {
-            auto image = prepareImage(q{
+            const build = plainBuild("dmd");
+            auto image = prepareImage(build, imageSource(q{
                 export extern(C) int answer() { return 42; }
-            }, directory, "dmd", optimise: Optimise.no);
+            }), null, directory);
         } catch (SnakebiteException error) {
             "Dependency image compilation failed".shouldBeIn(error.msg);
             throw error;
