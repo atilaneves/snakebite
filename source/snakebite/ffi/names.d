@@ -14,8 +14,8 @@ module snakebite.ffi.names;
 // A datum that the program and another object can both define (a static
 // variable of a template instance, the type information that dmd emits in
 // each object that needs it) is, in a compile to RAM, a name with the
-// program's own copy (`Names.namedWithOwn`). `chosenCopy`
-// decides which copy is used when the program is made ready to run.
+// program's own copy (`Names.namedWithOwn`). `chosenCopy` decides which copy is
+// used when the program is made ready to run.
 //
 // In a program of several SBC files (a build of each module, issue #1015), a
 // function or a datum that a compile defines has its symbol in the SBC file
@@ -26,8 +26,7 @@ module snakebite.ffi.names;
 // definition in each SBC file that holds it, and the program keeps one of
 // them (issue #1115). Two strong definitions of one symbol are an error. A
 // symbol that an SBC file defines goes before the process, as a linker takes
-// object files before libraries, except a weak datum
-// (`asksProcess`).
+// object files before libraries, except a weak datum (`asksProcess`).
 private:
 
 import snakebite.ffi.callplan: NativeSignature;
@@ -223,10 +222,10 @@ public struct SymbolDefinition {
 public bool asksProcess(in SymbolDefinition* here) @safe pure nothrow @nogc {
     import std.sumtype: match;
 
-    return here is null || here.weak && here.definition.match!(
+    return here is null || (here.weak && here.definition.match!(
         (in GuestFunction guest) => false,
         (in DatumRef datum) => true,
-    );
+    ));
 }
 
 
