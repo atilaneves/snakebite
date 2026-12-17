@@ -34,14 +34,21 @@ public struct RuntimeTypes {
     import snakebite.language.definition: Definition;
     import snakebite.ffi.names: Linked, Name;
     import snakebite.host.sharedtable: SharedTable;
+    import snakebite.language.statics.classinfo: ClassRuntimeCache;
     import snakebite.language.statics.data: NativeData;
     import snakebite.native.value: TypeFacts;
 
     private Definition delegate(Dsymbol) const _whereDefined;
     private Linked!TypeInfo_Class _throwableInfo;
     private Linked!(void*) delegate(FuncDeclaration, ptrdiff_t) _methodAddress;
-    private Linked!TypeInfo_Class delegate(ClassDeclaration) _classInfo;
+    // Optional. Called with the class information that this built for a
+    // guest class.
+    private void delegate(ClassDeclaration, TypeInfo_Class) _classBuilt;
     private NativeData* _data;
+    // A guest class never reaches the code generator of dmd, so nothing
+    // emits its `TypeInfo_Class`, its vtables or its `.init` bytes as linked
+    // data. This builds them once for each class.
+    private ClassRuntimeCache _classRuntime;
     // Read without a lock by every thread that runs guest code
     // (ADR-0006); an entry is built once, under the compiler lock.
     private SharedTable!(Type, Linked!TypeInfo) _types;
@@ -73,13 +80,13 @@ public struct RuntimeTypes {
     public this(
         Definition delegate(Dsymbol) const whereDefined,
         Linked!(void*) delegate(FuncDeclaration, ptrdiff_t) methodAddress,
-        Linked!TypeInfo_Class delegate(ClassDeclaration) classInfo,
+        void delegate(ClassDeclaration, TypeInfo_Class) classBuilt,
         NativeData* data,
     ) {
         _whereDefined = whereDefined;
         enum throwable = "_D" ~ Throwable.mangleof[1 .. $] ~ "7__ClassZ";
         _methodAddress = methodAddress;
-        _classInfo = classInfo;
+        _classBuilt = classBuilt;
         _data = data;
         // A `TypeInfo` or a class information that another object holds is
         // the name of its symbol (`snakebite.ffi.names`): the compile reads
@@ -111,25 +118,66 @@ public struct RuntimeTypes {
     ) {
         if (!isNativeClass(declaration))
             return Linked!(const(void)[]).held(
-                _classInfo(declaration).held.m_init);
+                classInfo(declaration).held.m_init);
         return Linked!(const(void)[]).named(nativeClassSymbol(
             _nativeImages, declaration, initSuffix), declaration.structsize);
     }
 
     // The class information of `declaration`: native, or built by the
-    // program.
+    // program. The native metadata of a guest class: its vtable is native
+    // layout that host code with a guest object calls through, so each slot
+    // is a callable address.
     public Linked!TypeInfo_Class classInfo(ClassDeclaration declaration) {
-        return _classInfo(declaration);
+        if (auto found = _classRuntime.find(declaration))
+            return *found;
+
+        return buildClassInfo(declaration);
+    }
+
+    // Apart from `classInfo`: the delegate below captures `declaration`, so
+    // a function that holds it allocates a closure when it starts, and the
+    // lookup of a class that exists must not allocate.
+    private Linked!TypeInfo_Class buildClassInfo(ClassDeclaration declaration) {
+        import snakebite.language.statics.classinfo: classRuntimeInfo;
+
+        return _classRuntime.build(() => classRuntimeInfo(declaration, this));
+    }
+
+    // The initial image of an object of `declaration`, written at `place`.
+    public void writeClassImage(ClassDeclaration declaration, void* place) {
+        import snakebite.language.statics.classinfo: initialImage;
+
+        _classRuntime.run({ initialImage(declaration, place, this); });
+    }
+
+    // What the builder of class information (`classinfo`) needs of this.
+    package NativeData* nativeData() {
+        return _data;
+    }
+
+    package ref ClassRuntimeCache classRuntime() return {
+        return _classRuntime;
+    }
+
+    package Linked!(void*) methodAddress(
+        FuncDeclaration method, ptrdiff_t adjustment,
+    ) {
+        return _methodAddress(method, adjustment);
+    }
+
+    package void classBuilt(ClassDeclaration declaration, TypeInfo_Class info) {
+        if (_classBuilt !is null)
+            _classBuilt(declaration, info);
     }
 
     // Whether another object holds the class information of `declaration`,
     // and with it its vtable and its initial image.
-    public bool isNativeClass(ClassDeclaration declaration) {
+    package bool isNativeClass(ClassDeclaration declaration) {
         return !linkedClassInfo(declaration).isNull;
     }
 
     // The name of the vtable of the native class `declaration`.
-    public Linked!(const(void)*) nativeVtable(ClassDeclaration declaration) {
+    package Linked!(const(void)*) nativeVtable(ClassDeclaration declaration) {
         return Linked!(const(void)*).named(nativeClassSymbol(
             _nativeVtables, declaration, vtableSuffix));
     }
@@ -155,7 +203,7 @@ public struct RuntimeTypes {
 
     // What the `m_RTInfo` of `declaration` holds: a flag below a page, or
     // the type information that dmd makes for it.
-    public Linked!(immutable(void)*) rtInfo(AggregateDeclaration declaration) {
+    package Linked!(immutable(void)*) rtInfo(AggregateDeclaration declaration) {
         alias Info = Linked!(immutable(void)*);
 
         import snakebite.frontend.ast: OutBuffer;
@@ -269,7 +317,7 @@ public struct RuntimeTypes {
         if (classType.sym.isInterfaceDeclaration !is null)
             internalFailure("the runtime type of a class is a `TypeInfo_Class`");
 
-        return _classInfo(classType.sym);
+        return classInfo(classType.sym);
     }
 
     private Linked!TypeInfo build(Type type) {
@@ -349,12 +397,12 @@ public struct RuntimeTypes {
 
         TypeInfo info;
         if (classType !is null) {
-            auto classInfo = _classInfo(classType.sym);
+            auto classInformation = classInfo(classType.sym);
             if (classType.sym.isInterfaceDeclaration is null)
-                return Linked!TypeInfo.from(classInfo);
+                return Linked!TypeInfo.from(classInformation);
             auto interfaceInfo =
                 _data.newObject!TypeInfo_Interface(classType.sym);
-            _data.storeReference(cast(void*) &interfaceInfo.info, classInfo);
+            _data.storeReference(cast(void*) &interfaceInfo.info, classInformation);
             info = interfaceInfo;
         }
         else if (structType !is null)
@@ -516,23 +564,23 @@ public struct RuntimeTypes {
     // (`hasOwnCopy`): the name has the program's copy
     // (`NativeData.nameWithProgramCopy`), which this makes first
     // (`_classInfo`), and with it the program's vtable and initial image.
-    public Linked!TypeInfo_Class linkedClassInfo(
+    private Linked!TypeInfo_Class linkedClassInfo(
         ClassDeclaration declaration,
     ) {
         auto linked = linkedClass(declaration);
-        return linked.ownCopy ? _classInfo(declaration) : linked.name;
+        return linked.ownCopy ? classInfo(declaration) : linked.name;
     }
 
     // Whether the program and another object can both define the class
     // information of `declaration`.
-    public bool hasOwnCopy(ClassDeclaration declaration) {
+    package bool hasOwnCopy(ClassDeclaration declaration) {
         return linkedClass(declaration).ownCopy;
     }
 
     // The name of the class information of `declaration` when only another
     // object defines it, else null: for the code that makes the program's
     // own (`classinfo.classRuntimeInfo`).
-    public Linked!TypeInfo_Class classInfoName(
+    package Linked!TypeInfo_Class classInfoName(
         ClassDeclaration declaration,
     ) {
         return linkedClass(declaration).name;
@@ -542,7 +590,7 @@ public struct RuntimeTypes {
     // with `info`, which the program built, as its own copy, and the names
     // of its vtable and its initial image with theirs. Each name has its
     // copy from the step that makes it (`NativeData.nameWithProgramCopy`).
-    public Linked!TypeInfo_Class ownClassInfo(
+    package Linked!TypeInfo_Class ownClassInfo(
         ClassDeclaration declaration, TypeInfo_Class info,
     ) {
         Name* classInfoName;
@@ -606,7 +654,7 @@ public struct RuntimeTypes {
             return;
         eachClassDatum(
             declaration,
-            _classInfo(declaration).held,
+            classInfo(declaration).held,
             (string symbol, const(void)* start, NativeNames* table) {
                 _data.defineSymbol(symbol, start, where);
             },

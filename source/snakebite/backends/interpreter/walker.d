@@ -299,7 +299,7 @@ private struct Shared {
     // The static data, type information, class information, call plans and
     // callable addresses of the program.
     StaticWorld world;
-    // The reverse of `world.classRuntimeInfo`: which declaration a generated
+    // The reverse of `world.types.classInfo`: which declaration a generated
     // `TypeInfo_Class` stands for. An object's own dynamic type is read
     // straight out of its native layout (word 0's vtable, slot 0 - the
     // same place a real compiled object keeps its `classinfo`), the same
@@ -6689,7 +6689,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     // builds the native TypeInfo_Class metadata druntime needs for
     // allocation and classinfo, once per program.
     private TypeInfo_Class classRuntimeInfo(ClassDeclaration declaration) {
-        return ready(_shared.world.classRuntimeInfo(declaration));
+        return ready(_shared.world.types.classInfo(declaration));
     }
 
     // `Shared.callableAddress` needs no per-thread state (the vtable slot

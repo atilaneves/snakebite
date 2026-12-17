@@ -8,40 +8,9 @@ import snakebite.frontend.ast: AggregateDeclaration, ClassDeclaration,
     Expression, FuncDeclaration;
 import object: Interface, TypeInfo_Class;
 import snakebite.ffi.names: Linked;
-import snakebite.language.statics.data: NativeData;
+import snakebite.language.statics.typeinfo: RuntimeTypes;
 import snakebite.native.value: TypeFacts;
 
-
-// Callable addresses and field initializers differ between backends.
-// Object layout and DMD's resolved vtables do not.
-public struct Hooks {
-    public Linked!(void*) delegate(FuncDeclaration method, ptrdiff_t adjustment)
-        methodAddress;
-    // The name of the class information of a class that only another object
-    // defines, or null (`RuntimeTypes.classInfoName`).
-    public Linked!TypeInfo_Class delegate(ClassDeclaration declaration)
-        classInfoName;
-    // Whether another object holds the class information, the vtable and
-    // the initial image of a class (`RuntimeTypes.isNativeClass`).
-    public bool delegate(ClassDeclaration declaration) isNativeClass;
-    // The name of the vtable of a native class.
-    public Linked!(const(void)*) delegate(ClassDeclaration declaration)
-        nativeVtable;
-    public Linked!(immutable(void)*) delegate(AggregateDeclaration declaration)
-        rtInfo;
-    public void delegate(ClassDeclaration declaration, TypeInfo_Class info)
-        registerGenerated;
-    // The type data are data of the program: this reserves them and writes
-    // each address in them.
-    public NativeData* data;
-    // Whether the program and another object can both define the class
-    // information of a class (`RuntimeTypes.hasOwnCopy`).
-    public bool delegate(ClassDeclaration declaration) hasOwnCopy;
-    // The name of the class information of such a class, with the one that
-    // the program built as its own copy (`RuntimeTypes.ownClassInfo`).
-    public Linked!TypeInfo_Class delegate(
-        ClassDeclaration declaration, TypeInfo_Class info) ownClassInfo;
-}
 
 // How many pointers `typeid(object)` follows from the object reference
 // to its class information: the reference to the vtable, the vtable to
@@ -144,26 +113,25 @@ public struct ClassRuntimeCache {
 
 public Linked!TypeInfo_Class classRuntimeInfo(
     imported!"snakebite.frontend.ast".ClassDeclaration declaration,
-    ref ClassRuntimeCache cache,
-    Hooks hooks,
+    ref RuntimeTypes types,
 ) {
     import snakebite.frontend.ast: blake3, hasPointers, isAbstract, STC;
     import snakebite.frontend.dmd.functions: prettyNameOf;
 
-    if (auto cached = declaration in cache)
+    if (auto cached = declaration in types.classRuntime)
         return *cached;
     // A class that the program and another object can both define has the
     // name of its class information, and this builds the program's own copy.
-    const ownCopy = hooks.hasOwnCopy(declaration);
+    const ownCopy = types.hasOwnCopy(declaration);
     if (!ownCopy) {
-        auto linked = hooks.classInfoName(declaration);
+        auto linked = types.classInfoName(declaration);
         if (!linked.isNull) {
-            cache[declaration] = linked;
+            types.classRuntime[declaration] = linked;
             return linked;
         }
     }
 
-    auto data = hooks.data;
+    auto data = types.nativeData;
     auto info = data.newObject!TypeInfo_Class(declaration);
 
     const isInterface = declaration.isInterfaceDeclaration !is null;
@@ -199,7 +167,7 @@ public Linked!TypeInfo_Class classRuntimeInfo(
         if (!hasPointerData)
             info.m_flags |= TypeInfo_Class.ClassFlags.noPointers;
     }
-    data.storeReference(&info.m_RTInfo, hooks.rtInfo(declaration));
+    data.storeReference(&info.m_RTInfo, types.rtInfo(declaration));
     for (auto parent = declaration; parent !is null;
             parent = parent.baseClass)
         if (parent.dtor !is null) {
@@ -226,15 +194,14 @@ public Linked!TypeInfo_Class classRuntimeInfo(
     // Register before resolving methods: their bodies can refer to this
     // same class while its metadata is being built. The name is made with
     // its own copy.
-    auto result = ownCopy ? hooks.ownClassInfo(declaration, info)
+    auto result = ownCopy ? types.ownClassInfo(declaration, info)
         : Linked!TypeInfo_Class.held(info);
-    cache[declaration] = result;
-    if (hooks.registerGenerated !is null)
-        hooks.registerGenerated(declaration, info);
+    types.classRuntime[declaration] = result;
+    types.classBuilt(declaration, info);
 
     if (!isInterface && declaration.baseClass !is null)
         data.storeReference(cast(void*) &info.base,
-            classRuntimeInfo(declaration.baseClass, cache, hooks));
+            classRuntimeInfo(declaration.baseClass, types));
     // An `extern(C++)` class has no classinfo slot: its first virtual
     // method is at index 0.
     const firstMethod = declaration.vtblOffset;
@@ -245,10 +212,10 @@ public Linked!TypeInfo_Class classRuntimeInfo(
         if (declaration.defaultCtor !is null
                 && !(declaration.defaultCtor.storage_class & STC.disable))
             data.storeFunction(&info.defaultConstructor,
-                hooks.methodAddress(declaration.defaultCtor, 0));
+                types.methodAddress(declaration.defaultCtor, 0));
         if (declaration.tidtor !is null)
             data.storeFunction(&info.destructor,
-                hooks.methodAddress(declaration.tidtor, 0));
+                types.methodAddress(declaration.tidtor, 0));
         // Real compiled D (`glue/toobj.d`'s `ClassInfoToDt`) sets this
         // class's own `classInvariant` slot to `cd.inv`'s own compiled
         // address directly - the merged invariant `funcsem.addInvariant`
@@ -259,7 +226,7 @@ public Linked!TypeInfo_Class classRuntimeInfo(
         // one level `declaration` itself owns.
         if (declaration.inv !is null)
             data.storeFunction(&info.classInvariant,
-                hooks.methodAddress(declaration.inv, 0));
+                types.methodAddress(declaration.inv, 0));
         foreach (i; firstMethod .. declaration.vtbl.length) {
             auto method = declaration.vtbl[i].isFuncDeclaration;
             import snakebite.frontend.ast: isAbstract;
@@ -273,7 +240,7 @@ public Linked!TypeInfo_Class classRuntimeInfo(
             }
             if (method !is null)
                 data.storeFunction(&info.vtbl[i],
-                    hooks.methodAddress(method, 0));
+                    types.methodAddress(method, 0));
         }
     }
 
@@ -285,14 +252,14 @@ public Linked!TypeInfo_Class classRuntimeInfo(
     foreach (i; 0 .. interfaceCount) {
         auto base = (*declaration.vtblInterfaces)[i];
         data.storeReference(cast(void*) &info.interfaces[i].classinfo,
-            classRuntimeInfo(base.sym, cache, hooks));
+            classRuntimeInfo(base.sym, types));
         info.interfaces[i].offset = base.offset;
     }
 
     // An opaque class has no size, so its initialiser has no slots.
     if (!isInterface && info.m_init.length != 0)
         writeImage(declaration, cast(ubyte*) info.m_init.ptr,
-            Linked!(const(void)*).held(info.vtbl.ptr), info, cache, hooks);
+            Linked!(const(void)*).held(info.vtbl.ptr), info, types);
     return result;
 }
 
@@ -303,17 +270,17 @@ public Linked!TypeInfo_Class classRuntimeInfo(
 // reads the memory of a native class.
 public void initialImage(
     ClassDeclaration declaration, void* place,
-    ref ClassRuntimeCache cache, Hooks hooks,
+    ref RuntimeTypes types,
 ) {
-    if (!hooks.isNativeClass(declaration))
-        return hooks.data.copyBytes(place,
-            classRuntimeInfo(declaration, cache, hooks).held.m_init);
+    if (!types.isNativeClass(declaration))
+        return types.nativeData.copyBytes(place,
+            classRuntimeInfo(declaration, types).held.m_init);
 
     import core.stdc.string: memset;
 
     memset(place, 0, declaration.structsize);
     writeImage(declaration, cast(ubyte*) place,
-        hooks.nativeVtable(declaration), null, cache, hooks);
+        types.nativeVtable(declaration), null, types);
 }
 
 // The words of the image of `declaration` at `place`, with the vtable
@@ -328,17 +295,17 @@ public void initialImage(
 // which a class below that base replaces a method.
 private void writeImage(
     ClassDeclaration declaration, ubyte* place, Linked!(const(void)*) vtable,
-    TypeInfo_Class ownInfo, ref ClassRuntimeCache cache, Hooks hooks,
+    TypeInfo_Class ownInfo, ref RuntimeTypes types,
 ) {
     import snakebite.native.address: Target;
 
-    auto data = hooks.data;
+    auto data = types.nativeData;
     auto base = declaration.baseClass;
     const isNative = ownInfo is null;
     const copiesBase = base !is null && !isNative
-        && !hooks.isNativeClass(base);
+        && !types.isNativeClass(base);
     if (copiesBase)
-        data.copyBytes(place, classRuntimeInfo(base, cache, hooks).held.m_init);
+        data.copyBytes(place, classRuntimeInfo(base, types).held.m_init);
     data.storeReference(place, vtable);
 
     for (auto parent = declaration; parent !is null;
@@ -348,9 +315,9 @@ private void writeImage(
             data.fillFields(parent, place);
         auto parentInfo = parent is declaration && !isNative
             ? Linked!TypeInfo_Class.held(ownInfo)
-            : classRuntimeInfo(parent, cache, hooks);
+            : classRuntimeInfo(parent, types);
         const parentIsNative = parent is declaration
-            ? isNative : hooks.isNativeClass(parent);
+            ? isNative : types.isNativeClass(parent);
         foreach (i; 0 .. parent.vtblInterfaces.length) {
             auto interface_ = (*parent.vtblInterfaces)[i];
             auto slot = place + interface_.offset;
@@ -360,7 +327,7 @@ private void writeImage(
                         parentInfo, i);
                 continue;
             }
-            auto table = _interfaceVtable(declaration, interface_, hooks);
+            auto table = _interfaceVtable(declaration, interface_, types);
             if (table.length != 0 && interface_.sym.vtblOffset) {
                 if (parentIsNative)
                     data.storeInterface(&table[0],
@@ -402,7 +369,7 @@ private bool replaces(
 private void*[] _interfaceVtable(
     imported!"snakebite.frontend.ast".ClassDeclaration declaration,
     imported!"snakebite.frontend.ast".BaseClass* base,
-    Hooks hooks,
+    ref RuntimeTypes types,
 ) {
     import snakebite.frontend.ast: fillVtbl, FuncDeclarations;
 
@@ -410,7 +377,7 @@ private void*[] _interfaceVtable(
     base.fillVtbl(declaration, &methods, 0);
     if (methods.length == 0)
         return null;
-    auto data = hooks.data;
+    auto data = types.nativeData;
     auto table = cast(void*[]) data.reserve(
         TypeFacts(methods.length * (void*).sizeof, (void*).alignof),
         declaration).bytes;
@@ -423,7 +390,7 @@ private void*[] _interfaceVtable(
         const adjustment = -cast(ptrdiff_t) base.offset
             + (method.interfaceVirtual is null
                 ? 0 : method.interfaceVirtual.offset);
-        data.storeFunction(&table[i], hooks.methodAddress(method, adjustment));
+        data.storeFunction(&table[i], types.methodAddress(method, adjustment));
     }
     return table;
 }
