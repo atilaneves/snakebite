@@ -36,10 +36,10 @@ public struct TlsDescriptor {
     // Set when the variable's storage is native (a dependency image's
     // own thread-local, or an `extern` one), or can be (a variable of a
     // template instance, which has `templateBytes` too): the linker name
-    // that `CallPlanStore.threadLocalAddressIfPresent` answers, on each
+    // that `CallPlanStore.threadLocalCopy` answers, on each
     // thread, with that thread's copy in the image's TLS block. No copy is
     // made from a template when the process has the symbol
-    // (`CallPlanStore.chosenCopy`), so native code and guest code on one
+    // (`snakebite.ffi.names.chosenCopy`), so native code and guest code on one
     // thread reach the same bytes.
     public string nativeName;
     // The declaration of the variable, for the failure of a symbol that no
@@ -111,38 +111,21 @@ public struct TlsSlots {
         // A variable that an SBC file defines has one copy on each thread,
         // made from the descriptor of the definition, as a linker gives a
         // thread-local symbol one place in the thread-local block of the
-        // process. The copy of the process goes first for a variable that
-        // no SBC file defines or that other objects can define too
-        // (`SymbolDefinition.usesProcessCopyFirst`), as for any other datum
-        // (`CallPlanStore.chosenCopy`). It is resolved on this thread: a
-        // thread-local symbol's address is the calling thread's own, so
-        // another thread's answer would be that thread's copy.
+        // process. No other object can name a variable with no `nativeName`.
         const name = descriptor.nativeName;
-        const here = name.length ? _store.names.definitionHere(name) : null;
-        const asksProcess = name.length
-            && (here is null || here.usesProcessCopyFirst);
         // `auto`: the copy of a thread is written through `native`.
-        auto processCopy = asksProcess
-            ? _store.threadLocalAddressIfPresent(name)
-            : null;
-        const defining = here is null ? null : descriptorOf(here.definition);
-        void* native;
-        if (processCopy !is null)
-            native = processCopy;
-        // No SBC file defines the variable: the program's own copy is made
-        // below from the template, and a variable with no template is a
-        // symbol that no object defines.
-        else if (defining is null) {
-            if (name.length && descriptor.templateBytes is null)
-                throw CallPlanStore.missing(name, descriptor.declaredBy);
-        }
-        // Another descriptor is the definition: its copy is the one copy.
-        else if (defining !is descriptor)
-            native = slotFor(defining).ptr;
-        // Else this descriptor is the definition: its copy is made below from
-        // its own template.
+        auto native = name.length == 0
+            ? null
+            : _store.threadLocalCopy(name, (in DefinitionHere definition) {
+                const defining = descriptorOf(definition);
+                return defining is descriptor ? null : slotFor(defining).ptr;
+            });
         if (native !is null)
             entry.bytes = native;
+        else if (name.length && descriptor.templateBytes is null)
+            throw CallPlanStore.missing(name, descriptor.declaredBy);
+        // The copy is made from the template of this descriptor: it is the
+        // definition, or no other object has the variable.
         else {
             import core.memory: GC;
             import core.stdc.string: memcpy;

@@ -5,8 +5,8 @@ private:
 
 import snakebite.ffi.callback: CallbackBridge, CallbackHandler;
 import snakebite.ffi.callplan: CallPlan, NativeSignature, Pending, planOf;
-import snakebite.ffi.names: DefinitionHere, GuestFunction, Linked, Name,
-    Names;
+import snakebite.ffi.names: asksProcess, chosenCopy, DefinitionHere,
+    GuestFunction, Linked, Name, Names;
 import snakebite.ffi.symbol: Resolver;
 import snakebite.image.dependency: DependencyImage;
 import snakebite.native.address: DatumRef, Target;
@@ -50,7 +50,7 @@ public struct CallPlanStore {
     // (`Names.defineHere`), then, for any other symbol, the copy that
     // `chosenCopy` decides, which is the process or the program's copy: the
     // own copy (`Names.namedWithOwn`) or a weak datum of an SBC file
-    // (`SymbolDefinition.usesProcessCopyFirst`).
+    // (`asksProcess`).
     public void* addressIfPresent(Name* name) {
         import core.atomic: atomicLoad, atomicStore, MemoryOrder;
 
@@ -76,21 +76,18 @@ public struct CallPlanStore {
 
     // The address that `name`, which no adjustment reaches, keeps for its
     // symbol (`addressIfPresent`). The process is asked only when its copy
-    // can be the one that the program uses.
+    // can be the one that the program uses, and outside the lock of `keep`.
     private void* keptAddressOfSymbol(Name* name) {
         const here = names.definitionHere(name.symbol);
-        if (here !is null && !here.usesProcessCopyFirst)
-            return names.keep(name, (own) {
-                return addressOfDefinition(here.definition) + name.distance;
-            });
         // `auto`: `chosenCopy` takes a mutable pointer.
-        auto processCopy = resolver.resolve(name.symbol);
+        auto processCopy = here.asksProcess
+            ? resolver.resolve(name.symbol)
+            : null;
         return names.keep(name, (own) {
-            const programCopy = here is null
-                ? own
-                : addressOfDefinition(here.definition);
             // `auto`: the address that `keep` takes is mutable.
-            auto copy = chosenCopy(processCopy, programCopy);
+            auto copy = here.chosenCopy(
+                processCopy, own, &addressOfDefinition,
+            );
             return copy is null ? Name.absent : copy + name.distance;
         });
     }
@@ -106,15 +103,15 @@ public struct CallPlanStore {
     }
 
     // The guest function that an SBC file defines for the code that `plan`
-    // names (`Names.defineHere`), or null. A function of an SBC file goes
-    // before the process, weak or strong.
+    // names (`Names.defineHere`), or null when the program asks the process
+    // for the symbol (`asksProcess`) or no function defines it.
     public const(void)* guestDefinitionOf(const(CallPlan)* plan) const
             @safe pure nothrow @nogc {
         const name = plan.name;
         if (name is null)
             return null;
         const here = names.definitionHere(name.symbol);
-        if (here is null)
+        if (here.asksProcess)
             return null;
         return here.definition.match!(
             (in GuestFunction guest) => guest.code,
@@ -128,21 +125,20 @@ public struct CallPlanStore {
         return name.adjusted ? name.adjusted.code : name;
     }
 
-    // The one decision for a datum that the program and another object can
-    // both define: the copy of the process, `processCopy`, when the process
-    // has the symbol, else the program's copy `own`. Null when there is
-    // neither. A program asks when it makes the datum ready to run; a
-    // compile to an SBC file never asks.
-    public static void* chosenCopy(
-        void* processCopy, const(void)* own,
-    ) pure nothrow @nogc {
-        return processCopy !is null ? processCopy : cast(void*) own;
-    }
-
-    // This thread's address of the thread-local symbol `symbol`, or null when
-    // the process does not have it.
-    public void* threadLocalAddressIfPresent(in char[] symbol) const {
-        return resolver.resolveThreadLocal(symbol);
+    // This thread's copy of the thread-local symbol `symbol`, or null when the
+    // program makes it from its own template. `copyOf` gives this thread's
+    // copy for a definition in an SBC file (`chosenCopy`). The answer is never
+    // kept in a `Name`: it is wrong for every other thread.
+    public void* threadLocalCopy(CopyOf)(
+        in char[] symbol, scope CopyOf copyOf,
+    ) const {
+        const here = names.definitionHere(symbol);
+        // `auto`: `chosenCopy` takes a mutable pointer.
+        auto processCopy = here.asksProcess
+            ? resolver.resolveThreadLocal(symbol)
+            : null;
+        enum noOwnCopy = null;
+        return here.chosenCopy(processCopy, noOwnCopy, copyOf);
     }
 
     // `linked` as the program uses it when it runs: a name gives the
