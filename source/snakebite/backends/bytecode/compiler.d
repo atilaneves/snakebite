@@ -472,7 +472,7 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
     package Linked!TypeInfo_Class classRuntimeInfo(
         ClassDeclaration declaration,
     ) {
-        return _staticWorld.types.classInfo(declaration);
+        return _staticWorld.classRuntimeInfo(declaration);
     }
 
     // The compiled function of `method`, as the word that stands for its

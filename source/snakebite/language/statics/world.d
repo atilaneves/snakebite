@@ -87,6 +87,13 @@ public struct StaticWorld {
         );
     }
 
+    // The class information of a guest class (`RuntimeTypes.classInfo`).
+    public Linked!TypeInfo_Class classRuntimeInfo(
+        ClassDeclaration declaration,
+    ) {
+        return types.classInfo(declaration);
+    }
+
     // The function that a call of `function_` runs.
     public FuncDeclaration definitionOf(FuncDeclaration function_) {
         return callSelection.definitionOf(
