@@ -362,25 +362,36 @@ public FusedPreparation prepareFused(
     import std.file: exists;
     import std.path: buildPath;
 
-    auto stopWatch = StopWatch(AutoStart.yes);
+    const stopWatch = StopWatch(AutoStart.yes);
     if (isDubProject(directory))
         notImplemented("a dub project", directory);
     if (sources.files.length != 1)
         notImplemented(
-            "a program that does not have one source file", directory);
+            "a program that does not have one source file",
+            directory,
+        );
 
+    // `auto`: a range changes when it is read.
     auto objectFiles = hostCompiler.hostImportPaths
         .map!(path => path.buildPath("object.d"))
         .find!exists;
     if (objectFiles.empty)
         throw new Exception("the import paths have no `object.d`");
+    // `auto`: the compile and the run change the program.
     auto made = newProgram(/*image*/ null, jit);
     const validity = compile(
-        sources.files[0], objectFiles.front, *made.program, *made.runner);
+        sources.files[0],
+        objectFiles.front,
+        *made.program,
+        *made.runner,
+    );
 
     FusedPreparation result;
     result.report = PreparationReport(
-        Project(directory, sources), discovery, stopWatch.peek);
+        Project(directory, sources),
+        discovery,
+        stopWatch.peek,
+    );
     if (validity == Validity.valid)
         result.program = made;
     else
@@ -392,10 +403,12 @@ public FusedPreparation prepareFused(
 // Runs the program that `prepareFused` made, as `executeLoaded` runs one from
 // a file.
 public ExecutionReport executeFused(
-    LoadedProgram program, in string[] arguments,
+    LoadedProgram program,
+    in string[] arguments,
 ) {
     import std.datetime.stopwatch: AutoStart, StopWatch;
 
+    // `auto`: the run reads it as a `ref`.
     auto stopWatch = StopWatch(AutoStart.yes);
     return runOnce(program, arguments, stopWatch);
 }

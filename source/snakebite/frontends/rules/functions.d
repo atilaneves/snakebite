@@ -5,8 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.reading: Reading;
-import snakebite.frontends.syntax.representation:
-    BasicType, Node, Representation;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType;
 
 
 // What a call needs to know of a function: its declaration, and where its
@@ -35,57 +35,65 @@ package(snakebite.frontends) struct FunctionType {
 }
 
 
-// What the rules say of the function declaration at `node`, whose code will
-// be in `code`. The type of a parameter that is `void` makes it null.
-package(snakebite.frontends) FunctionType* functionType(
-    in Representation* syntax, in uint node,
+// What the rules say of the function declaration at `node`, whose code will be
+// in `code`. `parameters` is the storage for the parameters. Null when a
+// parameter has the type `void`.
+package(snakebite.frontends)
+    imported!"std.typecons".Nullable!FunctionType functionType(
+    in imported!"snakebite.frontends.syntax.representation".Representation*
+        syntax,
+    in NodeIndex node,
     imported!"snakebite.backends.bytecode.vm".Function* code,
+    ref imported!"snakebite.frontends.syntax.column".Arrays!(
+        FunctionType.Parameter) parameters,
 ) @safe nothrow pure {
     import snakebite.frontends.rules.types: factsOf;
+    import std.algorithm.searching: count;
+    import std.typecons: nullable, Nullable;
 
-    const first = node + 3; // after its type and its name
-    uint end = first;
-    while (syntax.nodes[end].kind == Node.Kind.parameter)
-        ++end;
-
-    auto type = new FunctionType;
-    type.returnType = syntax.nodes[node + 1].type;
-    type.parameters = new FunctionType.Parameter[end - first];
+    FunctionType type;
+    type.returnType = syntax.node(syntax.firstChild(node)).type;
+    type.parameters = parameters.take(syntax.parameters(node).count);
     type.code = code;
-    foreach (i, ref parameter; type.parameters) {
-        parameter.type = syntax.nodes[first + i].type;
+    size_t numDone;
+    foreach (declared; syntax.parameters(node)) {
+        // `auto`: it gets its type and its place.
+        auto parameter = &type.parameters[numDone++];
+        parameter.type = declared.type;
         if (parameter.type == BasicType.void_)
-            return null;
+            return Nullable!FunctionType.init;
         parameter.offset = type.frame.reserve(parameter.type.factsOf);
     }
-    return type;
+    return type.nullable;
 }
 
 
-// Reads the body at `node` of a function of `type` and writes its code to
-// `reading`. The result says whether the body is valid.
+// Reads the body at `node` of a function of `type` with `reading`, and writes
+// its code to `writer`. The result says whether the body is valid.
 package(snakebite.frontends)
-    imported!"snakebite.frontends.syntax.parser".Validity readBody(Host)(
-    ref Reading!Host reading, in FunctionType* type, in uint node,
+    imported!"snakebite.frontends.syntax.parser".Validity readBody(Lookup)(
+    ref Reading!Lookup reading,
+    imported!"snakebite.backends.bytecode.writer".CodeWriter writer,
+    in FunctionType* type,
+    in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.reading: Local;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.rules.types: factsOf;
     import snakebite.frontends.syntax.parser: Validity;
 
-    reading.returnType = type.returnType;
-    reading.code.beginFrame(type.frame.size, type.frame.alignment);
+    reading.restart(writer, type.returnType);
+    reading.beginFrame(type.frame.size, type.frame.alignment);
     foreach (parameter; type.parameters) {
-        reading.code.addDeclared(
-            parameter.offset, parameter.type.factsOf.size);
-        reading.locals.put(
-            Reading!Host.Local(parameter.type, parameter.offset));
+        reading.addDeclared(parameter.offset, parameter.type.factsOf.size);
+        reading.locals.put(Local(parameter.type, parameter.offset));
     }
 
     const flow = statement(reading, node);
     if (flow.falls) {
         if (type.returnType != BasicType.void_)
             reading.invalid;
-        reading.code.returnVoid;
+        reading.returnVoid;
     }
     return reading.isInvalid ? Validity.invalid : Validity.valid;
 }

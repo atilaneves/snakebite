@@ -16,6 +16,14 @@ package(snakebite) struct HostCallLayout {
     package(snakebite) struct Argument {
         @plain package(snakebite) size_t offset;
         @plain package(snakebite) size_t width;
+
+        // An argument that the frame has at `offset`, of a type with `facts`.
+        package(snakebite) static Argument of(
+            in size_t offset,
+            in imported!"snakebite.native.value".TypeFacts facts,
+        ) @safe @nogc nothrow pure {
+            return Argument(offset, facts.size);
+        }
     }
 
     // How errors name the function.

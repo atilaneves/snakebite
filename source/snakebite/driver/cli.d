@@ -315,12 +315,12 @@ public CliResult parseArgs(string[] args) {
     import snakebite.backends: parseBackendName, validBackendNames;
     import snakebite.build: parseBuildName, validBuildNames;
     import snakebite.driver.options: backendOption, parseProjectOptions;
+    import std.conv: ConvException;
     import std.getopt: GetOptException;
 
     CliResult result;
     string backendName = "bytecode";
     string buildName = "off";
-    string frontendName = "dmd";
 
     typeof(parseProjectOptions(args, result.options.project)) helpInfo;
     try {
@@ -328,7 +328,7 @@ public CliResult parseArgs(string[] args) {
             args,
             result.options.project,
             backendOption(backendName).expand,
-            "frontend", frontendHelp, &frontendName,
+            "frontend", frontendHelp, &result.options.frontend,
             "jit-perf-map", jitPerfMapHelp, &result.options.jitPerfMap,
             "no-optimise-image", "Build the dependency image without optimisation (faster build, slower run).",
                 &result.options.noOptimiseImage,
@@ -338,6 +338,12 @@ public CliResult parseArgs(string[] args) {
         );
     } catch (GetOptException exception) {
         return CliResult(1, exception.msg);
+    } catch (ConvException) {
+        // The name of a frontend is the only value that `getopt` converts.
+        return CliResult(
+            /*status*/ 1,
+            "unknown frontend\nvalid frontends: " ~ validFrontendNames,
+        );
     }
 
     if (helpInfo.helpWanted) {
@@ -351,13 +357,6 @@ public CliResult parseArgs(string[] args) {
             1,
             "unknown backend: " ~ backendName ~ "\n" ~
                 "valid backends: " ~ validBackendNames,
-        );
-
-    if (!parseFrontendName(frontendName, result.options.frontend))
-        return CliResult(
-            1,
-            "unknown frontend: " ~ frontendName ~ "\n" ~
-                "valid frontends: " ~ validFrontendNames,
         );
 
     if (!parseBuildName(buildName, result.options.build))
@@ -375,20 +374,6 @@ public CliResult parseArgs(string[] args) {
     if (const diagnostic = buildConflict(result.options))
         return CliResult(1, diagnostic ~ "\n" ~ helpText);
     return result;
-}
-
-
-// Sets `frontend` to the one that `name` spells, or returns false.
-private bool parseFrontendName(in string name, out Frontend frontend) {
-    import std.conv: text;
-    import std.traits: EnumMembers;
-
-    foreach (member; EnumMembers!Frontend)
-        if (name == text(member)) {
-            frontend = member;
-            return true;
-        }
-    return false;
 }
 
 

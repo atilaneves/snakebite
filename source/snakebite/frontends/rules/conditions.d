@@ -5,15 +5,19 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.conversions: conversionsOf;
-import snakebite.frontends.rules.expressions: castTo, expression, lastOperand;
+import snakebite.frontends.rules.conversions:
+    conversionsAfterCast, conversionsOf;
+import snakebite.frontends.rules.expressions:
+    castRange, castTo, expression, lastOperand, operand;
 import snakebite.frontends.rules.operators:
-    comparisonOf, foldedOperands, isComparison, operandsOf;
+    BoolOperands, comparisonOf, foldedOperands, isComparison, operandsOf;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.reading: Reading;
 import snakebite.frontends.rules.types: commonType, factsOf;
-import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.representation: BasicType, Node, Operator;
+import snakebite.frontends.rules.value: Conversions, Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, ConditionalParts, Node, OperandParts, Operator;
 
 
 // Whether a condition has one value whatever the program does. The operands
@@ -30,23 +34,25 @@ package Truth truthOf(in bool value) @safe @nogc nothrow pure {
 }
 
 
-package Value negation(Host)(ref Reading!Host reading, in uint node) {
-    if (isPlainAssignment(reading, node + 1))
+package Value negation(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+    const operand = reading.firstChild(node);
+    if (isPlainAssignment(reading, operand))
         return reading.invalid;
-    const value = lastOperand(reading, node + 1);
+    const value = lastOperand(reading, operand);
     if (reading.isInvalid)
         return Value.init;
     if (value.isConstant)
         return Value.ofConstant(value.constant == 0, BasicType.bool_);
     const place = reading.owned(value).place;
-    reading.code.reduceToNot(place, value.type.factsOf.size);
+    reading.reduceToNot(place, value.type.factsOf.size);
     return Value.ofPlace(place, BasicType.bool_);
 }
 
 
 // D refuses `a = b` as a condition: it is usually a `==` with a fault.
-package bool isPlainAssignment(Host)(
-    ref const Reading!Host reading, in uint node,
+package bool isPlainAssignment(Lookup)(
+    ref const Reading!Lookup reading,
+    in NodeIndex node,
 ) {
     const item = reading.node(node);
     return item.kind == Node.Kind.assign && item.operator == Operator.none;
@@ -57,21 +63,25 @@ package bool isPlainAssignment(Host)(
 // is `jumpWhen`, and to the next instruction when it is not. When the
 // condition has always the same value, the code can go to the next instruction
 // for both: the caller knows which part cannot be reached.
-package Truth branchOn(Host)(
-    ref Reading!Host reading, in uint node, in bool jumpWhen,
+package Truth branchOn(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+    in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    if (isPlainAssignment(reading, node)) {
+    if (isPlainAssignment(reading, node))
         reading.invalid;
+    if (reading.isInvalid)
         return Truth.unknown;
-    }
     const item = reading.node(node);
     if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr)
         return branchOnLogical(reading, node, jumpWhen, jumps);
     if (item.kind == Node.Kind.not) {
-        const truth = branchOn(reading, node + 1, !jumpWhen, jumps);
+        const truth =
+            branchOn(reading, reading.firstChild(node), !jumpWhen, jumps);
         return truth == Truth.unknown
-            ? truth : truthOf(truth == Truth.alwaysFalse);
+            ? truth
+            : truthOf(truth == Truth.alwaysFalse);
     }
     if (item.kind == Node.Kind.binary && item.operator.isComparison)
         return branchOnComparison(reading, node, jumpWhen, jumps);
@@ -81,53 +91,108 @@ package Truth branchOn(Host)(
         return Truth.unknown;
     if (value.isConstant)
         return truthOf(value.constant != 0);
-    reading.code.addPending(jumps, reading.code.branch(
-        jumpWhen, value.place, value.type.factsOf.size));
+    const width = value.type.factsOf.size;
+    reading.addPending(jumps, reading.branch(jumpWhen, value.place, width));
     return Truth.unknown;
 }
 
 
-private Truth branchOnLogical(Host)(
-    ref Reading!Host reading, in uint node, in bool jumpWhen,
+// Whether an operand of `kind`, which is `andAnd` or `orOr`, decides the value
+// alone when it is true. If not, it does so when it is false.
+package bool decidingValueOf(in Node.Kind kind) @safe @nogc nothrow pure
+in (kind == Node.Kind.andAnd || kind == Node.Kind.orOr)
+{
+    return kind == Node.Kind.orOr;
+}
+
+
+private Truth branchOnLogical(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+    in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    // The left operand decides alone when it has this value.
-    const deciding = reading.node(node).kind == Node.Kind.orOr;
-    const left = node + 1;
-    const right = reading.syntax.after(left);
+    const deciding = decidingValueOf(reading.node(node).kind);
+    const right = reading.parts!OperandParts(node).right;
 
     CodeWriter.PendingJumps skips;
     const leftTruth = jumpWhen == deciding
-        ? branchOn(reading, left, deciding, jumps)
-        : branchOn(reading, left, deciding, skips);
-    if (reading.isInvalid)
-        return Truth.unknown;
+        ? branchOnLeft(reading, node, jumps)
+        : branchOnLeft(reading, node, skips);
     Truth rightTruth;
     if (leftTruth == truthOf(deciding))
-        reading.readUnreachable({
-            CodeWriter.PendingJumps unused;
-            branchOn(reading, right, jumpWhen, unused);
-        });
+        readUnreachableCondition(reading, right);
     else
         rightTruth = branchOn(reading, right, jumpWhen, jumps);
-    if (reading.isInvalid)
-        return Truth.unknown;
     // The right operand is always `jumpWhen`, and only the left one decides.
     if (leftTruth == Truth.unknown && jumpWhen != deciding
             && rightTruth == truthOf(jumpWhen))
-        reading.code.addPending(jumps, reading.code.jump);
-    reading.code.resolve(skips, reading.code.numInstructions);
+        reading.addPending(jumps, reading.jump);
+    reading.resolveHere(skips);
 
-    if (leftTruth == truthOf(deciding) || rightTruth == truthOf(deciding))
-        return truthOf(deciding);
-    if (leftTruth != Truth.unknown)
-        return rightTruth;
-    return Truth.unknown;
+    return combinedTruth(leftTruth, rightTruth, deciding);
 }
 
 
-private Truth branchOnComparison(Host)(
-    ref Reading!Host reading, in uint node, in bool jumpWhen,
+// Reads the left operand of the `&&` or `||` at `node`. The code goes to
+// `jumps` when that operand decides the value.
+//
+// The operands of a chain, as in `a && b && c`, all do the same, so this
+// function goes over them and does not call itself for each.
+package Truth branchOnLeft(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+    ref CodeWriter.PendingJumps jumps,
+) {
+    const deciding = decidingValueOf(reading.node(node).kind);
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    // `auto`: each operand can change it.
+    auto truth = branchOn(reading, chain.operand, deciding, jumps);
+    foreach (each; chain) {
+        if (each == node)
+            break;
+        const right = reading.parts!OperandParts(each).right;
+        if (truth == truthOf(deciding))
+            readUnreachableCondition(reading, right);
+        else
+            truth = combinedTruth(
+                truth,
+                branchOn(reading, right, deciding, jumps),
+                deciding,
+            );
+    }
+    return truth;
+}
+
+
+private void readUnreachableCondition(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    reading.readUnreachable({
+        CodeWriter.PendingJumps unused;
+        branchOn(reading, node, /*jumpWhen*/ true, unused);
+    });
+}
+
+
+// The truth of `&&` or `||` with operands of the truths `left` and `right`.
+private Truth combinedTruth(
+    in Truth left,
+    in Truth right,
+    in bool deciding,
+) @safe @nogc nothrow pure {
+    if (left == truthOf(deciding) || right == truthOf(deciding))
+        return truthOf(deciding);
+    return left == Truth.unknown ? left : right;
+}
+
+
+private Truth branchOnComparison(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+    in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
     import snakebite.backends.bytecode.vm: CompareKind;
@@ -136,13 +201,15 @@ private Truth branchOnComparison(Host)(
 
     const operator = reading.node(node).operator;
     // `auto`: a constant on the left goes to the right.
-    auto operands = operandsOf(reading, node, /*keepsBool*/ true);
+    auto operands = operandsOf(reading, node, BoolOperands.kept);
     if (reading.isInvalid)
         return Truth.unknown;
-    if (operands.left.isConstant && operands.right.isConstant)
-        return truthOf(
-            foldedOperands(reading, operator, operands).constant != 0);
+    if (operands.areConstant) {
+        const value = foldedOperands(reading, operator, operands);
+        return truthOf(value.constant != 0);
+    }
 
+    // `auto`: as `operands`.
     auto comparison = comparisonOf(operator);
     if (operands.left.isConstant) {
         comparison = mirrored(comparison);
@@ -152,134 +219,186 @@ private Truth branchOnComparison(Host)(
     const kind = facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed;
     const left = operands.left.place;
     const branch = operands.right.isConstant
-        ? reading.code.branchOnComparison(comparison, kind, jumpWhen, left,
-            reading.host.constant(operands.right.constant, facts), facts.size)
-        : reading.code.branchOnComparison(comparison, kind, jumpWhen, left,
-            operands.right.place, facts.size);
-    reading.code.addPending(jumps, branch);
+        ? reading.branchOnComparison(
+            comparison,
+            kind,
+            jumpWhen,
+            left,
+            reading.constantOf(operands.right),
+            facts.size,
+        )
+        : reading.branchOnComparison(
+            comparison,
+            kind,
+            jumpWhen,
+            left,
+            operands.right.place,
+            facts.size,
+        );
+    reading.addPending(jumps, branch);
     return Truth.unknown;
 }
 
 
 // The value of `a && b` or `a || b`.
-package Value logical(Host)(ref Reading!Host reading, in uint node) {
-    const deciding = reading.node(node).kind == Node.Kind.orOr;
-    const left = node + 1;
-    const right = reading.syntax.after(left);
+package Value logical(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+    const deciding = decidingValueOf(reading.node(node).kind);
+    const right = reading.parts!OperandParts(node).right;
+    const decided = Value.ofConstant(deciding, BasicType.bool_);
 
     // Its place has the value that the left operand decides, until the right
     // operand gives another one.
     const place = reading.temporary(BasicType.bool_);
-    reading.store(Value.ofConstant(deciding, BasicType.bool_), place);
+    reading.store(decided, place);
+    // `auto`: it can get a range.
+    auto result = Value.ofPlace(place, BasicType.bool_);
+
     CodeWriter.PendingJumps end;
-    const leftTruth = branchOn(reading, left, deciding, end);
+    const numInstructions = reading.numInstructions;
+    const leftTruth = branchOnLeft(reading, node, end);
     if (reading.isInvalid || isPlainAssignment(reading, right))
         return reading.invalid;
+    // Not each left operand with one truth is a constant: `a() || true` has
+    // an effect.
+    const isLeftConstant = leftTruth != Truth.unknown
+        && reading.numInstructions == numInstructions;
+
     if (leftTruth == truthOf(deciding)) {
-        Value unused;
-        reading.readUnreachable({ unused = expression(reading, right); });
-        reading.code.resolve(end, reading.code.numInstructions);
-        return unused.isUsable
-            ? Value.ofConstant(deciding, BasicType.bool_) : reading.invalid;
+        reading.readUnreachable({ operand(reading, right); });
+        reading.resolveHere(end);
+        result.range = decided.range;
+        return isLeftConstant ? decided : result;
     }
 
-    auto value = expression(reading, right);
-    if (!value.isUsable)
-        return reading.invalid;
-    value = castTo(reading, value, BasicType.bool_);
-    if (!value.isConstant || leftTruth == Truth.unknown)
-        reading.store(value, place);
-    reading.code.resolve(end, reading.code.numInstructions);
-    return value.isConstant && leftTruth != Truth.unknown
-        ? value : Value.ofPlace(place, BasicType.bool_);
+    const value =
+        castTo(reading, operand(reading, right), BasicType.bool_);
+    if (isLeftConstant)
+        return value;
+    reading.store(value, place);
+    reading.resolveHere(end);
+    if (value.isConstant && (value.constant != 0) == deciding)
+        result.range = decided.range;
+    else if (value.isConstant)
+        // dmd takes the range of the left operand.
+        result.range.isExact = false;
+    return result;
 }
 
 
-package Value conditionalValue(Host)(ref Reading!Host reading, in uint node) {
-    const condition = node + 1;
-    const first = reading.syntax.after(condition);
-    const second = reading.syntax.after(first);
+package Value conditionalValue(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!ConditionalParts(node);
 
     CodeWriter.PendingJumps toSecond;
-    const truth = branchOn(reading, condition, false, toSecond);
-    if (reading.isInvalid)
-        return Value.init;
+    const truth =
+        branchOn(reading, parts.condition, /*jumpWhen*/ false, toSecond);
     if (truth != Truth.unknown)
-        return chosenArm(reading, truth, first, second, toSecond);
+        return chosenArm(reading, truth, parts, toSecond);
 
-    auto firstValue = expression(reading, first);
-    if (reading.isInvalid)
-        return firstValue;
+    const first = expression(reading, parts.first);
+    // An arm with no value has no place.
     size_t place;
-    if (firstValue.isUsable) {
-        place = reading.temporary(firstValue.type);
-        reading.store(firstValue, place);
+    if (first.isUsable) {
+        place = reading.temporary(first.type);
+        reading.store(first, place);
     }
     CodeWriter.PendingJumps afterFirst;
-    reading.code.addPending(afterFirst, reading.code.jump);
-    reading.code.resolve(toSecond, reading.code.numInstructions);
-    auto secondValue = expression(reading, second);
+    reading.addPending(afterFirst, reading.jump);
+    reading.resolveHere(toSecond);
+    const second = expression(reading, parts.second);
     if (reading.isInvalid)
-        return secondValue;
-    if (!firstValue.isUsable || !secondValue.isUsable) {
-        reading.code.resolve(afterFirst, reading.code.numInstructions);
-        return Value.none;
+        return Value.init;
+    if (!first.isUsable || !second.isUsable) {
+        reading.drop(second);
+        reading.resolveHere(afterFirst);
+        return Value.init;
     }
 
-    const type = armType(firstValue, secondValue);
+    const type = armType(first, second);
+    // `auto`: it gets what D knows of the arms.
     auto result = Value.ofPlace(place, type);
-    result.range = unionOf(
-        firstValue.range.castTo(type), secondValue.range.castTo(type));
-    result.convertsTo =
-        conversionsOf(firstValue) & conversionsOf(secondValue);
-    secondValue = castTo(reading, secondValue, type);
-    if (type.factsOf.size == firstValue.type.factsOf.size) {
-        reading.store(secondValue, place);
-        reading.code.resolve(afterFirst, reading.code.numInstructions);
+    result.isChoice = true;
+    result.range = unionOf(castRange(first, type), castRange(second, type));
+    const firstArm = armConversions(first, type);
+    const secondArm = armConversions(second, type);
+    result.conversions = Conversions(
+        firstArm.asWritten & secondArm.asWritten,
+        firstArm.folded & secondArm.folded,
+        firstArm.folded & secondArm.folded,
+    );
+    const convertedSecond = castTo(reading, second, type);
+    if (type.factsOf.size == first.type.factsOf.size) {
+        reading.store(convertedSecond, place);
+        reading.resolveHere(afterFirst);
         return result;
     }
 
     // The type of the first arm is known only after the second one, so the
     // conversion of the first one comes after both.
     result.place = reading.temporary(type);
-    reading.store(secondValue, result.place);
+    reading.store(convertedSecond, result.place);
     CodeWriter.PendingJumps end;
-    reading.code.addPending(end, reading.code.jump);
-    reading.code.resolve(afterFirst, reading.code.numInstructions);
-    reading.store(
-        castTo(reading, Value.ofPlace(place, firstValue.type), type),
-        result.place,
-    );
-    reading.code.resolve(end, reading.code.numInstructions);
+    reading.addPending(end, reading.jump);
+    reading.resolveHere(afterFirst);
+    const storedFirst = Value.ofPlace(place, first.type);
+    reading.store(castTo(reading, storedFirst, type), result.place);
+    reading.resolveHere(end);
     return result;
 }
 
 
 // The value of `?:` when its condition has always the value `truth`.
-private Value chosenArm(Host)(
-    ref Reading!Host reading, in Truth truth, in uint first, in uint second,
+private Value chosenArm(Lookup)(
+    ref Reading!Lookup reading,
+    in Truth truth,
+    in ConditionalParts parts,
     ref CodeWriter.PendingJumps toSecond,
 ) {
     const takesFirst = truth == Truth.alwaysTrue;
     Value other;
     if (!takesFirst) {
-        reading.readUnreachable({ other = expression(reading, first); });
-        reading.code.resolve(toSecond, reading.code.numInstructions);
-        if (reading.isInvalid)
-            return Value.init;
+        reading.readUnreachable({
+            other = expression(reading, parts.first);
+        });
+        reading.resolveHere(toSecond);
     }
-    auto chosen = expression(reading, takesFirst ? first : second);
-    if (reading.isInvalid)
-        return chosen;
-    chosen = reading.settled(chosen);
-    if (takesFirst) {
-        reading.readUnreachable({ other = expression(reading, second); });
-        if (reading.isInvalid)
-            return Value.init;
-    }
-    return chosen.isUsable && other.isUsable
-        ? castTo(reading, chosen, armType(chosen, other))
-        : Value.none;
+    const chosenNode = takesFirst ? parts.first : parts.second;
+    const chosen = reading.settled(expression(reading, chosenNode));
+    if (takesFirst)
+        reading.readUnreachable({
+            other = expression(reading, parts.second);
+        });
+    if (!chosen.isUsable || !other.isUsable)
+        return Value.init;
+    // `auto`: it gets what D knows of the arms.
+    auto result = castTo(reading, chosen, armType(chosen, other));
+    const chosenArm = conversionsOf(result);
+    const otherArm = armConversions(other, result.type);
+    // D converts the expression as the chosen arm, and also to the types that
+    // it converts both arms to.
+    const targets = chosenArm.folded
+        | (chosenArm.operandFolded & otherArm.asWritten);
+    result.isChoice = true;
+    result.conversions = Conversions(targets, targets, chosenArm.folded);
+    return result;
+}
+
+
+// What D converts `arm` to when the `?:` has the type `type`.
+private Conversions armConversions(in Value arm, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    if (arm.type == type)
+        return conversionsOf(arm);
+    // `auto`: it gets what D knows of `arm`.
+    auto result = arm.isConstant
+        ? Value.ofConstant(arm.constant, type)
+        : Value.ofResult(type, castRange(arm, type));
+    result.isChoice = arm.isChoice;
+    result.conversions = conversionsAfterCast(arm, result);
+    return conversionsOf(result);
 }
 
 
@@ -287,5 +406,6 @@ private BasicType armType(in Value first, in Value second)
     @safe @nogc nothrow pure
 {
     return first.type == second.type
-        ? first.type : commonType(first.type, second.type);
+        ? first.type
+        : commonType(first.type, second.type);
 }

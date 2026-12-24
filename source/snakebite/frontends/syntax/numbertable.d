@@ -4,35 +4,34 @@ module snakebite.frontends.syntax.numbertable;
 private:
 
 
-// A map from a number to a number, with open addressing. A key is an index or
-// the number of an identifier, never text.
-package(snakebite.frontends) struct NumberTable {
-    // What `find` gives for a key that the table does not have. It is no
-    // value.
-    package(snakebite.frontends) enum uint none = uint.max;
-
+// A map from one kind of `Number` to another, with open addressing. A key is
+// never text.
+package(snakebite.frontends) struct NumberTable(Key, Value) {
     private struct Slot {
-        uint key = none;
-        uint value;
+        Key key;
+        Value value;
     }
 
     private Slot[] _slots;
     private size_t _numKeys;
 
-    package(snakebite.frontends) uint find(in uint key) const
+    // The value of `key`, or the number of no thing when the table does not
+    // have the key.
+    package(snakebite.frontends) Value find(in Key key) const
         @safe @nogc nothrow pure
     {
-        if (_slots.length == 0)
-            return none;
-        const slot = _slots[slotOf(key)];
-        return slot.key == key ? slot.value : none;
+        return _slots.length == 0 ? Value.init : _slots[slotOf(key)].value;
     }
 
     // Adds `key`, which the table does not have.
-    package(snakebite.frontends) void add(in uint key, in uint value)
+    package(snakebite.frontends) void add(in Key key, in Value value)
         @safe nothrow pure
+    in (!key.isNone && !value.isNone)
     {
-        if (2 * (_numKeys + 1) > _slots.length)
+        // At most half of the slots are in use.
+        enum minSlotsPerKey = 2;
+
+        if (minSlotsPerKey * (_numKeys + 1) > _slots.length)
             grow;
         _slots[slotOf(key)] = Slot(key, value);
         ++_numKeys;
@@ -40,25 +39,29 @@ package(snakebite.frontends) struct NumberTable {
 
     // The slot that holds `key`, or the free one where it goes. At least half
     // of the slots are free, so the search ends.
-    private size_t slotOf(in uint key) const @safe @nogc nothrow pure {
+    private size_t slotOf(in Key key) const @safe @nogc nothrow pure {
         // The multiplier of Fibonacci hashing, 2^32 divided by the golden
         // ratio: it spreads keys that follow each other.
         enum uint multiplier = 0x9E37_79B9;
+        // The low bits of the product depend on few bits of the key.
+        enum numWeakBits = 7;
 
         const mask = _slots.length - 1;
-        size_t index = (key * multiplier >> 7) & mask;
-        while (_slots[index].key != none && _slots[index].key != key)
+        size_t index = (key.value * multiplier >> numWeakBits) & mask;
+        while (!_slots[index].key.isNone && _slots[index].key != key)
             index = (index + 1) & mask;
         return index;
     }
 
     private void grow() @safe nothrow pure {
         enum firstCapacity = 16;
+        enum growthFactor = 2;
 
         const old = _slots;
-        _slots = new Slot[old.length == 0 ? firstCapacity : old.length * 2];
+        _slots = new Slot[
+            old.length == 0 ? firstCapacity : old.length * growthFactor];
         foreach (slot; old)
-            if (slot.key != none)
+            if (!slot.key.isNone)
                 _slots[slotOf(slot.key)] = slot;
     }
 }

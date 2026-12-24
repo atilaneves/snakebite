@@ -311,9 +311,7 @@ package(snakebite) struct FrameLayout {
 
         Shape[] shapes;
         foreach (parameter; parameters)
-            shapes ~= Shape(
-                parameter.facts.size, parameter.facts.alignment,
-                parameter.class_);
+            shapes ~= Shape.of(parameter.facts, parameter.class_);
         const variadic = type.parameterList.varargs != VarArg.variadic
             ? Signature.Variadic.none
             : type.isDstyleVariadic
@@ -454,8 +452,8 @@ package(snakebite) struct FrameLayout {
         HostCallLayout result;
         result.name = name;
         foreach (parameter; parameters)
-            result.parameters ~= HostCallLayout.Argument(
-                parameter.offset, parameter.facts.size);
+            result.parameters ~= HostCallLayout.Argument.of(
+                parameter.offset, parameter.facts);
         if (hiddenThis.variable !is null) {
             result.hasHiddenThis = true;
             result.hiddenThis = HostCallLayout.Argument(
@@ -825,7 +823,7 @@ package(snakebite) Shape.Class classOf(imported!"snakebite.frontend.ast".Type ty
 package(snakebite) Shape shapeOf(
     imported!"snakebite.frontend.ast".Type type, in imported!"snakebite.native.value".TypeFacts facts,
 ) {
-    return Shape(facts.size, facts.alignment, classOf(type));
+    return Shape.of(facts, classOf(type));
 }
 
 

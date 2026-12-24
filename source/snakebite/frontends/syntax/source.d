@@ -40,7 +40,8 @@ package(snakebite) struct Source {
     // `construct`, which is at `position`. The frontend never goes on without
     // the construct, and never gives a program that has it to dmd.
     package(snakebite) noreturn notImplemented(
-        in uint position, in char[] construct,
+        in uint position,
+        in char[] construct,
     ) const @safe {
         import std.conv: text;
 
@@ -53,13 +54,18 @@ package(snakebite) struct Source {
 // source file. `place` is the file or the directory that has it, or null for
 // an option of the command line.
 package(snakebite) noreturn notImplemented(
-    in char[] construct, in string place = null,
+    in char[] construct,
+    in string place = null,
 ) @trusted {
     import core.stdc.stdlib: _Exit, EXIT_FAILURE;
     import std.stdio: stderr;
 
-    stderr.writeln(place, place.length ? ": " : "",
-        "fused frontend: not implemented: ", construct);
+    stderr.writeln(
+        place,
+        place.length ? ": " : "",
+        "fused frontend: not implemented: ",
+        construct,
+    );
     stderr.flush;
     _Exit(EXIT_FAILURE);
 }
