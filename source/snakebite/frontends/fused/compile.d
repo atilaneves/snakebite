@@ -9,6 +9,7 @@ import snakebite.backends.bytecode.runner: Runner;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Representation;
+import snakebite.frontends.syntax.source: sourceOf;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 
@@ -205,21 +206,4 @@ private struct Compilation {
         return name.length
             ? name : _root.source.fileName.baseName.stripExtension;
     }
-}
-
-
-package(snakebite) imported!"snakebite.frontends.syntax.source".Source sourceOf(
-    in string fileName,
-) {
-    import snakebite.frontends.syntax.source: notImplemented, Source;
-    import std.stdio: File;
-
-    auto file = File(fileName, "rb");
-    // An index of the representation has 32 bits.
-    if (file.size >= uint.max)
-        notImplemented("a source file of 4 GiB", fileName);
-    auto text = new char[cast(size_t) file.size + 1];
-    const read = file.rawRead(text[0 .. $ - 1]);
-    text[read.length .. $] = Source.end;
-    return Source(fileName, text);
 }

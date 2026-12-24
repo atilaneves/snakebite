@@ -134,8 +134,8 @@ public string[] filesRead() {
 // Runs `load`, which loads one whole program (`parseRootModules`) and throws
 // the errors that dmd finds in it. Gives what dmd loaded for the program. dmd
 // prints nothing.
-public imported!"snakebite.frontend.loaded".LoadedFiles filesLoadedBy(
-    scope void delegate() load,
+public imported!"snakebite.frontend.loaded".LoadedFiles filesLoadedBy(Load)(
+    scope Load load,
 ) {
     return compiler.filesLoadedBy(load);
 }
@@ -581,7 +581,8 @@ final class Compiler {
     // so `reset` can tell whether anything was parsed since and redo it.
     private Snippets snippets;
     private size_t initialModuleCount;
-    private Loading _loading;
+    // What dmd loads is collected here, for `filesLoadedBy`; null outside it.
+    private Loading* _loading;
 
     private this() {
         // Construct only. DMD's process-global state (allInst, the lightning
@@ -738,7 +739,10 @@ final class Compiler {
             import std.string: fromStringz;
 
             if (global.gag) {
-                _loading.noteGaggedError(fmt, args);
+                // Not `this._loading`: the closure of this function is in
+                // the arena, and `this` is a GC object (ADR-0015).
+                if (auto loading = compiler._loading)
+                    loading.noteGaggedError(fmt, args);
                 return true;
             }
             if (!header || strcmp(header, "Error: ") != 0)
@@ -901,17 +905,24 @@ final class Compiler {
         action();
     }
 
-    LoadedFiles filesLoadedBy(scope void delegate() load) {
+    LoadedFiles filesLoadedBy(Load)(scope Load load) {
+        import dmd.globals: global;
+
         frontendMutex.lock;
         scope(exit) frontendMutex.unlock;
         requireInitialized;
 
-        inside(() => _loading.start);
-        scope(exit) inside(() => _loading.stop);
+        Loading loading;
+        _loading = &loading;
+        scope(exit) _loading = null;
+        // dmd gives the errors that it does not report to the diagnostic
+        // handler too.
+        global.params.v.showGaggedErrors = true;
+        scope(exit) global.params.v.showGaggedErrors = false;
         auto captured = capturedStderr;
         scope(exit) captured.discard;
         load();
-        return _loading.loaded;
+        return loading.loaded;
     }
 
     Module[] parseRootModules(
@@ -1002,7 +1013,7 @@ final class Compiler {
         driveSharedSemantic(modules, null, dependencyImage);
         if (global.errors != 0)
             throw new Exception(diagnosticMessageWithLocations);
-        if (_loading.isActive)
+        if (_loading)
             _loading.finish(modules);
 
         captured.replay;

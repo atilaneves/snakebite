@@ -14,11 +14,11 @@ import dmd.dmodule: Module;
 public struct LoadedFiles {
     // The names of the modules that are no root modules and that dmd loaded,
     // or looked for and did not find. Sorted.
-    public string[] modules;
-    // Each file that dmd read. The root files are not here.
-    public string[] files;
-    // Each place where dmd looked for a file and found none. When a directory
-    // of the path of the file does not exist, the place is that directory.
+    public string[] moduleNames;
+    // The path of each file that dmd read. The root files are not here.
+    public string[] fileNames;
+    // Each path where dmd looked for a file and found none. When a directory
+    // of the path does not exist, the place is that directory.
     public string[] places;
     // The indexes of the root modules that an imported module imports, itself
     // or through other modules.
@@ -31,35 +31,14 @@ public struct LoadedFiles {
 
 // Collects `LoadedFiles` while dmd loads a whole program.
 package struct Loading {
-    private bool _isActive;
-    private bool _isComplete;
+    import core.stdc.stdarg: va_list;
+
+    private bool _isComplete = true;
     // The modules that dmd did not find, as the names of their files with no
     // extension.
     private const(char)[][] _missingModules;
     private const(char)[][] _missingStringImports;
     private LoadedFiles _loaded;
-
-    // Until `stop`, dmd gives the errors that it does not report to the
-    // diagnostic handler too, which gives them to `noteGaggedError`.
-    package void start() {
-        import dmd.globals: global;
-
-        this = Loading.init;
-        _isActive = true;
-        _isComplete = true;
-        global.params.v.showGaggedErrors = true;
-    }
-
-    package void stop() {
-        import dmd.globals: global;
-
-        global.params.v.showGaggedErrors = false;
-        _isActive = false;
-    }
-
-    package bool isActive() const @safe @nogc nothrow pure {
-        return _isActive;
-    }
 
     package LoadedFiles loaded() {
         return _loaded;
@@ -69,15 +48,14 @@ package struct Loading {
     // an `is()` is no error of the program, and only this message of dmd
     // shows that dmd looked for it.
     package void noteGaggedError(
-        const(char)* format, imported!"core.stdc.stdarg".va_list arguments,
+        const(char)* format,
+        va_list arguments,
     ) nothrow {
-        import core.stdc.stdarg: va_arg, va_copy, va_end, va_list;
-        import dmd.root.string: toDString;
-        import std.algorithm.searching: canFind, startsWith;
+        import core.stdc.stdarg: va_arg, va_copy, va_end;
+        import std.algorithm.searching: startsWith;
         import std.path: stripExtension;
-        import std.utf: byCodeUnit;
 
-        const message = format.toDString;
+        const message = format.fromC;
         va_list copy;
         va_copy(copy, arguments);
         scope(exit) va_end(copy);
@@ -89,17 +67,29 @@ package struct Loading {
             _missingModules ~= name.stripExtension;
         // The visit of `ImportExp`.
         } else if (message.startsWith("file `%s` cannot be found")) {
-            const literal = va_arg!(const(char)*)(copy).toDString;
-            // The name with quotes, as D source text. A name with an escape
-            // sequence is not read back here.
-            if (literal.byCodeUnit.canFind('\\') || literal.length < 2)
+            const name = unquoted(va_arg!(const(char)*)(copy).fromC);
+            if (name is null)
                 _isComplete = false;
             else
-                _missingStringImports ~= literal[1 .. $ - 1];
+                _missingStringImports ~= name;
         // A file that dmd found and could not read.
         } else if (message.startsWith("importing package '%s' requires")
                 || message.startsWith("cannot read file `%s`"))
             _isComplete = false;
+    }
+
+    // The text of a string literal of D that has no escape sequence, or null
+    // for another literal.
+    private static const(char)[] unquoted(const(char)[] literal) nothrow {
+        import std.algorithm.searching: canFind, endsWith, skipOver;
+        import std.utf: byCodeUnit;
+
+        enum quote = '"';
+        auto rest = literal.byCodeUnit; // `auto`: `skipOver` changes it
+        if (!rest.skipOver(quote) || !rest.endsWith(quote)
+                || rest.canFind('\\'))
+            return null;
+        return rest.source[0 .. $ - quote.sizeof];
     }
 
     // Collects what dmd loaded for the valid program of `rootModules`. The
@@ -121,24 +111,25 @@ package struct Loading {
             // The files that the C preprocessor read are not known.
             if (module_.filetype == FileType.c)
                 _isComplete = false;
-            foreach (file; module_.contentImportedFiles)
-                explained[search.stringImportFound(file)] = true;
+            foreach (fileName; module_.contentImportedFiles) {
+                search.foundStringImport(fileName.fromC);
+                explained[fileName.fromC] = true;
+            }
             if (module_.isRoot)
                 continue;
 
-            const name = fileNameOf(module_);
-            const file = module_.srcfile.toString;
-            if (search.module_(name) != file)
-                _isComplete = false;
-            explained[file] = true;
+            const fileName = module_.srcfile.toString;
+            search.foundModule(searchNameOf(module_), fileName);
+            explained[fileName] = true;
             for (auto parent = module_.parent; parent; parent = parent.parent) {
+                // `auto`: the key of `seenPackages` is mutable.
                 auto package_ = parent.isPackage;
                 if (package_ is null || package_ in seenPackages)
                     continue;
                 seenPackages[package_] = true;
                 // dmd looked for the module of the package and found none.
                 if (package_.isPkgMod == PKG.package_)
-                    search.module_(fileNameOf(package_));
+                    search.foundModule(searchNameOf(package_), null);
             }
         }
         foreach (name; _missingModules)
@@ -146,47 +137,70 @@ package struct Loading {
         foreach (name; _missingStringImports)
             search.missingStringImport(name);
 
-        _loaded.files = filesRead.sort.uniq.array;
-        foreach (file; _loaded.files)
-            // dmd read a file of a module and then did not keep the module.
-            if (file !in explained)
-                _isComplete = false;
+        _loaded.fileNames = filesRead.sort.uniq.array;
+        // dmd read a file of a module and then did not keep the module.
+        const readsUnexplained =
+            _loaded.fileNames.any!(fileName => fileName !in explained);
         _loaded.reachedRoots = reachedRoots(rootModules);
         const rootDependsOnTime = _loaded.reachedRoots
             .any!(index => rootModules[index].src.dependsOnTime);
-        if (rootDependsOnTime
-                || _loaded.files.any!(file => file.textOf.dependsOnTime))
-            _isComplete = false;
+        const fileDependsOnTime = _loaded.fileNames
+            .any!(fileName => fileName.textOf.dependsOnTime);
 
-        _loaded.modules = search.modules.sort.uniq.array;
-        _loaded.places = search.places.sort.uniq.array;
-        _loaded.isComplete = _isComplete;
+        _loaded.moduleNames = search._moduleNames.sort.uniq.array;
+        _loaded.places = search._places.sort.uniq.array;
+        _loaded.isComplete = _isComplete && !search._differs
+            && !readsUnexplained && !rootDependsOnTime && !fileDependsOnTime;
     }
 }
 
 
 // Repeats the searches for files of dmd, to find the places where dmd found
-// none.
+// none. dmd gives the file that a search found, but not the places that it
+// tried before that, so the order of the places is a copy of the one in dmd
+// (`FileManager.lookForSourceFile`, `FileName.searchPath`). The copy cannot be
+// wrong without notice: each search here must end as the one of dmd did, with
+// the same file or with none. If one does not, `_differs` is set, and the
+// check of the program is not saved.
 private struct Search {
     import dmd.root.filename: FileName;
 
-    private string[] modules;
-    private string[] places;
+    private string[] _moduleNames;
+    private string[] _places;
+    private bool _differs;
 
-    // The file of the module whose file name with no extension is `name`, or
-    // null. dmd searches in this order (`FileManager.lookForSourceFile`).
-    private const(char)[] module_(in char[] name) {
+    // dmd found `fileName` for the module with the search name `name`, or
+    // null for none.
+    private void foundModule(in char[] name, in char[] fileName) {
+        if (moduleFileName(name) != fileName)
+            _differs = true;
+    }
+
+    // dmd did not find the module. It can have looked for the module of each
+    // package of its name too.
+    private void missingModule(in char[] name) {
+        foreach (index, c; name)
+            if (c == '/')
+                moduleFileName(name[0 .. index]);
+        foundModule(name, null);
+    }
+
+    // The path of the file of the module with the search name `name`, or null.
+    private const(char)[] moduleFileName(in char[] name) {
         import dmd.globals: global;
+        import std.algorithm.iteration: map;
         import std.array: replace;
+        import std.range: chain, only;
 
         static immutable endings =
             [".di", ".d", "/package.di", "/package.d", ".i", ".h", ".c"];
 
-        modules ~= name.replace("/", ".").idup;
+        _moduleNames ~= name.replace("/", ".").idup;
+        const(char)[] workingDirectory = null;
         // dmd tries the working directory after the import paths.
-        foreach (index; 0 .. global.path.length + 1) {
-            const directory = index < global.path.length
-                ? global.path[index].path.fromC : null;
+        foreach (directory; global.path[]
+                .map!(entry => entry.path.fromC)
+                .chain(workingDirectory.only)) {
             foreach (ending; endings) {
                 const candidate = FileName.combine(directory, name ~ ending);
                 if (FileName.exists(candidate) == isFile)
@@ -197,53 +211,60 @@ private struct Search {
         return null;
     }
 
-    // As `module_`, for a module that dmd did not find. dmd can have looked
-    // for the module of each package of its name too.
-    private void missingModule(in char[] name) {
-        foreach (index, c; name)
-            if (c == '/')
-                module_(name[0 .. index]);
-        module_(name);
-    }
-
-    // `file` is the file that dmd found for a string import, which is not in
-    // a string import path before the one that has it. Returns `file`.
-    private const(char)[] stringImportFound(const(char)* file) {
+    // dmd found `fileName` for a string import. It is not in a string import
+    // path before the one that has it.
+    private void foundStringImport(in char[] fileName) {
         import dmd.globals: global;
         import std.algorithm.searching: endsWith, startsWith;
 
-        const found = file.fromC;
+        bool isFound;
         // The name in the import expression is what follows the path. More
-        // than one path can be the start of `found`: each gives a name.
+        // than one path can be the start of `fileName`: each gives a name.
         foreach (index, path; global.filePath[]) {
-            const directory =
-                path.fromC ~ (path.fromC.endsWith("/") ? "" : "/");
-            if (found.startsWith(directory))
-                foreach (earlier; global.filePath[][0 .. index])
-                    addPlace(FileName.combine(
-                        earlier.fromC, found[directory.length .. $]));
+            const separator = path.fromC.endsWith("/") ? "" : "/";
+            const directory = path.fromC ~ separator;
+            if (!fileName.startsWith(directory))
+                continue;
+            const name = fileName[directory.length .. $];
+            // The first of these paths is taken for the one of dmd. If it is
+            // not, the worst is that `_differs` is set with no need.
+            addEmptyPlaces(global.filePath[][0 .. index], name, !isFound);
+            isFound = true;
         }
-        return found;
+        if (!isFound)
+            _differs = true;
     }
 
     private void missingStringImport(in char[] name) {
         import dmd.globals: global;
 
-        foreach (path; global.filePath[])
-            addPlace(FileName.combine(path.fromC, name));
+        addEmptyPlaces(global.filePath[], name, /*mustBeEmpty*/ true);
     }
 
-    private void addPlace(in char[] file) {
+    private void addEmptyPlaces(
+        const(char*)[] directories,
+        in char[] name,
+        in bool mustBeEmpty,
+    ) {
+        foreach (directory; directories) {
+            const candidate = FileName.combine(directory.fromC, name);
+            if (mustBeEmpty && FileName.exists(candidate) != isMissing)
+                _differs = true;
+            addPlace(candidate);
+        }
+    }
+
+    private void addPlace(in char[] fileName) {
         import std.path: dirName;
 
-        const(char)[] place = file;
+        const(char)[] place = fileName;
         while (true) {
             const directory = place.dirName;
             if (directory == "." || FileName.exists(directory) != isMissing)
                 break;
             place = directory;
         }
-        places ~= place.idup;
+        _places ~= place.idup;
     }
 
     // Two results of `FileName.exists`.
@@ -251,16 +272,16 @@ private struct Search {
 }
 
 
-private const(char)[] fromC(const(char)* text) {
+private const(char)[] fromC(const(char)* text) nothrow {
     import dmd.root.string: toDString;
 
     return text.toDString;
 }
 
 
-// The name of the file of the module or package `package_`, with no
-// extension, that dmd looks for.
-private const(char)[] fileNameOf(
+// What dmd looks for to find the file of the module or package `package_`: the
+// name of the file with no extension.
+private const(char)[] searchNameOf(
     imported!"dmd.dmodule".Package package_,
 ) {
     const(char)[] name = package_.ident.toString;
@@ -270,12 +291,12 @@ private const(char)[] fileNameOf(
 }
 
 
-// The text of `file`, which dmd read.
-private const(ubyte)[] textOf(in char[] file) {
+// The text of the file `fileName`, which dmd read.
+private const(ubyte)[] textOf(in char[] fileName) {
     import dmd.globals: global;
     import dmd.root.filename: FileName;
 
-    return global.fileManager.getFileContents(FileName(file));
+    return global.fileManager.getFileContents(FileName(fileName));
 }
 
 

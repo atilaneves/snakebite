@@ -1,4 +1,4 @@
-// The saved check of the modules that a program imports (ADR-0022).
+// The saved check of the modules that a program imports (ADR-0023).
 module snakebite.project.savedcheck;
 
 
@@ -9,6 +9,11 @@ import snakebite.image.record: FileStamp;
 import snakebite.project.dub: SourceSet;
 
 
+// Identifies what the check of a program depends on in its root modules.
+private alias Digest = imported!"std.digest".DigestType!(
+    imported!"std.digest.sha".SHA256);
+
+
 // Says that dmd finds no error in the declarations of the modules that a
 // program imports, with the flags and the paths of the program. dmd rejects a
 // program with such an error also when nothing uses the declaration. A
@@ -16,8 +21,13 @@ import snakebite.project.dub: SourceSet;
 // the error, so dmd checks the program one time, and a record on disk says for
 // the next processes that the check holds.
 //
+// A record that cannot be read is no record, so dmd checks the program again.
+// A record that cannot be written changes no result: the user gets a message,
+// because each run is then a slow one.
+//
 // The working directory must be the one that the frontend runs in.
 public struct SavedCheck {
+    import snakebite.frontend.loaded: LoadedFiles;
     import std.datetime.systime: SysTime;
     import std.typecons: Nullable;
 
@@ -29,11 +39,11 @@ public struct SavedCheck {
     private SysTime _start;
     private string _recordPath;
     private string _settings;
-    // Null when the text of a root module has a syntax error: dmd reports it,
-    // and there is no record.
+    // Null when the text of a root module has a syntax error, which dmd
+    // reports, or is not D. There is no record then.
     private Nullable!RootText _roots;
     // The modules of the check. Sorted.
-    private const(char)[][] _modules;
+    private const(char)[][] _moduleNames;
 
     // `hostImportPaths` are the import paths that the frontend has before
     // those of `sources`.
@@ -69,151 +79,187 @@ public struct SavedCheck {
             renew;
     }
 
-    // Whether the check saw the module `moduleName`, or it is a root module.
-    // The fused frontend asks this for each import declaration that it
-    // analyses: with the answer no, the record is not for this program, and
-    // `renew` must run before the program is compiled.
+    // Whether the module `moduleName` is a root module or a module that the
+    // check saw. The check says nothing about another module.
     public bool covers(in char[] moduleName) const {
         import std.algorithm.searching: canFind;
         import std.range: assumeSorted;
 
-        return _modules.assumeSorted.contains(moduleName)
-            || (!_roots.isNull && _roots.get.names.canFind(moduleName));
+        return _moduleNames.assumeSorted.contains(moduleName)
+            || (!_roots.isNull
+                && _roots.get._moduleNames.canFind(moduleName));
     }
 
     // Runs dmd on the program, throws the errors that it finds, and writes
-    // the record when there is none.
+    // the record. It does not read an earlier record.
     public void renew() {
         import snakebite.frontend.compiler: filesLoadedBy;
         import std.algorithm.iteration: map;
         import std.array: array;
-        import std.file: FileException;
 
         const loaded = filesLoadedBy(_runDmd);
-        _modules = loaded.modules.map!(name => cast(const(char)[]) name).array;
-        if (_roots.isNull || !loaded.isComplete)
-            return;
-        try
-            save(loaded);
-        catch (FileException) {
-            // A project that cannot be written to runs with no record.
-        }
+        _moduleNames =
+            loaded.moduleNames.map!(name => cast(const(char)[]) name).array;
+        const record = recordOf(loaded);
+        if (!record.isNull)
+            save(record.get);
     }
 
-    // Writes the record of `loaded`, unless a file changed since the start.
-    private void save(
-        in imported!"snakebite.frontend.loaded".LoadedFiles loaded,
-    ) const {
+    private void save(in Record record) const {
         import snakebite.image.record: publishRecord;
+        import std.file: FileException;
+        import std.stdio: stderr;
+
+        try
+            publishRecord(_recordPath, record.encoded);
+        catch (FileException exception)
+            stderr.writeln(
+                "snakebite: cannot save the check of the imported modules, ",
+                "so each run does it again: ",
+                exception.msg,
+            );
+    }
+
+    // The record of `loaded`, or null when it would not say all that decided
+    // the check, or when a file changed since the start.
+    private Nullable!Record recordOf(in LoadedFiles loaded) const {
         import std.algorithm.iteration: map;
         import std.algorithm.searching: any;
         import std.array: array;
-        import std.string: toStringz;
+        import std.typecons: nullable;
 
-        static FileStamp stampOf(in string file) {
-            return FileStamp.of(file.toStringz);
-        }
-        bool isUnreliable(in FileStamp stamp) {
-            return stamp.isMissing || stamp.isChangedSince(_start);
-        }
+        const none = Nullable!Record.init;
+        if (_roots.isNull || !loaded.isComplete)
+            return none;
 
-        const reached =
-            loaded.reachedRoots.map!(index => _sources.files[index]).array;
-        // The text of such a file is not the one on disk.
-        if (reached.any!(file => file in _sources.sourceOverrides))
-            return;
-        const files = loaded.files ~ reached;
-        const fileStamps = files.map!stampOf.array;
-        const placeStamps = loaded.places.map!stampOf.array;
-        if (fileStamps.any!isUnreliable
-                || placeStamps.any!(stamp => stamp.isChangedSince(_start))
-                || _sources.files.any!(file =>
-                    stampOf(file).isChangedSince(_start)))
-            return;
-        publishRecord(_recordPath, encoded(
+        const readFiles = loaded.fileNames
+            ~ loaded.reachedRoots.map!(index => _sources.files[index]).array;
+        const paths = (readFiles ~ loaded.places)
+            .map!(path => RecordedPath(path, FileStamp.of(path)))
+            .array;
+        const isReadFileMissing =
+            paths[0 .. readFiles.length].any!(path => path.stamp.isMissing);
+        const isChanged = paths.any!(path => path.stamp.isChangedSince(_start))
+            || _sources.files
+                .any!(name => FileStamp.of(name).isChangedSince(_start));
+        const isReplaced = paths.any!(path => !isTextOnDisk(path));
+        if (isReadFileMissing || isChanged || isReplaced)
+            return none;
+        return Record(
             _settings,
-            _roots.get.importsDigest,
-            files ~ loaded.places,
-            fileStamps ~ placeStamps,
-            loaded.modules,
-        ));
+            _roots.get._digest,
+            paths,
+            _moduleNames,
+        ).nullable;
     }
 
     // Whether the record on disk is for this program and nothing that it
     // names changed. Sets the modules of the check.
     private bool isRecorded() {
-        import std.algorithm.searching: any;
-        import std.file: exists, read;
-        import std.range: assumeSorted;
+        import std.algorithm.searching: all;
 
-        if (_roots.isNull || !_recordPath.exists)
+        if (_roots.isNull)
             return false;
-        const decoded = Record.decode(_recordPath.read);
+        const decoded = Record.decoded(contentsOf(_recordPath));
         if (decoded.isNull)
             return false;
         const record = decoded.get;
-        if (record.settings != _settings
-                || record.importsDigest != _roots.get.importsDigest)
+        if (record._settings != _settings
+                || record._rootDigest != _roots.get._digest
+                || !record._paths.all!(path => isTextOnDisk(path)))
             return false;
-        foreach (index, stamp; record.stamps)
-            if (FileStamp.of(record.path(index)) != stamp)
-                return false;
-        _modules = record.modules;
-        return !_roots.get.names.any!(name =>
-            _modules.assumeSorted.contains(name));
+        _moduleNames = record._moduleNames.dup;
+        return true;
+    }
+
+    // Whether the text that dmd gets for `path` is the one on disk that has
+    // the stamp. A root module can have another text than its file.
+    private bool isTextOnDisk(in RecordedPath path) const {
+        return path.path !in _sources.sourceOverrides
+            && FileStamp.of(path.path) == path.stamp;
     }
 }
 
 
-// What the record needs from the text of the root modules.
-private struct RootText {
-    private string[] names;
-    // The digest of all the import declarations, in the order of the root
-    // files and of the text.
-    private ubyte[32] importsDigest;
+// The bytes of the file `fileName`, or null when it cannot be read.
+private const(void)[] contentsOf(in string fileName) {
+    import std.file: exists, FileException, read;
+
+    if (!fileName.exists)
+        return null;
+    try
+        return fileName.read;
+    catch (FileException)
+        return null;
 }
 
 
-// Null when a text has a syntax error.
-private imported!"std.typecons".Nullable!RootText rootTextOf(in SourceSet sources) {
-    import snakebite.frontends.fused.compile: sourceOf;
+// What the check depends on in the text of the root modules.
+private struct RootText {
+    private string[] _moduleNames;
+    // The digest of the names of the files, and of the part of each text that
+    // decides which modules dmd loads and in which order it analyses them.
+    private Digest _digest;
+}
+
+
+// Null when a text has a syntax error, or is not D.
+private imported!"std.typecons".Nullable!RootText rootTextOf(
+    in SourceSet sources,
+) {
     import snakebite.frontends.syntax.identifiers: Identifiers;
-    import snakebite.frontends.syntax.imports: importTextOf;
-    import snakebite.frontends.syntax.source: Source;
+    import snakebite.frontends.syntax.imports: ImportText, importTextOf;
+    import snakebite.frontends.syntax.source: Source, sourceOf;
+    import std.algorithm.searching: any;
     import std.digest.sha: SHA256;
-    import std.path: baseName, stripExtension;
+    import std.path: baseName, extension, stripExtension;
     import std.string: representation;
     import std.typecons: Nullable, nullable;
 
     // An estimate for a small program.
     enum numExpectedIdentifiers = 256;
 
+    // `auto`: a new identifier gets a number.
     auto identifiers = Identifiers(numExpectedIdentifiers);
-    RootText result;
-    SHA256 digest;
-    foreach (file; sources.files) {
-        const replacement = file in sources.sourceOverrides;
-        auto source = replacement is null
-            ? sourceOf(file)
-            : Source(file, *replacement ~ '\0');
-        const found = importTextOf(source, identifiers);
+    Source[] texts;
+    ImportText[] imports;
+    string[] moduleNames;
+    foreach (fileName; sources.files) {
+        // dmd compiles a C file too, and its imports have another grammar.
+        if (fileName.extension != ".d" && fileName.extension != ".di")
+            return Nullable!RootText.init;
+        const replacement = fileName in sources.sourceOverrides;
+        const source = replacement is null
+            ? sourceOf(fileName)
+            : sourceOf(fileName, *replacement);
+        const found = importTextOf(source, &identifiers);
         if (found.isNull)
             return Nullable!RootText.init;
-        const text = found.get;
-        digest.put(text.imports.representation);
-        result.names ~= text.moduleName.length
-            ? text.moduleName : file.baseName.stripExtension;
+        texts ~= source;
+        imports ~= found.get;
+        const declared = found.get.moduleName;
+        moduleNames ~=
+            declared.length ? declared : fileName.baseName.stripExtension;
     }
-    result.importsDigest = digest.finish;
-    return result.nullable;
+
+    const dependsOnBodies = imports.any!(text => text.dependsOnBodies);
+    SHA256 digest;
+    // No text and no path has a zero byte.
+    void put(in char[] text) {
+        digest.put(text.representation);
+        digest.put(ubyte(0));
+    }
+    foreach (index, fileName; sources.files) {
+        put(fileName);
+        put(dependsOnBodies ? texts[index].text : imports[index].text);
+    }
+    return RootText(moduleNames, digest.finish).nullable;
 }
 
 
 // What decides the check and is not in a file: the flags, the paths as they
 // are written, and the working directory.
-private string settingsOf(
-    in SourceSet sources, in string[] hostImportPaths,
-) {
+private string settingsOf(in SourceSet sources, in string[] hostImportPaths) {
     import std.array: Appender;
     import std.file: getcwd;
 
@@ -238,118 +284,109 @@ private string settingsOf(
 }
 
 
-// The record on disk. A new process reads it, so each part is a slice of the
-// bytes of the file: the header, the stamps, the end of each string in the
-// text, and the text. The text has the settings, then the paths, with a zero
-// byte after each, then the names of the modules.
-private struct Record {
-    private static struct Header {
-        private uint settingsLength;
-        private uint numPaths;
-        private uint numModules;
-        private uint textLength;
-        private ubyte[32] importsDigest;
-    }
-    static assert(Header.sizeof % FileStamp.alignof == 0);
-
-    private const(Header)* _header;
-    private const(FileStamp)[] _stamps;
-    private const(uint)[] _ends;
-    private const(char)[] _text;
-
-    // The record in `contents`, or null when they are not one.
-    private static imported!"std.typecons".Nullable!Record decode(
-        const(void)[] contents,
-    ) {
-        import std.algorithm.sorting: isSorted;
-        import std.typecons: Nullable, nullable;
-
-        if (contents.length < Header.sizeof)
-            return Nullable!Record.init;
-        auto header = cast(const(Header)*) contents.ptr;
-        // `ulong`: the sums of the sizes do not overflow.
-        const ulong stampsEnd =
-            Header.sizeof + ulong(header.numPaths) * FileStamp.sizeof;
-        const ulong endsEnd = stampsEnd
-            + (ulong(header.numPaths) + header.numModules) * uint.sizeof;
-        if (contents.length != endsEnd + header.textLength)
-            return Nullable!Record.init;
-
-        Record result;
-        result._header = header;
-        result._stamps =
-            cast(const(FileStamp)[]) contents[Header.sizeof .. stampsEnd];
-        result._ends = cast(const(uint)[]) contents[stampsEnd .. endsEnd];
-        result._text = cast(const(char)[]) contents[endsEnd .. $];
-        const ends = header.settingsLength ~ result._ends
-            ~ header.textLength;
-        return ends.isSorted ? result.nullable : Nullable!Record.init;
-    }
-
-    private const(char)[] settings() const {
-        return _text[0 .. _header.settingsLength];
-    }
-
-    private ubyte[32] importsDigest() const {
-        return _header.importsDigest;
-    }
-
-    // The stamp of each path.
-    private const(FileStamp)[] stamps() const {
-        return _stamps;
-    }
-
-    // The path `index`, with a zero byte after it.
-    private const(char)* path(in size_t index) const {
-        return entry(index).ptr;
-    }
-
-    private const(char)[][] modules() const {
-        auto result = new const(char)[][_header.numModules];
-        foreach (index, ref name; result)
-            name = entry(_header.numPaths + index);
-        return result;
-    }
-
-    private const(char)[] entry(in size_t index) const {
-        const start = index == 0 ? _header.settingsLength : _ends[index - 1];
-        return _text[start .. _ends[index]];
-    }
+// A path and what was there at the time of the check.
+private struct RecordedPath {
+    private const(char)[] path;
+    private FileStamp stamp;
 }
 
 
-// The bytes of the record. `stamps` are those of `paths`.
-private const(ubyte)[] encoded(
-    in string settings,
-    in ubyte[32] importsDigest,
-    in string[] paths,
-    in FileStamp[] stamps,
-    in string[] modules,
-) {
-    import std.array: Appender;
-    import std.conv: to;
+// What the record on disk says. Its bytes are a header, the stamps of the
+// paths, the position after each text, and the texts: the settings, the paths
+// and the names of the modules.
+private struct Record {
+    import std.typecons: Nullable;
 
-    Appender!(char[]) text;
-    uint[] ends;
-    text.put(settings);
-    foreach (path; paths) {
-        text.put(path);
-        text.put('\0');
-        ends ~= text[].length.to!uint;
+    private const(char)[] _settings;
+    private Digest _rootDigest;
+    private const(RecordedPath)[] _paths;
+    private const(char[])[] _moduleNames;
+
+    private static struct Header {
+        private uint _numPaths;
+        private uint _numModules;
+        private Digest _rootDigest;
     }
-    foreach (name; modules) {
-        text.put(name);
-        ends ~= text[].length.to!uint;
+    static assert(Header.sizeof % FileStamp.alignof == 0);
+
+    // The settings come before the paths in the texts.
+    private enum numSettings = 1;
+
+    private const(ubyte)[] encoded() const {
+        import std.algorithm.iteration: map;
+        import std.array: Appender, array;
+        import std.conv: to;
+
+        Appender!(char[]) texts;
+        uint[] ends;
+        void put(in char[] text) {
+            texts.put(text);
+            ends ~= texts[].length.to!uint;
+        }
+        put(_settings);
+        foreach (path; _paths)
+            put(path.path);
+        foreach (name; _moduleNames)
+            put(name);
+
+        const header = Header(
+            _paths.length.to!uint,
+            _moduleNames.length.to!uint,
+            _rootDigest,
+        );
+        const stamps = _paths.map!(path => path.stamp).array;
+        return bytesOf((&header)[0 .. 1])
+            ~ bytesOf(stamps)
+            ~ bytesOf(ends)
+            ~ bytesOf(texts[]);
     }
-    const header = Record.Header(
-        settings.length.to!uint,
-        paths.length.to!uint,
-        modules.length.to!uint,
-        text[].length.to!uint,
-        importsDigest,
-    );
-    return cast(const(ubyte)[]) (&header)[0 .. 1]
-        ~ cast(const(ubyte)[]) stamps
-        ~ cast(const(ubyte)[]) ends
-        ~ cast(const(ubyte)[]) text[];
+
+    private static const(ubyte)[] bytesOf(in void[] values) {
+        return cast(const(ubyte)[]) values;
+    }
+
+    // The record in `contents`, or null when they are not one. The texts are
+    // slices of `contents`.
+    private static Nullable!Record decoded(const(void)[] contents) {
+        import std.algorithm.iteration: map;
+        import std.algorithm.sorting: isSorted;
+        import std.array: array;
+        import std.range: iota, zip;
+        import std.typecons: nullable;
+
+        const none = Nullable!Record.init;
+        if (contents.length < Header.sizeof)
+            return none;
+        const header = (cast(const(Header)[]) contents[0 .. Header.sizeof])[0];
+        // `ulong`: the sums of the sizes do not overflow.
+        const ulong numPaths = header._numPaths;
+        const ulong numTexts = numSettings + numPaths + header._numModules;
+        const stampsEnd = Header.sizeof + numPaths * FileStamp.sizeof;
+        const endsEnd = stampsEnd + numTexts * uint.sizeof;
+        if (contents.length < endsEnd)
+            return none;
+
+        const stamps =
+            cast(const(FileStamp)[]) contents[Header.sizeof .. stampsEnd];
+        const ends = cast(const(uint)[]) contents[stampsEnd .. endsEnd];
+        const texts = cast(const(char)[]) contents[endsEnd .. $];
+        if (!ends.isSorted || ends[$ - 1] != texts.length)
+            return none;
+
+        const(char)[] textAt(in size_t index) {
+            const start = index == 0 ? 0 : ends[index - 1];
+            return texts[start .. ends[index]];
+        }
+        const firstModule = numSettings + numPaths;
+        return Record(
+            textAt(0),
+            header._rootDigest,
+            iota(numSettings, firstModule)
+                .map!textAt
+                .zip(stamps)
+                .map!(entry => RecordedPath(entry.expand))
+                .array,
+            iota(firstModule, numTexts).map!textAt.array,
+        ).nullable;
+    }
 }

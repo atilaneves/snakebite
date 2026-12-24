@@ -342,58 +342,83 @@ public struct FusedPreparation {
 }
 
 
-// Compiles the bare directory `directory`, whose sources are `sources`, with
-// the fused frontend. It has one source file. An error that dmd finds when it
-// checks the modules that the program imports is thrown (`SavedCheck`). The
-// caller lets dmd print each other error of the program. `missingOption` is
-// the option of the command line that the fused frontend does not have, or
-// null.
+// A program whose imported modules have no error that dmd finds
+// (`SavedCheck`): the constructor throws such an error. The fused frontend
+// compiles only such a program, so an error in an imported module comes before
+// each message about what the fused frontend does not have.
+public struct CheckedProgram {
+    import snakebite.project.dub: SourceSet;
+    import std.datetime.stopwatch: StopWatch;
+
+    private string _directory;
+    private SourceSet _sources;
+    private const(string)[] _hostImportPaths;
+    // Runs since the start of the check.
+    private StopWatch _stopWatch;
+
+    public this(in string directory, SourceSet sources) {
+        import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
+        import snakebite.project.savedcheck: SavedCheck;
+        import std.datetime.stopwatch: AutoStart;
+
+        _stopWatch = StopWatch(AutoStart.yes);
+        _directory = directory;
+        _sources = sources;
+        _hostImportPaths = hostCompiler.hostImportPaths;
+        // As the dmd frontend loads the program (`prepareSources`).
+        const nativeDependencies = true;
+        SavedCheck(
+            directory,
+            sources,
+            _hostImportPaths,
+            { loadedProject(directory, sources, nativeDependencies); },
+        ).ensure;
+    }
+}
+
+
+// Compiles `checked`, a bare directory with one source file, with the fused
+// frontend. The caller lets dmd print the errors of the program.
 public FusedPreparation prepareFused(
-    in string directory,
-    imported!"snakebite.project.dub".SourceSet sources,
+    CheckedProgram checked,
     in imported!"core.time".Duration discovery,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
-    in string missingOption,
 ) {
-    import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
     import snakebite.frontends.fused.compile: compile;
     import snakebite.frontends.syntax.parser: Validity;
     import snakebite.frontends.syntax.source: notImplemented;
     import snakebite.project.loading: isDubProject, Project;
-    import snakebite.project.savedcheck: SavedCheck;
     import std.algorithm.iteration: map;
     import std.algorithm.searching: find;
-    import std.datetime.stopwatch: AutoStart, StopWatch;
     import std.file: exists;
     import std.path: buildPath;
 
-    auto stopWatch = StopWatch(AutoStart.yes);
-    const importPaths = hostCompiler.hostImportPaths;
-    // As the dmd frontend loads the program (`prepareSources`).
-    const nativeDependencies = true;
-    auto check = SavedCheck(directory, sources, importPaths,
-        { loadedProject(directory, sources, nativeDependencies); });
-    check.ensure;
-    if (missingOption.length)
-        notImplemented(missingOption);
+    const directory = checked._directory;
     if (isDubProject(directory))
         notImplemented("a dub project", directory);
-    if (sources.files.length != 1)
+    if (checked._sources.files.length != 1)
         notImplemented(
             "a program that does not have one source file", directory);
 
-    auto objectFiles = importPaths
+    auto objectFiles = checked._hostImportPaths
         .map!(path => path.buildPath("object.d"))
         .find!exists;
     if (objectFiles.empty)
         throw new Exception("the import paths have no `object.d`");
     auto made = newProgram(/*image*/ null, jit);
     const validity = compile(
-        sources.files[0], objectFiles.front, *made.program, *made.runner);
+        checked._sources.files[0],
+        objectFiles.front,
+        *made.program,
+        *made.runner,
+    );
 
     FusedPreparation result;
     result.report = PreparationReport(
-        Project(directory, sources), discovery, stopWatch.peek);
+        Project(directory, checked._sources),
+        discovery,
+        checked._stopWatch.peek,
+    );
     if (validity == Validity.valid)
         result.program = made;
     else

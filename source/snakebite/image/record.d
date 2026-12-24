@@ -10,6 +10,8 @@ private:
 // replacement. The access time is not here: a read must not change the stamp.
 // The stamp of a file that cannot be found has 0 in each field.
 public struct FileStamp {
+    import std.datetime.systime: SysTime;
+
     public ulong device;
     public ulong inode;
     public long size;
@@ -18,12 +20,14 @@ public struct FileStamp {
     public long changedSeconds;
     public long changedNanoseconds;
 
-    // `path` ends in a zero byte. `errno` says why a file has no stamp.
-    public static FileStamp of(in char* path) @system nothrow @nogc {
+    // `errno` says why a file has no stamp.
+    public static FileStamp of(in char[] path) @safe nothrow {
         import core.sys.posix.sys.stat: stat, stat_t;
+        import std.string: toStringz;
 
         stat_t info;
-        if (stat(path, &info) != 0)
+        const status = (() @trusted => stat(path.toStringz, &info))();
+        if (status != 0)
             return FileStamp.init;
         return FileStamp(
             info.st_dev,
@@ -40,11 +44,8 @@ public struct FileStamp {
         return this == FileStamp.init;
     }
 
-    public bool isChangedSince(in imported!"std.datetime.systime".SysTime time)
-        const @safe
-    {
+    public bool isChangedSince(in SysTime time) const @safe {
         import core.time: nsecs, seconds;
-        import std.datetime.systime: SysTime;
 
         return SysTime.fromUnixTime(changedSeconds)
             + changedNanoseconds.nsecs >= time;
@@ -56,12 +57,15 @@ public struct FileStamp {
 // the same time gets the old one or the new one, never a part.
 public void publishRecord(in string path, in void[] contents) {
     import std.conv: text;
-    import std.file: mkdirRecurse, rename, write;
+    import std.file: exists, mkdirRecurse, remove, rename, write;
     import std.path: dirName;
     import std.uuid: randomUUID;
 
     path.dirName.mkdirRecurse;
     const temporary = text(path, ".", randomUUID);
+    scope(failure)
+        if (temporary.exists)
+            temporary.remove;
     temporary.write(contents);
     rename(temporary, path);
 }

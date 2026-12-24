@@ -21,7 +21,7 @@ package(snakebite) struct Source {
         _text = text;
     }
 
-    package(snakebite.frontends) const(char)[] text() const
+    package(snakebite) const(char)[] text() const
         @safe @nogc nothrow pure
     {
         return _text;
@@ -46,6 +46,52 @@ package(snakebite) struct Source {
 
         .notImplemented(construct, text(fileName, "(", lineOf(position), ")"));
     }
+}
+
+
+// The source in the file `fileName`.
+package(snakebite) Source sourceOf(in string fileName) {
+    import std.stdio: File;
+
+    auto file = File(fileName, "rb");
+    // An index of the representation has 32 bits.
+    if (file.size >= uint.max)
+        notImplemented("a source file of 4 GiB", fileName);
+    auto text = new char[cast(size_t) file.size + 1];
+    const read = file.rawRead(text[0 .. $ - 1]);
+    text[read.length .. $] = Source.end;
+    return decoded(fileName, text);
+}
+
+
+// The source `fileName` whose text is `text` and not the one of the file.
+package(snakebite) Source sourceOf(in string fileName, in char[] text) {
+    return decoded(fileName, text ~ Source.end);
+}
+
+
+// The source of `text`, which ends with `Source.end`, as dmd decodes it
+// (`processSource` in `dmd.dmodule`). dmd finds UTF-16 and UTF-32 by their
+// byte order mark, or by a zero in the first two bytes.
+private Source decoded(in string fileName, const(char)[] text) {
+    import std.algorithm.comparison: among;
+    import std.algorithm.searching: canFind, skipOver;
+    import std.string: representation;
+
+    static immutable ubyte[] utf8Mark = [0xEF, 0xBB, 0xBF];
+    static immutable ubyte[] littleEndianMark = [0xFF, 0xFE];
+    static immutable ubyte[] bigEndianMark = [0xFE, 0xFF];
+
+    const content = text[0 .. $ - 1].representation;
+    if (content.length >= littleEndianMark.length) {
+        const start = content[0 .. littleEndianMark.length];
+        if (start.among(littleEndianMark, bigEndianMark)
+                || start.canFind(ubyte(0)))
+            notImplemented("a source file in UTF-16 or UTF-32", fileName);
+    }
+    auto bytes = text.representation; // `auto`: `skipOver` changes it
+    bytes.skipOver(utf8Mark);
+    return Source(fileName, cast(const(char)[]) bytes);
 }
 
 

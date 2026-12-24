@@ -111,7 +111,7 @@ The result "dmd finds no error in the modules that this program imports", in a
 record on disk. dmd rejects an error in a declaration that nothing uses, and
 the fused frontend does not read that declaration. So dmd checks the program
 when no record holds, and the record says for the next processes that dmd does
-not have to. It belongs to one build of `sb` (ADR-0020). ADR-0022 states what
+not have to. It belongs to one build of `sb` (ADR-0020). ADR-0023 states what
 it does not see.
 
 **Root modules**:

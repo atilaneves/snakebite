@@ -43,9 +43,9 @@ public int run(string[] args) {
     import snakebite.image.preparation: Optimise;
     import snakebite.project.dub: fetchProject;
     import snakebite.driver.execution:
-        executeBackend, executeBuilt, executeFused, executeLoaded,
-        prepareFused, PreparationReport, prepareSources, runProject,
-        saveProgram;
+        CheckedProgram, executeBackend, executeBuilt, executeFused,
+        executeLoaded, prepareFused, PreparationReport, prepareSources,
+        runProject, saveProgram;
     import snakebite.failure.report: internalFailure;
     import snakebite.project.loading: EndsProcess;
     import snakebite.backends.bytecode.jitsetting: JitSetting;
@@ -119,13 +119,14 @@ public int run(string[] args) {
             (directory, sources, discovery, enterWorkingDirectory) {
                 const usesFused = parsed.options.frontend == Frontend.fused;
                 if (usesFused) {
+                    // `auto`: the sources in it go to a mutable parameter.
+                    auto checked = CheckedProgram(directory, sources);
+                    stopAtFrontendOption(parsed.options);
                     // `auto`: a run changes the program.
                     auto fused = prepareFused(
-                        directory,
-                        sources,
+                        checked,
                         discovery,
                         JitSetting(!parsed.options.noJit),
-                        missingFusedOption(parsed.options),
                     );
                     if (!fused.program.isNull) {
                         enterWorkingDirectory();
@@ -185,19 +186,20 @@ public int run(string[] args) {
 }
 
 
-// The first option of `options` that changes what the dmd frontend does, or
-// null: the fused frontend does not have these, and the program can give
-// another result without them.
-private string missingFusedOption(in Options options) {
+// Ends the process with the "not implemented" message when `options` has an
+// option that changes what the dmd frontend does: the fused frontend does not
+// have these, and the program can give another result without them.
+private void stopAtFrontendOption(in Options options) {
+    import snakebite.frontends.syntax.source: notImplemented;
+
     if (options.importPaths.length)
-        return "the option `--import-path`";
+        notImplemented("the option `--import-path`");
     if (options.stringImportPaths.length)
-        return "the option `--string-import-path`";
+        notImplemented("the option `--string-import-path`");
     if (options.versions.length)
-        return "the option `--version`";
+        notImplemented("the option `--version`");
     if (options.lowmem)
-        return "the option `--lowmem`";
-    return null;
+        notImplemented("the option `--lowmem`");
 }
 
 
