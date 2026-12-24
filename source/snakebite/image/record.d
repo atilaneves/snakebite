@@ -1,0 +1,67 @@
+// What the records on disk that belong to one build of `sb` have in common.
+module snakebite.image.record;
+
+
+private:
+
+
+// What says that a file is unchanged. The change time and the inode show an
+// edit that keeps the size and restores the modification time, and an atomic
+// replacement. The access time is not here: a read must not change the stamp.
+// The stamp of a file that cannot be found has 0 in each field.
+public struct FileStamp {
+    public ulong device;
+    public ulong inode;
+    public long size;
+    public long modifiedSeconds;
+    public long modifiedNanoseconds;
+    public long changedSeconds;
+    public long changedNanoseconds;
+
+    // `path` ends in a zero byte. `errno` says why a file has no stamp.
+    public static FileStamp of(in char* path) @system nothrow @nogc {
+        import core.sys.posix.sys.stat: stat, stat_t;
+
+        stat_t info;
+        if (stat(path, &info) != 0)
+            return FileStamp.init;
+        return FileStamp(
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtim.tv_sec,
+            info.st_mtim.tv_nsec,
+            info.st_ctim.tv_sec,
+            info.st_ctim.tv_nsec,
+        );
+    }
+
+    public bool isMissing() const @safe pure nothrow @nogc {
+        return this == FileStamp.init;
+    }
+
+    public bool isChangedSince(in imported!"std.datetime.systime".SysTime time)
+        const @safe
+    {
+        import core.time: nsecs, seconds;
+        import std.datetime.systime: SysTime;
+
+        return SysTime.fromUnixTime(changedSeconds)
+            + changedNanoseconds.nsecs >= time;
+    }
+}
+
+
+// Writes the record `contents` to `path`. A process that reads the record at
+// the same time gets the old one or the new one, never a part.
+public void publishRecord(in string path, in void[] contents) {
+    import std.conv: text;
+    import std.file: mkdirRecurse, rename, write;
+    import std.path: dirName;
+    import std.uuid: randomUUID;
+
+    path.dirName.mkdirRecurse;
+    const temporary = text(path, ".", randomUUID);
+    temporary.write(contents);
+    rename(temporary, path);
+}

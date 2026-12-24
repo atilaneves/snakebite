@@ -80,8 +80,6 @@ public int run(string[] args) {
             _statistics = Statistics(true, PreparationReport.init, report);
             return report.status;
         }
-        if (parsed.options.frontend == Frontend.fused)
-            stopAtFrontendOption(parsed.options);
         selectFrontendMemory(parsed.options.lowmem);
         // The project directory is where the compile runs: a relative path
         // of the caller must be absolute before that.
@@ -127,6 +125,7 @@ public int run(string[] args) {
                         sources,
                         discovery,
                         JitSetting(!parsed.options.noJit),
+                        missingFusedOption(parsed.options),
                     );
                     if (!fused.program.isNull) {
                         enterWorkingDirectory();
@@ -186,20 +185,19 @@ public int run(string[] args) {
 }
 
 
-// Ends the process with the "not implemented" message when `options` has an
-// option that changes what the dmd frontend does: the fused frontend does not
-// have these, and the program can give another result without them.
-private void stopAtFrontendOption(in Options options) {
-    import snakebite.frontends.syntax.source: notImplemented;
-
+// The first option of `options` that changes what the dmd frontend does, or
+// null: the fused frontend does not have these, and the program can give
+// another result without them.
+private string missingFusedOption(in Options options) {
     if (options.importPaths.length)
-        notImplemented("the option `--import-path`");
+        return "the option `--import-path`";
     if (options.stringImportPaths.length)
-        notImplemented("the option `--string-import-path`");
+        return "the option `--string-import-path`";
     if (options.versions.length)
-        notImplemented("the option `--version`");
+        return "the option `--version`";
     if (options.lowmem)
-        notImplemented("the option `--lowmem`");
+        return "the option `--lowmem`";
+    return null;
 }
 
 

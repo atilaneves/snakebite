@@ -131,6 +131,15 @@ public string[] filesRead() {
     return names.map!(name => name.fromStringz.idup).array;
 }
 
+// Runs `load`, which loads one whole program (`parseRootModules`) and throws
+// the errors that dmd finds in it. Gives what dmd loaded for the program. dmd
+// prints nothing.
+public imported!"snakebite.frontend.loaded".LoadedFiles filesLoadedBy(
+    scope void delegate() load,
+) {
+    return compiler.filesLoadedBy(load);
+}
+
 // `path` as a Makefile rule names it, escaped as `dmd -makedeps` escapes it.
 public string escapedMakePath(in string path) {
     import core.stdc.stdlib: free;
@@ -562,6 +571,7 @@ public void forceIfNeeded(alias dmdFunction, Args...)(
 
 final class Compiler {
     import dmd.dmodule: Module;
+    import snakebite.frontend.loaded: LoadedFiles, Loading;
 
     private bool initialized;
     // Keyed by source content; prevents re-registering the same root module
@@ -571,6 +581,7 @@ final class Compiler {
     // so `reset` can tell whether anything was parsed since and redo it.
     private Snippets snippets;
     private size_t initialModuleCount;
+    private Loading _loading;
 
     private this() {
         // Construct only. DMD's process-global state (allInst, the lightning
@@ -726,6 +737,10 @@ final class Compiler {
             import core.stdc.string: strcmp;
             import std.string: fromStringz;
 
+            if (global.gag) {
+                _loading.noteGaggedError(fmt, args);
+                return true;
+            }
             if (!header || strcmp(header, "Error: ") != 0)
                 return true;
 
@@ -886,6 +901,19 @@ final class Compiler {
         action();
     }
 
+    LoadedFiles filesLoadedBy(scope void delegate() load) {
+        frontendMutex.lock;
+        scope(exit) frontendMutex.unlock;
+        requireInitialized;
+
+        inside(() => _loading.start);
+        scope(exit) inside(() => _loading.stop);
+        auto captured = capturedStderr;
+        scope(exit) captured.discard;
+        load();
+        return _loading.loaded;
+    }
+
     Module[] parseRootModules(
         in string[] filePaths,
         in string[] importPaths,
@@ -974,6 +1002,8 @@ final class Compiler {
         driveSharedSemantic(modules, null, dependencyImage);
         if (global.errors != 0)
             throw new Exception(diagnosticMessageWithLocations);
+        if (_loading.isActive)
+            _loading.finish(modules);
 
         captured.replay;
 

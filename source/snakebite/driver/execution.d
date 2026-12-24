@@ -343,19 +343,24 @@ public struct FusedPreparation {
 
 
 // Compiles the bare directory `directory`, whose sources are `sources`, with
-// the fused frontend. It has one source file. It reports no error of the
-// program: the caller lets dmd print them.
+// the fused frontend. It has one source file. An error that dmd finds when it
+// checks the modules that the program imports is thrown (`SavedCheck`). The
+// caller lets dmd print each other error of the program. `missingOption` is
+// the option of the command line that the fused frontend does not have, or
+// null.
 public FusedPreparation prepareFused(
     in string directory,
     imported!"snakebite.project.dub".SourceSet sources,
     in imported!"core.time".Duration discovery,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
+    in string missingOption,
 ) {
     import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
     import snakebite.frontends.fused.compile: compile;
     import snakebite.frontends.syntax.parser: Validity;
     import snakebite.frontends.syntax.source: notImplemented;
     import snakebite.project.loading: isDubProject, Project;
+    import snakebite.project.savedcheck: SavedCheck;
     import std.algorithm.iteration: map;
     import std.algorithm.searching: find;
     import std.datetime.stopwatch: AutoStart, StopWatch;
@@ -363,13 +368,21 @@ public FusedPreparation prepareFused(
     import std.path: buildPath;
 
     auto stopWatch = StopWatch(AutoStart.yes);
+    const importPaths = hostCompiler.hostImportPaths;
+    // As the dmd frontend loads the program (`prepareSources`).
+    const nativeDependencies = true;
+    auto check = SavedCheck(directory, sources, importPaths,
+        { loadedProject(directory, sources, nativeDependencies); });
+    check.ensure;
+    if (missingOption.length)
+        notImplemented(missingOption);
     if (isDubProject(directory))
         notImplemented("a dub project", directory);
     if (sources.files.length != 1)
         notImplemented(
             "a program that does not have one source file", directory);
 
-    auto objectFiles = hostCompiler.hostImportPaths
+    auto objectFiles = importPaths
         .map!(path => path.buildPath("object.d"))
         .find!exists;
     if (objectFiles.empty)

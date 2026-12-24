@@ -208,7 +208,7 @@ private struct Compilation {
 }
 
 
-private imported!"snakebite.frontends.syntax.source".Source sourceOf(
+package(snakebite) imported!"snakebite.frontends.syntax.source".Source sourceOf(
     in string fileName,
 ) {
     import snakebite.frontends.syntax.source: notImplemented, Source;
