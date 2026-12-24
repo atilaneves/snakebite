@@ -13,6 +13,7 @@ public struct Options {
     public ProjectOptions project;
     alias project this;
     public BackendName backend;
+    public Frontend frontend;
     public string projectDirectory;
     public bool showHelp;
     public bool jitPerfMap;
@@ -28,6 +29,13 @@ public struct Options {
 }
 
 
+// What reads the D source of the program.
+public enum Frontend {
+    dmd,
+    fused,
+}
+
+
 // `bin/sb`: run a project's unit tests and its `main` on one backend.
 public int run(string[] args) {
     import snakebite.backends: BackendName;
@@ -35,8 +43,10 @@ public int run(string[] args) {
     import snakebite.image.preparation: Optimise;
     import snakebite.project.dub: fetchProject;
     import snakebite.driver.execution:
-        executeBackend, executeBuilt, executeLoaded, PreparationReport,
-        prepareSources, runProject, saveProgram;
+        executeBackend, executeBuilt, executeFused, executeLoaded,
+        prepareFused, PreparationReport, prepareSources, runProject,
+        saveProgram;
+    import snakebite.failure.report: internalFailure;
     import snakebite.project.loading: EndsProcess;
     import snakebite.backends.bytecode.jitsetting: JitSetting;
     import snakebite.build: Build, buildProject, isCommand, runCommand;
@@ -70,6 +80,8 @@ public int run(string[] args) {
             _statistics = Statistics(true, PreparationReport.init, report);
             return report.status;
         }
+        if (parsed.options.frontend == Frontend.fused)
+            stopAtFrontendOption(parsed.options);
         selectFrontendMemory(parsed.options.lowmem);
         // The project directory is where the compile runs: a relative path
         // of the caller must be absolute before that.
@@ -107,6 +119,28 @@ public int run(string[] args) {
             parsed.options.versions,
             EndsProcess.yes,
             (directory, sources, discovery, enterWorkingDirectory) {
+                const usesFused = parsed.options.frontend == Frontend.fused;
+                if (usesFused) {
+                    // `auto`: a run changes the program.
+                    auto fused = prepareFused(
+                        directory,
+                        sources,
+                        discovery,
+                        JitSetting(!parsed.options.noJit),
+                    );
+                    if (!fused.program.isNull) {
+                        enterWorkingDirectory();
+                        const report = executeFused(
+                            fused.program.get,
+                            [directory.baseName]
+                                ~ parsed.options.programArguments,
+                        );
+                        _statistics = Statistics(true, fused.report, report);
+                        return report.status;
+                    }
+                }
+                // After the fused frontend found that a program is not valid,
+                // this throws the errors that dmd finds in it.
                 auto preparation = prepareSources(
                     directory,
                     sources,
@@ -114,6 +148,9 @@ public int run(string[] args) {
                     parsed.options.backend != BackendName.ctfe,
                     parsed.options.noOptimiseImage ? Optimise.no : Optimise.yes,
                 );
+                if (usesFused)
+                    internalFailure("the fused frontend refused a program "
+                        ~ "that dmd accepts");
                 if (savePath.length) {
                     saveProgram(
                         preparation.project.program,
@@ -146,6 +183,23 @@ public int run(string[] args) {
             },
         );
     });
+}
+
+
+// Ends the process with the "not implemented" message when `options` has an
+// option that changes what the dmd frontend does: the fused frontend does not
+// have these, and the program can give another result without them.
+private void stopAtFrontendOption(in Options options) {
+    import snakebite.frontends.syntax.source: notImplemented;
+
+    if (options.importPaths.length)
+        notImplemented("the option `--import-path`");
+    if (options.stringImportPaths.length)
+        notImplemented("the option `--string-import-path`");
+    if (options.versions.length)
+        notImplemented("the option `--version`");
+    if (options.lowmem)
+        notImplemented("the option `--lowmem`");
 }
 
 
@@ -266,6 +320,7 @@ public CliResult parseArgs(string[] args) {
     CliResult result;
     string backendName = "bytecode";
     string buildName = "off";
+    string frontendName = "dmd";
 
     typeof(parseProjectOptions(args, result.options.project)) helpInfo;
     try {
@@ -273,6 +328,7 @@ public CliResult parseArgs(string[] args) {
             args,
             result.options.project,
             backendOption(backendName).expand,
+            "frontend", frontendHelp, &frontendName,
             "jit-perf-map", jitPerfMapHelp, &result.options.jitPerfMap,
             "no-optimise-image", "Build the dependency image without optimisation (faster build, slower run).",
                 &result.options.noOptimiseImage,
@@ -297,6 +353,13 @@ public CliResult parseArgs(string[] args) {
                 "valid backends: " ~ validBackendNames,
         );
 
+    if (!parseFrontendName(frontendName, result.options.frontend))
+        return CliResult(
+            1,
+            "unknown frontend: " ~ frontendName ~ "\n" ~
+                "valid frontends: " ~ validFrontendNames,
+        );
+
     if (!parseBuildName(buildName, result.options.build))
         return CliResult(
             1,
@@ -313,6 +376,27 @@ public CliResult parseArgs(string[] args) {
         return CliResult(1, diagnostic ~ "\n" ~ helpText);
     return result;
 }
+
+
+// Sets `frontend` to the one that `name` spells, or returns false.
+private bool parseFrontendName(in string name, out Frontend frontend) {
+    import std.conv: text;
+    import std.traits: EnumMembers;
+
+    foreach (member; EnumMembers!Frontend)
+        if (name == text(member)) {
+            frontend = member;
+            return true;
+        }
+    return false;
+}
+
+
+private enum validFrontendNames = {
+    import std.array: join;
+
+    return [__traits(allMembers, Frontend)].join(", ");
+}();
 
 
 // Why `--build` cannot build the project with these options, or null. The
@@ -352,6 +436,7 @@ private string buildConflict(in Options options) {
 // save or load.
 private string optionConflict(in Options options, in size_t argumentCount) {
     import snakebite.backends: BackendName;
+    import snakebite.build: Build;
 
     const saves = options.save.length != 0;
     const loads = options.load.length != 0;
@@ -359,6 +444,12 @@ private string optionConflict(in Options options, in size_t argumentCount) {
         return "--save and --load cannot be used together";
     if ((saves || loads) && options.backend != BackendName.bytecode)
         return "--save and --load work with the bytecode backend only";
+    if (options.frontend == Frontend.fused
+            && (saves || loads || options.build != Build.off
+                || options.jitPerfMap
+                || options.backend != BackendName.bytecode))
+        return "--frontend=fused only runs a program on the bytecode backend: "
+            ~ "it takes no --save, --load, --build or --jit-perf-map";
     if (!loads)
         return argumentCount == 2 ? null : "expected one project directory";
     if (argumentCount != 1)
@@ -379,6 +470,10 @@ private enum buildHelp = "MODE is one of "
     ~ " source files or each of its D packages when a file changed, and sb"
     ~ " loads the program.";
 
+private enum frontendHelp = "What reads the D source: "
+    ~ validFrontendNames ~ " (default dmd). fused runs a program of one file"
+    ~ " and does not have all of D yet.";
+
 private enum jitPerfMapHelp = "Write JIT symbols to /tmp/perf-<pid>.map.";
 
 private enum helpText =
@@ -392,6 +487,7 @@ private enum helpText =
     "  -b, --backend <name>      Select the backend (default: bytecode)\n" ~
     "                            valid: "
         ~ imported!"snakebite.backends".validBackendNames ~ "\n" ~
+    "  --frontend=NAME           " ~ frontendHelp ~ "\n" ~
     "  -I, --import-path <path>  Add an import path for a bare directory\n" ~
     "  -J, --string-import-path <path>\n" ~
     "                            Add a string import path for a bare directory\n" ~

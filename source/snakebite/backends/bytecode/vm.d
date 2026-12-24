@@ -4054,13 +4054,13 @@ package Instruction.Handler constantForm(Instruction.Handler handler) {
 // How a fused compare-and-branch reads its operands. A floating compare is
 // never rewritten as the opposite compare (`!(a < b)` is not `a >= b` for
 // NaN): each handler jumps when its own answer equals `jumpWhen`.
-package enum CompareKind {
+package(snakebite) enum CompareKind {
     signed,
     unsigned,
     floating,
 }
 
-package enum Comparison {
+package(snakebite) enum Comparison {
     lessThan,
     lessOrEqual,
     greaterThan,

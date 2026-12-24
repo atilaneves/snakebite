@@ -281,15 +281,27 @@ private ExecutionReport runLoaded(ImagePathOf)(
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     ImagePathOf imagePathOf,
 ) {
-    import snakebite.backends.statistics: CompilationStatistics, ExecutionClock;
-    import snakebite.image.dependency: testHooksOf;
     import std.datetime.stopwatch: AutoStart, StopWatch;
-    import std.stdio: stdin, stdout, stderr;
 
     auto stopWatch = StopWatch(AutoStart.yes);
     auto loaded = loadFiles(files, jit, imagePathOf);
     foreach (ref file; files)
         file.close;
+    return runOnce(loaded, arguments, stopWatch);
+}
+
+
+// Runs `loaded` in the process that ends with it, and ends its runner.
+// `latency` began before the program was made.
+private ExecutionReport runOnce(
+    LoadedProgram loaded,
+    in string[] arguments,
+    ref imported!"std.datetime.stopwatch".StopWatch latency,
+) {
+    import snakebite.backends.statistics: CompilationStatistics, ExecutionClock;
+    import snakebite.image.dependency: testHooksOf;
+    import std.stdio: stdin, stdout, stderr;
+
     scope(exit) loaded.runner.end;
 
     auto savedInput = stdin;
@@ -310,7 +322,7 @@ private ExecutionReport runLoaded(ImagePathOf)(
         loaded.program.startData,
         compilation,
         running,
-        stopWatch,
+        latency,
         loaded.image.testHooksOf,
         isSnippet,
         arguments,
@@ -320,8 +332,78 @@ private ExecutionReport runLoaded(ImagePathOf)(
 }
 
 
-// A program that `loadProgramFile` read, with no compiler. Its owner ends the
-// runner (`Runner.end`) when the program has run.
+// The program that the fused frontend made of a source file, or none when the
+// file is not valid D.
+public struct FusedPreparation {
+    import std.typecons: Nullable;
+
+    public Nullable!LoadedProgram program;
+    public PreparationReport report;
+}
+
+
+// Compiles the bare directory `directory`, whose sources are `sources`, with
+// the fused frontend. It has one source file. It reports no error of the
+// program: the caller lets dmd print them.
+public FusedPreparation prepareFused(
+    in string directory,
+    imported!"snakebite.project.dub".SourceSet sources,
+    in imported!"core.time".Duration discovery,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
+) {
+    import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
+    import snakebite.frontends.fused.compile: compile;
+    import snakebite.frontends.syntax.parser: Validity;
+    import snakebite.frontends.syntax.source: notImplemented;
+    import snakebite.project.loading: isDubProject, Project;
+    import std.algorithm.iteration: map;
+    import std.algorithm.searching: find;
+    import std.datetime.stopwatch: AutoStart, StopWatch;
+    import std.file: exists;
+    import std.path: buildPath;
+
+    auto stopWatch = StopWatch(AutoStart.yes);
+    if (isDubProject(directory))
+        notImplemented("a dub project", directory);
+    if (sources.files.length != 1)
+        notImplemented(
+            "a program that does not have one source file", directory);
+
+    auto objectFiles = hostCompiler.hostImportPaths
+        .map!(path => path.buildPath("object.d"))
+        .find!exists;
+    if (objectFiles.empty)
+        throw new Exception("the import paths have no `object.d`");
+    auto made = newProgram(/*image*/ null, jit);
+    const validity = compile(
+        sources.files[0], objectFiles.front, *made.program, *made.runner);
+
+    FusedPreparation result;
+    result.report = PreparationReport(
+        Project(directory, sources), discovery, stopWatch.peek);
+    if (validity == Validity.valid)
+        result.program = made;
+    else
+        made.runner.end;
+    return result;
+}
+
+
+// Runs the program that `prepareFused` made, as `executeLoaded` runs one from
+// a file.
+public ExecutionReport executeFused(
+    LoadedProgram program, in string[] arguments,
+) {
+    import std.datetime.stopwatch: AutoStart, StopWatch;
+
+    auto stopWatch = StopWatch(AutoStart.yes);
+    return runOnce(program, arguments, stopWatch);
+}
+
+
+// A program with no compiler: `loadProgramFile` read it, or the fused
+// frontend made it. Its owner ends the runner (`Runner.end`) when the program
+// has run.
 public struct LoadedProgram {
     import snakebite.backends.bytecode.program: Program;
     import snakebite.backends.bytecode.runner: Runner;
@@ -424,8 +506,6 @@ private LoadedProgram loadParts(Parts, ImagePathOf)(
 ) {
     import core.memory: GC;
     import snakebite.backends.bytecode.file: load, ProgramReader;
-    import snakebite.backends.bytecode.program: Program;
-    import snakebite.backends.bytecode.runner: Runner, wire;
     import snakebite.failure.report: SnakebiteException;
     import snakebite.image.dependency: DependencyImage, loadImage;
     import snakebite.image.preparation: generatorKey;
@@ -470,22 +550,38 @@ private LoadedProgram loadParts(Parts, ImagePathOf)(
     // On the GC heap, as the image of a compile is: the program and its call
     // plans and tables of thread-local variables refer to it until the
     // module destructors have run, after a run returns.
-    LoadedProgram loaded;
+    DependencyImage* image;
     const imagePath = imagePathOf(first);
     if (imagePath.length) {
-        loaded.image = new DependencyImage;
-        *loaded.image = loadImage(imagePath);
+        image = new DependencyImage;
+        *image = loadImage(imagePath);
     }
+    auto loaded = newProgram(image, jit);
+    scope(failure) loaded.runner.end;
+    load(readers, *loaded.program, *loaded.runner, loaded.image);
+    return loaded;
+}
+
+
+// An empty program on `image`, wired to a new runner with `jit`.
+private LoadedProgram newProgram(
+    imported!"snakebite.image.dependency".DependencyImage* image,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
+) {
+    import core.memory: GC;
+    import snakebite.backends.bytecode.program: Program;
+    import snakebite.backends.bytecode.runner: Runner, wire;
 
     // On the GC heap, as the backend of a compile is: the module destructors
     // run when the process ends, after a run returns, and callback entries
     // reach the program and the runner until then.
-    loaded.program = new Program(loaded.image);
-    loaded.runner = cast(Runner*) GC.calloc(Runner.sizeof);
-    wire(*loaded.program, *loaded.runner, jit);
-    scope(failure) loaded.runner.end;
-    load(readers, *loaded.program, *loaded.runner, loaded.image);
-    return loaded;
+    auto result = LoadedProgram(
+        image,
+        new Program(image),
+        cast(Runner*) GC.calloc(Runner.sizeof),
+    );
+    wire(*result.program, *result.runner, jit);
+    return result;
 }
 
 

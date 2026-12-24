@@ -28,12 +28,14 @@ import snakebite.stack.hostcall:
 // instance - is not this type's concern; a caller that needs those grows
 // its own frame past `size` on top of what this type already reserved.
 package(snakebite) struct FrameLayout {
-    import snakebite.native.value: alignUp, TypeFacts;
+    import snakebite.native.value: TypeFacts;
     import snakebite.frontend.ast: ArrayLiteralExp, FuncDeclaration,
         DmdParameter = Parameter, TypeFunction, VarDeclaration;
 
-    package(snakebite) size_t size;
-    package(snakebite) uint alignment = 1;
+    // The size and the alignment of the frame.
+    package(snakebite) imported!"snakebite.language.layout.slots".SlotLayout slots;
+    alias slots this;
+
     package(snakebite) imported!"snakebite.stack.frames".ReturnPlace returnPlace;
     private ReturnStoragePlan _returns;
 
@@ -352,15 +354,7 @@ package(snakebite) struct FrameLayout {
     // parameter and a local differ in what they key the offset by, not in
     // how the frame grows to fit them, so both come here.
     private Slot reserveSlot(in TypeFacts facts) {
-        import std.algorithm: max;
-
-        const offset = alignUp(this.size, facts.alignment);
-        // A captured zero-size local still needs an address in a live frame.
-        this.size = offset + max(size_t(1), facts.size);
-        if (facts.alignment > this.alignment)
-            this.alignment = facts.alignment;
-
-        const slot = Slot(offset, facts);
+        const slot = Slot(slots.reserve(facts), facts);
         _allocatedSlots ~= slot;
         return slot;
     }

@@ -34,6 +34,11 @@ package static struct CompileBuffer(T) {
         _storage[count] = value;
         data = _storage[0 .. count + 1];
     }
+
+    // Takes back the elements after the first `count`.
+    void truncate(in size_t count) {
+        data = _storage[0 .. count];
+    }
 }
 
 package struct PendingExceptionHandler {

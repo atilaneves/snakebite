@@ -15,10 +15,13 @@ import snakebite.frontend.ast: Type;
 import object: TypeInfo_Class;
 import snakebite.native.signature: Shape;
 import snakebite.native.staticstore: Placed;
-import snakebite.backends.bytecode.emitted: ColdRange, EmittedCode, finish,
+import snakebite.backends.bytecode.emitted: ColdRange, finish,
     FinishPlan, PendingExceptionHandler, pointerFactsOf = pointerFacts;
 import snakebite.backends.bytecode.inlining: appendInlined, InlineBody;
 import snakebite.backends.bytecode.program: Module, Program;
+import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler,
+    castOp, CodeWriter, inWindow, mirrored, shiftHandler, swappedForm,
+    threeAddress, windowCallHandler;
 import snakebite.language.traversal.lowering: LoweringVisitor;
 import snakebite.language.operators.comparison:
     IdentityPlan, identityPlan, ComparisonPlan, comparisonPlan;
@@ -1056,14 +1059,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
     private size_t _haltSite = size_t.max;
     // The code that this compiler emitted so far, and its frame.
-    private EmittedCode _code;
-    // The frame slot that holds where the call windows start, past the end of
-    // this frame, so that nothing the callee of a call can write is a
-    // temporary of this function. `size_t.max` until a call needs it.
-    private size_t _windowSlot = size_t.max;
-    // How many bytes of the windows around the code being compiled are in
-    // use, and the farthest any window reaches.
-    private size_t _windowDepth;
+    private CodeWriter _code;
     private const(Function)* _recursiveTarget;
     private const(InlineBody)* _recursiveBody;
     // Where the receiver of the call being compiled is to be written, in the
@@ -1251,11 +1247,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         _returnFacts = returnFacts;
         _isVoidReturn = isVoidReturn;
         _isRefReturn = isRefReturn;
-        _code.frameSize = layout.size;
-        _code.frameAlignment = layout.alignment;
+        _code = CodeWriter(&bytecode.compiledProgram);
+        _code.beginFrame(layout.size, layout.alignment);
         foreach (slot; layout.allocatedSlots)
-            _code.allocations ~= InlineBody.FrameRange(slot.offset,
-                slot.facts.size == 0 ? 1 : slot.facts.size);
+            _code.addDeclared(slot.offset, slot.facts.size);
 
         auto closurePlan = closurePlanOf(function_);
         if (closurePlan.needsClosure) {
@@ -1272,7 +1267,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
         if (!_finished) {
             if (_isVoidReturn)
-                emit(&opReturnVoid, 0, 0, 0);
+                _code.returnVoid;
             else
                 emitUnreachableTrap;
         }
@@ -1325,7 +1320,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         foreach (index, ref handler; exceptionHandlers) {
             const type = _bytecode._staticWorld.data.addressOfData(
                 _code.exceptionHandlers[index]._type).target;
-            if (recordsAddress(type))
+            if (_code.recordsAddress(type))
                 recordRelocs(_code.relocs, index, handler, type);
         }
 
@@ -1347,36 +1342,27 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             parameterOffsets ~= _layout.variadicTypes;
         if (_layout.variadicCursor != size_t.max)
             parameterOffsets ~= _layout.variadicCursor;
-        auto result = Function(
-            _code.instructions, _code.constants, _code.callSites, _code.assertSites,
-            exceptionHandlers,
-            _code.frameSize, _code.frameAlignment,
-            _closureOffset, contextOffset,
-            _closureOffset == size_t.max ? 0 : _closureLayout.size,
-            _closureOffset == size_t.max ? 1 : _closureLayout.alignment,
-            closureSlots,
-            parameterOffsets,
-            _layout.variadicTypes == size_t.max
-                ? _layout.variadicCursor : size_t.max,
-            _layout.signature,
-            finished.resultPlace,
-        );
         builtInlineBody = finished.inlineBody;
+        CodeWriter.Shape shape;
+        shape.exceptionHandlers = exceptionHandlers;
+        shape.contextOffset = contextOffset;
+        if (_closureOffset != size_t.max) {
+            shape.closureOffset = _closureOffset;
+            shape.closureSize = _closureLayout.size;
+            shape.closureAlignment = _closureLayout.alignment;
+            shape.closureSlots = closureSlots;
+        }
+        shape.parameterOffsets = parameterOffsets;
+        if (_layout.variadicTypes == size_t.max)
+            shape.cursorOffset = _layout.variadicCursor;
+        shape.signature = _layout.signature;
         // No copy: this is the name of the function's identifier, which
         // dmd interns in a table that lives, uncleared, until the process
         // ends (`rebuildIdentifierTable` in frontend/compiler.d), or a
         // string literal. It outlives every `Function`.
-        result.hostCall = _layout.hostCall(
-            cast(string) _function.toString);
-        result.relocs = _code.relocs;
-        if (_bytecode.compiledProgram.recordsAddresses)
-            recordRelocs(result.relocs, 0, result);
-        result.windowSlot = _windowSlot;
-        result.windowBytes = _code.windowReach;
-        result.windowCallable = windowFits(_function, _layout);
-        recordLocalReferences(result);
-        writeHostCodeDistances(result);
-        return result;
+        shape.hostCall = _layout.hostCall(cast(string) _function.toString);
+        shape.windowCallable = windowFits(_function, _layout);
+        return _code.functionOf(shape, finished);
     }
 
     // The call site through which the copy of a cold range runs this
@@ -1407,95 +1393,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
     private ColdRange[] _openCold;
 
-    private void emit(
-        Instruction.Handler handler,
-        in size_t destination,
-        in size_t source,
-        in size_t width,
-        in size_t sourceWidth = 0,
-    ) {
-        _code.emit(handler, destination, source, width, sourceWidth);
+    // Writes one instruction, as the overload of `CodeWriter.emit` for
+    // `arguments` does.
+    private void emit(Arguments...)(Arguments arguments) {
+        _code.emit(arguments);
     }
 
-    // An instruction whose `destination` is an address.
-    private void emit(
-        Instruction.Handler handler,
-        in Address destination,
-        in size_t source,
-        in size_t width,
-    ) {
-        recordOperand(handler, Place.Field.destination, destination);
-        emit(handler, destination.word, source, width);
-    }
-
-    // An instruction whose `source` is an address.
-    private void emit(
-        Instruction.Handler handler,
-        in size_t destination,
-        in Address source,
-        in size_t width,
-        in size_t sourceWidth = 0,
-    ) {
-        recordOperand(handler, Place.Field.source, source);
-        emit(handler, destination, source.word, width, sourceWidth);
-    }
-
-    // An instruction whose `sourceWidth` is an address.
-    private void emit(
-        Instruction.Handler handler,
-        in size_t destination,
-        in size_t source,
-        in size_t width,
-        in Address sourceWidth,
-    ) {
-        recordOperand(handler, Place.Field.sourceWidth, sourceWidth);
-        emit(handler, destination, source, width, sourceWidth.word);
-    }
-
-    // The address goes into the instruction that `emit` appends next. The
-    // handler says which fields may hold one.
-    private void recordOperand(
-        in Instruction.Handler handler, in Place.Field field,
-        in Address address,
-    ) {
-        import std.conv: text;
-
-        if (!recordsAddress(address.target))
-            return;
-        Roles roles;
-        const known = rolesOf(handler, roles);
-        const role = field == Place.Field.destination ? roles.destination
-            : field == Place.Field.source ? roles.source
-            : roles.sourceWidth;
-        if (!known || role != Role.address)
-            internalFailure(text("this handler holds no address in `", field,
-                "`"));
-        if (!address.isNull)
-            _code.relocs ~= Reloc(
-                Place(Place.Section.instruction, field, _code.instructions.length),
-                address.target);
-    }
-
-    private size_t addConstant(in long value) {
-        _code.constants ~= value;
-        return _code.constants.length - 1;
-    }
-
-    // Whether the word of `target` has a record: in a save each word does,
-    // and in a compile to RAM a name does, which `Program.complete` turns
-    // into the address of its symbol.
-    private bool recordsAddress(in Target target) {
-        return _bytecode.compiledProgram.recordsAddresses
-            || _bytecode.compiledProgram.plans.isNamed(target);
-    }
-
-    private size_t addConstant(in Address address) {
-        if (!address.isNull && recordsAddress(address.target))
-            _code.relocs ~= Reloc(
-            Place(Place.Section.constant, Place.Field.word,
-                _code.constants.length),
-            address.target);
-        return addConstant(cast(long) address.word);
+    private size_t addConstant(Constant)(in Constant constant) {
+        return _code.addConstant(constant);
     }
 
     private size_t reserveTemp(in TypeFacts facts) {
@@ -1642,7 +1547,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             foreach (index; repeats)
                 patchTarget(index, bodyStart);
         } else {
-            emit(&opJump, bodyStart, 0, 0);
+            _code.jump(bodyStart);
         }
 
         const afterLoop = _code.instructions.length;
@@ -1844,12 +1749,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             return;
 
         if (_isVoidReturn || statement.exp is null)
-            emit(&opReturnVoid, 0, 0, 0);
+            _code.returnVoid;
         else
-            emit(
-                &opReturn, 0, returnOffset,
-                _isRefReturn ? size_t.sizeof : _returnFacts.size,
-            );
+            _code.returnValue(returnOffset,
+                _isRefReturn ? size_t.sizeof : _returnFacts.size);
         _finished = true;
     }
 
@@ -2504,8 +2407,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         // appends a trailing instruction for it to land on.
         size_t jumpIndex = size_t.max;
         if (!ifFinished) {
-            jumpIndex = _code.instructions.length;
-            emit(&opJump, 0, 0, 0);
+            jumpIndex = _code.jump;
         }
         foreach (branchIndex; branchIndices)
             patchTarget(branchIndex, _code.instructions.length);
@@ -2613,7 +2515,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 compileEffect(statement.increment);
             });
 
-        emit(&opJump, conditionIndex, 0, 0);
+        _code.jump(conditionIndex);
 
         const afterLoop = _code.instructions.length;
         foreach (branchIndex; branchIndices)
@@ -2667,10 +2569,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
         const target = _loops[index].continueTarget;
         if (target != size_t.max) {
-            emit(&opJump, target, 0, 0);
+            _code.jump(target);
         } else {
-            _loops[index].pendingContinueJumps ~= _code.instructions.length;
-            emit(&opJump, 0, 0, 0);
+            _loops[index].pendingContinueJumps ~= _code.jump;
         }
 
         _finished = true;
@@ -2787,16 +2688,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         }
     }
 
-    // Patches a still-pending `opJump`/`opBranchTrue`/`opBranchFalse`
-    // this compiler itself emitted with the instruction index its own
-    // target is now known to start at - the same instruction-index
-    // currency `bindInstructionReferences` later turns into a real address, via
-    // the same field each opcode keeps it in (`branchTargetField`).
     private void patchTarget(in size_t instructionIndex, in size_t target) {
-        auto field = branchTargetField(_code.instructions[instructionIndex]);
-        if (field is null)
-            internalFailure("patchTarget met an instruction without a branch target");
-        *field = target;
+        _code.patchTarget(instructionIndex, target);
     }
 
     // Runs `expression` for effect, at statement level: whatever value it
@@ -4139,45 +4032,34 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         emit(staticLoadHandler(variable), destinationOffset, staticAddressOf(variable), width);
     }
 
-    private Instruction.Handler shiftHandler(
-        in imported!"snakebite.language.operators.shifts".ShiftPlan plan,
-    ) {
-        with (imported!"snakebite.language.operators.shifts".ShiftPlan.Direction)
-            final switch (plan.direction) {
-                case left:
-                    return &opShiftLeft;
-                case rightArithmetic:
-                    return &opShiftRightArithmetic;
-                case rightLogical:
-                    return &opShiftRightLogical;
-            }
-    }
-
     private Instruction.Handler compoundHandler(
         BinAssignExp expression, in bool unsigned, in bool floating,
     ) {
         import std.conv: text;
 
-        if (expression.isAddAssignExp)
-            return floating ? &opFloatAdd : &opAdd;
-        if (expression.isMinAssignExp)
-            return floating ? &opFloatSubtract : &opSubtract;
-        if (expression.isMulAssignExp)
-            return floating ? &opFloatMultiply : &opMultiply;
-        if (expression.isAndAssignExp) return &opBitAnd;
-        if (expression.isOrAssignExp) return &opBitOr;
-        if (expression.isXorAssignExp) return &opBitXor;
-        if (expression.isDivAssignExp)
-            return floating
-                ? &opFloatDivide
-                : (unsigned ? &opDivideUnsigned : &opDivideSigned);
-        if (expression.isModAssignExp)
-            return floating
-                ? &opFloatModulo
-                : (unsigned ? &opModuloUnsigned : &opModuloSigned);
-
-        internalFailure(text("`", expressionText(expression), "`: dmd lowers ",
-            "every other compound assignment"));
+        if (floating)
+            return floatingBinaryHandler(expression);
+        with (EXP) switch (expression.op) {
+            case addAssign:
+                return arithmeticHandler(Arithmetic.add, unsigned);
+            case minAssign:
+                return arithmeticHandler(Arithmetic.subtract, unsigned);
+            case mulAssign:
+                return arithmeticHandler(Arithmetic.multiply, unsigned);
+            case divAssign:
+                return arithmeticHandler(Arithmetic.divide, unsigned);
+            case modAssign:
+                return arithmeticHandler(Arithmetic.modulo, unsigned);
+            case andAssign:
+                return arithmeticHandler(Arithmetic.bitAnd, unsigned);
+            case orAssign:
+                return arithmeticHandler(Arithmetic.bitOr, unsigned);
+            case xorAssign:
+                return arithmeticHandler(Arithmetic.bitXor, unsigned);
+            default:
+                internalFailure(text("`", expressionText(expression), "`: ",
+                    "dmd lowers every other compound assignment"));
+        }
     }
 
     // `x++`/`x--`, dmd's own node for the postfix forms alone - the
@@ -4284,10 +4166,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
     extern(D) private void emitBytes(in Placed placed) {
         assert(placed.length == _width);
-        emit(&opStaticLoad, _destination,
+        _code.loadConstant(_destination,
             Address(Target.Kind.staticData, placed.ptr, placed.where),
-            placed.length,
-            Instruction.immutableSource);
+            placed.length);
     }
 
     private void compileConstant(Expression expression) {
@@ -5856,27 +5737,27 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     }
 
     override void visit(AddExp expression) {
-        compileBinaryExpression(expression, &opAdd);
+        compileIntegralExpression(expression, Arithmetic.add);
     }
 
     override void visit(MinExp expression) {
-        compileBinaryExpression(expression, &opSubtract);
+        compileIntegralExpression(expression, Arithmetic.subtract);
     }
 
     override void visit(MulExp expression) {
-        compileBinaryExpression(expression, &opMultiply);
+        compileIntegralExpression(expression, Arithmetic.multiply);
     }
 
     override void visit(AndExp expression) {
-        compileBinaryExpression(expression, &opBitAnd);
+        compileIntegralExpression(expression, Arithmetic.bitAnd);
     }
 
     override void visit(OrExp expression) {
-        compileBinaryExpression(expression, &opBitOr);
+        compileIntegralExpression(expression, Arithmetic.bitOr);
     }
 
     override void visit(XorExp expression) {
-        compileBinaryExpression(expression, &opBitXor);
+        compileIntegralExpression(expression, Arithmetic.bitXor);
     }
 
     override void visit(ShlExp expression) {
@@ -5892,13 +5773,11 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     }
 
     override void visit(DivExp expression) {
-        compileSignedBinaryExpression(
-            expression, &opDivideSigned, &opDivideUnsigned);
+        compileIntegralExpression(expression, Arithmetic.divide);
     }
 
     override void visit(ModExp expression) {
-        compileSignedBinaryExpression(
-            expression, &opModuloSigned, &opModuloUnsigned);
+        compileIntegralExpression(expression, Arithmetic.modulo);
     }
 
     extern(D):
@@ -5931,14 +5810,11 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             expression, shiftHandler(shiftPlan(expression)));
     }
 
-    private void compileSignedBinaryExpression(
-        BinExp expression,
-        Instruction.Handler signedHandler,
-        Instruction.Handler unsignedHandler,
+    private void compileIntegralExpression(
+        BinExp expression, in Arithmetic operation,
     ) {
-        const handler = typeFacts(expression.e1.type).isUnsigned
-            ? unsignedHandler : signedHandler;
-        compileBinaryExpression(expression, handler);
+        compileBinaryExpression(expression, arithmeticHandler(
+            operation, typeFacts(expression.e1.type).isUnsigned));
     }
 
     // `+`, `-`, `*`, `&`, `|`, `^`, `<<`, `>>`, `>>>`, `/`, `%`: both
@@ -5975,7 +5851,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 const rightOffset = reserveTemp(plan.facts);
                 evalOperandInto(expression.e2, rightOffset, width);
                 emit(handler, leftOffset, rightOffset, width);
-                return copyResult(destOffset, leftOffset, width);
+                return _code.copyValue(destOffset, leftOffset, width);
             }
 
             case floating: {
@@ -5990,7 +5866,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 evalInto(expression.e2, rightOffset, plan.facts.size);
                 emit(floatingBinaryHandler(expression), leftOffset,
                     rightOffset, plan.facts.size);
-                return copyResult(destOffset, leftOffset, width);
+                return _code.copyValue(destOffset, leftOffset, width);
             }
 
             case complex: {
@@ -6002,7 +5878,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 evalInto(expression.e2, rightOffset, rightFacts.size);
                 emit(complexHandler(expression), leftOffset, rightOffset,
                     plan.facts.size / 2, plan.operands.packed);
-                return copyResult(destOffset, leftOffset, width);
+                return _code.copyValue(destOffset, leftOffset, width);
             }
 
             case vector: {
@@ -6012,7 +5888,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 evalInto(expression.e2, rightOffset, plan.facts.size);
                 emitLanes(laneHandler(expression, plan, handler), plan,
                     leftOffset, rightOffset);
-                return copyResult(destOffset, leftOffset, width);
+                return _code.copyValue(destOffset, leftOffset, width);
             }
 
             case pointerOffset: {
@@ -6030,7 +5906,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 const rightOffset = reserveTemp(plan.facts);
                 evalOperandInto(offsetOperand, rightOffset, plan.facts.size);
                 emit(handler, leftOffset, rightOffset, plan.facts.size);
-                return copyResult(destOffset, leftOffset, width);
+                return _code.copyValue(destOffset, leftOffset, width);
             }
 
             // `p2 - p1`: dmd's own semantic pass (`MinExp::semantic`)
@@ -6045,7 +5921,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 const rightOffset = reserveTemp(pointerFacts);
                 evalInto(expression.e2, rightOffset, pointerFacts.size);
                 emit(&opSubtract, leftOffset, rightOffset, pointerFacts.size);
-                return copyResult(destOffset, leftOffset, width);
+                return _code.copyValue(destOffset, leftOffset, width);
             }
         }
     }
@@ -6082,44 +5958,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         foreach (i; 0 .. plan.facts.size / laneSize)
             emit(handler, left + i * laneSize, right + i * laneSize,
                 laneSize);
-    }
-
-    // The three-address form of a two-address handler, or null.
-    private Instruction.Handler threeAddress(Instruction.Handler handler) {
-        static foreach (pair; [
-            ["opAdd", "opAdd3"], ["opSubtract", "opSubtract3"],
-            ["opMultiply", "opMultiply3"],
-            ["opBitAnd", "opBitAnd3"], ["opBitOr", "opBitOr3"],
-            ["opBitXor", "opBitXor3"], ["opShiftLeft", "opShiftLeft3"],
-            ["opShiftRightLogical", "opShiftRightLogical3"],
-            ["opShiftRightArithmetic", "opShiftRightArithmetic3"],
-            ["opDivideSigned", "opDivideSigned3"],
-            ["opDivideUnsigned", "opDivideUnsigned3"],
-            ["opModuloSigned", "opModuloSigned3"],
-            ["opModuloUnsigned", "opModuloUnsigned3"],
-            ["opFloatAdd", "opFloatAdd3"],
-            ["opFloatSubtract", "opFloatSubtract3"],
-            ["opFloatMultiply", "opFloatMultiply3"],
-            ["opFloatDivide", "opFloatDivide3"],
-            ["opLessThanSigned", "opLessThanSigned3"],
-            ["opLessThanUnsigned", "opLessThanUnsigned3"],
-            ["opLessOrEqualSigned", "opLessOrEqualSigned3"],
-            ["opLessOrEqualUnsigned", "opLessOrEqualUnsigned3"],
-            ["opGreaterThanSigned", "opGreaterThanSigned3"],
-            ["opGreaterThanUnsigned", "opGreaterThanUnsigned3"],
-            ["opGreaterOrEqualSigned", "opGreaterOrEqualSigned3"],
-            ["opGreaterOrEqualUnsigned", "opGreaterOrEqualUnsigned3"],
-            ["opEqual", "opEqual3"], ["opNotEqual", "opNotEqual3"],
-            ["opFloatEqual", "opFloatEqual3"],
-            ["opFloatNotEqual", "opFloatNotEqual3"],
-            ["opFloatLessThan", "opFloatLessThan3"],
-            ["opFloatLessOrEqual", "opFloatLessOrEqual3"],
-            ["opFloatGreaterThan", "opFloatGreaterThan3"],
-            ["opFloatGreaterOrEqual", "opFloatGreaterOrEqual3"],
-        ])
-            if (handler is mixin("&" ~ pair[0]))
-                return mixin("&" ~ pair[1]);
-        return null;
     }
 
     // The frame offset of a plain local that `expression` reads, or
@@ -6852,36 +6690,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         return typeFacts(type).size == width;
     }
 
-    // The handler that gives the same answer with its operands swapped, or
-    // null. A literal on the left is moved to the right through it.
-    private Instruction.Handler swappedForm(Instruction.Handler handler) {
-        static foreach (pair; [
-            ["opAdd3", "opAdd3"], ["opMultiply3", "opMultiply3"],
-            ["opBitAnd3", "opBitAnd3"], ["opBitOr3", "opBitOr3"],
-            ["opBitXor3", "opBitXor3"],
-            ["opFloatAdd3", "opFloatAdd3"],
-            ["opFloatMultiply3", "opFloatMultiply3"],
-            ["opEqual3", "opEqual3"], ["opNotEqual3", "opNotEqual3"],
-            ["opFloatEqual3", "opFloatEqual3"],
-            ["opFloatNotEqual3", "opFloatNotEqual3"],
-            ["opLessThanSigned3", "opGreaterThanSigned3"],
-            ["opGreaterThanSigned3", "opLessThanSigned3"],
-            ["opLessThanUnsigned3", "opGreaterThanUnsigned3"],
-            ["opGreaterThanUnsigned3", "opLessThanUnsigned3"],
-            ["opLessOrEqualSigned3", "opGreaterOrEqualSigned3"],
-            ["opGreaterOrEqualSigned3", "opLessOrEqualSigned3"],
-            ["opLessOrEqualUnsigned3", "opGreaterOrEqualUnsigned3"],
-            ["opGreaterOrEqualUnsigned3", "opLessOrEqualUnsigned3"],
-            ["opFloatLessThan3", "opFloatGreaterThan3"],
-            ["opFloatGreaterThan3", "opFloatLessThan3"],
-            ["opFloatLessOrEqual3", "opFloatGreaterOrEqual3"],
-            ["opFloatGreaterOrEqual3", "opFloatLessOrEqual3"],
-        ])
-            if (handler is mixin("&" ~ pair[0]))
-                return mixin("&" ~ pair[1]);
-        return null;
-    }
-
     // One three-address instruction. A literal right operand is read from
     // the constant pool, and so is a literal left one when the operation
     // swaps; a literal left operand of `-` or `/` is loaded.
@@ -6915,10 +6723,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     ) {
         const constant = constantOf(right, width, floating);
         if (!constant.isNull)
-            return emit(constantForm(handler), destOffset, left, width,
-                constant);
+            return _code.combine(handler, destOffset, left, constant, width);
         const rightOffset = operandInto(right, null, facts, width, floating);
-        emit(handler, destOffset, left, width, rightOffset);
+        _code.combine(handler, destOffset, left, rightOffset, width);
     }
 
     private enum Jump : bool { onFalse = false, onTrue = true }
@@ -6975,18 +6782,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             return;
         }
 
-        Comparison operation;
-        bool isComparison = true;
-        with (EXP) switch (condition.op) {
-            case lessThan: operation = Comparison.lessThan; break;
-            case lessOrEqual: operation = Comparison.lessOrEqual; break;
-            case greaterThan: operation = Comparison.greaterThan; break;
-            case greaterOrEqual: operation = Comparison.greaterOrEqual; break;
-            case equal: operation = Comparison.equal; break;
-            case notEqual: operation = Comparison.notEqual; break;
-            default: isComparison = false; break;
-        }
-        if (isComparison) {
+        const operation = comparisonOf(condition.op);
+        if (!operation.isNull) {
             auto comparison = condition.isBinExp;
             const plan = comparisonPlan(comparison);
             if (plan.kind == ComparisonPlan.Kind.dynamicArray
@@ -6997,7 +6794,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             const floating = plan.kind == ComparisonPlan.Kind.floating;
             if (floating || plan.kind == ComparisonPlan.Kind.integral
                     || plan.kind == ComparisonPlan.Kind.reference) {
-                emitCompareBranch(comparison, operation, plan.facts,
+                emitCompareBranch(comparison, operation.get, plan.facts,
                     floating, jumpWhen, position, branches);
                 return;
             }
@@ -7017,9 +6814,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         }
 
         const offset = compileCondition(condition, position, true);
-        branches ~= _code.instructions.length;
-        emit(jumpWhen ? &opBranchTrue : &opBranchFalse, offset, 0,
-            conditionWidth(condition));
+        branches ~= _code.branch(jumpWhen, offset, conditionWidth(condition));
     }
 
     private bool emitByteLiteralBranch(
@@ -7059,9 +6854,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         });
 
         const jumpOnEqual = jumpWhen == (equality.op == EXP.equal);
-        const lengthBranch = _code.instructions.length;
-        emit(fusedBranchHandler(Comparison.equal, CompareKind.unsigned,
-                false, true),
+        const lengthBranch = _code.branchOnComparison(Comparison.equal,
+            CompareKind.unsigned, /*jumpWhen*/ false,
             placeAt(array, arrayLengthOffset), constantWord(1), size_t.sizeof);
 
         size_t pointer = placeAt(array, arrayPointerOffset);
@@ -7075,10 +6869,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             (&value)[0 .. 1], _function);
         const byteConstant = Address(Target.Kind.constantPool, data.ptr,
             data.where);
-        branches ~= _code.instructions.length;
-        emit(fusedBranchHandler(Comparison.equal, CompareKind.unsigned,
-                jumpOnEqual, true),
-            indirectStorage(pointer), byteConstant, ubyte.sizeof);
+        branches ~= _code.branchOnComparison(Comparison.equal,
+            CompareKind.unsigned, jumpOnEqual, indirectStorage(pointer),
+            byteConstant, ubyte.sizeof);
 
         if (jumpOnEqual)
             patchTarget(lengthBranch, _code.instructions.length);
@@ -7124,24 +6917,11 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const kind = floating ? CompareKind.floating
             : facts.isUnsigned || isReference(comparison.e1.type)
                 ? CompareKind.unsigned : CompareKind.signed;
-        branches ~= _code.instructions.length;
-        if (!rightConstant.isNull)
-            emit(fusedBranchHandler(operation, kind, jumpWhen, true),
-                leftOffset, rightConstant, facts.size);
-        else
-            emit(fusedBranchHandler(operation, kind, jumpWhen, false),
-                leftOffset, rightOffset, facts.size, 0);
-    }
-
-    private static Comparison mirrored(in Comparison operation) {
-        final switch (operation) with (Comparison) {
-            case lessThan: return greaterThan;
-            case lessOrEqual: return greaterOrEqual;
-            case greaterThan: return lessThan;
-            case greaterOrEqual: return lessOrEqual;
-            case equal: return equal;
-            case notEqual: return notEqual;
-        }
+        branches ~= rightConstant.isNull
+            ? _code.branchOnComparison(operation, kind, jumpWhen, leftOffset,
+                rightOffset, facts.size)
+            : _code.branchOnComparison(operation, kind, jumpWhen, leftOffset,
+                rightConstant, facts.size);
     }
 
     // `x = e` for a scalar target `x` that is a plain local or a place
@@ -7345,13 +7125,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         emitWithRight(handler, slot, slot, expression.e2, facts, facts.size,
             floating);
         return true;
-    }
-
-    private void copyResult(
-        in size_t destOffset, in size_t resultOffset, in size_t width,
-    ) {
-        if (destOffset != resultOffset)
-            emit(&opCopy, destOffset, resultOffset, width);
     }
 
     private Instruction.Handler floatingBinaryHandler(BinExp expression) {
@@ -7796,23 +7569,27 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     private Instruction.Handler comparisonHandler(
         BinExp expression, in bool unsigned,
     ) {
-        with (EXP) switch (expression.op) {
-            case lessThan:
-                return unsigned ? &opLessThanUnsigned : &opLessThanSigned;
-            case lessOrEqual:
-                return unsigned
-                    ? &opLessOrEqualUnsigned : &opLessOrEqualSigned;
-            case greaterThan:
-                return unsigned
-                    ? &opGreaterThanUnsigned : &opGreaterThanSigned;
-            case greaterOrEqual:
-                return unsigned
-                    ? &opGreaterOrEqualUnsigned : &opGreaterOrEqualSigned;
-            case equal:
-                return &opEqual;
-            case notEqual:
-                return &opNotEqual;
-            default: internalFailure();
+        import snakebite.backends.bytecode.writer:
+            integerComparison = comparisonHandler;
+
+        const comparison = comparisonOf(expression.op);
+        if (comparison.isNull)
+            internalFailure();
+        return integerComparison(comparison.get, unsigned);
+    }
+
+    // The comparison that the operator `operator` is, or null.
+    private static Nullable!Comparison comparisonOf(in EXP operator) {
+        import std.typecons: nullable;
+
+        with (EXP) switch (operator) {
+            case lessThan: return nullable(Comparison.lessThan);
+            case lessOrEqual: return nullable(Comparison.lessOrEqual);
+            case greaterThan: return nullable(Comparison.greaterThan);
+            case greaterOrEqual: return nullable(Comparison.greaterOrEqual);
+            case equal: return nullable(Comparison.equal);
+            case notEqual: return nullable(Comparison.notEqual);
+            default: return typeof(return).init;
         }
     }
 
@@ -7886,10 +7663,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     private void compileNot(NotExp expression, in size_t destOffset) {
         const operandOffset = compileCondition(expression.e1);
         const width = conditionWidth(expression.e1);
-        emit(&opLogicalNot, operandOffset, 0, width);
-
-        if (destOffset != operandOffset)
-            emit(&opCopy, destOffset, operandOffset, 1);
+        _code.reduceToNot(operandOffset, width);
+        _code.copyValue(destOffset, operandOffset, bool.sizeof);
     }
 
     // `&&`/`||`: dmd does not cast either operand to `bool` - `yes() &&
@@ -8087,7 +7862,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         // `bool` is that answer reduced to one byte.
         case truth: {
             const truthOffset = compileCondition(expression.e1);
-            emit(&opCastToBool, truthOffset, 0, conditionWidth(expression.e1));
+            _code.reduceToBool(truthOffset, conditionWidth(expression.e1));
             emit(&opCopy, destOffset, truthOffset, 1);
             return;
         }
@@ -8190,12 +7965,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         // `emit`'s own peephole still substitutes `opCastFixedAs` for
         // all four once it sees `width`/`sourceWidth` are one of the
         // four D integral sizes, comparing the handler by identity -
-        // `castOp(plan.kind)` below returns the same `&opCastAs!kind`
+        // `castInteger` below takes the same `&opCastAs!kind`
         // a case arm naming only its own kind would.
         case narrow: {
             const temp = reserveTemp(plan.sourceFacts);
             evalInto(expression.e1, temp, plan.sourceFacts.size);
-            emit(&opCastAs!(CastKind.narrow), destOffset, temp,
+            _code.castInteger(plan.kind, destOffset, temp,
                 plan.destFacts.size, plan.sourceFacts.size);
             return;
         }
@@ -8203,38 +7978,11 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         case widenSigned:
         case widenUnsigned: {
             evalInto(expression.e1, destOffset, plan.sourceFacts.size);
-            emit(castOp(plan.kind), destOffset, destOffset,
+            _code.castInteger(plan.kind, destOffset, destOffset,
                 plan.destFacts.size, plan.sourceFacts.size);
             return;
         }
 
-        }
-    }
-
-    // `plan.kind` above is a run-time value inside every arm several
-    // kinds share, so it cannot itself be `opCastAs`'s own
-    // compile-time template argument the way naming
-    // `CastKind.someKind` literally in a single-kind arm can - this is
-    // what turns it back into one, the same `&opCastAs!kind` instance
-    // a case arm with only that one label would name directly.
-    // `copy`, `classReference`, and `zero` never reach here:
-    // `compileCast`'s own arms for them return without falling into an
-    // arm that calls this.
-    private Instruction.Handler castOp(in CastKind kind) {
-        import std.traits: EnumMembers;
-
-        final switch (kind) with (CastKind) {
-        case copy:
-        case classReference:
-        case zero:
-        case truth:
-            internalFailure();
-        static foreach (member; EnumMembers!CastKind) {
-            static if (member != copy && member != classReference
-                    && member != zero && member != truth)
-                case member:
-                    return &opCastAs!member;
-        }
         }
     }
 
@@ -8633,10 +8381,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             _receiverDest = receiverSlotOf(callee, site, windowEnd);
             // The receiver is written into the window of this call, so
             // the calls that evaluate it open their windows above it.
-            const outer = _windowDepth;
-            scope(exit) _windowDepth = outer;
+            const outer = _code.windowDepth;
+            scope(exit) _code.windowDepth = outer;
             if (windowEnd != size_t.max)
-                _windowDepth = windowEnd;
+                _code.windowDepth = windowEnd;
             receiverOffset = thisOffsetOf();
         }
         // The hidden argument of a constructor with two contexts is the
@@ -8749,7 +8497,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         if (inlinable !is null) {
             const windowSlot = inlinable.callWindow is null
                 ? size_t.max
-                : windowBaseSlot;
+                : _code.windowBaseSlot;
             _code.appendInlined(*inlinable, args, destOffset, windowSlot);
             emitReceiverResult(returnShape, destOffset, receiverOffset);
             return;
@@ -8906,17 +8654,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             ? _recursiveBody : _bytecode.inlineBodyOf(callee);
         // A copied window keeps its original displacement. An open window
         // may already hold arguments whose call has yet to run.
-        if (_windowDepth != 0 && body_ !is null && body_.callWindow !is null)
+        if (_code.windowDepth != 0 && body_ !is null && body_.callWindow !is null)
             return null;
         return body_;
-    }
-
-    private size_t windowBaseSlot() {
-        if (_windowSlot == size_t.max)
-            // The VM writes it when the function starts, with no
-            // instruction naming it, so copy forwarding must not see it.
-            _windowSlot = _code.reserveStorage(pointerFacts);
-        return _windowSlot;
     }
 
     // The window of a call to a callee with `layout`, from the windows that are
@@ -8931,16 +8671,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             (returnShape.returnFacts.alignment > layout.returnPlace.alignment
                 ? returnShape.returnFacts.alignment
                 : layout.returnPlace.alignment);
-        const window = CallSite.Window.of(
-            windowBaseSlot, _windowDepth, layout.alignment,
-            parametersEnd(layout), scratchBytes, scratchAlignment);
-        if (window.alignment > _code.frameAlignment)
-            _code.frameAlignment = window.alignment;
-        if (scratchAlignment > _code.frameAlignment)
-            _code.frameAlignment = scratchAlignment;
-        if (window.end > _code.windowReach)
-            _code.windowReach = window.end;
-        return window;
+        return _code.windowOf(layout.alignment, parametersEnd(layout),
+            scratchBytes, scratchAlignment);
     }
 
     // The slot of the `this` parameter of `callee` in the window of a call
@@ -9006,18 +8738,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         return end;
     }
 
-    // The operand of the slot at `offset` from the start of `window`.
-    private static size_t inWindow(in CallSite.Window window, in size_t offset) {
-        return indirectStorage(window.baseSlot) + window.frame + offset;
-    }
-
-    private static Instruction.Handler windowCallHandler(in size_t destOffset) {
-        if (destOffset == discardResult)
-            return &opCallWindowDiscard;
-        return (destOffset & (1UL << 63)) != 0
-            ? &opCallWindowIndirect : &opCallWindowFrame;
-    }
-
     private static Instruction.Handler indirectWindowCallHandler(
         in size_t destOffset,
     ) {
@@ -9056,8 +8776,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 size_t.sizeof)];
         }
 
-        const outer = _windowDepth;
-        _windowDepth = window.end;
+        const outer = _code.openWindow(window);
         auto preparation = CallAdapter.Arguments.of(calleeType, arguments);
         preparation.eachDeclared((i, value) {
             const parameter = calleeLayout.parameters[i];
@@ -9072,23 +8791,20 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             evalInto(value.expression, slot, parameter.facts.size);
             args ~= Arg(slot, parameter.offset, parameter.facts.size);
         });
-        _windowDepth = outer;
+        _code.closeWindow(outer);
 
-        const siteIndex = _code.callSites.length;
         // The delegate outlives this compiler, so it captures the backend
         // and not `this`.
         auto bytecode = _bytecode;
-        if (_recursiveTarget !is null && callee is _function) {
-            auto site = CallSite.guest(
-                _recursiveTarget, args, returnShape.returnFacts.size);
-            site.useWindow(window);
-            _code.callSites ~= site;
-        } else
-            _code.callSites ~= CallSite.guest(
-                deferred(() => bytecode.compileFunction(callee)), args,
-                returnShape.returnFacts.size, window,
+        auto site = _recursiveTarget !is null && callee is _function
+            ? CallSite.guest(_recursiveTarget, args,
+                returnShape.returnFacts.size)
+            : CallSite.guest(
+                deferred(() => bytecode.compileFunction(callee)),
+                args,
+                returnShape.returnFacts.size,
             );
-        emit(windowCallHandler(destOffset), destOffset, siteIndex, 0);
+        _code.callInWindow(site, window, destOffset);
         emitReceiverResult(returnShape, destOffset, receiverOffset);
     }
 
@@ -9614,8 +9330,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             args = [Arg(slot, offset, size_t.sizeof)];
         }
 
-        const outer = _windowDepth;
-        _windowDepth = window.end;
+        const outer = _code.windowDepth;
+        _code.windowDepth = window.end;
         preparation.eachDeclared((i, value) {
             const parameter = calleeLayout.parameters[i];
             const slot = inWindow(window, parameter.offset);
@@ -9628,7 +9344,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             evalInto(value.expression, slot, parameter.facts.size);
             args ~= Arg(slot, parameter.offset, parameter.facts.size);
         });
-        _windowDepth = outer;
+        _code.windowDepth = outer;
 
         SignatureArguments result;
         result.guest = args;
