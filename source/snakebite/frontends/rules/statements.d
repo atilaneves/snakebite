@@ -4,7 +4,6 @@ module snakebite.frontends.rules.statements;
 private:
 
 
-import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, Truth;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted;
@@ -136,7 +135,7 @@ private Flow ifStatement(Host)(ref Reading!Host reading, in uint node) {
     const else_ = reading.syntax.after(body_);
     const hasElse = reading.node(else_).kind != Node.Kind.absent;
 
-    CodeWriter.PendingJumps toElse;
+    Host.Code.PendingJumps toElse;
     const truth = branchOn(reading, condition, false, toElse);
     if (reading.isInvalid)
         return Flow.init;
@@ -149,7 +148,7 @@ private Flow ifStatement(Host)(ref Reading!Host reading, in uint node) {
     if (reading.isInvalid)
         return Flow.init;
 
-    CodeWriter.PendingJumps toEnd;
+    Host.Code.PendingJumps toEnd;
     if (hasElse && result.falls && truth == Truth.unknown)
         reading.code.addPending(toEnd, reading.code.jump);
     reading.code.resolve(toElse, reading.code.numInstructions);
@@ -255,12 +254,12 @@ private Flow doStatement(Host)(ref Reading!Host reading, in uint node) {
         return Flow.init;
     reading.code.resolve(loop.continues, reading.code.numInstructions);
 
-    CodeWriter.PendingJumps again;
+    Host.Code.PendingJumps again;
     if (!flow.falls && !flow.continues) {
         reading.readUnreachable({
             branchOn(reading, condition, true, again);
         });
-        again = CodeWriter.PendingJumps.init;
+        again = Host.Code.PendingJumps.init;
         reading.code.resolve(loop.breaks, reading.code.numInstructions);
         const Flow left = { falls: flow.breaks };
         return left;

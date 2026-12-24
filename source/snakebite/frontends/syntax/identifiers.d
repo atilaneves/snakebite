@@ -10,12 +10,26 @@ import snakebite.frontends.syntax.token: keywords;
 // The identifiers of one compile. Each spelling has one number, so code after
 // the lexer compares numbers and no text. The keywords have the first ones.
 package(snakebite) struct Identifiers {
-    // Spellings that the rules of D name and that are not keywords, after the
-    // keywords.
-    package(snakebite.frontends) enum WellKnown : uint {
-        main = keywords.length,
-    }
-    private enum string[] wellKnown = ["main"];
+    // Spellings that the rules of D name and that are not keywords: the entry
+    // point, the properties of each type, and the traits.
+    private enum string[] wellKnown = [
+        "main",
+        "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
+        "init", "keys", "length", "mangleof", "mant_dig", "max",
+        "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
+        "min_normal", "nan", "offsetof", "ptr", "sizeof", "stringof",
+        "tupleof", "values",
+        "compiles", "getAliasThis", "getMember", "isArithmetic",
+        "isAssociativeArray", "isFloating", "isIntegral", "isSame",
+        "isScalar", "isStaticArray", "isTemplate", "isUnsigned", "isZeroInit",
+    ];
+    // The number of each, after the keywords, with a `_` after its spelling.
+    package(snakebite.frontends) mixin(() {
+        string text = "enum WellKnown : uint { ";
+        foreach (i, spelling; wellKnown)
+            text ~= spelling ~ (i == 0 ? "_ = keywords.length, " : "_, ");
+        return text ~ "}";
+    }());
 
     @disable this(this);
 
@@ -42,9 +56,9 @@ package(snakebite) struct Identifiers {
         _spellings = Column!char(8 * expected);
         _slots = new uint[nextPow2(2 * expected)];
         foreach (keyword; keywords)
-            numberOf(keyword, hashOf(keyword));
+            numberOf(keyword);
         foreach (name; wellKnown)
-            numberOf(name, hashOf(name));
+            numberOf(name);
     }
 
     // The hash that `numberOf` takes, one character at a time.
@@ -67,6 +81,12 @@ package(snakebite) struct Identifiers {
         foreach (c; spelling.byCodeUnit)
             hash.put(c);
         return hash;
+    }
+
+    package(snakebite.frontends) uint numberOf(in char[] spelling)
+        @safe nothrow pure
+    {
+        return numberOf(spelling, hashOf(spelling));
     }
 
     // The number of `spelling`, whose hash is `hash`.

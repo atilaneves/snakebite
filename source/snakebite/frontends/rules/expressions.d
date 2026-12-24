@@ -32,9 +32,15 @@ package Value expression(Host)(ref Reading!Host reading, in uint node) {
         case local:
             return variableValue(reading, item.operand);
         case name:
-            if (reading.host.functionOf(item.operand, node) is null)
-                return reading.invalid;
-            reading.syntax.notImplemented(node, "a call with no parentheses");
+            if (reading.host.functionOf(item.operand, node) !is null)
+                reading.syntax.notImplemented(
+                    node, "a call with no parentheses");
+            return knownValue(reading, node);
+        case slot, moduleScope, dot, instance, is_, traits, index, slice,
+            dollar, null_, text, arrayLiteral, functionLiteral, addressOf,
+            dereference, basicType, obsoleteType, qualified, pointer,
+            typeof_, vector, missing:
+            return knownValue(reading, node);
         case assign:
             return item.operator == Operator.none
                 ? assignment(reading, node)
@@ -61,12 +67,22 @@ package Value expression(Host)(ref Reading!Host reading, in uint node) {
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
 
-        case basicType, parameter, block, absent, break_, continue_,
-            function_, variable, uninitialized, compound, if_, while_, do_,
-            for_, return_:
+        case parameter, block, absent, break_, continue_, typeKeyword,
+            templateRecord, importedName, foreachForm, function_, variable,
+            uninitialized, compound, if_, while_, do_, for_, return_, alias_,
+            enumConstant, enumType, enumMember, aggregate, field, template_,
+            templateParameter, aliasAssign, staticIf, staticForeach,
+            staticAssert:
         case Node.Kind.expression:
             internalFailure("this node is not an expression");
     }
+}
+
+
+// The value of an expression that only the declarations of the program say.
+private Value knownValue(Host)(ref Reading!Host reading, in uint node) {
+    const value = reading.host.valueAt(node);
+    return value.isConstant ? value : reading.invalid;
 }
 
 

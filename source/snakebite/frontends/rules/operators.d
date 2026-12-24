@@ -59,8 +59,9 @@ package Value binaryValue(Host)(ref Reading!Host reading, in uint node) {
         return comparison(reading, node);
 
     const operands = operandsOf(reading, node, operator.isBitwise);
-    if (reading.isInvalid)
-        return Value.init;
+    // D has no `~` for two integers.
+    if (reading.isInvalid || operator == Operator.concatenate)
+        return reading.invalid;
     if (operands.left.isConstant && operands.right.isConstant)
         return foldedOperands(reading, operator, operands);
 

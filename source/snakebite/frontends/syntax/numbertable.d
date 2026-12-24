@@ -4,6 +4,21 @@ module snakebite.frontends.syntax.numbertable;
 private:
 
 
+// The hash of numbers that follow each other: `hash` is the one of those before
+// `number`.
+package(snakebite.frontends) uint mixed(in uint hash, in uint number)
+    @safe @nogc nothrow pure
+{
+    // The multiplier of Fibonacci hashing for 64 bits. The upper half of the
+    // product depends on each bit of the two numbers.
+    enum ulong multiplier = 0x9E37_79B9_7F4A_7C15;
+    enum halfBits = 32;
+
+    const product = ((ulong(hash) << halfBits | number) ^ hash) * multiplier;
+    return cast(uint) (product >> halfBits);
+}
+
+
 // A map from a number to a number, with open addressing. A key is an index or
 // the number of an identifier, never text.
 package(snakebite.frontends) struct NumberTable {

@@ -18,10 +18,14 @@ package Value callValue(Host)(ref Reading!Host reading, in uint node) {
 
     const callee = node + 1;
     if (reading.node(callee).kind != Node.Kind.name)
-        return reading.invalid;
+        reading.syntax.notImplemented(
+            node, "a call of something that is not a name");
     const type = reading.host.functionOf(reading.node(callee).operand, callee);
-    if (type is null)
+    if (type is null) {
+        // A name with a value is not one of a function.
+        reading.host.valueAt(callee);
         return reading.invalid;
+    }
 
     const returnFacts = type.returnType.factsOf;
     const window = reading.code.windowOf(

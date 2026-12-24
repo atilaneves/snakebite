@@ -4,7 +4,6 @@ module snakebite.frontends.rules.discards;
 private:
 
 
-import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     branchOn, isPlainAssignment, Truth, truthOf;
@@ -89,7 +88,7 @@ private Discarded discardedLogical(Host)(
     const left = node + 1;
     const right = reading.syntax.after(left);
 
-    CodeWriter.PendingJumps end;
+    Host.Code.PendingJumps end;
     const truth = branchOn(reading, left, deciding, end);
     if (reading.isInvalid)
         return Discarded.init;
@@ -117,7 +116,7 @@ private Discarded discardedConditional(Host)(
     const first = reading.syntax.after(condition);
     const second = reading.syntax.after(first);
 
-    CodeWriter.PendingJumps toSecond;
+    Host.Code.PendingJumps toSecond;
     const truth = branchOn(reading, condition, false, toSecond);
     if (reading.isInvalid)
         return Discarded.init;
@@ -126,7 +125,7 @@ private Discarded discardedConditional(Host)(
         reading.readUnreachable({ arms[0] = discarded(reading, first); });
     else
         arms[0] = discarded(reading, first);
-    CodeWriter.PendingJumps end;
+    Host.Code.PendingJumps end;
     if (truth == Truth.unknown)
         reading.code.addPending(end, reading.code.jump);
     reading.code.resolve(toSecond, reading.code.numInstructions);

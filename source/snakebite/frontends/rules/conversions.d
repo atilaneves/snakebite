@@ -41,7 +41,8 @@ package Conversion implicitConversion(in Value value, in BasicType type)
 // The types that D converts `value` to with no cast.
 package TypeSet conversionsOf(in Value value) @safe @nogc nothrow pure {
     TypeSet result;
-    foreach (type; BasicType.bool_ .. cast(BasicType) (BasicType.max + 1))
+    // The integer types follow each other.
+    foreach (type; BasicType.bool_ .. cast(BasicType) (BasicType.ulong_ + 1))
         if (implicitConversion(value, type) == Conversion.permitted)
             result.add(type);
     return result;

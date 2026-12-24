@@ -79,13 +79,18 @@ package struct Lexer {
         _position = start;
         size_t depth = 1;
         while (true) {
-            const c = _text[_position];
+            // Most of the bytes mean nothing here, so they have a loop of their
+            // own, with no jump for the class.
+            uint position = _position;
+            while (classes[_text[position]] <= lastPlain)
+                ++position;
+            _position = position;
+            const c = _text[position];
             final switch (classes[c]) with (Class) {
                 case space:
                 case letter:
                 case digit:
                 case other:
-                    ++_position;
                     continue;
                 case end:
                     return false;
@@ -451,7 +456,7 @@ package struct Lexer {
 
 
 // What a character is for the lexer. `next` and `skipBlock` read the table one
-// time for each character.
+// time for each character. The order matters: see `lastPlain`.
 private enum Class : ubyte {
     // A character that starts no token but itself, or is of no token.
     other,
@@ -464,6 +469,11 @@ private enum Class : ubyte {
     brace,
     end,
 }
+
+
+// The last class of a character that does not matter in a block that nothing
+// reads.
+private enum lastPlain = Class.digit;
 
 
 private immutable Class[256] classes = () {

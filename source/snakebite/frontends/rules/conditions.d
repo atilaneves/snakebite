@@ -4,7 +4,6 @@ module snakebite.frontends.rules.conditions;
 private:
 
 
-import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions: castTo, expression, lastOperand;
 import snakebite.frontends.rules.operators:
@@ -57,9 +56,9 @@ package bool isPlainAssignment(Host)(
 // is `jumpWhen`, and to the next instruction when it is not. When the
 // condition has always the same value, the code can go to the next instruction
 // for both: the caller knows which part cannot be reached.
-package Truth branchOn(Host)(
+package Truth branchOn(Host, Jumps)(
     ref Reading!Host reading, in uint node, in bool jumpWhen,
-    ref CodeWriter.PendingJumps jumps,
+    ref Jumps jumps,
 ) {
     if (isPlainAssignment(reading, node)) {
         reading.invalid;
@@ -87,16 +86,16 @@ package Truth branchOn(Host)(
 }
 
 
-private Truth branchOnLogical(Host)(
+private Truth branchOnLogical(Host, Jumps)(
     ref Reading!Host reading, in uint node, in bool jumpWhen,
-    ref CodeWriter.PendingJumps jumps,
+    ref Jumps jumps,
 ) {
     // The left operand decides alone when it has this value.
     const deciding = reading.node(node).kind == Node.Kind.orOr;
     const left = node + 1;
     const right = reading.syntax.after(left);
 
-    CodeWriter.PendingJumps skips;
+    Host.Code.PendingJumps skips;
     const leftTruth = jumpWhen == deciding
         ? branchOn(reading, left, deciding, jumps)
         : branchOn(reading, left, deciding, skips);
@@ -105,7 +104,7 @@ private Truth branchOnLogical(Host)(
     Truth rightTruth;
     if (leftTruth == truthOf(deciding))
         reading.readUnreachable({
-            CodeWriter.PendingJumps unused;
+            Host.Code.PendingJumps unused;
             branchOn(reading, right, jumpWhen, unused);
         });
     else
@@ -126,9 +125,9 @@ private Truth branchOnLogical(Host)(
 }
 
 
-private Truth branchOnComparison(Host)(
+private Truth branchOnComparison(Host, Jumps)(
     ref Reading!Host reading, in uint node, in bool jumpWhen,
-    ref CodeWriter.PendingJumps jumps,
+    ref Jumps jumps,
 ) {
     import snakebite.backends.bytecode.vm: CompareKind;
     import snakebite.backends.bytecode.writer: mirrored;
@@ -171,7 +170,7 @@ package Value logical(Host)(ref Reading!Host reading, in uint node) {
     // operand gives another one.
     const place = reading.temporary(BasicType.bool_);
     reading.store(Value.ofConstant(deciding, BasicType.bool_), place);
-    CodeWriter.PendingJumps end;
+    Host.Code.PendingJumps end;
     const leftTruth = branchOn(reading, left, deciding, end);
     if (reading.isInvalid || isPlainAssignment(reading, right))
         return reading.invalid;
@@ -200,7 +199,7 @@ package Value conditionalValue(Host)(ref Reading!Host reading, in uint node) {
     const first = reading.syntax.after(condition);
     const second = reading.syntax.after(first);
 
-    CodeWriter.PendingJumps toSecond;
+    Host.Code.PendingJumps toSecond;
     const truth = branchOn(reading, condition, false, toSecond);
     if (reading.isInvalid)
         return Value.init;
@@ -215,7 +214,7 @@ package Value conditionalValue(Host)(ref Reading!Host reading, in uint node) {
         place = reading.temporary(firstValue.type);
         reading.store(firstValue, place);
     }
-    CodeWriter.PendingJumps afterFirst;
+    Host.Code.PendingJumps afterFirst;
     reading.code.addPending(afterFirst, reading.code.jump);
     reading.code.resolve(toSecond, reading.code.numInstructions);
     auto secondValue = expression(reading, second);
@@ -243,7 +242,7 @@ package Value conditionalValue(Host)(ref Reading!Host reading, in uint node) {
     // conversion of the first one comes after both.
     result.place = reading.temporary(type);
     reading.store(secondValue, result.place);
-    CodeWriter.PendingJumps end;
+    Host.Code.PendingJumps end;
     reading.code.addPending(end, reading.code.jump);
     reading.code.resolve(afterFirst, reading.code.numInstructions);
     reading.store(
@@ -256,9 +255,9 @@ package Value conditionalValue(Host)(ref Reading!Host reading, in uint node) {
 
 
 // The value of `?:` when its condition has always the value `truth`.
-private Value chosenArm(Host)(
+private Value chosenArm(Host, Jumps)(
     ref Reading!Host reading, in Truth truth, in uint first, in uint second,
-    ref CodeWriter.PendingJumps toSecond,
+    ref Jumps toSecond,
 ) {
     const takesFirst = truth == Truth.alwaysTrue;
     Value other;

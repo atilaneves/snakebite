@@ -40,7 +40,8 @@ in (left.type == right.type)
     }
 
     final switch (operator) with (Operator) {
-        case none, negate, plus, complement:
+        // D has no `~` for two integers.
+        case none, negate, plus, complement, concatenate:
             return Value.init;
         case add: return of(a + b);
         case subtract: return of(a - b);

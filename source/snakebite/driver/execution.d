@@ -356,11 +356,8 @@ public FusedPreparation prepareFused(
     import snakebite.frontends.syntax.parser: Validity;
     import snakebite.frontends.syntax.source: notImplemented;
     import snakebite.project.loading: isDubProject, Project;
-    import std.algorithm.iteration: map;
-    import std.algorithm.searching: find;
+    import core.memory: GC;
     import std.datetime.stopwatch: AutoStart, StopWatch;
-    import std.file: exists;
-    import std.path: buildPath;
 
     auto stopWatch = StopWatch(AutoStart.yes);
     if (isDubProject(directory))
@@ -369,14 +366,15 @@ public FusedPreparation prepareFused(
         notImplemented(
             "a program that does not have one source file", directory);
 
-    auto objectFiles = hostCompiler.hostImportPaths
-        .map!(path => path.buildPath("object.d"))
-        .find!exists;
-    if (objectFiles.empty)
-        throw new Exception("the import paths have no `object.d`");
+    // A compile starts no GC collection: it keeps almost all of its memory
+    // until its end, so a collection would give back almost nothing.
+    GC.disable;
+    scope(exit) GC.enable;
+    const host = hostCompiler;
     auto made = newProgram(/*image*/ null, jit);
-    const validity = compile(
-        sources.files[0], objectFiles.front, *made.program, *made.runner);
+    // The unit tests of the program are on, as with the dmd frontend.
+    const validity = compile(sources.files[0], host.hostImportPaths,
+        host.versionIdentifiers ~ "unittest", *made.program, *made.runner);
 
     FusedPreparation result;
     result.report = PreparationReport(

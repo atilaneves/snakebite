@@ -4,7 +4,6 @@ module snakebite.frontends.rules.reading;
 private:
 
 
-import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.column: Column;
@@ -16,13 +15,17 @@ import snakebite.frontends.syntax.representation:
 // This is the state of one such reading. `Host` is the compile that asks: it
 // answers what the body cannot say, such as what a free name is.
 // The host has:
+//   `Code`: the type that takes the instructions, with the functions of
+//     `CodeWriter`; it can do nothing with them;
 //   `functionOf(name, position)`: the `FunctionType` of the function that a
 //     free name refers to, or null when no declaration has the name;
+//   `valueAt(node)`: the value of an expression that is known at compile
+//     time, such as a name of a constant;
 //   `constant(value, facts)`: the address of a constant.
 package(snakebite.frontends) struct Reading(Host) {
     package Host* host;
     package const(Representation)* syntax;
-    package(snakebite.frontends) CodeWriter code;
+    package(snakebite.frontends) Host.Code code;
     package BasicType returnType;
 
     // A parameter or a variable of the function, at the index that its slot
@@ -36,8 +39,8 @@ package(snakebite.frontends) struct Reading(Host) {
     // The jumps that leave the innermost loop or go to its next iteration, or
     // null outside a loop.
     package static struct Loop {
-        package CodeWriter.PendingJumps breaks;
-        package CodeWriter.PendingJumps continues;
+        package Host.Code.PendingJumps breaks;
+        package Host.Code.PendingJumps continues;
     }
     package Loop* loop;
 

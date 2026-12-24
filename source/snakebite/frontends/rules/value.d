@@ -30,7 +30,7 @@ package struct TypeSet {
 
 // What the rules know of an expression after they read it: its type, and
 // where its value is. No tree of the expression is kept.
-package struct Value {
+package(snakebite.frontends) struct Value {
     package enum Kind : ubyte {
         // The expression is not valid D.
         invalid,

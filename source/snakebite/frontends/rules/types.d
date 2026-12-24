@@ -21,6 +21,15 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type) @safe @nogc no
         return facts;
     }
 
+    TypeFacts floating(T)() {
+        TypeFacts facts = {
+            size: T.sizeof,
+            alignment: T.alignof,
+            canHoldAddress: false,
+        };
+        return facts;
+    }
+
     final switch (type) with (BasicType) {
         case void_: return TypeFacts.init;
         case bool_: return integral!bool;
@@ -32,6 +41,14 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type) @safe @nogc no
         case uint_: return integral!uint;
         case long_: return integral!long;
         case ulong_: return integral!ulong;
+        case char_: return integral!char;
+        case wchar_: return integral!wchar;
+        case dchar_: return integral!dchar;
+        case float_: return floating!float;
+        case double_: return floating!double;
+        case real_: return floating!real;
+        // No expression with one of these types has a value in the frame.
+        case null_, noreturn_: return TypeFacts.init;
     }
 }
 
@@ -68,5 +85,10 @@ package ulong normalised(in ulong value, in BasicType type)
         case int_: return cast(int) value;
         case uint_: return cast(uint) value;
         case long_, ulong_: return value;
+        case char_: return cast(char) value;
+        case wchar_: return cast(wchar) value;
+        case dchar_: return cast(dchar) value;
+        // The rules for expressions have no value of these types.
+        case float_, double_, real_, null_, noreturn_: return 0;
     }
 }
