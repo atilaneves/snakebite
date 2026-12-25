@@ -100,7 +100,22 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
         meaning,
         node,
     );
-    return value.isUsable ? value : reading.invalid;
+    if (!value.isUsable)
+        return reading.invalid;
+    checkRunnable(reading, value, node);
+    return value;
+}
+
+
+// Stops at the expression at `node` when no function can have its value.
+package void checkRunnable(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    if (Reading.hasCode && !value.type.isAny(BasicType.null_)
+            && !reading.elaboration.isOfFunctions(value.type))
+        reading.notImplemented(node, "a value of this type in a function");
 }
 
 
@@ -223,7 +238,7 @@ private Value otherConverted(Reading)(
             reading.notImplemented(node, "this conversion of a value");
         return reading.invalid;
     }
-    if (!elaboration.isOfFunctions(type))
+    if (Reading.hasCode && !elaboration.isOfFunctions(type))
         reading.notImplemented(node, "a conversion to this type");
     if (value.type.isAny(BasicType.null_))
         return Value.ofInitial(type);

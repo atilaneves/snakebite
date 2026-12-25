@@ -176,10 +176,5 @@ package Value knownValue(Lookup)(
         result.type = value.type;
         return result;
     }
-    if (!value.type.isAny(BasicType.null_)
-            && !elaboration.isOfFunctions(value.type)
-            && elaboration.kindOf(value.type)
-                != TypeTable.Kind.functionLiteral)
-        scope_.notImplemented(node, "a value of this type in an expression");
     return Value.ofInitial(value.type);
 }

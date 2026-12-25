@@ -58,9 +58,6 @@ package struct Reading(Lookup, Writer) {
     package FunctionAttributes promises;
     // Whether the attributes of the functions that the body calls count.
     package bool needsAttributes;
-    // Whether the function has a static array of its own: a slice of it cannot
-    // leave the function.
-    package bool hasOwnArray;
     // Whether the function returns the place of a value.
     package bool returnsPlace;
     // The expression that an assignment changes, or none. When it is a call
@@ -95,14 +92,6 @@ package struct Reading(Lookup, Writer) {
 
     package ref Elaboration!Lookup elaboration() {
         return *_elaboration;
-    }
-
-    // The function has a variable or a parameter of `type`.
-    package void noteVariable(in Type type, in bool isRef) {
-        import snakebite.frontends.rules.typetable: TypeTable;
-
-        hasOwnArray = hasOwnArray || (!isRef
-            && elaboration.kindOf(type) == TypeTable.Kind.staticArray);
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -174,8 +163,14 @@ package struct Reading(Lookup, Writer) {
     package auto constantOf(in Value value)
     in (value.isConstant)
     {
-        static if (hasCode)
+        static if (hasCode) {
+            if (!elaboration.isOfFunctions(value.type)) {
+                import snakebite.failure.report: internalFailure;
+
+                internalFailure("this constant has no code");
+            }
             return elaboration.constantOf(value);
+        }
         else {
             import snakebite.native.address: Address;
 

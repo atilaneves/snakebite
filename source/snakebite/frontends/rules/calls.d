@@ -10,7 +10,7 @@ import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.numbers: NameIndex, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node;
 import std.typecons: nullable, Nullable;
@@ -190,13 +190,29 @@ private Value invoked(Reading)(
     if (!isReady(reading, node, index))
         return reading.invalid;
     const function_ = elaboration.functionAt(index);
-    if (function_.numParameters
-            != elaboration.callArguments.length - firstCalled)
+    const numGiven = elaboration.callArguments.length - firstCalled;
+    if (function_.numParameters < numGiven)
         return reading.invalid;
+    static if (Reading.hasCode) {
+        const template_ = elaboration.templateOf(function_.instance);
+        if (!function_.notRunnable.isNone || template_.block.isNone)
+            reading.notImplemented(
+                node,
+                "a call of a function that cannot run",
+            );
+    }
+    foreach (i; numGiven .. function_.numParameters) {
+        const default_ =
+            defaultArgument(reading, node, function_, i);
+        if (reading.isInvalid)
+            return Value.init;
+        elaboration.callArguments.put(default_);
+    }
 
     // What an `inout` in the types of the function stands for.
     auto actual = Qualifiers.none;
-    foreach (i; 0 .. function_.numParameters) {
+    bool hasActual;
+    foreach (i; 0 .. numGiven) {
         const own = elaboration.parameters[function_.firstParameter + i].type;
         if (!elaboration.hasInout(own))
             continue;
@@ -205,24 +221,34 @@ private Value invoked(Reading)(
             own,
             elaboration.callArguments[firstCalled + i].value.type,
         );
-        if (i != 0 && other != actual)
+        if (hasActual && other != actual)
             reading.notImplemented(node, "a call with more than one `inout`");
         actual = other;
+        hasActual = true;
     }
 
-    const returned =
-        elaboration.withoutInout(function_.returnType, actual);
+    const returned = hasActual
+        ? elaboration.withoutInout(function_.returnType, actual)
+        : function_.returnType;
     const isVoid = returned.isAny(BasicType.void_);
     const ofVoid = BasicType.void_.ofBasic;
     const resultFacts = function_.returnsPlace && !isVoid
         ? TypeFacts.pointer
         : (isVoid ? ofVoid : reading.factsOf(returned));
+    bool isOfOwn;
     foreach (i; 0 .. function_.numParameters) {
         const parameter =
             elaboration.parameters[function_.firstParameter + i];
-        const type = elaboration.withoutInout(parameter.type, actual);
+        const type = hasActual
+            ? elaboration.withoutInout(parameter.type, actual)
+            : parameter.type;
         // `auto`: it gets its value for the parameter.
         auto argument = elaboration.callArguments[firstCalled + i];
+        // An array becomes a slice of itself for a parameter that is a slice.
+        const isOwn = argument.value.owner != Owner.other
+            && (parameter.isRef || argument.value.type != type);
+        isOfOwn =
+            isOfOwn || isOwn || argument.value.points != Owner.other;
         argument.value = passed(reading, argument, type, parameter.isRef);
         if (reading.isInvalid)
             return Value.init;
@@ -256,15 +282,33 @@ private Value invoked(Reading)(
         else if (function_.returnsPlace) {
             const address = reading.reserveTemporary(resultFacts);
             reading.callInWindow(site, window, address);
-            return Value.ofStorage(CodeWriter.placeBehind(address), returned);
+            return ofPlaceReturned(
+                CodeWriter.placeBehind(address),
+                returned,
+                isOfOwn,
+            );
         } else
             reading.callInWindow(site, window);
     }
     if (isVoid)
         return Value.init;
     return function_.returnsPlace
-        ? Value.ofStorage(/*place*/ 0, returned)
+        ? ofPlaceReturned(/*place*/ 0, returned, isOfOwn)
         : Value.ofResult(returned);
+}
+
+
+// What a function that returns `ref` gives. `isOfOwn` says that the place can
+// be one of a variable of the function that has the call.
+private Value ofPlaceReturned(
+    in size_t place,
+    in Type type,
+    in bool isOfOwn,
+) @safe @nogc nothrow pure {
+    // `auto`: it gets the owner.
+    auto value = Value.ofStorage(place, type);
+    value.owner = isOfOwn ? Owner.unknown : Owner.other;
+    return value;
 }
 
 
@@ -274,6 +318,37 @@ private imported!"snakebite.native.value".TypeFacts ofBasic(in BasicType type)
     import snakebite.frontends.rules.types: factsOf;
 
     return type.factsOf;
+}
+
+
+// The default argument of the parameter `index` of `function_` for the call at
+// `node`.
+private CallArgument defaultArgument(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in DeclaredFunction function_,
+    in uint index,
+) {
+    import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const parameter =
+        elaboration.parameters[function_.firstParameter + index];
+    const scope_ = elaboration.scopeOf(function_.instance);
+    if (scope_.isAbsent(parameter.default_)) {
+        reading.invalid;
+        return CallArgument.init;
+    }
+    if (parameter.isRef)
+        scope_.notImplemented(parameter.default_, "a default of a `ref`");
+    const meaning = meaningOf(*elaboration, scope_, parameter.default_);
+    const value =
+        knownValue(*elaboration, scope_, meaning, parameter.default_);
+    if (!value.isUsable)
+        reading.invalid;
+    return CallArgument(value, node);
 }
 
 
@@ -462,6 +537,6 @@ private Value callOfLiteral(Reading)(
     if (result.type.isAny(BasicType.void_))
         return Value.init;
     return result.returnsPlace
-        ? Value.ofStorage(/*place*/ 0, result.type)
+        ? ofPlaceReturned(/*place*/ 0, result.type, /*isOfOwn*/ true)
         : Value.ofResult(result.type);
 }

@@ -55,6 +55,10 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
         return indexed(reading, node);
     if (kind == Node.Kind.slice)
         return sliced(reading, node);
+    if (kind == Node.Kind.dereference)
+        return dereferenced(reading, node);
+    if (kind == Node.Kind.addressOf)
+        return Entity(address(reading, node));
     const isOther = kind == Node.Kind.call || kind == Node.Kind.dollar
         || kind == Node.Kind.integer || kind == Node.Kind.boolean
         || reading.node(node).isOperator || kind == Node.Kind.assign
@@ -91,6 +95,7 @@ package Value valueOf(Reading)(
 ) {
     import snakebite.frontends.rules.calls: callWithout;
     import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.expressions: checkRunnable;
 
     if (entity.isValue)
         return entity.value;
@@ -102,7 +107,10 @@ package Value valueOf(Reading)(
         return callWithout(reading, node, meaning);
     const value =
         knownValue(reading.elaboration, reading.source, meaning, node);
-    return value.isUsable ? value : reading.invalid;
+    if (!value.isUsable)
+        return reading.invalid;
+    checkRunnable(reading, value, node);
+    return value;
 }
 
 
@@ -177,6 +185,86 @@ private bool isRuntime(Reading)(
 }
 
 
+// `*a`.
+private Entity dereferenced(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    static import snakebite.frontends.rules.compiletime;
+
+    const operandNode = reading.firstChild(node);
+    const operand = entityOf(reading, operandNode);
+    if (reading.isInvalid)
+        return Entity(Value.init);
+    if (!operand.isValue && !isFunction(reading, operand.meaning))
+        return Entity(snakebite.frontends.rules.compiletime.dereferenced(
+            reading.elaboration,
+            reading.source,
+            node,
+            operand.meaning,
+        ));
+    const pointer = valueOf(reading, operand, operandNode);
+    const isPointer = pointer.isUsable && reading.elaboration
+        .kindOf(pointer.type) == TypeTable.Kind.pointer;
+    return Entity(
+        isPointer ? behind(reading, pointer, node) : reading.invalid,
+    );
+}
+
+
+private bool isFunction(Reading)(ref Reading reading, in Meaning meaning) {
+    return meaning.isFunction || isFunctionSymbol(reading, meaning);
+}
+
+
+// What the pointer `pointer`, a part of the expression at `node`, points to.
+private Value behind(Reading)(
+    ref Reading reading,
+    in Value pointer,
+    in NodeIndex node,
+) {
+    if (Reading.hasCode)
+        reading.notImplemented(node, "a read through a pointer");
+    // `auto`: it gets the owner.
+    auto value = Value.ofStorage(
+        /*place*/ 0,
+        reading.elaboration.nextOf(pointer.type),
+    );
+    value.owner = pointer.points;
+    return value;
+}
+
+
+// `&a`.
+private Value address(Reading)(ref Reading reading, in NodeIndex node) {
+    const operandNode = reading.firstChild(node);
+    const operand = entityOf(reading, operandNode);
+    if (reading.isInvalid)
+        return Value.init;
+    if (!operand.isValue) {
+        if (isFunction(reading, operand.meaning))
+            reading.notImplemented(node, "the address of a function");
+        if (operand.meaning.isSequence)
+            reading.notImplemented(node, "`&` before a sequence");
+        // Nothing else that is known at compile time has an address.
+        return reading.invalid;
+    }
+    const value = operand.value;
+    if (value.isAddressUnknown)
+        reading.notImplemented(node, "the address of this expression");
+    if (!value.hasAddress)
+        return reading.invalid;
+    if (Reading.hasCode)
+        reading.notImplemented(node, "a pointer to a variable");
+    reading.findings.isSafe = false;
+    // `auto`: it gets the owner.
+    auto pointer =
+        Value.ofResult(reading.elaboration.pointerTo(value.type));
+    pointer.points = value.owner;
+    return pointer;
+}
+
+
 // `a.b`: a property of a type or a value, or a call of `b` with `a`.
 private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.calls: callWithout;
@@ -187,10 +275,11 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
         return Entity(Value.init);
     if (!isRuntime(reading, base, parts))
         return Entity(ofMeaning(reading, base.meaning, node));
-    const value = valueOf(reading, base, parts.base);
-    if (!value.isUsable)
+    const own = valueOf(reading, base, parts.base);
+    if (!own.isUsable)
         return Entity(reading.invalid);
     const name = reading.source.identifierAt(parts.name);
+    const value = holderOf(reading, own, name, node);
     if (isProperty(reading, value, name, node))
         return property(reading, value, name, node);
     return Entity(callWithout(
@@ -230,6 +319,35 @@ private Meaning functionFor(Reading)(
         name,
         nameNode,
     );
+}
+
+
+// The value that has the member `name` of `value`: D looks through a pointer.
+private Value holderOf(Reading)(
+    ref Reading reading,
+    in Value value,
+    in IdentifierNumber name,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    if (elaboration.kindOf(value.type) != TypeTable.Kind.pointer
+            || isProperty(reading, value, name, node))
+        return value;
+    const next = elaboration.nextOf(value.type);
+    final switch (elaboration.kindOf(next)) with (TypeTable.Kind) {
+        case basic, pointer:
+            return value;
+        case dynamicArray, staticArray: {
+            const pointed = behind(reading, value, node);
+            return isProperty(reading, pointed, name, node)
+                ? pointed
+                : value;
+        }
+        case associativeArray, enum_, struct_, union_, functionLiteral,
+                placeholder:
+            reading.notImplemented(node, "a member behind a pointer");
+    }
 }
 
 
@@ -301,6 +419,7 @@ private Entity property(Reading)(
         ? Value.ofStorage(place, type)
         : Value.ofPlace(place, type);
     part.hasAddress = false;
+    part.points = isPointer ? value.points : Owner.other;
     return Entity(part);
 }
 
@@ -590,7 +709,10 @@ private Value part(Reading)(
             size_t.sizeof,
         );
     }
-    return Value.ofPlace(result, slice.type);
+    // `auto`: it is a part of the same storage.
+    auto part = Value.ofPlace(result, slice.type);
+    part.points = slice.points;
+    return part;
 }
 
 
@@ -616,5 +738,11 @@ package Value sliceOfArray(Reading)(
         elaboration.lengthOf(array.type),
     );
     reading.loadAddress(place + arrayPointerOffset, reading.placeOf(array));
-    return Value.ofPlace(place, type);
+    // D finds out if such a slice can go to a function in `@safe` code.
+    if (array.owner != Owner.other)
+        reading.findings.isSafe = false;
+    // `auto`: it gets the owner.
+    auto slice = Value.ofPlace(place, type);
+    slice.points = array.owner;
+    return slice;
 }

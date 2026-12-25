@@ -79,6 +79,9 @@ package(snakebite.frontends) struct DeclaredFunction {
     package(snakebite.frontends)
         imported!"snakebite.backends.bytecode.vm".Function* code;
     package State state;
+    // A part of the declaration with a type that no function can have when it
+    // runs, or none. An expression that nothing runs can call the function.
+    package NodeIndex notRunnable;
     package bool isQueued;
     // Whether something took the body for a valid one before all of it was
     // read.
@@ -138,10 +141,15 @@ package Meaning functionMeaning(Lookup)(
         parameter.get.isRef = passedAs.isAuto
             ? (refs >> number & 1) != 0
             : passedAs.isRef;
-        const facts = parameter.get.isRef
-            ? TypeFacts.pointer
-            : factsOf(elaboration.types, parameter.get.type);
-        parameter.get.offset = result.frame.reserve(facts);
+        const type = scope_.parts!ParameterParts(node).type;
+        if (!elaboration.isOfFunctions(parameter.get.type))
+            result.notRunnable = type;
+        else {
+            const facts = parameter.get.isRef
+                ? TypeFacts.pointer
+                : factsOf(elaboration.types, parameter.get.type);
+            parameter.get.offset = result.frame.reserve(facts);
+        }
         elaboration.parameters.put(parameter.get);
         bindParameter(elaboration, scope_, parameter.get);
     }
@@ -151,8 +159,9 @@ package Meaning functionMeaning(Lookup)(
         const type = typeAt(elaboration, scope_, template_.type);
         if (type.isNull)
             return Meaning.invalid;
-        if (!type.get.isAny(BasicType.void_))
-            checkType(elaboration, scope_, template_.type, type.get);
+        if (!type.get.isAny(BasicType.void_)
+                && !elaboration.isOfFunctions(type.get))
+            result.notRunnable = template_.type;
         result.findings.returnType = type;
     } else if (attributes.isRef)
         scope_.notImplementedAt(
@@ -176,12 +185,6 @@ private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     const type = typeAt(elaboration, scope_, parts.type);
     if (type.isNull || type.get.isAny(BasicType.void_))
         return Nullable!(DeclaredFunction.Parameter).init;
-    // An argument that is not there needs no storage: a function with a
-    // default argument of another type can still have a type itself.
-    if (scope_.isAbsent(parts.default_))
-        checkType(elaboration, scope_, parts.type, type.get);
-    else
-        scope_.notImplemented(parts.default_, "a default argument");
     DeclaredFunction.Parameter parameter = {
         type: type.get,
         slot: scope_.node(node).memberSlot,
@@ -212,6 +215,8 @@ package bool demandBody(Lookup)(
 ) {
     // `auto`: its state changes.
     auto function_ = &elaboration.functionAt(index);
+    if (elaboration.templateOf(function_.instance).block.isNone)
+        return true;
     if (elaboration.numTests == 0
             && function_.state == DeclaredFunction.State.unread) {
         if (!function_.isQueued)
@@ -266,6 +271,9 @@ private void compile(Lookup)(
     scope(exit) elaboration.leave;
     if (scope_.template_(template_).block.isNone)
         scope_.notImplemented(start, "a function with no body");
+    const notRunnable = elaboration.functionAt(index).notRunnable;
+    if (!notRunnable.isNone)
+        scope_.notImplemented(notRunnable, "a value of this type in a body");
 
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // `auto`: the reading moves the writer.
@@ -352,7 +360,6 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             ? TypeFacts.pointer
             : factsOf(elaboration.types, parameter.type);
         reading.addDeclared(parameter.offset, facts.size);
-        reading.noteVariable(parameter.type, parameter.isRef);
         bindParameter(*elaboration, reading.source, parameter);
     }
 

@@ -607,21 +607,21 @@ private struct Skimmer {
         bool isValue;
         bool isFunction;
         Token previous;
+        // Whether `previous` is a part of another name, as `B` in `A!B`.
+        bool isJoined;
         while (true) {
             const isOutside = numOpen == 0;
             const isPart = isValue || isFunction || !isOutside;
-            if (previous.isName && !isPart && (_token == Token.Kind.parenOpen
+            if (previous.isName && !isJoined && !isPart && (_token == Token.Kind.parenOpen
                     || _token == Token.Kind.assign
                     || _token == Token.Kind.semicolon
                     || _token == Token.Kind.comma)) {
                 declare(context, previous.identifier, start);
                 isFunction = _token == Token.Kind.parenOpen;
             }
-            const beforeName = previous.kind;
+            isJoined = previous == Token.Kind.bang
+                || previous == Token.Kind.dot;
             previous = _token;
-            if (beforeName == Token.Kind.bang || beforeName == Token.Kind.dot)
-                // The name is a part of another one.
-                previous.kind = Token.Kind.dot;
             with (Token.Kind) switch (_token.kind) {
                 case end, braceClose:
                     return fail;

@@ -54,7 +54,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             return isMeaning(elaboration, scope_, node);
         case traits:
             return traitsMeaning(elaboration, scope_, node);
-        case dot, index, slice, call, assign, prefixStep, postfixStep:
+        case dot, index, slice, call, assign, prefixStep, postfixStep,
+                addressOf, dereference:
             return readMeaning(elaboration, scope_, node);
 
         case obsoleteType:
@@ -118,10 +119,6 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             return logical(elaboration, scope_, node, reads);
         case binary, unary, conditional, cast_:
             return checkedMeaning(elaboration, scope_, node);
-        case addressOf:
-            return addressMeaning(elaboration, scope_, node);
-        case dereference:
-            return dereferenced(elaboration, scope_, node);
         case functionLiteral:
             return literalMeaning(elaboration, scope_, node);
         case arrayLiteral:
@@ -496,27 +493,15 @@ package Nullable!ulong sizeOf(Lookup)(
 }
 
 
-private Meaning addressMeaning(Lookup)(
+// The meaning of `*a` at `node`, where `operand` is what `a` means.
+package Meaning dereferenced(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Meaning operand,
 ) {
-    const operand = meaningOf(elaboration, scope_, scope_.firstChild(node));
-    // A function has an address, but this frontend has no meaning for a
-    // function. Nothing else that is known at compile time has one.
     if (operand.isSequence)
-        scope_.notImplemented(node, "`&` before a sequence");
-    return Meaning.invalid;
-}
-
-
-private Meaning dereferenced(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    const operand =
-        oneMeaningOf(elaboration, scope_, scope_.firstChild(node));
+        scope_.notImplemented(node, "`*` before a sequence");
     if (!operand.isValue)
         return Meaning.invalid;
     const type = elaboration.valueOf(operand).type;

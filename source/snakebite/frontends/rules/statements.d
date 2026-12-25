@@ -188,7 +188,6 @@ private void declareVariable(Reading)(
     const place = reading.reserveVariable(reading.factsOf(type));
     if (item.kind != Node.Kind.uninitialized)
         reading.store(value, place);
-    reading.noteVariable(type, /*isRef*/ false);
     const local = reading.elaboration.locals
         .put(Local(type, place, /*isRef*/ false));
     reading.elaboration
@@ -495,6 +494,7 @@ private void returnStatement(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.functions: checkType;
 
     const operand = reading.firstChild(node);
     const isAbsent = reading.isAbsent(operand);
@@ -528,13 +528,15 @@ private void returnStatement(Reading)(
             reading.findings.returnType = returned;
         }
         // D can find one type for two others.
-        if (type != returned.get
-                || (type.qualifiers != Qualifiers.none && type.isBasic))
+        if (type != returned.get)
             reading.notImplemented(node, "the type of this function");
-        if (type.isAny(BasicType.void_))
+        if (type.isAny(BasicType.void_)) {
             reading.returnVoid;
-        else
-            returnValue(reading, node, value);
+            return;
+        }
+        if (Reading.hasCode)
+            checkType(reading.elaboration, reading.source, node, type);
+        returnValue(reading, node, value);
         return;
     }
     if (reading.returnsPlace)
@@ -558,15 +560,18 @@ private void returnValue(Reading)(
     if (reading.isInvalid)
         return;
     const type = value.type;
-    const kind = reading.elaboration.kindOf(type);
-    const canPointToOwn = kind == TypeTable.Kind.pointer
-        || kind == TypeTable.Kind.dynamicArray;
-    if (canPointToOwn && reading.hasOwnArray)
-        reading.notImplemented(
-            node,
-            "a function with an array that returns a slice or a pointer",
-        );
     if (!reading.returnsPlace) {
+        const isSlice = reading.elaboration.kindOf(type)
+            == TypeTable.Kind.dynamicArray;
+        if (value.points == Owner.function_ && isSlice) {
+            reading.invalid;
+            return;
+        }
+        if (value.points != Owner.other)
+            reading.notImplemented(
+                node,
+                "a function that returns a slice of its parameter",
+            );
         reading.returnValue(
             reading.placeOf(value),
             reading.factsOf(type).size,
@@ -579,8 +584,14 @@ private void returnValue(Reading)(
         reading.invalid;
         return;
     }
+    if (value.owner == Owner.unknown)
+        reading.notImplemented(
+            node,
+            "a `ref` to what a call of another function returns",
+        );
+    // D permits it in a function that is not `@safe`.
     if (value.owner == Owner.caller)
-        reading.notImplemented(node, "a `ref` to a `ref` parameter");
+        reading.findings.isSafe = false;
     if (type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
     const address = reading.reserveTemporary(TypeFacts.pointer);

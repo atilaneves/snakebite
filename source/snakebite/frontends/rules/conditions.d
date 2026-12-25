@@ -14,7 +14,7 @@ import snakebite.frontends.rules.operators:
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.types: commonType, factsOf;
 import snakebite.frontends.rules.value:
-    Assignment, Conversions, Truth, truthOf, Value;
+    Assignment, Conversions, Owner, Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, Node, OperandParts;
@@ -420,7 +420,7 @@ package Value conditionalValue(Reading)(
     }
 
     if (!first.isInteger || !second.isInteger) {
-        if (first.type != second.type)
+        if (first.type != second.type || first.type.isAny(BasicType.null_))
             reading.notImplemented(
                 node,
                 "a `?:` with arms of two types that are not integers",
@@ -430,6 +430,8 @@ package Value conditionalValue(Reading)(
         // `auto`: it gets what the rules know of the address.
         auto value = Value.ofPlace(place, first.type);
         value.isAddressUnknown = first.hasAddress && second.hasAddress;
+        if (first.points != Owner.other || second.points != Owner.other)
+            value.points = Owner.unknown;
         return value;
     }
 
@@ -529,6 +531,8 @@ private Value chosenArm(Reading)(
         // `auto`: it gets what the rules know of the address.
         auto value = chosen.reinterpreted(chosen.type);
         value.isAddressUnknown = chosen.hasAddress;
+        if (other.points != Owner.other || chosen.points != Owner.other)
+            value.points = Owner.unknown;
         return value;
     }
     // `auto`: it gets what D knows of the arms.

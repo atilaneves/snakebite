@@ -134,6 +134,8 @@ package enum Assignment {
 // leave the function.
 package enum Owner {
     other,
+    // It can be each of the others.
+    unknown,
     // The argument of a `ref` parameter.
     caller,
     // A parameter or a variable of the function.
@@ -168,6 +170,9 @@ package(snakebite.frontends) struct Value {
     // where that has an effect.
     package bool isAddressUnknown;
     package Owner owner;
+    // Whose storage a slice or a pointer refers to, as far as D looks: it does
+    // not look through a variable.
+    package Owner points;
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
