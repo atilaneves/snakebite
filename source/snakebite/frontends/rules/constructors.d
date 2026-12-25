@@ -102,18 +102,16 @@ private FieldIndex fieldOfThis(Reading)(
 
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.slot || kind == Node.Kind.name) {
-        const meaning =
-            meaningOf(*reading.elaboration, reading.source, node);
-        const isOfWith = meaning.isField
-            && !subjectFor(
-                reading,
-                node,
-                (in Type type) =>
-                    type.unqualified == typeOfStruct(reading).unqualified,
-            ).isNull;
-        if (isOfWith)
+        const meaning = meaningOf(*reading.elaboration, reading.source, node);
+        if (!meaning.isField)
             return FieldIndex.init;
-        return meaning.isField ? meaning.field : FieldIndex.init;
+        const own = typeOfStruct(reading).unqualified;
+        const subject = subjectFor(
+            reading,
+            node,
+            (in Type type) => type.unqualified == own,
+        );
+        return subject.isNull ? meaning.field : FieldIndex.init;
     }
     if (kind != Node.Kind.dot)
         return FieldIndex.init;
@@ -173,10 +171,7 @@ package Meaning constructorOfThis(Reading)(
 
 // Stops at the constructor at `node` if a field has a type with no initial
 // value and the body does not surely give the field one.
-package void checkFieldsSet(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package void checkFieldsSet(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.aggregates: canBeAbsent, demandFields;
     import snakebite.frontends.rules.contexts: hasContext;
 

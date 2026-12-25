@@ -8,6 +8,8 @@ private:
 // one from before.
 package(snakebite.frontends) struct Restored(T) {
     @disable this(this);
+    // The result cannot go into a variable that lives longer.
+    @disable void opAssign(Restored);
 
     private T* _variable;
     private T _before;
@@ -18,10 +20,10 @@ package(snakebite.frontends) struct Restored(T) {
 }
 
 
-// Gives `variable` the value `value` until the result goes. The variable has to
-// live for as long as the result.
+// Gives `variable` the value `value` until the result goes. `return` makes the
+// compiler refuse a result that lives longer than the variable.
 package(snakebite.frontends) Restored!T setUntilEnd(T)(
-    ref T variable,
+    return ref T variable,
     in T value,
 ) @trusted @nogc nothrow pure {
     const before = variable;

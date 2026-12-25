@@ -108,8 +108,7 @@ private struct MembersScope {
         NodeIndex field = firstField;
         for (; field != open; field = parser.after(field)) {
             const name = parser.parts!FieldParts(field).name;
-            const identifier =
-                parser.identifierOf(parser.node(name).name);
+            const identifier = parser.identifierOf(parser.node(name).name);
             parser.setMemberSlot(field, declaredSlot(parser, identifier));
         }
     }
@@ -189,15 +188,13 @@ private bool isLiteral(ref Parser parser) @safe {
         || parser.token == Keyword.true_ || parser.token == Keyword.false_
         || parser.token == Keyword.null_;
     const next = parser.peek;
-    return isOne
-        && (next == Token.Kind.semicolon || next == Token.Kind.comma);
+    return isOne && (next == Token.Kind.semicolon || next == Token.Kind.comma);
 }
 
 
 // One declaration of a struct or a union.
 package void memberDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.declarations: commonDeclaration;
-
     import snakebite.frontends.syntax.functions: readVisibility;
 
     Nullable!Visibility visibility;
@@ -369,8 +366,7 @@ private void lifetimeFunction(
     // `auto`: `next` moves it.
     auto lexer = parser.lexerAfterToken;
     head.isPostblit = !isDestructor && lexer.next == Token.Kind.parenOpen
-        && lexer.next == Keyword.this_
-        && lexer.next == Token.Kind.parenClose;
+        && lexer.next == Keyword.this_ && lexer.next == Token.Kind.parenClose;
     head.result = FunctionHead.Result.nothing;
     const identifier = isDestructor
         ? WellKnown.__dtor_

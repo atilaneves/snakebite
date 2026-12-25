@@ -11,7 +11,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: Node;
@@ -120,12 +120,13 @@ package bool isDestroyed(Reading)(ref Reading reading, in Type type) {
 
 
 // The code at `node` made `value`, which nothing has yet. dmd destroys the
-// values of a full expression in the opposite order of these calls. Its semantic
-// pass (`addDtorHook` in `expressionsem.d`) gives each value a temporary, and
-// its glue code (`Dsymbol_toElem` in `e2ir.d`) adds the temporary to the values
-// to destroy after the code of its initial value. So a literal comes after what
-// is in it. The temporary for a constructor starts with the initial value of the
-// type, so it comes before the arguments of the constructor.
+// values of a full expression in the opposite order of these calls. Its
+// semantic pass (`addDtorHook` in `expressionsem.d`) gives each value a
+// temporary, and its glue code (`Dsymbol_toElem` in `e2ir.d`) adds the
+// temporary to the values to destroy after the code of its initial value. So a
+// literal comes after what is in it. The temporary for a constructor starts
+// with the initial value of the type, so it comes before the arguments of the
+// constructor.
 package void addUnowned(Reading)(
     ref Reading reading,
     in Value value,
@@ -252,7 +253,7 @@ package Value kept(Reading)(
         take(reading, settled, Live.State.owned, node);
     // `auto`: something has the storage now, but the value has no address.
     auto result = Value.ofStorage(settled.place, value.type);
-    result.hasAddress = false;
+    result.addressable = Addressable.no;
     result.points = value.points;
     return result;
 }
@@ -270,8 +271,8 @@ package void replace(Reading)(
 
     const lifetime = lifetimeOf(reading, target.type);
     if (lifetime.isPlain) {
-        // The function that makes the value can read the old one while it writes
-        // the place of its result.
+        // The function that makes the value can read the old one while it
+        // writes the place of its result.
         const isInMemory =
             value.isResult && isReturnedInMemory(reading, value.type);
         return isInMemory
@@ -299,7 +300,7 @@ package void replace(Reading)(
 // A full expression starts: what it makes and has to destroy comes after what
 // the function has to destroy now.
 package void beginExpression(Reading)(ref Reading reading) {
-    reading.firstTemporary = reading.elaboration.lives.length;
+    reading.firstTemporary = reading.numLives;
 }
 
 
@@ -336,8 +337,7 @@ package Value resultAtEnd(Reading)(
         isLvalue: value.isShared && !value.isOfCall,
         hasDestructors: hasDestructors,
     );
-    if (hasDestructors
-            && reading.node(node).kind == Node.Kind.conditional)
+    if (hasDestructors && reading.node(node).kind == Node.Kind.conditional)
         reading.notImplemented(
             node,
             "a `?:` with values to destroy as the result of an expression",
@@ -367,8 +367,8 @@ package void endScope(Reading)(
 
 
 // Control leaves each scope whose values to destroy have the numbers from
-// `first` on: the code destroys them, the last one first. They stay for the code
-// after it.
+// `first` on: the code destroys them, the last one first. They stay for the
+// code after it.
 package void leave(Reading)(ref Reading reading, in uint first) {
     foreach_reverse (i; first .. reading.numLives) {
         if (reading.isInvalid)
@@ -428,7 +428,7 @@ private void callOwn(Reading)(
     in IdentifierNumber name,
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
-    import snakebite.frontends.rules.calls: callWithout;
+    import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.meanings: Meaning;
     import snakebite.frontends.rules.overloads: HasReceiver;
 
@@ -436,12 +436,11 @@ private void callOwn(Reading)(
     auto elaboration = reading.elaboration;
     // D runs it whatever module the code is in, also for a `const` value.
     const own = elaboration.scopeOfMembers(value.type);
-    const function_ =
-        memberOf(*elaboration, value.type, name, own, value.node);
+    const function_ = memberOf(*elaboration, value.type, name, own, value.node);
     if (function_ == Meaning.unset)
         return;
     const receiver = Value.ofStorage(value.place, value.type.unqualified);
-    callWithout(
+    callWithoutParentheses(
         reading,
         value.node,
         function_,

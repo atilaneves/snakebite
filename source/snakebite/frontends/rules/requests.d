@@ -68,15 +68,11 @@ package Meaning calledMeaning(Lookup)(
     in uint firstCalled,
     in HasReceiver hasReceiver,
 ) {
-    const numExplicit = elaboration.numHeld - first;
-    const numCalled = elaboration.callArguments.length - firstCalled;
-    scope held = elaboration.startHolding;
-    // It comes after the arguments of the template, and says if the first
-    // value is one that a member is called on.
-    const mark = hasReceiver ? Meaning.unset : Meaning.open;
-    elaboration.hold(mark);
-    foreach (i; 0 .. numCalled) {
-        const argument = &elaboration.callArguments[firstCalled + i];
+    import snakebite.frontends.rules.plainfunctions: isOneFunction;
+
+    // `auto`: a loop goes over it.
+    auto called = elaboration.callArguments.items[firstCalled .. $];
+    foreach (ref argument; called) {
         const kind = scope_.node(argument.node).kind;
         // dmd replaces `true ? a : b` with one of its arms.
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
@@ -86,8 +82,23 @@ package Meaning calledMeaning(Lookup)(
             && elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
         if (isNewArray)
             checkImmutable(elaboration, scope_, argument.node, symbol);
-        elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
     }
+    const numExplicit = elaboration.numHeld - first;
+    const set = elaboration.symbolOf(symbol);
+    // The call finds out if the arguments go to the one function.
+    if (numExplicit == 0 && isOneFunction(elaboration, set))
+        return plainFunction(elaboration, scope_, node, set, set.template_);
+    const numCalled = cast(uint) called.length;
+    scope held = elaboration.startHolding;
+    // It comes after the arguments of the template, and says if the first
+    // value is one that a member is called on.
+    const mark = hasReceiver ? Meaning.unset : Meaning.open;
+    elaboration.hold(mark);
+    foreach (ref argument; called)
+        elaboration.hold(Meaning.ofRuntime(
+            argument.value.type,
+            argument.value.hasAddress,
+        ));
     const Arguments arguments = {
         first: first,
         numArguments: numExplicit,
@@ -155,14 +166,11 @@ private bool anyParameterType(alias predicate, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
 ) {
-    import snakebite.frontends.rules.overloads: overloadAfter;
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
-    // Not `auto`, which is `const` here: it goes over the overloads.
-    TemplateIndex each = set.template_;
-    for (; !each.isNone; each = overloadAfter(module_, set, each))
+    foreach (each; elaboration.overloadsOf(set))
         foreach (parameter; module_.calledWith(each)) {
             const type = module_.parts!ParameterParts(parameter).type;
             if (predicate(module_, type))
@@ -172,15 +180,20 @@ private bool anyParameterType(alias predicate, Lookup)(
 }
 
 
-// The function that `symbol`, which `node` names, is with no arguments.
-package Meaning plainMeaning(Lookup)(
+// The function `template_` of those that `set` has. It is no template, so it
+// is one function, whatever calls it. `node` is what asks for it.
+package Meaning plainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Meaning symbol,
+    in Symbol set,
+    in TemplateIndex template_,
 ) {
+    const alone = elaboration.ofSymbol(
+        Symbol(set.module_, template_, set.instance, /*isAlone*/ true),
+    );
     const arguments = Arguments(elaboration.numHeld);
-    return requested(elaboration, scope_, node, symbol, arguments);
+    return requested(elaboration, scope_, node, alone, arguments);
 }
 
 
@@ -193,33 +206,13 @@ package bool demandPlain(Lookup)(
     in TemplateIndex template_,
 ) {
     import snakebite.frontends.rules.functions: demandBody;
-    import snakebite.frontends.rules.overloads: isNewOverload;
+    import snakebite.frontends.rules.plainfunctions: isNewOverload;
 
-    const meaning = functionAlone(elaboration, scope_, symbol, template_);
-    return meaning.isValid
-        && isNewOverload(elaboration, scope_, symbol, template_)
-        && demandBody(elaboration, meaning.function_);
-}
-
-
-// The function that `template_`, which is no template and one of those that
-// `symbol` stands for, is.
-package Meaning functionAlone(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in Meaning symbol,
-    in TemplateIndex template_,
-) {
     const set = elaboration.symbolOf(symbol);
-    const isOnly = set.template_ == template_
-        && scope_.template_(template_).nextOverload.isNone;
-    const alone = isOnly
-        ? symbol
-        : elaboration.ofSymbol(
-            Symbol(set.module_, template_, set.instance, /*isAlone*/ true),
-        );
-    const start = scope_.template_(template_).calledWith;
-    return plainMeaning(elaboration, scope_, start, alone);
+    const node = scope_.template_(template_).calledWith;
+    const meaning = plainFunction(elaboration, scope_, node, set, template_);
+    return meaning.isValid && isNewOverload(elaboration, scope_, set, template_)
+        && demandBody(elaboration, meaning.function_);
 }
 
 
@@ -257,8 +250,7 @@ package Meaning holdRequest(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const symbol =
-        templateAt(elaboration, scope_, scope_.firstChild(node));
+    const symbol = templateAt(elaboration, scope_, scope_.firstChild(node));
     return holdArguments(elaboration, scope_, node, symbol);
 }
 
@@ -324,8 +316,7 @@ private Meaning templateAt(Lookup)(
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
         const base = meaningOf(elaboration, scope_, scope_.firstChild(node));
-        if (base.isValue || base.isLocal || base.isRuntime
-                || base.isFunction)
+        if (base.isValue || base.isLocal || base.isRuntime || base.isFunction)
             scope_.notImplemented(
                 node,
                 "a member of a value, with arguments for a template",
@@ -431,9 +422,11 @@ private InstanceIndex sameInstance(Lookup)(
     }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
-    const isOnly = (set.isAlone
-        || (set.template_ == index && template_.nextOverload.isNone))
-        && !hasSpecialisation(scope_, index);
+    // A function that is no template is one function, whatever calls it.
+    const isInSet = template_.form != Template.Form.function_
+        && set.template_ == index && template_.nextOverload.isNone;
+    const isOnly =
+        (set.isAlone || isInSet) && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;

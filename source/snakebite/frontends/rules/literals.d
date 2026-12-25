@@ -133,8 +133,7 @@ private void storeNamed(Reading)(
     }
     foreach (i, value; values[0 .. aggregate.numFields]) {
         if (value.isNone) {
-            const absent =
-                FieldIndex(cast(uint) (aggregate.first.value + i));
+            const absent = FieldIndex(cast(uint) (aggregate.first.value + i));
             if (canBeAbsent(*elaboration, type, absent))
                 continue;
             reading.invalid;

@@ -56,8 +56,7 @@ package Meaning memberMeaning(Lookup)(
             const type = elaboration.field(base.field).type;
             if (isOfType(name))
                 return ofType(elaboration, scope_, node, type, name);
-            const member =
-                ofType(elaboration, scope_, node, type, name);
+            const member = ofType(elaboration, scope_, node, type, name);
             const isKnown = member.isField
                 || (member.isValue && name == WellKnown.length_);
             if (!isKnown)
@@ -184,8 +183,7 @@ package Meaning ofType(Lookup)(
                 scope held = elaboration.startHolding;
                 foreach (index; elaboration.aggregateOf(type).indices)
                     elaboration.hold(Meaning(index));
-                return elaboration
-                    .ofSequence(elaboration.heldFrom(held.first));
+                return elaboration.ofSequence(elaboration.heldFrom(held.first));
             }
         case mangleof_.value, stringof_.value,
                 offsetof_.value, classinfo_.value:

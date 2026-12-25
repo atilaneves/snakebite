@@ -122,8 +122,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// As `discarded`, for a name, or an expression that has one. A name can be a call
-// of a function, and a call the literal of a struct.
+// As `discarded`, for a name, or an expression that has one. A name can be a
+// call of a function, and a call the literal of a struct.
 private Discarded discardedValue(Reading)(
     ref Reading reading,
     in NodeIndex node,

@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, PassedAs, Template, Visibility;
+    Block, FunctionAttributes, Node, PassedAs, Safety, Template, Visibility;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
@@ -48,16 +48,14 @@ package void functionDeclaration(ref Parser parser) @safe {
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionHead head;
-    const hasAttributes =
-        readAttributes(parser, head.attributes, Place.before);
+    const hasAttributes = readAttributes(parser, head.attributes, Place.before);
     if (hasAttributes && parser.token == Token.Kind.colon)
         parser.missing("an attribute for all declarations after it");
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, "a variable of a module");
     head.typeStart = parser.token.start;
-    const hasType =
-        !parser.token.isName || parser.peek != Token.Kind.parenOpen;
+    const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
         if (!startsDeclaration(parser))
             return parser.fail;
@@ -120,8 +118,7 @@ package TemplateIndex functionAfterName(
 
     // `auto`: `skipGroup` moves it.
     auto lexer = parser.lexerAfterToken;
-    const isTemplate = lexer.skipGroup
-        && lexer.next == Token.Kind.parenOpen;
+    const isTemplate = lexer.skipGroup && lexer.next == Token.Kind.parenOpen;
     const form = isTemplate
         ? Template.Form.functionTemplate
         : Template.Form.function_;
@@ -325,7 +322,7 @@ private struct SeenKeywords {
         // `auto`: it changes.
         auto isSeen = &_isSeen[parser.token.keyword];
         if (*isSeen)
-            parser.fail;
+            return parser.fail;
         *isSeen = true;
     }
 }
@@ -334,7 +331,7 @@ private struct SeenKeywords {
 // Sets `attribute`. D does not permit one attribute two times.
 private void addAttribute(ref Parser parser, ref bool attribute) @safe {
     if (attribute)
-        parser.fail;
+        return parser.fail;
     attribute = true;
 }
 
@@ -386,6 +383,9 @@ private bool readAttribute(
         default:
             return false;
     }
+    // D found the attribute two times.
+    if (parser.isInvalid)
+        return false;
     seen.add(parser);
     parser.advance;
     return true;
@@ -407,23 +407,15 @@ private bool readNamedAttribute(
     ref FunctionAttributes attributes,
 ) @safe {
     parser.advance;
-    const hasSafety =
-        attributes.isSafe || attributes.isTrusted || attributes.isSystem;
     with (Identifiers.WellKnown) switch (parser.token.identifier.value) {
         case safe_.value:
-            if (hasSafety)
-                parser.fail;
-            attributes.isSafe = true;
+            addSafety(parser, attributes, Safety.safe);
             break;
         case trusted_.value:
-            if (hasSafety)
-                parser.fail;
-            attributes.isTrusted = true;
+            addSafety(parser, attributes, Safety.trusted);
             break;
         case system_.value:
-            if (hasSafety)
-                parser.fail;
-            attributes.isSystem = true;
+            addSafety(parser, attributes, Safety.system);
             break;
         case nogc_.value:
             addAttribute(parser, attributes.isNogc);
@@ -442,6 +434,18 @@ private bool readNamedAttribute(
 }
 
 
+// D does not permit two attributes that say what the safety is.
+private void addSafety(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    in Safety safety,
+) @safe {
+    if (attributes.safety != Safety.inferred)
+        return parser.fail;
+    attributes.safety = safety;
+}
+
+
 // The parameters that a call gives an argument, with their parentheses.
 private void calledWith(ref Parser parser, ref Template record) @safe {
     record.calledWith = parser.nextNode;
@@ -454,6 +458,30 @@ private void calledWith(ref Parser parser, ref Template record) @safe {
     }
     parser.expect(Token.Kind.parenClose);
     record.calledWithEnd = parser.nextNode;
+    showParameters(parser, record);
+}
+
+
+// D looks up a name in the parameters of a function only in its constraint and
+// in its body, not in its types and in its default arguments.
+private void showParameters(ref Parser parser, in Template record) @safe {
+    if (parser.isInvalid)
+        return;
+    // Not `auto`, which is `const` here: it goes over the parameters.
+    NodeIndex index = record.calledWith;
+    while (index != record.calledWithEnd) {
+        const node = parser.node(index);
+        const identifier = parser.identifierOf(node.memberSlot);
+        // Two parameters with one name are an error, and one can have the name
+        // of a parameter of the template, which it then hides.
+        if (!identifier.isNone && !parser.ownSlotOf(identifier).isNone)
+            parser.notImplementedAt(
+                parser.positionOf(index),
+                "two parameters of a function with one name",
+            );
+        parser.showSlot(node.memberSlot);
+        index = node.end;
+    }
 }
 
 
@@ -482,7 +510,6 @@ private void parameter(ref Parser parser, ref bool saysWhere) @safe {
         parser.missingAtToken("this parameter of a function");
     else
         parser.fail;
-    const start = parser.token.start;
     const identifier = parser.token.isName
         ? parser.identifier
         : IdentifierNumber.init;
@@ -497,14 +524,8 @@ private void parameter(ref Parser parser, ref bool saysWhere) @safe {
     if (parser.isInvalid)
         return;
 
-    // Two parameters with one name are an error, and one can have the name of
-    // a parameter of the template, which it then hides.
-    if (!identifier.isNone && !parser.ownSlotOf(identifier).isNone)
-        parser.notImplementedAt(
-            start,
-            "two parameters of a function with one name",
-        );
     const slot = newSlot(parser, identifier, TemplateName.Kind.variable);
+    parser.hideSlot(slot);
     // `auto`: it gets what the text says.
     auto node = parser.node(parameter);
     node.passedAs(passedAs, slot);

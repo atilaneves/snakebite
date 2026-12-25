@@ -137,8 +137,7 @@ package Aggregate.LayoutState measure(Lookup)(
     // `auto`: as `alignment`.
     auto hasPostblit =
         declares(elaboration, type, Identifiers.WellKnown.__postblit_);
-    const isNested =
-        !elaboration.aggregateOf(type).contextFunction.isNone;
+    const isNested = !elaboration.aggregateOf(type).contextFunction.isNone;
     // Not `auto`, which is `const` here: a field can change it.
     bool hasContext = isNested;
     // Not `auto`, as `hasContext`.
@@ -234,7 +233,7 @@ package Type innermost(ref TypeTable types, Type type) @safe nothrow pure {
 
 
 // Whether a value of `type`, which is no static array, can refer to memory.
-private bool canHoldAddress(Lookup)(
+package bool canHoldAddress(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {

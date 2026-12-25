@@ -60,8 +60,8 @@ package struct Aggregate {
     package bool canHoldAddress;
     // Whether D permits no assignment to a field, or to a part of one.
     package bool hasFixedField;
-    // The function whose frame a value has the address of, its context, or none.
-    // The address is after the fields.
+    // The function whose frame a value has the address of, its context, or
+    // none. The address is after the fields.
     package InstanceIndex contextFunction;
     package ulong contextOffset;
     // Whether a value has a context, its own or one of a field.
@@ -72,7 +72,8 @@ package struct Aggregate {
     package bool hasPostblit;
     package FieldIndex first;
     package uint numFields;
-    // The instance of the scope of its members, or none when it has only fields.
+    // The instance of the scope of its members, or none when it has only
+    // fields.
     package InstanceIndex members;
     // What the rules know of the declarations that are no fields.
     package State declaredState;
@@ -255,11 +256,8 @@ private InstanceIndex contextFunctionOf(Lookup)(
             || elaboration.templateOf(scope_.instance).attributes.isStatic
             || elaboration.kindOf(type) == TypeTable.Kind.union_)
         return InstanceIndex.init;
-    return hasFunctionWithThis(
-        elaboration,
-        scope_,
-        bodyOfMembers(elaboration, type),
-    )
+    const body_ = bodyOfMembers(elaboration, type);
+    return hasFunctionWithThis(elaboration, scope_, body_)
         ? outer
         : InstanceIndex.init;
 }
@@ -300,8 +298,7 @@ private NodeIndex bodyOfMembers(Lookup)(
     in Type type,
 ) {
     const node = elaboration.declaredType(type).node;
-    return elaboration.scopeOfDeclared(type)
-        .parts!AggregateParts(node).members;
+    return elaboration.scopeOfDeclared(type).parts!AggregateParts(node).members;
 }
 
 
@@ -416,41 +413,21 @@ package bool hasCopyConstructor(Lookup)(
 
 
 // The constructors of the aggregate `type` that its source declares.
-private auto constructors(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
+private imported!"snakebite.frontends.rules.elaboration".Overloads
+constructors(Lookup)(ref Elaboration!Lookup elaboration, in Type type) {
+    import snakebite.frontends.rules.elaboration: Overloads;
     import snakebite.frontends.syntax.identifiers: Identifiers;
-    import snakebite.frontends.syntax.numbers: TemplateIndex;
 
-    static struct Constructors {
-        private Scope _scope;
-        private TemplateIndex _first;
-
-        package bool empty() const @safe @nogc nothrow pure {
-            return _first.isNone;
-        }
-
-        package TemplateIndex front() const @safe @nogc nothrow pure {
-            return _first;
-        }
-
-        package void popFront() @safe @nogc nothrow pure {
-            _first = _scope.template_(_first).nextOverload;
-        }
-    }
-
-    const scope_ = elaboration.scopeOfMembers(type);
     if (!declares(elaboration, type, Identifiers.WellKnown.__ctor_))
-        return Constructors(scope_, TemplateIndex.init);
+        return Overloads.init;
     const meaning = memberOf(
         elaboration,
         type,
         Identifiers.WellKnown.__ctor_,
-        scope_,
+        elaboration.scopeOfMembers(type),
         elaboration.declaredType(type).node,
     );
-    return Constructors(scope_, elaboration.symbolOf(meaning).template_);
+    return elaboration.overloadsOf(elaboration.symbolOf(meaning));
 }
 
 
@@ -501,7 +478,8 @@ package Meaning memberOf(Lookup)(
 
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
     const state = readFields(elaboration, type);
-    // Only a scope knows the names of the members before the types of the fields.
+    // Only a scope knows the names of the members before the types of the
+    // fields.
     if (state == Aggregate.State.missing
             || (!hasScope && state != Aggregate.State.known))
         stopAtFields(elaboration, type);
@@ -621,8 +599,7 @@ private bool demandBodiesIn(Lookup)(
         const kind = scope_.node(member).kind;
         if (kind == Node.Kind.staticIf) {
             const parts = scope_.parts!StaticIfParts(member);
-            const isTrue =
-                truthOf(elaboration, scope_, parts.condition).get;
+            const isTrue = truthOf(elaboration, scope_, parts.condition).get;
             const branch = isTrue ? parts.body_ : parts.else_;
             if (!scope_.isAbsent(branch)
                     && !demandBodiesIn(elaboration, scope_, branch))

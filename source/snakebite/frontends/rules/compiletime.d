@@ -15,17 +15,19 @@ import snakebite.frontends.syntax.representation:
 import std.typecons: nullable, Nullable;
 
 
-// What the type or the expression at `node` means at compile time. Most names
-// are of the function or the template that they are in, and each rule asks for
-// the meaning, so that case has no call.
+// What the type or the expression at `node` means at compile time. Most nodes
+// that the rules ask about are a basic type or a name of the function or the
+// template that they are in, so these cases have no call.
 pragma(inline, true)
 package(snakebite.frontends) Meaning meaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const isOwnSlot = !elaboration.isInWith
-        && scope_.node(node).kind == Node.Kind.slot
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.basicType)
+        return Meaning(Type(scope_.node(node).type));
+    const isOwnSlot = kind == Node.Kind.slot && !elaboration.isInWith
         && scope_.node(node).slotUse.depth == 0;
     if (isOwnSlot) {
         const slot = scope_.node(node).slotUse.slot;
@@ -439,7 +441,7 @@ private Meaning typeOf(Lookup)(
         case value:
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
-            if (isFunction(elaboration, meaning))
+            if (isPlainFunction(elaboration, meaning))
                 scope_.notImplemented(node, "the type of a function");
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
@@ -482,12 +484,12 @@ private Meaning typesOf(Lookup)(
             : elaboration.valueOf(item).type;
         elaboration.hold(Meaning(type));
     }
-    return elaboration
-        .ofSequence(elaboration.heldFrom(first)[0 .. numItems]);
+    return elaboration.ofSequence(elaboration.heldFrom(first)[0 .. numItems]);
 }
 
 
-private bool isFunction(Lookup)(
+// Whether `meaning` is a function that is no template.
+private bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {

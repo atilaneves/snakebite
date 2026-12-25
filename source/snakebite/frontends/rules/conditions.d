@@ -20,7 +20,8 @@ import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.types: commonTypeOfArms, factsOf, promoted;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value:
-    Assignment, Conversions, Owner, Truth, truthOf, Value;
+    Addressable, Assignment, Conversions, doubted, Owner, Truth, truthOf,
+    Value;
 import snakebite.frontends.rules.lifetimes: resultAtEnd;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -546,11 +547,13 @@ package Value conditionalValue(Reading)(
     }
 
     const first = expression(reading, parts.first);
-    // An arm with no value has no place.
+    const isNull = first.type.isAny(BasicType.null_);
+    // An arm with no value has no place. Nor has `null`, whose type here
+    // depends on the other arm.
     size_t place;
     if (hasLifetime(reading, first.type))
         reading.notImplemented(node, conditionalOfLives);
-    if (first.isUsable) {
+    if (first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
@@ -567,12 +570,12 @@ package Value conditionalValue(Reading)(
     }
 
     if (!first.isInteger || !second.isInteger) {
-        if (first.type.isAny(BasicType.null_))
+        if (isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
         const arm = Value.ofPlace(place, first.type);
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
-        value.isAddressUnknown = first.hasAddress && second.hasAddress;
+        value.addressable = addressableOfBoth(first, second);
         reading.store(second, place);
         reading.resolveHere(afterFirst);
         return value;
@@ -588,7 +591,7 @@ package Value conditionalValue(Reading)(
     auto result = Value.ofPlace(resultPlace, type);
     result.isChoice = true;
     result.type = resultType;
-    result.isAddressUnknown = first.hasAddress && second.hasAddress;
+    result.addressable = addressableOfBoth(first, second);
     result.assignment = assignmentOf(first, second, type);
     result.range = unionOf(castRange(first, type), castRange(second, type));
     const firstArm = armConversions(first, type);
@@ -677,7 +680,7 @@ private Value chosenArm(Reading)(
         const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, chosen, other, parts.first);
-        value.isAddressUnknown = chosen.hasAddress;
+        value.addressable = chosen.addressable.doubted;
         return value;
     }
     const type = choiceType(reading, chosen, other, parts.first);
@@ -691,13 +694,22 @@ private Value chosenArm(Reading)(
         | (chosenConversions.operandFolded
             & (isOtherRefused ? otherConversions.doubted : otherConversions));
     result.isChoice = true;
-    result.isAddressUnknown = chosen.hasAddress;
-    result.hasAddress = false;
+    result.addressable = chosen.addressable.doubted;
     result.type = type;
     result.assignment = assignmentOfChosen(chosen, other, result.basic);
     result.conversions =
         Conversions(targets, targets, chosenConversions.folded);
     return result;
+}
+
+
+// Whether a `?:` with the arms `first` and `second` has an address.
+private Addressable addressableOfBoth(in Value first, in Value second)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.comparison: min;
+
+    return min(first.addressable, second.addressable).doubted;
 }
 
 

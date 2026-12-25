@@ -16,7 +16,7 @@ import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: placeAt, unplaced;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Assignment, Value;
+import snakebite.frontends.rules.value: Addressable, Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
@@ -130,7 +130,7 @@ private Value targetOfNew(Reading)(
         return reading.invalid;
     // `auto`: it gets an address.
     auto target = kept(reading, value, node);
-    target.hasAddress = true;
+    target.addressable = Addressable.yes;
     return target;
 }
 
@@ -189,11 +189,14 @@ private Value movedTarget(Reading)(
 ) {
     if (reading.isInvalid)
         return Value.init;
+    import snakebite.frontends.rules.touches: noteChange;
+
     const operator = reading.node(node).operator;
     if (operator != Operator.add && operator != Operator.subtract)
         return reading.invalid;
     const value = moved(reading, node, operator, target, index);
     reading.store(value, target.place);
+    noteChange(reading, target);
     reading.addEffect;
     return target;
 }
@@ -211,23 +214,28 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constructors: setsFirst;
     import snakebite.frontends.rules.lifetimes: construct, replace;
     import snakebite.frontends.rules.order: placedBefore;
+    import snakebite.frontends.rules.touches: nextTouch, noteChange;
 
     const parts = reading.parts!AssignParts(node);
     const isFirst = setsFirst(reading, parts.target);
+    const start = nextTouch(reading);
     const target = placedBefore(
         reading,
         targetOf(reading, parts.target, isFirst),
         parts.value,
     );
+    const middle = nextTouch(reading);
     if (reading.isInvalid)
         return Value.init;
     const value = valueFor(reading, parts.value, target.type, IsInitial.no);
     if (reading.isInvalid)
         return Value.init;
+    checkTarget(reading, target, start, middle, node);
     if (isFirst)
         construct(reading, value, target.place, node);
     else
         replace(reading, target, value, node);
+    noteChange(reading, target);
     reading.addEffect;
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
@@ -238,23 +246,55 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Stops at the assignment at `node` when the new value changes what gives the
+// address of `target`: some compilers read that after they make the value. They
+// agree on an element of a slice in a variable, because its index has a check.
+// The code of the target has the touches from `start` to `middle`.
+private void checkTarget(Reading)(
+    ref Reading reading,
+    in Value target,
+    in uint start,
+    in uint middle,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.order: partType;
+    import snakebite.frontends.rules.touches: checkOrder, nextTouch;
+
+    if (nextTouch(reading) == middle || CodeWriter.isInFrame(target.place))
+        return;
+    const targetNode = reading.firstChild(node);
+    if (reading.node(targetNode).kind == Node.Kind.index) {
+        const array = partType(reading, reading.firstChild(targetNode));
+        if (!array.isNull && reading.elaboration.kindOf(array.get)
+                == TypeTable.Kind.dynamicArray)
+            return;
+    }
+    checkOrder(reading, start, middle, node);
+}
+
+
 package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.order: placedBefore;
+    import snakebite.frontends.rules.touches: nextTouch, noteChange;
 
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
+    const start = nextTouch(reading);
     const target = placedBefore(
         reading,
         numberTargetOf(reading, parts.target),
         parts.value,
     );
+    const middle = nextTouch(reading);
     if (reading.isInvalid)
         return Value.init;
     if (!target.isInteger) {
         const index = lastOperand(reading, parts.value);
+        if (!reading.isInvalid)
+            checkTarget(reading, target, start, middle, node);
         return movedTarget(reading, node, target, index);
     }
     if (target.basic == BasicType.bool_ && !operator.isBitwise)
@@ -266,11 +306,11 @@ package Value compoundAssignment(Reading)(
         : lastOperand(reading, parts.value);
     if (reading.isInvalid)
         return Value.init;
+    checkTarget(reading, target, start, middle, node);
 
     const operationType = commonType(target.basic, value.basic);
     // The operation can write the target only when it has the same size.
-    const isSameSize =
-        operationType.factsOf.size == target.basic.factsOf.size;
+    const isSameSize = operationType.factsOf.size == target.basic.factsOf.size;
     const destination = isSameSize ? destinationOf(target) : unplaced;
     if (operator.isShift) {
         if (!isCount(value, operationType))
@@ -293,13 +333,14 @@ package Value compoundAssignment(Reading)(
     }
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
+    noteChange(reading, target);
     reading.addEffect;
     return target;
 }
 
 
-// Writes the low bytes of the result of the last instruction, which has the
-// type `type`, to the variable `target`.
+// Writes the result of the last instruction, which has the type `type`, to the
+// variable `target` with a conversion to the type of `target`.
 private void writeNarrowed(Reading)(
     ref Reading reading,
     in BasicType type,
@@ -362,6 +403,8 @@ package Value step(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
+    import snakebite.frontends.rules.touches: noteChange;
+
     const target = numberTargetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
@@ -381,6 +424,7 @@ package Value step(Reading)(
         Operands(target, one),
         destinationOf(target),
     );
+    noteChange(reading, target);
     reading.addEffect;
     return result;
 }

@@ -305,11 +305,13 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     }
 
     const isResult = isReturned && isResultType(reading, type, node);
-    const place = isResult
-        ? reading.returnPlace
-        : (value.isNew
-            ? value.place
-            : reading.reserveVariable(reading.factsOf(type)));
+    size_t place;
+    if (isResult)
+        place = reading.returnPlace;
+    else if (value.isNew)
+        place = value.place;
+    else
+        place = reading.reserveVariable(reading.factsOf(type));
     const variable = StoredValue(type, place, node);
     if (item.kind != Node.Kind.uninitialized)
         construct(reading, value, place, node);
@@ -368,11 +370,7 @@ private Value bracedValue(Reading)(
     import snakebite.frontends.syntax.identifiers: Identifiers;
 
     const isOfFields = reading.elaboration.kindOf(type).isAggregate
-        && !declares(
-            *reading.elaboration,
-            type,
-            Identifiers.WellKnown.__ctor_,
-        );
+        && !declares(*reading.elaboration, type, Identifiers.WellKnown.__ctor_);
     if (!isOfFields)
         reading.notImplemented(node, "`{ a: b }` for this type");
     // dmd gives a value in the braces to a constructor of the field.
@@ -416,8 +414,7 @@ private Nullable!Qualifiers qualifiersOfInferred(Reading)(
         return Qualifiers.none.nullable;
     if (item.kind != Node.Kind.qualified)
         return Nullable!Qualifiers.init;
-    const inner =
-        qualifiersOfInferred(reading, reading.firstChild(node));
+    const inner = qualifiersOfInferred(reading, reading.firstChild(node));
     if (inner.isNull)
         return inner;
     if (inner.get != Qualifiers.none)

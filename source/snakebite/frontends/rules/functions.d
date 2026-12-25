@@ -4,6 +4,7 @@ module snakebite.frontends.rules.functions;
 private:
 
 
+import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
@@ -11,7 +12,7 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterParts, Qualifiers;
+    BasicType, FunctionAttributes, ParameterParts, Qualifiers, Safety;
 import std.typecons: nullable, Nullable;
 
 
@@ -38,7 +39,7 @@ package struct Findings {
     package bool keeps(in FunctionAttributes attributes) const
         @safe @nogc nothrow pure
     {
-        return (isSafe || !attributes.isSafe)
+        return (isSafe || attributes.safety != Safety.safe)
             && (isPure || !attributes.isPure)
             && (isNothrow || !attributes.isNothrow)
             && (isNogc || !attributes.isNogc);
@@ -74,15 +75,15 @@ package(snakebite.frontends) struct DeclaredFunction {
     // Whether the first parameter is `this`: the place of the value that a
     // member of a struct is called on.
     package bool hasThis;
-    // The place of the first parameter in `Elaboration.parameters`.
-    package(snakebite.frontends) uint firstParameter;
+    // The place of the first parameter in those of all functions: see
+    // `Elaboration.parametersOf`.
+    package uint firstParameter;
     package(snakebite.frontends) uint numParameters;
     // The part of the frame that holds the parameters, with the alignment of
     // the frame.
     package(snakebite.frontends) SlotLayout frame;
     // The compiled function. It is empty until its body is compiled.
-    package(snakebite.frontends)
-        imported!"snakebite.backends.bytecode.vm".Function* code;
+    package(snakebite.frontends) Function* code;
     package State state;
     // How many instances that are being made are around it.
     package uint numAround;
@@ -150,26 +151,26 @@ package Meaning functionMeaning(Lookup)(
             "a function that returns `auto ref`",
         );
 
-    result.findings.isSafe = attributes.isSafe || attributes.isTrusted;
+    result.findings.isSafe = attributes.safety == Safety.safe
+        || attributes.safety == Safety.trusted;
     result.findings.isPure = attributes.isPure;
     result.findings.isNothrow = attributes.isNothrow;
     result.findings.isNogc = attributes.isNogc;
 
-    // The type of the function can name its parameters.
-    const truncated = elaboration.startLocals;
-    const first = elaboration.parameters.length;
+    result.hasThis = !template_.thisSlot.isNone;
+    result.firstParameter = elaboration
+        .addParameters(template_.numCalledWith + result.hasThis);
     bool hasInoutParameter;
-    if (!template_.thisSlot.isNone) {
+    if (result.hasThis) {
         const DeclaredFunction.Parameter this_ = {
             type: typeOfThis(elaboration, instance),
             offset: result.frame.reserve(TypeFacts.pointer),
             isRef: true,
             slot: template_.thisSlot,
         };
-        result.hasThis = true;
-        ++result.numParameters;
         hasInoutParameter = elaboration.hasInout(this_.type);
-        elaboration.parameters.put(this_);
+        elaboration.setParameter(result.firstParameter, this_);
+        ++result.numParameters;
         bindParameter(elaboration, scope_, this_);
     }
     uint numDone;
@@ -181,14 +182,12 @@ package Meaning functionMeaning(Lookup)(
         if (parameter.isNull)
             return Meaning.invalid;
         const number = numDone++;
-        ++result.numParameters;
+        const place = result.firstParameter + result.numParameters++;
         const passedAs = scope_.node(node).passedAs;
         // Only a parameter of a template can be `auto ref`.
         if (passedAs.isAuto && template_.form == Template.Form.function_)
             return Meaning.invalid;
-        parameter.get.isRef = passedAs.isAuto
-            ? (refs >> number & 1) != 0
-            : passedAs.isRef;
+        parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
         if (!isDefaultValid(elaboration, scope_, parameter.get))
             return Meaning.invalid;
         const type = scope_.parts!ParameterParts(node).type;
@@ -200,12 +199,12 @@ package Meaning functionMeaning(Lookup)(
         }
         hasInoutParameter = hasInoutParameter
             || elaboration.hasInout(parameter.get.type);
-        elaboration.parameters.put(parameter.get);
-        bindParameter(elaboration, scope_, parameter.get);
+        elaboration.setParameter(place, parameter.get);
     }
-    result.firstParameter = first;
 
     if (!scope_.isAbsent(template_.type)) {
+        if (attributes.isAuto && !attributes.isRef)
+            return Meaning.invalid;
         const type = typeAt(elaboration, scope_, template_.type);
         if (type.isNull)
             return Meaning.invalid;
@@ -299,12 +298,10 @@ package bool hasInoutParameter(Lookup)(
     in FunctionIndex index,
 ) {
     import std.algorithm.searching: any;
-    import std.range: iota;
 
-    const function_ = elaboration.functionAt(index);
-    const first = function_.firstParameter;
-    return iota(first, first + function_.numParameters)
-        .any!(i => elaboration.hasInout(elaboration.parameters[i].type));
+    return elaboration
+        .parametersOf(elaboration.functionAt(index))
+        .any!(parameter => elaboration.hasInout(parameter.type));
 }
 
 
@@ -337,8 +334,7 @@ package(snakebite.frontends) bool readNow(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    if (elaboration.functionAt(index).state
-            == DeclaredFunction.State.unread)
+    if (elaboration.functionAt(index).state == DeclaredFunction.State.unread)
         compile(elaboration, index);
     return elaboration.functionAt(index).state
         != DeclaredFunction.State.invalid;
@@ -392,6 +388,7 @@ private void compile(Lookup)(
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
+    const truncated = elaboration.touches.truncatedAtEnd;
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
     reading.beginFrame(elaboration.functionAt(index).frame);
@@ -426,10 +423,15 @@ private Findings withPromises(
     Findings findings,
     in FunctionAttributes attributes,
 ) @safe @nogc nothrow pure {
-    if (attributes.isTrusted)
-        findings.isSafe = true;
-    if (attributes.isSystem)
-        findings.isSafe = false;
+    final switch (attributes.safety) with (Safety) {
+        case inferred, safe:
+            break;
+        case trusted:
+            findings.isSafe = true;
+            break;
+        case system:
+            findings.isSafe = false;
+    }
     return findings;
 }
 
@@ -472,25 +474,19 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     );
 
     const truncated = elaboration.startLocals;
-    foreach (i; 0 .. function_.numParameters)
-        bindParameter(
-            *elaboration,
-            reading.source,
-            elaboration.parameters[function_.firstParameter + i],
-        );
+    reading.firstOwn = elaboration.locals.next;
+    foreach (parameter; elaboration.parametersOf(function_))
+        bindParameter(*elaboration, reading.source, parameter);
 
     const start = reading.source.template_(template_).calledWith;
     scope(exit) reading.dropLives(reading.firstLive);
     // The first parameter ends first.
-    foreach_reverse (i; 0 .. function_.numParameters) {
-        const parameter =
-            elaboration.parameters[function_.firstParameter + i];
+    foreach_reverse (parameter; elaboration.parametersOf(function_))
         if (!parameter.isRef)
             begin(
                 reading,
                 StoredValue(parameter.type, parameter.offset, start),
             );
-    }
     reading.body_ = reading.source.bodyOf(template_);
     reading.isOfConstructor = isInConstructor(reading);
 
@@ -538,7 +534,7 @@ private bool isForbiddenDefault(
 
 
 // Makes the parameter a local of the function of `scope_`.
-package void bindParameter(Lookup)(
+private void bindParameter(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
@@ -601,6 +597,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     reading.needsAttributes = true;
 
     const truncated = elaboration.startLocals;
+    reading.firstOwn = elaboration.locals.next;
     const numGiven = numArguments.get(record.numCalledWith);
     if (numGiven > record.numCalledWith)
         return Result.init;

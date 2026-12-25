@@ -225,7 +225,9 @@ public struct FullExpressionScope {
 // through a different element, and a call that returns `ref` through a
 // call. With PIC, `el_picvar` obtains TLS storage through a call, which
 // `elemIsLvalue` excludes. dmd folds `__ctfe` to a constant.
-private bool isLvalueResult(imported!"snakebite.frontend.ast".Expression result) {
+private bool isLvalueResult(
+    imported!"snakebite.frontend.ast".Expression result,
+) {
     result = FullExpressionScope.lvalueOf(result);
     if (auto comma = result.isCommaExp)
         return isLvalueResult(comma.e2);

@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.value: Access, Value;
+import snakebite.frontends.rules.value: Access, Addressable, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, Qualifiers;
@@ -75,12 +75,16 @@ package Value elementsAssignment(Reading)(
     import snakebite.frontends.rules.assignments: canChange;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.order: heldBefore;
+    import snakebite.frontends.rules.touches:
+        checkOrder, nextTouch, noteChangeBehind;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssignParts(node);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const start = nextTouch(reading);
     const target = sliceToAssign(reading, parts.target);
+    const middle = nextTouch(reading);
     if (reading.isInvalid)
         return Value.init;
     if (elaboration.kindOf(target.type) != TypeTable.Kind.dynamicArray)
@@ -98,6 +102,8 @@ package Value elementsAssignment(Reading)(
     assignElements(reading, slice, parts.value, node);
     if (reading.isInvalid)
         return Value.init;
+    checkOrder(reading, start, middle, node);
+    noteChangeBehind(reading);
     reading.addEffect;
     // `auto`: it gets what D knows of the assignment.
     auto result = slice.reinterpreted(slice.type);
@@ -251,7 +257,7 @@ private Value literalAsElements(Reading)(
     auto literal = literalOf(reading, node, type).get;
     if (reading.isInvalid)
         return Value.init;
-    literal.hasAddress = true;
+    literal.addressable = Addressable.yes;
     return innerSlice(reading, literal, node);
 }
 
@@ -418,7 +424,7 @@ private Value wholeSlice(Reading)(
 ) {
     // `auto`: it gets an address.
     auto target = array.reinterpreted(type);
-    target.hasAddress = true;
+    target.addressable = Addressable.yes;
     return innerSlice(reading, target, node);
 }
 

@@ -30,9 +30,7 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
         return Flow.init;
     // `auto`: the body changes it.
     auto flow = flowSince(reading, start);
-    const numOuter = elaboration.withs.length;
-    elaboration.withs.put(subject);
-    scope(exit) elaboration.withs.truncate(numOuter);
+    const inWith = elaboration.startWith(subject);
     flow.follow(statement(reading, parts.body_));
     endScope(reading, firstLive, flow.possible.falls);
     return flow;
@@ -76,11 +74,8 @@ private With subjectOf(Reading)(
     const value = valueOf(reading, entity, subjectNode);
     if (reading.isInvalid)
         return result;
-    const isPointer =
-        elaboration.kindOf(value.type) == TypeTable.Kind.pointer;
-    result.type = isPointer
-        ? elaboration.nextOf(value.type)
-        : value.type;
+    const isPointer = elaboration.kindOf(value.type) == TypeTable.Kind.pointer;
+    result.type = isPointer ? elaboration.nextOf(value.type) : value.type;
     if (!elaboration.kindOf(result.type).isAggregate)
         reading.notImplemented(node, "`with` of a value of this type");
     // The body can change what the text of the subject names, such as the
@@ -220,8 +215,7 @@ package Nullable!Value subjectFor(Reading, IsOwner)(
     auto index = reading.elaboration.withs.length;
     while (index != 0) {
         const with_ = reading.elaboration.withs[--index];
-        if (with_.instance == reading.source.instance
-                && isOwner(with_.type))
+        if (with_.instance == reading.source.instance && isOwner(with_.type))
             return with_.value;
     }
     return Nullable!Value.init;

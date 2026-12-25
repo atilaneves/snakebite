@@ -940,6 +940,14 @@ package(snakebite.frontends) struct PassedAs {
     // Whether it is so only for an argument that has an address: `auto ref`.
     package(snakebite.frontends) bool isAuto;
 
+    // Whether the parameter is so for an argument, which has an address when
+    // `hasAddress`.
+    package(snakebite.frontends) bool isRefFor(in bool hasAddress) const
+        @safe @nogc nothrow pure
+    {
+        return isRef && (!isAuto || hasAddress);
+    }
+
     private static PassedAs unpacked(in ushort bits)
         @safe @nogc nothrow pure
     {
@@ -974,21 +982,30 @@ package(snakebite.frontends) struct ForeachUse {
 }
 
 
+// What a function says of the safety of its memory.
+package(snakebite.frontends) enum Safety : ubyte {
+    // Nothing: D finds it out, or takes the function for a `@system` one.
+    inferred,
+    // A promise that D checks.
+    safe,
+    // A promise that D does not check.
+    trusted,
+    system,
+}
+
+
 // What a function says of itself before or after its parameters.
 package(snakebite.frontends) struct FunctionAttributes {
     // Whether a call gives the place of a value and no copy.
     package(snakebite.frontends) bool isRef;
-    // Whether it has `auto`. With `isRef`, a call gives a place only when the
-    // body does.
+    // With `isRef`, a call gives a place only when the body does. Without it,
+    // the function must have no type.
     package(snakebite.frontends) bool isAuto;
+    package(snakebite.frontends) Safety safety;
     // Each of these is a promise that D checks.
-    package(snakebite.frontends) bool isSafe;
     package(snakebite.frontends) bool isPure;
     package(snakebite.frontends) bool isNothrow;
     package(snakebite.frontends) bool isNogc;
-    // A function that says `@safe` for itself, which D does not check.
-    package(snakebite.frontends) bool isTrusted;
-    package(snakebite.frontends) bool isSystem;
     // Of a member of a struct: the qualifiers of the value that it is called
     // on.
     package(snakebite.frontends) Qualifiers qualifiers;
@@ -1005,7 +1022,7 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool hasPromise() const
         @safe @nogc nothrow pure
     {
-        return isSafe || isPure || isNothrow || isNogc;
+        return safety == Safety.safe || isPure || isNothrow || isNogc;
     }
 }
 
@@ -1155,8 +1172,6 @@ package(snakebite.frontends) struct Declaration {
     // Where the text of the declaration starts: after its attributes, but for
     // a function at the first one.
     package(snakebite.frontends) uint start;
-    // Whether an attribute with a `:` or with a `{}` applies to it too.
-    package(snakebite.frontends) bool hasOuterAttributes;
     // None until something demands the declaration.
     package(snakebite.frontends) NodeIndex node;
     // The innermost condition around it, or none.

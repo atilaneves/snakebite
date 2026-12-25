@@ -14,9 +14,10 @@ import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
+import snakebite.frontends.rules.touches: noteAddress;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: doubted, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, CastParts, isOfFunctions, Node, Operator;
@@ -97,8 +98,7 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.compiletime: checkOperand, meaningOf;
 
-    const meaning =
-        meaningOf(*reading.elaboration, reading.source, node);
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
     checkOperand(reading.source, meaning, node);
     const value = knownValue(
         *reading.elaboration,
@@ -168,8 +168,7 @@ package Value converted(Reading)(
         if (!literal.isNull)
             return literal.get;
     }
-    const value =
-        reading.readFolded(node, () => anyOperand(reading, node));
+    const value = reading.readFolded(node, () => anyOperand(reading, node));
     return implicitlyConverted(reading, value, type, node);
 }
 
@@ -206,7 +205,7 @@ package Value implicitlyConverted(Reading)(
             // `auto`: it gets the qualifiers.
             auto result = castTo(reading, value, type.basic);
             result.type = type;
-            result.hasAddress = false;
+            result.dropAddress;
             return result;
         }
     }
@@ -255,6 +254,7 @@ private Value otherConverted(Reading)(
             && to == TypeTable.Kind.dynamicArray) {
         if (elaboration.nextOf(type).isAny(BasicType.void_))
             reading.notImplemented(node, "a conversion to `void[]`");
+        noteAddress(reading, value);
         return sliceOfArray(reading, value, node).reinterpreted(type);
     }
     if (from != to || (to == TypeTable.Kind.dynamicArray
@@ -345,7 +345,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (value.type == type.get) {
         // `auto`: it gets what the rules know of the address.
         auto same = value.reinterpreted(type.get);
-        same.isAddressUnknown = value.hasAddress;
+        same.addressable = value.addressable.doubted;
         return same;
     }
     if (type.get.isAny(BasicType.bool_) && isPointerOrNull(reading, value))
@@ -356,14 +356,12 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         reading.findings.isSafe = false;
         return value.reinterpreted(type.get);
     }
-    const isInteger =
-        type.get.isBasic && type.get.basic.isOfFunctions;
+    const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;
     if (!value.isInteger || !isInteger)
         reading.notImplemented(node, "a cast that is not one of integers");
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, type.get.basic);
     result.type = type.get;
-    result.isAddressUnknown = value.hasAddress;
-    result.hasAddress = false;
+    result.addressable = value.addressable.doubted;
     return result;
 }

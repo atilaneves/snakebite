@@ -146,8 +146,7 @@ private void readReturns(Reading)(
     final switch (kind) with (Node.Kind) {
         case return_: {
             const operand = reading.node(reading.firstChild(node));
-            const isOwn =
-                operand.kind == slot && operand.slotUse.depth == 0;
+            const isOwn = operand.kind == slot && operand.slotUse.depth == 0;
             returns.add(
                 isOwn ? operand.slotUse.slot : MemberSlot.init,
                 canBeDropped,
@@ -309,13 +308,9 @@ private void returnInMemory(Reading)(
     // A copy with a postblit is a new value, which D makes before the end of
     // the expression.
     const isRead = value.isShared && !isCopied(reading, value.type);
+    const position = FullExpressionEnd.Position.returnOperand;
     const result = !isThere && isRead
-        ? resultAtEnd(
-            reading,
-            value,
-            FullExpressionEnd.Position.returnOperand,
-            operandNode,
-        )
+        ? resultAtEnd(reading, value, position, operandNode)
         : value;
     if (!isThere)
         construct(reading, result, reading.returnPlace, node);

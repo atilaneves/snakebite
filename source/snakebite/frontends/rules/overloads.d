@@ -77,6 +77,9 @@ package InstanceIndex choose(Lookup)(
     in Meaning symbol,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.plainfunctions:
+        checkNoTemplate, functionAsSpecial, isPlain;
+
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
     InstanceIndex best;
@@ -91,12 +94,14 @@ package InstanceIndex choose(Lookup)(
     const isOnly = set.isAlone
         || module_.template_(set.template_).nextOverload.isNone;
     const hasOthers = isOnly ? HasOthers.no : HasOthers.yes;
-    // Not `auto`, which is `const` here: it goes over the overloads.
-    TemplateIndex template_ = set.template_;
-    for (; !template_.isNone;
-            template_ = overloadAfter(module_, set, template_)) {
+    foreach (template_; elaboration.overloadsOf(set)) {
         const record = &module_.template_(template_);
         if (record.form == Template.Form.function_) {
+            // A function that is no template takes no arguments of a template.
+            if (arguments.numCalled.isNull && !set.isAlone) {
+                checkNoTemplate(elaboration, module_, symbol);
+                return InstanceIndex.init;
+            }
             // D permits no overloads of which only some are a `@property`.
             if (isProperty.isNull)
                 isProperty = record.attributes.isProperty;
@@ -174,154 +179,6 @@ package InstanceIndex choose(Lookup)(
             "the choice of a function that depends on a conversion",
         );
     return isAmbiguous ? InstanceIndex.init : best;
-}
-
-
-// The template that comes after `index` in `set`, or none.
-package TemplateIndex overloadAfter(
-    in Scope scope_,
-    in Symbol set,
-    in TemplateIndex index,
-) @safe @nogc nothrow pure {
-    return set.isAlone
-        ? TemplateIndex.init
-        : scope_.template_(index).nextOverload;
-}
-
-
-// Whether the template is a function with no parameters of a template.
-private bool isPlain(in Scope scope_, in TemplateIndex template_)
-    @safe @nogc nothrow pure
-{
-    return scope_.template_(template_).form == Template.Form.function_;
-}
-
-
-// How well the parameters of the function `own` go where `other` takes its
-// arguments: of two functions that match a call in the same way, D prefers the
-// one whose parameters the other one takes better.
-private Match functionAsSpecial(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in InstanceIndex own,
-    in InstanceIndex other,
-) {
-    import snakebite.frontends.rules.calls: matchOf;
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.constructors: isConstructor;
-    import snakebite.frontends.rules.typeconversions:
-        canQualify, conversionOf;
-    import snakebite.frontends.syntax.representation: ParameterParts;
-
-    const from = elaboration.scopeOf(own);
-    const to = elaboration.scopeOf(other);
-    const ownTemplate = elaboration.templateOf(own);
-    const otherTemplate = elaboration.templateOf(other);
-    if (!ownTemplate.thisSlot.isNone && !otherTemplate.thisSlot.isNone) {
-        const isGiven =
-            isConstructor(from, elaboration.instance(own).template_);
-        // A constructor gives its `this`, and another function takes it.
-        const giver = isGiven ? otherTemplate : ownTemplate;
-        const taker = isGiven ? ownTemplate : otherTemplate;
-        // D does not take `inout` for another qualifier here.
-        if (!canQualify(giver.attributes.qualifiers,
-                taker.attributes.qualifiers))
-            return Match.none;
-    }
-    // `auto`: each parameter can make it worse.
-    auto result = Match.exact;
-    // `auto`: the loop takes the parameters from it.
-    auto given = from.calledWith(elaboration.instance(own).template_);
-    foreach (node; to.calledWith(elaboration.instance(other).template_)) {
-        const parts = to.parts!ParameterParts(node);
-        if (given.empty) {
-            if (to.isAbsent(parts.default_))
-                return Match.none;
-            continue;
-        }
-        const ownType = from.parts!ParameterParts(given.front).type;
-        const type = typeAt(elaboration, to, parts.type).get;
-        const givenType = typeAt(elaboration, from, ownType).get;
-        const isRef = to.node(node).passedAs.isRef;
-        // The argument of a parameter that takes a value has no address.
-        if (isRef && !from.node(given.front).passedAs.isRef)
-            return Match.none;
-        // D has no value here, so only the types count.
-        const isOfType = !isRef && !elaboration.hasInout(type);
-        const match = isOfType
-            ? Nullable!Match(conversionOf(elaboration, givenType, type))
-            : matchOf(elaboration, givenType, type, isRef);
-        given.popFront;
-        if (match.isNull)
-            to.notImplemented(
-                node,
-                "the order of two functions that depends on a conversion",
-            );
-        if (match.get == Match.none)
-            return Match.none;
-        result = min(result, match.get);
-    }
-    return given.empty ? result : Match.none;
-}
-
-
-// Whether `template_`, one of the functions that `symbol` stands for, has other
-// parameters than each function before it.
-package bool isNewOverload(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in Meaning symbol,
-    in TemplateIndex template_,
-) {
-    import snakebite.frontends.rules.requests: functionAlone;
-
-    if (!symbol.isSymbol)
-        return true;
-    // Not `auto`, which is `const` here: it goes over the functions.
-    TemplateIndex index = elaboration.symbolOf(symbol).template_;
-    if (index == template_)
-        return true;
-    const own = functionAlone(elaboration, scope_, symbol, template_);
-    for (; !index.isNone && index != template_;
-            index = scope_.template_(index).nextOverload) {
-        if (!isPlain(scope_, index))
-            continue;
-        const other = functionAlone(elaboration, scope_, symbol, index);
-        if (!own.isFunction || !other.isFunction)
-            return false;
-        if (!haveSameParameters(
-            elaboration,
-            elaboration.functionAt(own.function_),
-            elaboration.functionAt(other.function_),
-        ))
-            continue;
-        const attributes = scope_.template_(template_).attributes;
-        if (attributes.saysWhere
-                || scope_.template_(index).attributes != attributes)
-            scope_.notImplementedAt(
-                scope_.positionOf(scope_.template_(template_).calledWith),
-                "two functions with the same parameters",
-            );
-        return false;
-    }
-    return true;
-}
-
-
-private bool haveSameParameters(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in imported!"snakebite.frontends.rules.functions".DeclaredFunction one,
-    in imported!"snakebite.frontends.rules.functions".DeclaredFunction other,
-) {
-    if (one.numParameters != other.numParameters
-            || one.hasThis != other.hasThis)
-        return false;
-    foreach (i; 0 .. one.numParameters) {
-        const own = elaboration.parameters[one.firstParameter + i];
-        const second = elaboration.parameters[other.firstParameter + i];
-        if (own.type != second.type || own.isRef != second.isRef)
-            return false;
-    }
-    return true;
 }
 
 
@@ -410,7 +267,10 @@ private Nullable!Match matched(Lookup)(
     }
 
     const truncated = elaboration.startLocals;
-    if (template_.isFunction) {
+    // A function that is no template and that nothing calls has no choice.
+    const isChosen = template_.form == Template.Form.functionTemplate
+        || (template_.isFunction && !arguments.numCalled.isNull);
+    if (isChosen) {
         const match = matchedCall(
             elaboration,
             parameters,
@@ -501,8 +361,7 @@ private Nullable!Match matchedCall(Lookup)(
             }
             const argument = arguments.calledAt(elaboration, number);
             const passedAs = scope_.node(node).passedAs;
-            const isRef = passedAs.isRef
-                && (!passedAs.isAuto || argument.hasAddress);
+            const isRef = passedAs.isRefFor(argument.hasAddress);
             if (isRef && !argument.hasAddress)
                 return Match.none.nullable;
             // The argument goes to the type when the arguments of the template
@@ -572,8 +431,9 @@ private Nullable!Match matchedCall(Lookup)(
         const number = numDone++;
         const passedAs = scope_.node(node).passedAs;
         const isGiven = number < arguments.numCalled.get(0);
-        const isRef = passedAs.isRef && (!passedAs.isAuto || (isGiven
-            && arguments.calledAt(elaboration, number).hasAddress));
+        const isRef = passedAs.isRefFor(
+            isGiven && arguments.calledAt(elaboration, number).hasAddress,
+        );
         // With one function, a conversion with no answer is an error of the
         // call and not of the choice.
         if (isGiven && hasOthers) {
@@ -593,8 +453,7 @@ private Nullable!Match matchedCall(Lookup)(
                 return match;
             result = min(result, known);
         }
-        const local =
-            elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
+        const local = elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
         elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
     }
     return result.nullable;
