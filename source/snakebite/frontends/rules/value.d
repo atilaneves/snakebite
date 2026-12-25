@@ -7,18 +7,21 @@ private:
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
-import std.sumtype: match, SumType;
 
 
 private struct TypeSet {
-    private uint _bits;
+    // A bit for each type of the rules for functions. The rules copy the sets
+    // of a value for each operand, so they are small.
+    private ushort _bits;
 
     private bool has(in BasicType type) const @safe @nogc nothrow pure {
         return (_bits & 1U << type) != 0;
     }
 
-    private void add(in BasicType type) @safe @nogc nothrow pure {
-        _bits |= 1U << type;
+    private void add(in BasicType type) @safe @nogc nothrow pure
+    in (type.isOfFunctions)
+    {
+        _bits |= cast(ushort) (1U << type);
     }
 
     // `&` gives the types that both sets have, and `|` the types that one of
@@ -27,7 +30,8 @@ private struct TypeSet {
         @safe @nogc nothrow pure
     if (op == "&" || op == "|")
     {
-        return TypeSet(mixin("_bits " ~ op ~ " other._bits"));
+        const bits = mixin("_bits " ~ op ~ " other._bits");
+        return TypeSet(cast(ushort) bits);
     }
 }
 
@@ -79,8 +83,7 @@ package struct Targets {
         @safe @nogc nothrow pure
     if (op == "&" || op == "|")
     {
-        const permitted =
-            mixin("_permitted " ~ op ~ " other._permitted");
+        const permitted = mixin("_permitted " ~ op ~ " other._permitted");
         const possible = mixin(
             "(_permitted | _undecided) " ~ op
                 ~ " (other._permitted | other._undecided)",
@@ -148,21 +151,24 @@ package enum Owner : ubyte {
 package(snakebite.frontends) struct Value {
     @safe @nogc nothrow pure:
 
-    // No code gives the value: the expression has the type `void`, it is not
-    // valid D, or nothing uses it.
-    private static struct Nowhere {}
-    // `bits` is the value as `normalised` gives it. For a type that is not an
-    // integer it is 0, and the value is the initial one of the type.
-    private static struct Constant { ulong bits; }
-    // At the storage operand `place` of an instruction. `isShared` says that
-    // it is the storage of a variable or of an element: the value changes when
-    // that does, and no instruction may use the storage for something else.
-    private static struct Stored { size_t place; bool isShared; }
-    // The last instruction makes the value, and its destination is not set
-    // yet.
-    private static struct Result {}
+    private enum Location : ubyte {
+        // No code gives the value: the expression has the type `void`, it is
+        // not valid D, or nothing uses it.
+        nowhere,
+        constant,
+        // At a storage operand of an instruction.
+        stored,
+        // The last instruction makes the value, and its destination is not
+        // set yet.
+        result,
+    }
 
-    private SumType!(Nowhere, Constant, Stored, Result) _location;
+    // The bits of a constant, as `normalised` gives them, or the storage
+    // operand of a stored value. For a constant of a type that is not an
+    // integer it is 0, and the value is the initial one of the type. The rules
+    // copy a value for each operand, so this is no `SumType`: such a field
+    // makes D assign the whole value field by field and not as one block.
+    private ulong _payload;
     package Type type;
     // Whether an assignment can change the value and `ref` can refer to it.
     package bool hasAddress;
@@ -173,6 +179,11 @@ package(snakebite.frontends) struct Value {
     // Whose storage a slice or a pointer refers to, as far as D looks: it does
     // not look through a variable.
     package Owner points;
+    private Location _location;
+    // Whether the storage is that of a variable or of an element: the value
+    // changes when that does, and no instruction may use the storage for
+    // something else.
+    package bool isShared;
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -199,7 +210,8 @@ package(snakebite.frontends) struct Value {
 
         const bits = constant.normalised(type);
         Value value;
-        value._location = Constant(bits);
+        value._payload = bits;
+        value._location = Location.constant;
         value.type = Type(type);
         value.range = Range.ofConstant(bits, type);
         return value;
@@ -209,7 +221,7 @@ package(snakebite.frontends) struct Value {
     // know such a value when it folds constants.
     package static Value ofInitial(in Type type) {
         Value value;
-        value._location = Constant(/*bits*/ 0);
+        value._location = Location.constant;
         value.type = type;
         return value;
     }
@@ -220,7 +232,8 @@ package(snakebite.frontends) struct Value {
 
     package static Value ofPlace(in size_t place, in Type type) {
         Value value;
-        value._location = Stored(place, /*isShared*/ false);
+        value._payload = place;
+        value._location = Location.stored;
         value.type = type;
         value.range = rangeOf(type);
         return value;
@@ -230,7 +243,7 @@ package(snakebite.frontends) struct Value {
     package static Value ofStorage(in size_t place, in Type type) {
         // `auto`: it gets the storage.
         auto value = ofPlace(place, type);
-        value._location = Stored(place, /*isShared*/ true);
+        value.isShared = true;
         value.hasAddress = true;
         return value;
     }
@@ -244,7 +257,7 @@ package(snakebite.frontends) struct Value {
 
     package static Value ofResult(in Type type) {
         Value value;
-        value._location = Result();
+        value._location = Location.result;
         value.type = type;
         value.range = rangeOf(type);
         return value;
@@ -267,7 +280,9 @@ package(snakebite.frontends) struct Value {
     package Value movedTo(in size_t place) const {
         // Not `auto`, which is `const` here: it gets the place.
         Value value = this;
-        value._location = Stored(place, /*isShared*/ false);
+        value._payload = place;
+        value._location = Location.stored;
+        value.isShared = false;
         value.hasAddress = false;
         value.owner = Owner.other;
         return value;
@@ -289,7 +304,9 @@ package(snakebite.frontends) struct Value {
             return this;
         // Not `auto`, which is `const` here.
         Value value = this;
-        value._location = Nowhere();
+        value._payload = 0;
+        value._location = Location.nowhere;
+        value.isShared = false;
         return value;
     }
 
@@ -297,7 +314,7 @@ package(snakebite.frontends) struct Value {
     package Value withStorageOf(in Value other) const {
         // Not `auto`, which is `const` here: it gets the storage.
         Value value = this;
-        value._location = Stored(place, other.isShared);
+        value.isShared = other.isShared;
         return value;
     }
 
@@ -312,49 +329,35 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool isConstant() const {
-        return _location.match!((in Constant _) => true, _ => false);
+        return _location == Location.constant;
     }
 
     // Whether the last instruction makes the value and has no destination.
     package bool isResult() const {
-        return _location.match!((in Result _) => true, _ => false);
+        return _location == Location.result;
     }
 
     // Whether the expression has a value that an operator can use.
     package bool isUsable() const {
-        return _location.match!((in Nowhere _) => false, _ => true);
-    }
-
-    // Whether the storage of the value is one that something else can change.
-    package bool isShared() const {
-        return _location
-            .match!((in Stored stored) => stored.isShared, _ => false);
+        return _location != Location.nowhere;
     }
 
     // The bits of a constant, as `normalised` gives them.
     package ulong constant() const {
         import snakebite.failure.report: internalFailure;
 
-        return _location.match!(
-            (in Constant constant) => constant.bits,
-            (in _) {
-                internalFailure("this value is not a constant");
-                return ulong.init;
-            },
-        );
+        if (!isConstant)
+            internalFailure("this value is not a constant");
+        return _payload;
     }
 
     // The storage operand of an instruction for the value.
     package size_t place() const {
         import snakebite.failure.report: internalFailure;
 
-        return _location.match!(
-            (in Stored stored) => stored.place,
-            (in _) {
-                internalFailure("this value is not in the frame");
-                return size_t.init;
-            },
-        );
+        if (_location != Location.stored)
+            internalFailure("this value is not in the frame");
+        return _payload;
     }
 
     package Truth truth() const {

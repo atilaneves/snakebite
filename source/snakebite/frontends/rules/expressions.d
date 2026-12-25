@@ -10,7 +10,7 @@ import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
-import snakebite.frontends.rules.members: entityOf, sliceOfArray, valueOf;
+import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
@@ -28,6 +28,7 @@ package Value expression(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     if (reading.isInvalid)
         return Value.init;
@@ -69,8 +70,8 @@ package Value expression(Reading)(
                 : knownAt(reading, node);
         case name, slot, dot, index, slice, moduleScope, instance:
             return valueOf(reading, entityOf(reading, node), node);
-        case null_, text, functionLiteral, missing, addressOf, dereference,
-                arrayLiteral, is_, traits, basicType, obsoleteType,
+        case null_, otherLiteral, functionLiteral, missing, addressOf,
+                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
             return knownAt(reading, node);
 
@@ -81,7 +82,7 @@ package Value expression(Reading)(
                 template_, templateParameter, aliasAssign, staticIf,
                 staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
-            internalFailure("this node is not an expression");
+            internalFailure(text(item.kind, " is not an expression"));
     }
 }
 

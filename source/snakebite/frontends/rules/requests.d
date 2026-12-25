@@ -4,7 +4,8 @@ module snakebite.frontends.rules.requests;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.overloads: Arguments;
@@ -217,10 +218,7 @@ private Meaning unfinished(Lookup)(
         ? Meaning.unset
         : elaboration.meaningIn(elaboration.scopeOf(instance), slot);
     if (!member.isValid)
-        scope_.notImplemented(
-            node,
-            "a compile-time test that depends on the order of analysis",
-        );
+        scope_.notImplemented(node, orderOfAnalysis);
     return member;
 }
 
@@ -244,7 +242,7 @@ private Meaning newMeaning(Lookup)(
         elaboration.hasEndlessTemplate = true;
     if (chosen.isNone || isTooDeep) {
         // The instance only keeps the answer.
-        const Instance failed = { symbol: symbol, result: Meaning.invalid };
+        const failed = Instance(symbol: symbol, result: Meaning.invalid);
         const index = elaboration.addInstance(failed, /*numSlots*/ 0);
         elaboration.answer(request, index);
         return Meaning.invalid;
@@ -334,8 +332,8 @@ private Meaning resultOf(Lookup)(
     in InstanceIndex instance,
     in ulong refs,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.declarations: constantMeaning;
+    import snakebite.frontends.rules.declarations:
+        aliasedMeaning, constantMeaning;
     import snakebite.frontends.rules.functions: functionMeaning;
     import snakebite.failure.report: internalFailure;
 
@@ -350,7 +348,7 @@ private Meaning resultOf(Lookup)(
                 template_.value,
             );
         case alias_:
-            return meaningOf(elaboration, scope_, template_.value);
+            return aliasedMeaning(elaboration, scope_, template_.value);
         case block:
             return memberOfBlock(elaboration, scope_);
         case functionTemplate, function_:
@@ -368,9 +366,17 @@ private Meaning memberOfBlock(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    readBlock(elaboration, scope_);
+    const index = elaboration.instance(scope_.instance).template_;
+    const template_ = scope_.template_(index);
+    // dmd makes no instance then: it reads no other declaration in the block,
+    // so an error in one is no error of the program.
+    if (!template_.argumentAlias.isNone)
+        return meaningOf(elaboration, scope_, template_.argumentAlias);
     if (!declaresBlock(elaboration, scope_))
         return Meaning.invalid;
-    const template_ = elaboration.templateOf(scope_.instance);
     const slot = template_.eponymousSlot;
     const member = slot.isNone
         ? Meaning.unset
@@ -384,8 +390,20 @@ private Meaning memberOfBlock(Lookup)(
 }
 
 
-// Reads the declarations in the block of the template for the instance of
-// `scope_`. Returns whether they are valid.
+// Parses the block of the template of the instance of `scope_` if nothing did
+// before. The instance gets a slot for each name in the block.
+private void readBlock(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    const index = elaboration.instance(scope_.instance).template_;
+    elaboration.demandBody(scope_.module_, index);
+    elaboration.extend(scope_.instance, scope_.template_(index).numSlots);
+}
+
+
+// Whether the declarations in the block of the template, which is parsed, are
+// valid for the instance of `scope_`.
 private bool declaresBlock(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -393,8 +411,5 @@ private bool declaresBlock(Lookup)(
     import snakebite.frontends.rules.declarations: declare;
 
     const index = elaboration.instance(scope_.instance).template_;
-    elaboration.demandBody(scope_.module_, index);
-    // The parse of the block gives the template more slots.
-    elaboration.extend(scope_.instance, scope_.template_(index).numSlots);
     return declare(elaboration, scope_, scope_.bodyOf(index));
 }

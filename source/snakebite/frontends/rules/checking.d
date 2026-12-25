@@ -69,9 +69,7 @@ private Nullable!Checked checkedValue(Lookup)(
     Checked checked;
     checked.lacksValue =
         reading.readDropped(() { checked.value = expression(reading, node); });
-    return reading.isInvalid
-        ? Nullable!Checked.init
-        : checked.nullable;
+    return reading.isInvalid ? Nullable!Checked.init : checked.nullable;
 }
 
 
@@ -139,7 +137,7 @@ package Meaning readMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.members: entityOf;
+    import snakebite.frontends.rules.entities: entityOf;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);

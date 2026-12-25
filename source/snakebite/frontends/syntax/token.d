@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
+import snakebite.frontends.syntax.representation: BasicType;
 
 
 // The reserved words of D, in the order of their numbers in `Identifiers`.
@@ -32,7 +33,8 @@ package enum string[] keywords = [
 
 // The number of each keyword, with a `_` after its spelling.
 package(snakebite.frontends) mixin(() {
-    string text = "enum Keyword : uint { ";
+    // `auto`: each keyword adds to it.
+    auto text = "enum Keyword : uint { ";
     foreach (keyword; keywords)
         text ~= keyword ~ "_, ";
     return text ~ "}";
@@ -81,14 +83,13 @@ package(snakebite.frontends) struct Token {
     package(snakebite.frontends) IdentifierNumber identifier;
     // The type and the value of an integer literal.
     package(snakebite.frontends)
-        imported!"snakebite.frontends.syntax.representation".BasicType type;
+        BasicType type;
     package(snakebite.frontends) ulong value;
 
     package(snakebite.frontends) bool isKeyword() const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.identifier
-            && identifier.value < keywords.length;
+        return kind == Kind.identifier && identifier.value < keywords.length;
     }
 
     // Which keyword this is, for a token that is one.

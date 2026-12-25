@@ -47,6 +47,8 @@ package struct Findings {
 
 // A function: one instance, with what a call needs to know of it.
 package(snakebite.frontends) struct DeclaredFunction {
+    import snakebite.language.layout.slots: SlotLayout;
+
     package(snakebite.frontends) static struct Parameter {
         package(snakebite.frontends) Type type;
         package(snakebite.frontends) size_t offset;
@@ -73,8 +75,7 @@ package(snakebite.frontends) struct DeclaredFunction {
     package(snakebite.frontends) uint numParameters;
     // The part of the frame that holds the parameters, with the alignment of
     // the frame.
-    package(snakebite.frontends)
-        imported!"snakebite.language.layout.slots".SlotLayout frame;
+    package(snakebite.frontends) SlotLayout frame;
     // The compiled function. It is empty until its body is compiled.
     package(snakebite.frontends)
         imported!"snakebite.backends.bytecode.vm".Function* code;
@@ -350,6 +351,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     auto elaboration = reading.elaborationPointer;
     const function_ = elaboration.functionAt(index);
     const template_ = elaboration.instance(function_.instance).template_;
+    reading.function_ = index;
     reading.returnsPlace = function_.returnsPlace;
     reading.findings.returnType = function_.findings.returnType;
     reading.promises = reading.source.template_(template_).attributes;
@@ -374,15 +376,20 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     }
 
     const flow = statement(reading, reading.source.bodyOf(template_));
-    if (flow.falls) {
-        if (reading.findings.returnType.isNull)
-            reading.findings.returnType = Type(BasicType.void_);
-        if (!reading.findings.returnType.get.isAny(BasicType.void_))
-            reading.invalid;
-        reading.returnVoid;
-    }
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
+    const returnsValue =
+        !reading.findings.returnType.get.isAny(BasicType.void_);
+    if (returnsValue && flow.assumed.falls)
+        reading.invalid;
+    else if (returnsValue && flow.possible.falls) {
+        const name = reading.source.template_(template_).nameNode;
+        reading.trapAtEnd(
+            reading.source.source.fileName,
+            elaboration.lineOf(reading.source, name),
+        );
+    } else if (flow.possible.falls)
+        reading.returnVoid;
     return !reading.isInvalid;
 }
 
@@ -405,6 +412,7 @@ package struct LiteralResult {
     package bool isValid;
     package Type type;
     package bool returnsPlace;
+    package bool canThrow;
 }
 
 
@@ -420,6 +428,7 @@ package LiteralResult checkedLiteral(Lookup)(
     import snakebite.frontends.rules.calls: takesArgument;
     import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.nocode: NoCode;
+    import snakebite.frontends.rules.statements: statement;
 
     elaboration.checkStack(scope_, node);
     const template_ = scope_.node(node).template_;
@@ -461,16 +470,15 @@ package LiteralResult checkedLiteral(Lookup)(
         bindParameter(elaboration, inner, parameter.get);
     }
 
-    import snakebite.frontends.rules.statements: statement;
-
     const flow = statement(reading, inner.bodyOf(template_));
     const isVoid = reading.findings.returnType.isNull;
-    if (!isVoid && flow.falls
+    if (!isVoid && flow.assumed.falls
             && !reading.findings.returnType.get.isAny(BasicType.void_))
         reading.invalid;
     return LiteralResult(
         !reading.isInvalid,
         isVoid ? Type(BasicType.void_) : reading.findings.returnType.get,
         reading.returnsPlace,
+        !reading.findings.isNothrow,
     );
 }

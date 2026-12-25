@@ -40,7 +40,7 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
 // What the callee at `node` of a call means. Holds its arguments when it is a
 // template with arguments.
 private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.members: entityOf;
+    import snakebite.frontends.rules.entities: entityOf;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
 
     const kind = reading.node(node).kind;
@@ -69,7 +69,7 @@ private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
 // What the callee `a.b` at `node` means. When `a` is a value, it becomes the
 // first argument of the call.
 private Meaning calledMember(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.members: receiverOf;
+    import snakebite.frontends.rules.entities: receiverOf;
 
     const receiver = receiverOf(reading, node);
     if (!receiver.value.isNull)
@@ -240,6 +240,9 @@ private Value invoked(Reading)(
         reading.addPureCall(node);
     else
         reading.addEffect;
+    // dmd takes a call of a function in its own body as one that cannot throw.
+    if (!function_.findings.isNothrow && index != reading.function_)
+        reading.addThrow;
 
     const type =
         withActual(*elaboration, function_.returnType, actual);
@@ -603,6 +606,8 @@ private Value callOfLiteral(Reading)(
     if (!result.isValid)
         return reading.invalid;
     reading.addPureCall(node);
+    if (result.canThrow)
+        reading.addThrow;
     if (result.type.isAny(BasicType.void_))
         return Value.init;
     return result.returnsPlace

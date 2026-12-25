@@ -13,11 +13,15 @@ import snakebite.backends.bytecode.emitted: EmittedCode, FinishedCode,
     pointerFacts;
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
+import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.language.layout.slots: SlotLayout;
+import snakebite.language.operators.integral: ShiftPlan;
 import snakebite.native.address: Address, Target;
+import snakebite.native.signature: Signature;
 import snakebite.native.value: CastKind, TypeFacts;
+import snakebite.stack.hostcall: HostCallLayout;
 import std.typecons: Nullable;
 
 
@@ -54,13 +58,10 @@ package(snakebite) Instruction.Handler arithmeticHandler(
 }
 
 
-package(snakebite) Instruction.Handler shiftHandler(
-    in imported!"snakebite.language.operators.integral".ShiftPlan plan,
-) @safe @nogc nothrow pure {
-    alias Direction =
-        imported!"snakebite.language.operators.integral".ShiftPlan.Direction;
-
-    final switch (plan.direction) with (Direction) {
+package(snakebite) Instruction.Handler shiftHandler(in ShiftPlan plan)
+    @safe @nogc nothrow pure
+{
+    final switch (plan.direction) with (ShiftPlan.Direction) {
         case left: return &opShiftLeft;
         case rightArithmetic: return &opShiftRightArithmetic;
         case rightLogical: return &opShiftRightLogical;
@@ -716,10 +717,24 @@ package(snakebite) struct CodeWriter {
         emit(&opReturnVoid, unused, unused, unused);
     }
 
-    // The slot that the windows of this function start at, or `size_t.max`
-    // when no call has a window.
-    package size_t windowSlot() const @safe @nogc nothrow pure {
-        return _windowSlot;
+    // Ends a function that returns a value, for a path that does not return
+    // one. A program that dmd accepts can have such a path, because the rules
+    // of dmd for the end of a function are not exact. The program then stops
+    // with a message that names the function by `fileName` and `line`.
+    package(snakebite) void trapAtEnd(in string fileName, in size_t line) {
+        const zero = reserveTemporary(pointerFacts);
+        emit(&opConstant, zero, addConstant(0), size_t.sizeof);
+        code.assertSites ~= AssertSite(
+            "internal error: control reached the end of a non-void function",
+            fileName,
+            line,
+        );
+        emit(
+            &opAssert,
+            zero,
+            code.assertSites.length - 1,
+            size_t.sizeof,
+        );
     }
 
     package size_t windowBaseSlot() {
@@ -864,17 +879,17 @@ package(snakebite) struct CodeWriter {
 
     // What a complete function holds in addition to its code.
     package struct Shape {
-        ExceptionHandler[] exceptionHandlers;
-        size_t closureOffset = size_t.max;
-        size_t contextOffset = size_t.max;
-        size_t closureSize;
-        uint closureAlignment = 1;
-        ClosureSlot[] closureSlots;
-        size_t[] parameterOffsets;
-        size_t cursorOffset = size_t.max;
-        const(imported!"snakebite.native.signature".Signature)* signature;
-        imported!"snakebite.stack.hostcall".HostCallLayout hostCall;
-        bool windowCallable;
+        package ExceptionHandler[] exceptionHandlers;
+        package size_t closureOffset = size_t.max;
+        package size_t contextOffset = size_t.max;
+        package size_t closureSize;
+        package uint closureAlignment = 1;
+        package ClosureSlot[] closureSlots;
+        package size_t[] parameterOffsets;
+        package size_t cursorOffset = size_t.max;
+        package const(Signature)* signature;
+        package HostCallLayout hostCall;
+        package bool windowCallable;
     }
 
     // The function that the code is, after `finish` gave `finished`.
@@ -916,9 +931,9 @@ package(snakebite) struct CodeWriter {
     package(snakebite) void completeInto(
         Function* function_,
         in TypeFacts returnFacts,
-        const(imported!"snakebite.native.signature".Signature)* signature,
-        imported!"snakebite.stack.hostcall".HostCallLayout hostCall,
-        ref imported!"snakebite.backends.bytecode.runner".Runner runner,
+        const(Signature)* signature,
+        HostCallLayout hostCall,
+        ref Runner runner,
     ) {
         import snakebite.backends.bytecode.emitted: finish, FinishPlan;
         import snakebite.stack.frames: ReturnPlace;

@@ -63,9 +63,7 @@ private Match ofBasic(ref TypeTable types, in Type from, in Type to)
     import snakebite.frontends.rules.types: factsOf;
 
     if (from.basic == BasicType.noreturn_)
-        return to.isAny(BasicType.noreturn_)
-            ? Match.qualifies
-            : Match.converts;
+        return to.isAny(BasicType.noreturn_) ? Match.qualifies : Match.converts;
     if (from.basic == BasicType.null_)
         return ofNull(types, to);
     if (from.unqualified == to.unqualified) {

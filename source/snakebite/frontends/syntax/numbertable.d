@@ -11,7 +11,7 @@ package(snakebite.frontends) uint mixed(in uint hash, in uint number)
 {
     // The multiplier of Fibonacci hashing for 64 bits. The upper half of the
     // product depends on each bit of the two numbers.
-    enum ulong multiplier = 0x9E37_79B9_7F4A_7C15;
+    enum multiplier = 0x9E37_79B9_7F4A_7C15;
     enum halfBits = 32;
 
     const product = ((ulong(hash) << halfBits | number) ^ hash) * multiplier;
@@ -23,8 +23,8 @@ package(snakebite.frontends) uint mixed(in uint hash, in uint number)
 // never text.
 package(snakebite.frontends) struct NumberTable(Key, Value) {
     private struct Slot {
-        Key key;
-        Value value;
+        private Key key;
+        private Value value;
     }
 
     private Slot[] _slots;
@@ -57,12 +57,13 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     private size_t slotOf(in Key key) const @safe @nogc nothrow pure {
         // The multiplier of Fibonacci hashing, 2^32 divided by the golden
         // ratio: it spreads keys that follow each other.
-        enum uint multiplier = 0x9E37_79B9;
+        enum multiplier = 0x9E37_79B9;
         // The low bits of the product depend on few bits of the key.
         enum numWeakBits = 7;
 
         const mask = _slots.length - 1;
-        size_t index = (key.value * multiplier >> numWeakBits) & mask;
+        // `auto`: it goes from slot to slot.
+        auto index = (key.value * multiplier >> numWeakBits) & mask;
         while (!_slots[index].key.isNone && _slots[index].key != key)
             index = (index + 1) & mask;
         return index;

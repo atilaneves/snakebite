@@ -78,16 +78,18 @@ package void type(ref Parser parser) @safe {
         return parser.close(qualified);
     }
 
-    if (parser.token.isName || parser.token == Token.Kind.dot)
+    const isName = parser.token.isName || parser.token == Token.Kind.dot;
+    const isTypeof = parser.token == Keyword.typeof_;
+    if (isName || parser.token == Keyword.__traits_)
         parser.singleArgument;
     else if (startsType(parser.token))
         basicPart(parser);
     else if (parser.token.isKeyword
             || parser.token == Token.Kind.foreignIdentifier)
-        parser.missingAtToken;
+        parser.missingAtToken("a type");
     else
         parser.fail;
-    suffixes(parser, first);
+    suffixes(parser, first, isName || isTypeof);
 }
 
 
@@ -126,16 +128,27 @@ package void stopAtTwoQualifiers(ref Parser parser) @safe {
 }
 
 
-private void suffixes(ref Parser parser, in NodeIndex first) @safe {
+// `hasMembers` says whether a `.` can follow the type before them.
+private void suffixes(
+    ref Parser parser,
+    in NodeIndex first,
+    bool hasMembers,
+) @safe {
     while (true) {
         with (Token.Kind) switch (parser.token.kind) {
             case star:
                 pointerSuffix(parser, first);
+                hasMembers = false;
                 break;
             case bracketOpen:
                 bracketSuffix(parser, first);
+                // It can be an item of a sequence, but `a[]` is an array.
+                const kind = parser.node(first).kind;
+                hasMembers = hasMembers && kind == Node.Kind.index;
                 break;
             case dot:
+                if (!hasMembers)
+                    return parser.fail;
                 dotSuffix(parser, first);
                 break;
             case bang:
@@ -199,8 +212,22 @@ private void typeofPart(ref Parser parser) @safe {
 package void pointerSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     parser.wrap(first, Node.Kind.pointer);
-    if (parser.token == Token.Kind.bracketOpen)
-        parser.postfixes(first);
+}
+
+
+// What an `alias` declaration gives a name to: a type, or something that dmd
+// parses as one. The only other expressions there are `__traits` and a function
+// literal.
+package void aliased(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: startsLiteral;
+
+    if (parser.token == Keyword.__traits_ || startsLiteral(parser))
+        return parser.wholeAssignment;
+    if (parser.peek == Token.Kind.arrow)
+        parser.missing("a function literal with a parameter with no type");
+    parser.wholeType;
+    if (parser.token == Token.Kind.parenOpen)
+        parser.missing("the type of a function");
 }
 
 
@@ -233,7 +260,7 @@ package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
 package void dotSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     if (parser.token.isKeyword)
-        parser.missingAtToken;
+        parser.missingAtToken("a property");
     parser.plainName;
     parser.wrap(first, Node.Kind.dot);
 }
@@ -255,4 +282,10 @@ package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
         parser.singleArgument;
     parser.endArguments;
     parser.wrap(first, Node.Kind.instance);
+    // `a!b!c` is an error, but `a!b !is c` is not.
+    if (parser.token == Token.Kind.bang) {
+        const next = parser.peek;
+        if (next != Keyword.is_ && next != Keyword.in_)
+            parser.fail;
+    }
 }

@@ -187,8 +187,11 @@ public int run(string[] args) {
 
 
 // Ends the process with the "not implemented" message when `options` has an
-// option that changes what the dmd frontend does: the fused frontend does not
-// have these, and the program can give another result without them.
+// option that changes what a program means: the fused frontend does not have
+// these, and the program can give another result without them. `--lowmem` is
+// not one. It asks for the frontend to take its memory from the GC. The fused
+// frontend always does, and the dmd frontend reads the option when it prints
+// the errors of a program.
 private void stopAtFrontendOption(in Options options) {
     import snakebite.frontends.syntax.source: notImplemented;
 
@@ -198,8 +201,6 @@ private void stopAtFrontendOption(in Options options) {
         notImplemented("the option `--string-import-path`");
     if (options.versions.length)
         notImplemented("the option `--version`");
-    if (options.lowmem)
-        notImplemented("the option `--lowmem`");
 }
 
 

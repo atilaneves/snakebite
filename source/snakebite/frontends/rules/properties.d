@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -60,6 +60,25 @@ package Meaning memberMeaning(Lookup)(
 }
 
 
+// Whether `a.b` at `node` is a member of an enum, and not a property.
+package bool isEnumMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.enums: memberOf;
+    import snakebite.frontends.syntax.representation: DotParts;
+
+    const parts = scope_.parts!DotParts(node);
+    const base = meaningOf(elaboration, scope_, parts.base);
+    if (!base.isType || elaboration.kindOf(base.type) != TypeTable.Kind.enum_)
+        return false;
+    const name = scope_.identifierAt(parts.name);
+    return memberOf(elaboration, base.type, name) != Meaning.unset;
+}
+
+
 package Meaning ofType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -79,9 +98,7 @@ package Meaning ofType(Lookup)(
         if (member != Meaning.unset)
             return member;
     }
-    const isAggregate =
-        kind == TypeTable.Kind.struct_ || kind == TypeTable.Kind.union_;
-    if (isAggregate && hasMember(elaboration, type, name))
+    if (kind.isAggregate && hasMember(elaboration, type, name))
         scope_.notImplemented(node, "a member of a struct");
 
     // The names of the source are not a closed set.

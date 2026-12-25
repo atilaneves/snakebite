@@ -36,7 +36,7 @@ package struct Condition {
 package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = reading.firstChild(node);
     const value = lastOperand(reading, operand);
-    checkCondition(reading, value, operand);
+    checkCondition(reading, value);
     if (reading.isInvalid)
         return Value.init;
     if (value.isConstant)
@@ -47,20 +47,28 @@ package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// Checks that D takes `value`, of the expression at `node`, as a condition.
+// Where a condition is. dmd folds the condition of a loop before it looks for
+// an assignment in it, so it does not see one in an arm that is not chosen. It
+// folds each other condition after that.
+package enum ConditionOf {
+    loop,
+    other,
+}
+
+
+// Checks that D takes `value` as a condition.
 package void checkCondition(Reading)(
     ref Reading reading,
     in Value value,
-    in NodeIndex node,
+    in ConditionOf place = ConditionOf.other,
 ) {
     final switch (value.assignment) with (Assignment) {
         case none:
             break;
         case inDroppedArm:
-            reading.notImplemented(
-                node,
-                "a condition with an assignment that is not reached",
-            );
+            if (place != ConditionOf.loop)
+                reading.invalid;
+            break;
         case itself:
             reading.invalid;
             break;
@@ -77,6 +85,7 @@ package Condition branchOn(Reading)(
     in NodeIndex node,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
+    in ConditionOf place = ConditionOf.other,
 ) {
     if (reading.isInvalid)
         return Condition.init;
@@ -89,7 +98,7 @@ package Condition branchOn(Reading)(
         return branchOnComparison(reading, node, jumpWhen, jumps);
 
     const value = lastOperand(reading, node);
-    checkCondition(reading, value, node);
+    checkCondition(reading, value, place);
     if (reading.isInvalid)
         return Condition.init;
     const condition = Condition.of(value);
@@ -352,7 +361,7 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
                 rightNode,
                 "an operand of `&&` or `||` that is not an integer",
             );
-        checkCondition(reading, value, rightNode);
+        checkCondition(reading, value);
         return castTo(reading, value, BasicType.bool_);
     }
     Value right;

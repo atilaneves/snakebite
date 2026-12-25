@@ -39,7 +39,8 @@ package struct HashIndex(Index) {
         scope IsWanted isWanted,
     ) const {
         const mask = _slots.length - 1;
-        size_t place = hash & mask;
+        // `auto`: it goes from slot to slot.
+        auto place = hash & mask;
         while (!_slots[place].index.isNone) {
             const slot = _slots[place];
             if (slot.hash == hash && isWanted(slot.index))
@@ -59,7 +60,8 @@ package struct HashIndex(Index) {
 
     private void put(in Slot slot) @nogc {
         const mask = _slots.length - 1;
-        size_t place = slot.hash & mask;
+        // `auto`: it goes from slot to slot.
+        auto place = slot.hash & mask;
         while (!_slots[place].index.isNone)
             place = (place + 1) & mask;
         _slots[place] = slot;
@@ -88,8 +90,10 @@ package uint hashOf(T)(in T item) @safe @nogc nothrow pure {
             hash = mixed(hash, hashOf(field));
         else {
             hash = mixed(hash, cast(uint) field);
+            enum bitsPerByte = 8;
+            enum numLowBits = bitsPerByte * uint.sizeof;
             static if (field.sizeof > uint.sizeof)
-                hash = mixed(hash, cast(uint) (field >> (8 * uint.sizeof)));
+                hash = mixed(hash, cast(uint) (field >> numLowBits));
         }
     }
     return hash;

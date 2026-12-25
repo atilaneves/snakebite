@@ -13,12 +13,13 @@ import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 
 
-// Compiles the program whose one source file is `fileName` into `program`,
-// which `runner` runs. The files of the modules that it imports are in
-// `importPaths`, and `versionIdentifiers` are the ones that the compile
-// defines. The result says whether the program is valid; `program` is complete
-// only when it is.
+// Compiles the program whose one source file is `path` into `program`, which
+// `runner` runs. `fileName` is the name of that file as the program sees it.
+// The files of the modules that it imports are in `importPaths`, and
+// `versionIdentifiers` are the ones that the compile defines. The result says
+// whether the program is valid; `program` is complete only when it is.
 package(snakebite) Validity compile(
+    in string path,
     in string fileName,
     in string[] importPaths,
     in string[] versionIdentifiers,
@@ -31,11 +32,12 @@ package(snakebite) Validity compile(
     // `auto`: the compile changes the modules.
     auto modules = new Modules(
         new Identifiers(numExpectedIdentifiers),
-        fileName,
+        path,
         importPaths,
         versionIdentifiers,
     );
-    return Compilation(modules, &program, &runner).compileProgram;
+    return Compilation(modules, fileName, &program, &runner)
+        .compileProgram;
 }
 
 
@@ -69,7 +71,16 @@ private struct Compilation {
     // The names of the source files that a check can print, or null.
     private Column!(Address, ModuleIndex) _fileNames;
 
-    private this(Modules* modules, Program* program, Runner* runner) {
+    // The name of the source file as the program sees it.
+    package(snakebite.frontends) string fileName;
+
+    private this(
+        Modules* modules,
+        in string fileName,
+        Program* program,
+        Runner* runner,
+    ) {
+        this.fileName = fileName;
         _program = program;
         _runner = runner;
         _module = program.newModule;
@@ -126,7 +137,6 @@ private struct Compilation {
         import snakebite.frontends.rules.types: factsOfBasic = factsOf;
         import snakebite.frontends.rules.typetable: TypeTable;
         import snakebite.frontends.syntax.representation: BasicType;
-        import snakebite.native.signature: Signature;
 
         HostCallLayout layout;
         layout.name = nameOf(elaboration, function_);
@@ -160,8 +170,7 @@ private struct Compilation {
         writer.completeInto(
             function_.code,
             returnFacts,
-            _program.signatures
-                .intern(_shapes.items, Signature.Variadic.none),
+            _program.signatureOf(_shapes.items),
             layout,
             *_runner,
         );
@@ -189,7 +198,7 @@ private struct Compilation {
         import snakebite.native.address: Target;
 
         // `auto`: it gets its bytes.
-        auto placed = _module.blocks.reserve(facts);
+        auto placed = _module.reserveConstant(facts);
         // The low bytes of the value come first in memory.
         const(void)[] bytes = (&bits)[0 .. 1];
         const numBytes =
@@ -239,11 +248,10 @@ private struct Compilation {
         if (function_.numParameters != 0 || function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
-        MainStart main = {
+        _module.start.main = MainStart(
             returnsVoid: isVoid,
             function_: new StartFunction(_runner, function_.code),
-        };
-        _module.start.main = main;
+        );
         return Validity.valid;
     }
 

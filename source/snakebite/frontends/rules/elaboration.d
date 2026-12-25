@@ -18,6 +18,12 @@ import snakebite.frontends.syntax.representation:
     Representation, SlotUse, Template;
 
 
+// What is missing for a use of a meaning that is not known yet because it needs
+// itself.
+package enum orderOfAnalysis =
+    "a compile-time test that depends on the order of analysis";
+
+
 // Where the source of a node is, for the rules: the names in it mean what
 // they mean in this module and this instance.
 package(snakebite.frontends) struct Scope {
@@ -49,6 +55,8 @@ package(snakebite.frontends) struct Scope {
 //   `module_`, or in one inside that package;
 //   `spellingOf(identifier)`: the text of an identifier, for a message;
 //   `isReserved(identifier)`: whether D keeps it for the compiler;
+//   `startsModuleName(identifier)`: whether it is the first part of the name
+//     of a module that the compile read or that such a module imports;
 //   `demandDeclaration(module_, declaration)`,
 //   `demandCondition(module_, condition)`,
 //   `demandBody(module_, template_)`: read the text of an item if nothing
@@ -103,10 +111,26 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // What the names of one module mean.
     private static struct Names {
-        private Column!(Meaning, NameIndex) meanings;
+        private Column!(Meaning, NameIndex) _meanings;
         // Whether a lookup in the public imports of the module is not done
         // yet.
         private bool isSearched;
+
+        private Meaning meaningOf(in NameIndex name) const
+            @safe @nogc nothrow pure
+        {
+            return _meanings.length <= name.value
+                ? Meaning.unset
+                : _meanings[name];
+        }
+
+        private void bind(in NameIndex name, in Meaning meaning)
+            @safe nothrow pure
+        {
+            while (_meanings.length <= name.value)
+                _meanings.put(Meaning.unset);
+            _meanings[name] = meaning;
+        }
     }
 
     @disable this(this);
@@ -219,7 +243,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // The template of the instance `index`.
-    package Template templateOf(in InstanceIndex index) {
+    package ref const(Template) templateOf(in InstanceIndex index) {
         const item = _instances.instance(index);
         return scopeOf(item.module_).template_(item.template_);
     }
@@ -371,12 +395,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Meaning meaningOfName(in ModuleIndex module_, in NameIndex name)
         const @safe @nogc nothrow pure
     {
-        if (_names.length <= module_.value)
-            return Meaning.unset;
-        const names = _names[module_];
-        return names.meanings.length <= name.value
+        return _names.length <= module_.value
             ? Meaning.unset
-            : names.meanings[name];
+            : _names[module_].meaningOf(name);
     }
 
     package void bindName(
@@ -384,11 +405,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in NameIndex name,
         in Meaning meaning,
     ) @safe nothrow pure {
-        // `auto`: it gets the meaning.
-        auto names = namesOf(module_);
-        while (names.meanings.length <= name.value)
-            names.meanings.put(Meaning.unset);
-        names.meanings[name] = meaning;
+        namesOf(module_).bind(name, meaning);
     }
 
     // Records that the public imports of the module are being searched, or
@@ -465,6 +482,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package bool isReserved(in IdentifierNumber identifier) const {
         return _lookup.isReserved(identifier);
+    }
+
+    package bool startsModuleName(in IdentifierNumber identifier) const {
+        return _lookup.startsModuleName(identifier);
     }
 
     package void demandDeclaration(

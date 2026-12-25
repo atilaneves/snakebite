@@ -28,6 +28,7 @@ package(snakebite.frontends) struct Modules {
 
     private static struct Loaded {
         private Representation* syntax;
+        alias syntax this;
         private Parser parser;
         // The parts of its name. The program is in no package, so it has
         // none.
@@ -44,6 +45,8 @@ package(snakebite.frontends) struct Modules {
     private Column!(Loaded*, ModuleIndex) _modules;
     // The module `object`, or none when nothing asked for it yet.
     private ModuleIndex _object;
+    // The name of the program when its source has no `module` declaration.
+    private IdentifierNumber _rootFileName;
 
     // The program is in the file `fileName`. The compile has the version
     // identifiers `versionIdentifiers`.
@@ -53,8 +56,11 @@ package(snakebite.frontends) struct Modules {
         in string[] importPaths,
         in string[] versionIdentifiers,
     ) {
+        import std.path: baseName, stripExtension;
+
         _identifiers = identifiers;
         _importPaths = importPaths;
+        _rootFileName = identifiers.numberOf(fileName.baseName.stripExtension);
         // `auto`: it gets the version identifiers.
         auto versions = new Versions.Set;
         foreach (spelling; versionIdentifiers) {
@@ -116,8 +122,7 @@ package(snakebite.frontends) struct Modules {
         import snakebite.failure.report: SnakebiteException;
 
         if (_object.isNone) {
-            const IdentifierNumber[1] path = [Identifiers.WellKnown.object_];
-            _object = moduleWithName(path);
+            _object = moduleWithName([Identifiers.WellKnown.object_]);
             if (_object.isNone)
                 throw new SnakebiteException(
                     "the import paths have no `object.d`",
@@ -135,10 +140,10 @@ package(snakebite.frontends) struct Modules {
         const known = importer.imported.find(import_);
         if (!known.isNone)
             return known;
-        const imported = moduleWithName(importer.syntax.pathOf(import_));
+        const imported = moduleWithName(importer.pathOf(import_));
         if (imported.isNone)
-            importer.syntax.notImplementedAt(
-                importer.syntax.import_(import_).start,
+            importer.notImplementedAt(
+                importer.import_(import_).start,
                 "an import of a module that the import paths do not have",
             );
         importer.imported.add(import_, imported);
@@ -222,6 +227,27 @@ package(snakebite.frontends) struct Modules {
         return _identifiers.isReserved(identifier);
     }
 
+    package(snakebite.frontends) bool startsModuleName(
+        in IdentifierNumber identifier,
+    ) const @safe {
+        const root = _modules[root].syntax;
+        // `auto`: a range.
+        auto declared = root.moduleName;
+        const first = declared.empty
+            ? _rootFileName
+            : root.identifierOf(root.node(declared.front).name);
+        if (identifier == first)
+            return true;
+        foreach (loaded; _modules.items) {
+            if (loaded.path.length && loaded.path[0] == identifier)
+                return true;
+            foreach (index; loaded.importIndices)
+                if (loaded.pathOf(index)[0] == identifier)
+                    return true;
+        }
+        return false;
+    }
+
     package(snakebite.frontends) void demandDeclaration(
         in ModuleIndex module_,
         in DeclarationIndex index,
@@ -230,7 +256,7 @@ package(snakebite.frontends) struct Modules {
 
         // `auto`: the parser changes.
         auto loaded = _modules[module_];
-        const declaration = loaded.syntax.declaration(index);
+        const declaration = loaded.declaration(index);
         if (declaration.node.isNone)
             mustBeValid(
                 *loaded.syntax,
@@ -247,7 +273,7 @@ package(snakebite.frontends) struct Modules {
 
         // `auto`: the parser changes.
         auto loaded = _modules[module_];
-        const condition = loaded.syntax.condition(index);
+        const condition = loaded.condition(index);
         if (condition.node.isNone)
             mustBeValid(
                 *loaded.syntax,
@@ -277,8 +303,8 @@ package(snakebite.frontends) struct Modules {
 
         // `auto`: the parser changes.
         auto loaded = _modules[module_];
-        const isRead = loaded.syntax.template_(index).block.isNone
-            || !loaded.syntax.bodyOf(index).isNone;
+        const isRead = loaded.template_(index).block.isNone
+            || !loaded.bodyOf(index).isNone;
         return isRead
             ? Validity.valid
             : parseTemplateBody(loaded.parser, index);
@@ -292,10 +318,7 @@ package(snakebite.frontends) struct Modules {
         in Validity validity,
     ) {
         if (validity == Validity.invalid)
-            syntax.notImplementedAt(
-                position,
-                "the syntax of this declaration",
-            );
+            syntax.notImplementedAt(position, "the syntax of this declaration");
     }
 }
 

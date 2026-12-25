@@ -7,11 +7,12 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Findings;
+import snakebite.frontends.rules.meanings: FunctionIndex;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, FunctionAttributes, LeftChain, Node;
+    BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
 
@@ -58,6 +59,9 @@ package struct Reading(Lookup, Writer) {
     package FunctionAttributes promises;
     // Whether the attributes of the functions that the body calls count.
     package bool needsAttributes;
+    // The function whose body this reads, or none for an expression or a
+    // function literal.
+    package FunctionIndex function_;
     // Whether the function returns the place of a value.
     package bool returnsPlace;
     // The expression that an assignment changes, or none. When it is a call
@@ -74,6 +78,9 @@ package struct Reading(Lookup, Writer) {
     // effect, and the last one.
     private size_t _numPureCalls;
     private NodeIndex _pureCall;
+    // How many calls the code has that dmd takes as able to throw. It takes a
+    // call of a function in its own body as one that cannot.
+    private size_t _numThrowing;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -187,10 +194,11 @@ package struct Reading(Lookup, Writer) {
         private CodeWriter.Mark _code;
         private size_t _numEffects;
         private size_t _numPureCalls;
+        private size_t _numThrowing;
     }
 
     package Mark mark() const {
-        return Mark(writer.mark, _numEffects, _numPureCalls);
+        return Mark(writer.mark, _numEffects, _numPureCalls, _numThrowing);
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
@@ -198,6 +206,7 @@ package struct Reading(Lookup, Writer) {
         writer.discardSince(mark._code);
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
+        _numThrowing = mark._numThrowing;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -222,6 +231,16 @@ package struct Reading(Lookup, Writer) {
     package void addPureCall(in NodeIndex node) @safe @nogc nothrow pure {
         ++_numPureCalls;
         _pureCall = node;
+    }
+
+    // Whether dmd says that the code since `mark` can throw.
+    package bool canThrowSince(in Mark mark) const @safe @nogc nothrow pure {
+        return _numThrowing != mark._numThrowing;
+    }
+
+    // The code gets a call of a function that can throw.
+    package void addThrow() @safe @nogc nothrow pure {
+        ++_numThrowing;
     }
 
     // The code gets an operation with a side effect.
@@ -262,9 +281,13 @@ package struct Reading(Lookup, Writer) {
         const value = read();
         if (_numUnfoldable == numOuter)
             return value;
-        // dmd does not fold a cast to the type that it wants.
-        const kind = this.node(node).kind;
-        if (kind == Node.Kind.cast_ || kind == Node.Kind.conditional)
+        // dmd does not fold a cast to the type that it wants. The operand of a
+        // unary `+` takes its place, so it can be such a cast too.
+        const item = this.node(node);
+        const isPlus = item.kind == Node.Kind.unary
+            && item.operator == Operator.plus;
+        if (item.kind == Node.Kind.cast_ || isPlus
+                || item.kind == Node.Kind.conditional)
             notImplemented(
                 node,
                 "an operation that has no value, in a part with no effect",

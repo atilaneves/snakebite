@@ -5,13 +5,14 @@ private:
 
 
 import snakebite.frontends.rules.compiletime: meaningOf, truthOf;
+import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
 import snakebite.frontends.syntax.numbers:
-    DeclarationIndex, MemberSlot, NodeIndex;
+    DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    AliasParts, EnumConstantParts, Node, StaticForeachParts, StaticIfParts,
-    TemplateParts;
+    AliasParts, EnumConstantParts, Node, ParameterUse, StaticForeachParts,
+    StaticIfParts, TemplateParameterParts, TemplateParts;
 
 
 // What the declaration `index` of the module of `scope_` declares.
@@ -20,21 +21,36 @@ package Meaning moduleDeclaration(Lookup)(
     in Scope scope_,
     in DeclarationIndex index,
 ) {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: aggregateType;
-    import snakebite.frontends.rules.enums: enumType;
+    import snakebite.frontends.rules.enums: declaredEnum = enumType;
+    import std.conv: text;
 
     elaboration.demandDeclaration(scope_.module_, index);
     const node = scope_.declaration(index).node;
-    const item = scope_.node(node);
-    if (item.declaresMember)
-        return declared(elaboration, scope_, node);
-    if (item.kind == Node.Kind.enumType)
-        return enumType(elaboration, scope_, node);
-    if (item.kind == Node.Kind.aggregate)
-        return aggregateType(elaboration, scope_, node);
-    if (item.kind == Node.Kind.missing)
-        elaboration.stopAt(scope_, node);
-    scope_.notImplemented(node, "this declaration of a module");
+    const kind = scope_.node(node).kind;
+    final switch (kind) with (Node.Kind) {
+        case alias_, enumConstant, template_:
+            return declared(elaboration, scope_, node);
+        case enumType:
+            return declaredEnum(elaboration, scope_, node);
+        case aggregate:
+            return aggregateType(elaboration, scope_, node);
+        case missing:
+            elaboration.stopAt(scope_, node);
+        case basicType, name, parameter, integer, boolean, absent,
+                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
+                obsoleteType, typeKeyword, templateRecord, importedName,
+                functionLiteral, foreachForm, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                typeof_, vector, is_, traits, enumMember, field,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
+            internalFailure(text(kind, " is not a declaration of a module"));
+    }
 }
 
 
@@ -46,18 +62,38 @@ private Meaning declared(Lookup)(
 ) {
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.template_) {
-        const record = scope_.parts!TemplateParts(node).record;
-        const template_ = scope_.node(record).template_;
+        const template_ = templateOf(scope_, node);
         return elaboration.ofSymbol(
             Symbol(scope_.module_, template_, scope_.instance),
         );
     }
     if (kind == Node.Kind.alias_) {
         const value = scope_.parts!AliasParts(node).value;
-        return meaningOf(elaboration, scope_, value);
+        return aliasedMeaning(elaboration, scope_, value);
     }
     const parts = scope_.parts!EnumConstantParts(node);
     return constantMeaning(elaboration, scope_, parts.type, parts.value);
+}
+
+
+// What the node at `node`, which an `alias` gives a name to, means. It can be a
+// value only when it is a name of one: `alias a = b.sizeof;` is an error.
+package Meaning aliasedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.properties: isEnumMember;
+
+    const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isValue)
+        return meaning;
+    const kind = scope_.node(node).kind;
+    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
+        || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
+        || kind == Node.Kind.functionLiteral
+        || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
+    return isName ? meaning : Meaning.invalid;
 }
 
 
@@ -130,40 +166,217 @@ package bool declareOne(Lookup)(
     in IsConditional isConditional = IsConditional.no,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     const item = scope_.node(node);
-    if (item.declaresMember) {
-        if (elaboration.meaningIn(scope_, item.memberSlot) == Meaning.unset)
-            return declareName(elaboration, scope_, node).isValid;
-        // The first template has the next ones as its overloads. For another
-        // name, a use before this declaration asked for its meaning, or it is
-        // a second declaration of the name, which is an error.
-        return item.kind == Node.Kind.template_ || !isConditional;
+    final switch (item.kind) with (Node.Kind) {
+        case alias_, enumConstant, template_, importedName:
+            return declareMember(elaboration, scope_, node, isConditional);
+        case aliasAssign: {
+            const value = scope_.firstChild(node);
+            const meaning = meaningOf(elaboration, scope_, value);
+            elaboration.bind(scope_, item.memberSlot, meaning);
+            return meaning.isValid;
+        }
+        case staticIf: {
+            const parts = scope_.parts!StaticIfParts(node);
+            const truth = truthOf(elaboration, scope_, parts.condition);
+            if (truth.isNull)
+                return false;
+            const chosen = truth.get ? parts.body_ : parts.else_;
+            return scope_.isAbsent(chosen)
+                || declare(elaboration, scope_, chosen, IsConditional.yes);
+        }
+        case staticForeach:
+            return declareEach(elaboration, scope_, node);
+        case staticAssert: {
+            const condition = scope_.firstChild(node);
+            const truth = truthOf(elaboration, scope_, condition);
+            return !truth.isNull && truth.get;
+        }
+        case missing:
+            elaboration.stopAt(scope_, node);
+        case basicType, name, parameter, integer, boolean, absent,
+                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
+                obsoleteType, typeKeyword, templateRecord, functionLiteral,
+                foreachForm, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                typeof_, vector, is_, traits, enumType, enumMember, aggregate,
+                field, templateParameter, assert_:
+            internalFailure(
+                text(item.kind, " is not a declaration of a template"),
+            );
     }
-    if (item.kind == Node.Kind.aliasAssign) {
-        const meaning =
-            meaningOf(elaboration, scope_, scope_.firstChild(node));
-        elaboration.bind(scope_, item.memberSlot, meaning);
-        return meaning.isValid;
-    }
-    if (item.kind == Node.Kind.staticIf) {
-        const parts = scope_.parts!StaticIfParts(node);
-        const truth = truthOf(elaboration, scope_, parts.condition);
-        if (truth.isNull)
+}
+
+
+// Reads the declaration at `node` of a member. A use before it can have asked
+// for its meaning already. The result says whether it is valid.
+private bool declareMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in IsConditional isConditional,
+) {
+    const item = scope_.node(node);
+    const isTemplate = item.kind == Node.Kind.template_;
+    if (isTemplate) {
+        checkOverloads(elaboration, scope_, node, isConditional);
+        if (!hasValidParameters(elaboration, scope_, node))
             return false;
-        const chosen = truth.get ? parts.body_ : parts.else_;
-        return scope_.isAbsent(chosen)
-            || declare(elaboration, scope_, chosen, IsConditional.yes);
     }
-    if (item.kind == Node.Kind.staticForeach)
-        return declareEach(elaboration, scope_, node);
-    if (item.kind == Node.Kind.staticAssert) {
-        const truth = truthOf(elaboration, scope_, scope_.firstChild(node));
-        return !truth.isNull && truth.get;
+    const isKnown =
+        elaboration.meaningIn(scope_, item.memberSlot) != Meaning.unset;
+    // The first one that each instance has.
+    const first = isKnown || isConditional
+        ? memberAt(elaboration, scope_, item.memberSlot)
+        : node;
+    const isSecond = isConditional ? isKnown || !first.isNone : first != node;
+    if (!isSecond)
+        return isKnown || declareName(elaboration, scope_, node).isValid;
+    // The first template has the next ones as its overloads.
+    if (isTemplate && !first.isNone
+            && scope_.node(first).kind == Node.Kind.template_)
+        return true;
+    // Two imports can give the same thing to a name.
+    if (item.kind == Node.Kind.importedName)
+        scope_.notImplemented(node, "a second declaration of this name");
+    return false;
+}
+
+
+// Stops when an instance can be without one of the overloads of the template
+// at `node`: the parser makes a chain of all of them.
+private void checkOverloads(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in IsConditional isConditional,
+) {
+    const template_ = templateOf(scope_, node);
+    // Not `auto`, which is `const` here: it goes over the overloads.
+    TemplateIndex next = scope_.template_(template_).nextOverload;
+    if (next.isNone && !isConditional)
+        return;
+    const owner = elaboration.instance(scope_.instance).template_;
+    const slot = scope_.node(node).memberSlot;
+    // `auto`: the loop changes it.
+    auto isOnly = true;
+    foreach (other; scope_.children(scope_.bodyOf(owner))) {
+        const item = scope_.node(other);
+        if (item.kind != Node.Kind.template_ || item.memberSlot != slot)
+            continue;
+        isOnly = isOnly && other == node;
+        if (templateOf(scope_, other) == next)
+            next = scope_.template_(next).nextOverload;
     }
-    if (item.kind == Node.Kind.missing)
-        elaboration.stopAt(scope_, node);
-    internalFailure("this node is not a declaration of a template");
+    if (!next.isNone || (isConditional && !isOnly))
+        scope_.notImplemented(node, "an overload in a `static if`");
+}
+
+
+// The template that the node `node` declares.
+private TemplateIndex templateOf(in Scope scope_, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    return scope_.node(scope_.parts!TemplateParts(node).record).template_;
+}
+
+
+// Whether the parameters of the template that the node `node` declares are
+// valid. dmd reads the type of a value and a specialisation when it reads the
+// declaration, unless they depend on the arguments.
+package bool hasValidParameters(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.instances: Instance;
+
+    const template_ = templateOf(scope_, node);
+    // The uses of names in the parameters are at the level of the template.
+    const made = Instance(
+        module_: scope_.module_,
+        template_: template_,
+        outer: scope_.instance,
+    );
+    const index = elaboration.addInstance(made, /*numSlots*/ 0);
+    const parameters =
+        Parameters(elaboration.scopeOf(index), scope_.parametersOf(template_));
+    foreach (parameter; parameters.nodes.save)
+        if (!isValidParameter(elaboration, parameters, parameter))
+            return false;
+    return true;
+}
+
+
+private bool isValidParameter(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+) {
+    const scope_ = parameters.scope_;
+    const parts = scope_.parts!TemplateParameterParts(node);
+    final switch (scope_.node(node).parameterUse.kind)
+            with (ParameterUse.Kind) {
+        case type:
+            return isDependentOrType(
+                elaboration,
+                parameters,
+                parts.specialisation,
+            );
+        case value:
+            if (!parameters.areIn(parts.type))
+                return isDependentOrType(elaboration, parameters, parts.type);
+            checkParameterType(parameters, parts.type);
+            return true;
+        case alias_:
+            const special = parts.specialisation;
+            return scope_.isAbsent(special) || parameters.areIn(special)
+                || meaningOf(elaboration, scope_, special).isValid;
+        case sequence:
+            return true;
+    }
+}
+
+
+// Whether the part of a parameter at `node`, which can be absent, is a type or
+// a sequence, or has a parameter in it.
+private bool isDependentOrType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+) {
+    const scope_ = parameters.scope_;
+    if (scope_.isAbsent(node) || parameters.areIn(node))
+        return true;
+    const meaning = meaningOf(elaboration, scope_, node);
+    return meaning.isType || meaning.isSequence;
+}
+
+
+// dmd reads the type of a value parameter also when it has a parameter in it,
+// and refuses some of them, such as `T.x`. Stops unless the type at `node` is
+// one that dmd accepts.
+private void checkParameterType(in Parameters parameters, in NodeIndex node)
+    @safe
+{
+    const scope_ = parameters.scope_;
+    foreach (parameter; parameters.nodes.save) {
+        const use = scope_.node(parameter).parameterUse;
+        if (use.kind != ParameterUse.Kind.type
+                && parameters.isIn(use.slot, node))
+            scope_.notImplemented(node, "this type of a value parameter");
+    }
+    foreach (item; scope_.tree(node))
+        if (item.kind != Node.Kind.slot && item.kind != Node.Kind.qualified
+                && item.kind != Node.Kind.pointer
+                && item.kind != Node.Kind.slice
+                && item.kind != Node.Kind.absent)
+            scope_.notImplemented(node, "this type of a value parameter");
 }
 
 
@@ -198,9 +411,7 @@ package Meaning demandMember(Lookup)(
     in MemberSlot slot,
 ) {
     const node = memberAt(elaboration, scope_, slot);
-    return node.isNone
-        ? Meaning.unset
-        : declareName(elaboration, scope_, node);
+    return node.isNone ? Meaning.unset : declareName(elaboration, scope_, node);
 }
 
 
@@ -216,7 +427,7 @@ package bool hasMember(Lookup)(
 
 
 // The declaration for `slot` that is not in a `static if`, or none.
-private NodeIndex memberAt(Lookup)(
+package NodeIndex memberAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in MemberSlot slot,

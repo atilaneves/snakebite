@@ -46,6 +46,7 @@ package Discarded discarded(Reading)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: typeAt;
+    import std.conv: text;
 
     // Reads the expression as one whose value something uses.
     Discarded dropped(in Use use) {
@@ -120,7 +121,7 @@ package Discarded discarded(Reading)(
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, binary, not:
-        case null_, text, dollar, functionLiteral, missing, addressOf,
+        case null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
                 dereference, index, slice,
                 arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
@@ -132,7 +133,7 @@ package Discarded discarded(Reading)(
                 template_, templateParameter, aliasAssign, staticIf,
                 staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
-            internalFailure("this node is not an expression");
+            internalFailure(text(item.kind, " is not an expression"));
     }
 }
 
@@ -204,7 +205,7 @@ private Discarded discardedLogical(Reading)(
         reading.readDropped({ right = discarded(reading, rightNode); });
     else
         right = discarded(reading, rightNode);
-    checkCondition(reading, right.value, rightNode);
+    checkCondition(reading, right.value);
     if (reading.isInvalid)
         return Discarded.init;
     const use = right.use == Use.useless ? Use.useless : Use.accepted;
@@ -223,10 +224,7 @@ private Discarded discardedLogical(Reading)(
     );
     reading.resolveHere(end);
     const value = condition.isConstant
-        ? Value.ofConstant(
-            condition.truth == Truth.alwaysTrue,
-            BasicType.bool_,
-        )
+        ? Value.ofConstant(condition.truth == Truth.alwaysTrue, BasicType.bool_)
         : Value.unused(BasicType.bool_).withTruth(condition.truth);
     return Discarded(value, use);
 }

@@ -38,6 +38,7 @@ package void functionDeclaration(ref Parser parser) @safe {
     } else if (!hasAttributes)
         return parser.fail;
 
+    const nameNode = parser.nextNode;
     const name = parser.plainName;
     if (parser.isInvalid)
         return;
@@ -45,7 +46,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         case parenOpen:
             break;
         case semicolon, assign, comma:
-            parser.syntax.notImplementedAt(
+            parser.notImplementedAt(
                 position,
                 "a variable of a module",
             );
@@ -54,7 +55,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         default:
             return parser.fail;
     }
-    functionAfterName(parser, name, attributes, hasType, typeStart);
+    functionAfterName(parser, nameNode, attributes, hasType, typeStart);
     parser.close(node);
 }
 
@@ -81,35 +82,37 @@ private bool startsDeclaration(ref Parser parser) @safe {
         return true;
     with (Token.Kind) switch (parser.token.kind) {
         case identifier, foreignIdentifier, at_, tilde, braceOpen, dot:
-            parser.missingAtToken;
+            parser.missingAtToken("this declaration");
         default:
             return false;
     }
 }
 
 
-// The rest of the declaration of the function `name`, from its parameters on.
-// The type that it returns is at the byte `typeStart` when it has one.
+// The rest of the declaration of the function whose name is at `nameNode`, from
+// its parameters on. The type that it returns, if it has one, is at the byte
+// `typeStart`.
 private void functionAfterName(
     ref Parser parser,
-    in NameIndex name,
+    in NodeIndex nameNode,
     in FunctionAttributes attributes,
     in bool hasType,
     in uint typeStart,
 ) @safe {
     // `auto`: `skipGroup` moves it.
     auto lexer = parser.lexerAfterToken;
-    const isTemplate = parser.skipGroup(lexer)
+    const isTemplate = lexer.skipGroup
         && lexer.next == Token.Kind.parenOpen;
     const form = isTemplate
         ? Template.Form.functionTemplate
         : Template.Form.function_;
-    const template_ = addTemplate(parser, form, name);
+    const template_ = addTemplate(parser, form, parser.node(nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
-    const outer = parser.templates.start(template_, /*isFunction*/ true);
-    // `auto`: it gets what the text says. The names of the function go into
-    // it at the end.
-    Template record = parser.syntax.template_(template_);
+    const outer = parser.enterTemplate(template_);
+    // Not `auto`, which is `const` here: it gets what the text says. The names
+    // of the function go into it at the end.
+    Template record = parser.template_(template_);
+    record.nameNode = nameNode;
     record.attributes = attributes;
     if (isTemplate)
         templateParameters(parser, record);
@@ -134,9 +137,9 @@ private void functionAfterName(
     }
     record.block = functionBlock(parser);
 
-    parser.syntax.templates[template_] = record;
+    parser.setTemplate(template_, record);
     finish(parser);
-    parser.templates.leave(outer);
+    parser.leaveTemplate(outer);
 }
 
 
@@ -161,7 +164,7 @@ private BlockIndex functionBlock(ref Parser parser) @safe {
             parser.advance;
             return BlockIndex.init;
         case identifier, foreignIdentifier, arrow, at_, parenOpen:
-            parser.missingAtToken;
+            parser.missingAtToken("this body of a function");
         default:
             parser.fail;
             return BlockIndex.init;
@@ -337,7 +340,7 @@ private void parameter(ref Parser parser) @safe {
     else if (parser.token == Token.Kind.foreignIdentifier
             || parser.token == Token.Kind.ellipsis
             || parser.token == Token.Kind.at_ || parser.token == Token.Kind.dot)
-        parser.missingAtToken;
+        parser.missingAtToken("this parameter of a function");
     else
         parser.fail;
     const start = parser.token.start;
@@ -346,7 +349,7 @@ private void parameter(ref Parser parser) @safe {
         : IdentifierNumber.init;
     if (parser.token == Token.Kind.ellipsis
             || parser.token == Token.Kind.foreignIdentifier)
-        parser.missingAtToken;
+        parser.missingAtToken("this parameter of a function");
     if (parser.accept(Token.Kind.assign))
         parser.typeOrAssignment;
     else
@@ -357,19 +360,21 @@ private void parameter(ref Parser parser) @safe {
 
     // Two parameters with one name are an error, and one can have the name of
     // a parameter of the template, which it then hides.
-    if (!identifier.isNone && !parser.templates.ownSlotOf(identifier).isNone)
-        parser.syntax.notImplementedAt(
+    if (!identifier.isNone && !parser.ownSlotOf(identifier).isNone)
+        parser.notImplementedAt(
             start,
             "two parameters of a function with one name",
         );
     const slot = newSlot(parser, identifier, TemplateName.Kind.other);
-    parser.syntax.nodes[parameter].passedAs(passedAs, slot);
+    // `auto`: it gets what the text says.
+    auto node = parser.node(parameter);
+    node.passedAs(passedAs, slot);
+    parser.setNode(parameter, node);
 }
 
 
 private bool isInLiteral(ref Parser parser) @safe {
-    const template_ = parser.templates.position.template_;
-    return parser.syntax.template_(template_).form == Template.Form.literal;
+    return parser.ownTemplate.form == Template.Form.literal;
 }
 
 
@@ -395,7 +400,7 @@ private bool readStorage(
         case scope_, return_:
             break;
         case in_, out_, lazy_, final_, alias_, this_, static_:
-            parser.missingAtToken;
+            parser.missingAtToken("this parameter of a function");
         default:
             return false;
     }
@@ -426,7 +431,7 @@ package bool startsLiteral(ref Parser parser) @safe {
     if (!isPossible)
         return false;
     lexer = parser.lexerAfterToken;
-    if (!parser.skipGroup(lexer))
+    if (!lexer.skipGroup)
         return false;
     const after = lexer.next;
     return after == Token.Kind.arrow || after == Token.Kind.braceOpen
@@ -445,10 +450,7 @@ package void functionLiteral(ref Parser parser) @safe {
         addTemplate(parser, Template.Form.literal, /*name*/ NameIndex.init);
     parser.accept(Keyword.ref_);
     if (parser.token == Token.Kind.parenOpen) {
-        // `auto`: `skipGroup` moves it.
-        auto lexer = parser.lexerAfterToken;
-        parser.skipGroup(lexer);
-        parser.moveTo(lexer.position);
+        parser.skipGroup;
         FunctionAttributes attributes;
         readAttributes(parser, attributes, Place.after);
     }
@@ -456,12 +458,13 @@ package void functionLiteral(ref Parser parser) @safe {
         parser.advance;
         parser.skipExpression;
     } else
-        parser.passBlock;
+        parser.skipBlock;
     if (parser.isInvalid)
         return;
-    parser.syntax.templates[template_].block = parser.syntax.blocks.put(
-        Block(Block.Kind.template_, start, parser.token.start),
-    );
+    // Not `auto`, which is `const` here: it gets its text.
+    Template record = parser.template_(template_);
+    record.block = parser.addBlock(Block(start));
+    parser.setTemplate(template_, record);
     parser.add(Node.ofLiteral(template_), start);
 }
 
@@ -469,11 +472,9 @@ package void functionLiteral(ref Parser parser) @safe {
 // The full text of the function literal that the text is in: its parameters
 // and its body.
 package void literalBody(ref Parser parser) @safe {
-    // `auto`: it gets what the text says.
-    auto syntax = parser.syntax;
-    const template_ = parser.templates.position.template_;
-    // `auto`: as `syntax`.
-    Template record = syntax.template_(template_);
+    const template_ = parser.templatePosition.template_;
+    // Not `auto`, which is `const` here: it gets what the text says.
+    Template record = parser.ownTemplate;
     record.parameters = record.parametersEnd = parser.nextNode;
     record.attributes.isRef = parser.accept(Keyword.ref_);
     if (parser.token == Token.Kind.parenOpen) {
@@ -484,19 +485,19 @@ package void literalBody(ref Parser parser) @safe {
     record.type = record.constraint = parser.nextNode;
     parser.absent;
 
+    parser.startBlock(record.block);
     const body_ = parser.open(Node.Kind.compound);
     if (parser.accept(Token.Kind.arrow)) {
         const return_ = parser.open(Node.Kind.return_);
         parser.wholeAssignment;
         parser.close(return_);
         // The text of the literal ends where its expression does.
-        if (parser.token.start != syntax.blocks[record.block].textEnd)
+        if (!parser.isAfterExpression)
             parser.fail;
     } else {
         parser.expect(Token.Kind.braceOpen);
         parser.statementsUntilClose;
     }
     parser.close(body_);
-    syntax.templates[template_] = record;
-    syntax.blocks[record.block].firstNode = body_;
+    parser.setTemplate(template_, record);
 }

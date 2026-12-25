@@ -8,7 +8,6 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.source: Source;
 import snakebite.frontends.syntax.token: Token;
-import std.typecons: Nullable;
 
 
 // Gives the tokens of a source file, one for each call of `next`, and skips a
@@ -83,15 +82,16 @@ package struct Lexer {
     }
 
     // Moves to the byte after the `}` of the block whose `{` is the byte
-    // before `start`. Returns the place of that `}`, or null if the text does
-    // not have it.
-    package Nullable!uint skipBlock(in uint start) @safe @nogc nothrow pure {
+    // before `start`. False if the text has no such `}`.
+    package bool skipBlock(in uint start) @safe @nogc nothrow pure {
         _position = start;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (true) {
             // Most of the bytes mean nothing here, so they have a loop of their
             // own, with no jump for the class.
-            uint position = _position;
+            // `auto`: it goes over the bytes.
+            auto position = _position;
             while (classes[_text[position]] <= lastPlain)
                 ++position;
             _position = position;
@@ -103,23 +103,49 @@ package struct Lexer {
                 case other:
                     continue;
                 case end:
-                    return Nullable!uint.init;
+                    return false;
                 case quote:
                     if (!skipQuoted)
-                        return Nullable!uint.init;
+                        return false;
                     continue;
                 case slash:
                     if (!skipComment)
-                        return Nullable!uint.init;
+                        return false;
                     continue;
                 case brace:
-                    const bracePosition = _position++;
+                    ++_position;
                     depth += c == '{' ? 1 : -1;
                     if (depth == 0)
-                        return Nullable!uint(bracePosition);
+                        return true;
                     continue;
             }
         }
+    }
+
+    // Moves from the byte after a token that opens a group to the byte after
+    // the token that closes it. False if the text has no such token.
+    package bool skipGroup() @safe nothrow pure {
+        // `auto`: each start and each end of a group changes it.
+        auto depth = size_t(1);
+        while (depth != 0) {
+            const token = next;
+            with (Token.Kind) switch (token.kind) {
+                case parenOpen, bracketOpen:
+                    ++depth;
+                    break;
+                case parenClose, bracketClose:
+                    --depth;
+                    break;
+                case braceOpen:
+                    if (!skipBlock(token.end))
+                        return false;
+                    break;
+                case end, malformed, braceClose:
+                    return false;
+                default:
+            }
+        }
+        return true;
     }
 
     private Token malformedToken(in uint start) const @safe @nogc nothrow pure {
@@ -131,7 +157,8 @@ package struct Lexer {
 
         const start = _position;
         Identifiers.Hash hash;
-        bool isAscii = true;
+        // `auto`: a byte can change it.
+        auto isAscii = true;
         do {
             const c = _text[_position++];
             isAscii = isAscii && isASCII(c);
@@ -152,7 +179,7 @@ package struct Lexer {
             return malformedToken(start);
         }
         if (spelling == "q" && next == '{') {
-            if (skipBlock(_position + 1).isNull)
+            if (!skipBlock(_position + 1))
                 return malformedToken(start);
             return Token(Token.Kind.string_, start, _position);
         }
@@ -185,8 +212,7 @@ package struct Lexer {
     // literal has no end.
     private bool skipQuoted() @safe @nogc nothrow pure {
         const quote = _text[_position];
-        const prefix =
-            quote == '\'' ? Source.end : prefixBefore(_position);
+        const prefix = quote == '\'' ? Source.end : prefixBefore(_position);
         ++_position;
         if (prefix == 'i') {
             _missing = interpolatedString;
@@ -307,14 +333,14 @@ package struct Lexer {
         enum markLength = 2;
 
         _position += markLength;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (!isAtEnd) {
             if (_text[_position] == kind && at(1) == '/') {
                 _position += markLength;
                 if (--depth == 0)
                     return true;
-            } else if (kind == '+' && _text[_position] == '/'
-                    && at(1) == '+') {
+            } else if (kind == '+' && _text[_position] == '/' && at(1) == '+') {
                 _position += markLength;
                 ++depth;
             } else
@@ -334,7 +360,8 @@ package struct Lexer {
         ulong value;
         bool isWrong;
         // The `0` that starts an octal literal is a digit of it.
-        bool hasDigits = base == Base.octal;
+        // `auto`: a digit changes it.
+        auto hasDigits = base == Base.octal;
         while (true) {
             const c = _text[_position];
             if (c == '_') {
@@ -599,9 +626,7 @@ private uint digitOf(in char c) @safe @nogc nothrow pure {
     // The bit that makes a letter lower case.
     enum lowerCaseBit = 0x20;
     const lower = c | lowerCaseBit;
-    return lower >= 'a' && lower <= 'f'
-        ? lower - 'a' + Base.decimal
-        : uint.max;
+    return lower >= 'a' && lower <= 'f' ? lower - 'a' + Base.decimal : uint.max;
 }
 
 

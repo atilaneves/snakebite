@@ -6,6 +6,7 @@ module snakebite.stack.hostcall;
 private:
 
 import snakebite.native.classification: plain, unsaved;
+import snakebite.native.value: TypeFacts;
 import snakebite.failure.report: SnakebiteException;
 
 // Where a host caller writes the arguments of a compiled function: the
@@ -20,7 +21,7 @@ package(snakebite) struct HostCallLayout {
         // An argument that the frame has at `offset`, of a type with `facts`.
         package(snakebite) static Argument of(
             in size_t offset,
-            in imported!"snakebite.native.value".TypeFacts facts,
+            in TypeFacts facts,
         ) @safe @nogc nothrow pure {
             return Argument(offset, facts.size);
         }

@@ -31,7 +31,7 @@ package struct NoCode {
         "addPending", "resolve", "resolveHere", "returnValue", "returnVoid",
         "callInWindow", "placeResult", "dropResult", "loadAddress",
         "loadWord", "loadElementAddress", "checkAssertion",
-        "callFileLineHook", "discardSince",
+        "callFileLineHook", "discardSince", "trapAtEnd",
     ])
         mixin("package void ", name, "(Arguments...)(",
             "scope auto ref Arguments) {}");

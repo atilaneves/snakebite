@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.conditions: branchOn;
+import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.elaboration: Local;
@@ -21,38 +21,106 @@ import snakebite.frontends.syntax.representation:
 import std.typecons: Nullable;
 
 
-// Where control can go after a statement. A `return` adds nothing: control
-// does not come back.
-package struct Flow {
+// The ways that control can take out of a statement.
+package struct Exits {
+    // To the statement after it.
     package bool falls;
     package bool breaks;
     package bool continues;
+    // Out of the function, with a `return` or an exception, or out of the
+    // program.
+    package bool leaves;
 
-    private void add(in Flow other) @safe @nogc nothrow pure {
+    private void add(in Exits other) @safe @nogc nothrow pure {
         falls = falls || other.falls;
         breaks = breaks || other.breaks;
         continues = continues || other.continues;
+        leaves = leaves || other.leaves;
+    }
+
+    // These are the exits of the statements up to now. Another one, with the
+    // exits `next`, comes after them.
+    private void follow(in Exits next) @safe @nogc nothrow pure {
+        if (!falls)
+            return;
+        falls = false;
+        add(next);
+    }
+
+    // The exits of a loop that tests its condition first, whose truth is
+    // `truth`. These are the exits of its body.
+    private Exits ofLoop(in Truth truth) const @safe @nogc nothrow pure {
+        return Exits(
+            falls: truth != Truth.alwaysTrue || breaks,
+            leaves: leaves,
+        );
     }
 }
 
 
-private enum Flow fallsThrough = { falls: true };
+// Where control goes after a statement.
+package struct Flow {
+    // The exits that a path of the code has.
+    package Exits possible;
+    // The exits that dmd finds. They decide if a program is valid, and some
+    // of the possible ones can be missing: see `exitsOfDo`.
+    package Exits assumed;
+
+    private static Flow of(in Exits exits) @safe @nogc nothrow pure {
+        return Flow(exits, exits);
+    }
+
+    private void add(in Flow other) @safe @nogc nothrow pure {
+        possible.add(other.possible);
+        assumed.add(other.assumed);
+    }
+
+    private void follow(in Flow next) @safe @nogc nothrow pure {
+        possible.follow(next.possible);
+        assumed.follow(next.assumed);
+    }
+
+    // An expression of the statement can throw.
+    private void addThrow() @safe @nogc nothrow pure {
+        possible.leaves = true;
+        assumed.leaves = true;
+    }
+}
+
+
+private enum Exits falling = { falls: true };
+
+
+// The flow of a statement that has only the expressions whose code came since
+// `start`.
+private Flow flowSince(Reading)(
+    ref const Reading reading,
+    in Reading.Mark start,
+) {
+    // `auto`: it gets the exceptions.
+    auto flow = Flow.of(falling);
+    if (reading.canThrowSince(start))
+        flow.addThrow;
+    return flow;
+}
 
 
 // Reads the statement at `node` and writes its code.
 package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.declarations: declareOne;
+    import std.conv: text;
 
     if (reading.isInvalid)
         return Flow.init;
+    const start = reading.mark;
     const kind = reading.node(node).kind;
     final switch (kind) with (Node.Kind) {
         case compound:
             return compoundStatement(reading, node);
         case variable, uninitialized:
             declareVariable(reading, node);
-            return fallsThrough;
+            return flowSince(reading, start);
         case assert_:
             return assertStatement(reading, node);
         case staticIf:
@@ -60,14 +128,13 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case alias_, enumConstant, importedName, template_, staticAssert:
             if (!declareOne(reading.elaboration, reading.source, node))
                 reading.invalid;
-            return fallsThrough;
+            return Flow.of(falling);
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
-            if (discarded(reading, reading.firstChild(node)).use
-                    == Use.useless)
+            if (discarded(reading, reading.firstChild(node)).use == Use.useless)
                 reading.invalid;
-            return fallsThrough;
+            return flowSince(reading, start);
         case if_:
             return ifStatement(reading, node);
         case while_:
@@ -78,7 +145,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return forStatement(reading, node);
         case return_:
             returnStatement(reading, node);
-            return Flow.init;
+            enum leaving = Exits(leaves: true);
+            return Flow.of(leaving);
         case break_, continue_: {
             if (reading.loop.isNull)
                 reading.invalid;
@@ -86,22 +154,22 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.addPending(reading.loop.get.breaks, reading.jump);
             else
                 reading.addPending(reading.loop.get.continues, reading.jump);
-            const Flow flow = {
+            const exits = Exits(
                 breaks: kind == break_,
                 continues: kind == continue_,
-            };
-            return flow;
+            );
+            return Flow.of(exits);
         }
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
-                text, dollar, obsoleteType, typeKeyword, templateRecord,
+                otherLiteral, dollar, obsoleteType, typeKeyword, templateRecord,
                 functionLiteral, foreachForm, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumType,
                 enumMember, aggregate, field, templateParameter, aliasAssign,
                 staticForeach:
-            internalFailure("this node is not a statement");
+            internalFailure(text(kind, " is not a statement"));
     }
 }
 
@@ -111,13 +179,11 @@ private Flow compoundStatement(Reading)(
     in NodeIndex node,
 ) {
     // `auto`: the statements change it.
-    auto result = fallsThrough;
+    auto result = Flow.of(falling);
     // `auto`: the loop takes the children from it.
     auto children = reading.children(node);
-    for (; !children.empty && result.falls; children.popFront) {
-        result.falls = false;
-        result.add(statement(reading, children.front));
-    }
+    for (; !children.empty && result.possible.falls; children.popFront)
+        result.follow(statement(reading, children.front));
     if (!children.empty)
         reading.readUnreachable({
             foreach (child; children)
@@ -143,7 +209,7 @@ private Flow staticIfStatement(Reading)(
     }
     const chosen = truth.get ? parts.body_ : parts.else_;
     return reading.isAbsent(chosen)
-        ? fallsThrough
+        ? Flow.of(falling)
         : statement(reading, chosen);
 }
 
@@ -260,6 +326,7 @@ private Flow assertStatement(Reading)(
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssertParts(node);
+    const start = reading.mark;
     const value = operand(reading, parts.condition);
     if (reading.isInvalid)
         return Flow.init;
@@ -281,8 +348,11 @@ private Flow assertStatement(Reading)(
                 reading.elaboration.lineOf(reading.source, node),
             );
         }
-    const Flow result = { falls: value.truth != Truth.alwaysFalse };
-    return result;
+    // One that always fails ends the program.
+    enum leaving = Exits(leaves: true);
+    return value.truth == Truth.alwaysFalse
+        ? Flow.of(leaving)
+        : flowSince(reading, start);
 }
 
 
@@ -300,7 +370,7 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
         const left = messageAt(reading, parts.left);
         return left ~ messageAt(reading, parts.right);
     }
-    if (item.kind == Node.Kind.text) {
+    if (item.kind == Node.Kind.otherLiteral) {
         const text = reading.source.plainTextOf(node);
         if (text !is null)
             return text.idup;
@@ -339,6 +409,7 @@ private Flow ifStatement(Reading)(
     const parts = reading.parts!IfParts(node);
     const hasElse = !reading.isAbsent(parts.else_);
 
+    const start = reading.mark;
     CodeWriter.PendingJumps toElse;
     const truth = branchOn(
         reading,
@@ -346,6 +417,7 @@ private Flow ifStatement(Reading)(
         /*jumpWhen*/ false,
         toElse,
     ).truth;
+    const canThrow = reading.canThrowSince(start);
 
     Flow result;
     if (truth == Truth.alwaysFalse)
@@ -354,14 +426,18 @@ private Flow ifStatement(Reading)(
         result = statement(reading, parts.body_);
 
     CodeWriter.PendingJumps toEnd;
-    if (hasElse && result.falls && truth == Truth.unknown)
+    if (hasElse && result.possible.falls && truth == Truth.unknown)
         reading.addPending(toEnd, reading.jump);
     reading.resolveHere(toElse);
     if (truth != Truth.alwaysTrue)
-        result.add(hasElse ? statement(reading, parts.else_) : fallsThrough);
+        result.add(
+            hasElse ? statement(reading, parts.else_) : Flow.of(falling),
+        );
     else if (hasElse)
         reading.readUnreachable({ statement(reading, parts.else_); });
     reading.resolveHere(toEnd);
+    if (canThrow)
+        result.addThrow;
     return result;
 }
 
@@ -402,9 +478,11 @@ private Flow forStatement(Reading)(
     in NodeIndex node,
 ) {
     const parts = reading.parts!ForParts(node);
+    // `auto`: the loop comes after it.
+    auto result = Flow.of(falling);
     if (!reading.isAbsent(parts.initializer)) {
-        const flow = statement(reading, parts.initializer);
-        if (!reading.isInvalid && !flow.falls)
+        result = statement(reading, parts.initializer);
+        if (!reading.isInvalid && !result.possible.falls)
             reading.notImplemented(
                 parts.initializer,
                 "a `for` whose first statement does not end",
@@ -413,7 +491,10 @@ private Flow forStatement(Reading)(
     const increment = reading.isAbsent(parts.increment)
         ? NodeIndex.init
         : parts.increment;
-    return loopWithTest(reading, parts.condition, increment, parts.body_);
+    result.follow(
+        loopWithTest(reading, parts.condition, increment, parts.body_),
+    );
+    return result;
 }
 
 
@@ -428,6 +509,7 @@ private Flow loopWithTest(Reading)(
 ) {
     Loop loop;
     const start = reading.numInstructions;
+    const beforeCondition = reading.mark;
     const truth = reading.isAbsent(condition)
         ? Truth.alwaysTrue
         : branchOn(
@@ -435,19 +517,29 @@ private Flow loopWithTest(Reading)(
             condition,
             /*jumpWhen*/ false,
             loop.breaks,
+            ConditionOf.loop,
         ).truth;
+    // `auto`: the parts of the loop add to it.
+    auto result = flowSince(reading, beforeCondition);
 
-    bool breaks;
+    Flow flow;
+    // Reads the increment; dmd counts what it throws also when no path
+    // reaches it.
+    void readIncrement() {
+        const beforeIncrement = reading.mark;
+        discarded(reading, increment);
+        if (reading.canThrowSince(beforeIncrement))
+            flow.addThrow;
+    }
     void iterate() {
-        const flow = loopBody(reading, body_, loop);
-        const isRepeated = flow.falls || flow.continues;
-        breaks = flow.breaks;
+        flow = loopBody(reading, body_, loop);
+        const isRepeated = flow.possible.falls || flow.possible.continues;
         reading.resolveHere(loop.continues);
         // D permits an increment that does nothing.
         if (!increment.isNone && isRepeated)
-            discarded(reading, increment);
+            readIncrement;
         else if (!increment.isNone)
-            reading.readUnreachable({ discarded(reading, increment); });
+            reading.readUnreachable(&readIncrement);
         if (isRepeated)
             reading.jump(start);
     }
@@ -456,7 +548,13 @@ private Flow loopWithTest(Reading)(
     else
         iterate;
     reading.resolveHere(loop.breaks);
-    const Flow result = { falls: truth != Truth.alwaysTrue || breaks };
+    if (truth == Truth.alwaysFalse)
+        return result;
+    const loopFlow = Flow(
+        flow.possible.ofLoop(truth),
+        flow.assumed.ofLoop(truth),
+    );
+    result.follow(loopFlow);
     return result;
 }
 
@@ -472,28 +570,58 @@ private Flow doStatement(Reading)(
     const flow = loopBody(reading, parts.body_, loop);
     reading.resolveHere(loop.continues);
 
-    if (!flow.falls && !flow.continues) {
-        reading.readUnreachable({
-            CodeWriter.PendingJumps unused;
-            branchOn(reading, parts.condition, /*jumpWhen*/ true, unused);
-        });
-        reading.resolveHere(loop.breaks);
-        const Flow left = { falls: flow.breaks };
-        return left;
-    }
     CodeWriter.PendingJumps again;
-    const truth = branchOn(
-        reading,
-        parts.condition,
-        /*jumpWhen*/ true,
-        again,
-    ).truth;
-    if (truth == Truth.alwaysTrue)
+    Truth truth;
+    bool canThrow;
+    void readCondition() {
+        const beforeCondition = reading.mark;
+        truth = branchOn(
+            reading,
+            parts.condition,
+            /*jumpWhen*/ true,
+            again,
+            ConditionOf.loop,
+        ).truth;
+        canThrow = reading.canThrowSince(beforeCondition);
+    }
+    const isTested = flow.possible.falls || flow.possible.continues;
+    if (isTested)
+        readCondition;
+    else {
+        reading.readUnreachable(&readCondition);
+        again = CodeWriter.PendingJumps.init;
+    }
+    if (isTested && truth == Truth.alwaysTrue)
         reading.jump(start);
     reading.resolve(again, start);
     reading.resolveHere(loop.breaks);
-    const Flow result = { falls: truth != Truth.alwaysTrue || flow.breaks };
-    return result;
+    const possible = Exits(
+        falls: flow.possible.breaks || (isTested && truth != Truth.alwaysTrue),
+        leaves: flow.possible.leaves || (isTested && canThrow),
+    );
+    return Flow(possible, exitsOfDo(flow.assumed, truth, canThrow));
+}
+
+
+// The exits that dmd finds for a `do` whose body has the exits `body_`.
+// `truth` is of the condition, and `canThrow` says whether that can throw.
+//
+// dmd forgets the `break` of a body that can also leave the function and that
+// never gets to the condition, as in `do { f(); break; } while (true);`. It
+// then accepts a function with no `return` after the loop, and does not count
+// a statement after the loop.
+private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
+    @safe @nogc nothrow pure
+{
+    enum onlyBreaking = Exits(breaks: true);
+
+    if (body_ == onlyBreaking)
+        return falling;
+    const isTested = body_.falls || body_.continues;
+    return Exits(
+        falls: isTested && (truth != Truth.alwaysTrue || body_.breaks),
+        leaves: body_.leaves || (isTested && canThrow),
+    );
 }
 
 
@@ -518,9 +646,12 @@ private void returnStatement(Reading)(
         return;
     }
     if (isVoid) {
-        // A function that returns nothing can return a call that gives
-        // nothing.
-        if (!discarded(reading, operand).value.type.isAny(BasicType.void_))
+        // A function that returns nothing can return an expression that gives
+        // nothing. The value of a comma expression is used here, and D does
+        // not permit that.
+        const isComma = reading.node(operand).kind == Node.Kind.comma;
+        const type = discarded(reading, operand).value.type;
+        if (isComma || !type.isAny(BasicType.void_))
             reading.invalid;
         reading.returnVoid;
         return;

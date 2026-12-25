@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Children;
@@ -32,9 +32,7 @@ package Meaning traitsMeaning(Lookup)(
             return areSame(elaboration, scope_, arguments);
         case isTemplate_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
-            return meaning.isValid
-                ? Meaning.ofBool(meaning.isSymbol)
-                : meaning;
+            return meaning.isValid ? Meaning.ofBool(meaning.isSymbol) : meaning;
         }
         case getAliasThis_.value:
             return aliasThis(elaboration, scope_, arguments);
@@ -303,9 +301,8 @@ private Meaning aliasThis(Lookup)(
     if (!meaning.isValid)
         return meaning;
     if (meaning.isType) {
-        const kind = elaboration.kindOf(meaning.type);
         // An `alias this` is a member that is not a field.
-        if (kind == TypeTable.Kind.struct_ || kind == TypeTable.Kind.union_)
+        if (elaboration.kindOf(meaning.type).isAggregate)
             checkFields(elaboration, meaning.type);
     }
     return elaboration.ofSequence(/*items*/ null);

@@ -12,7 +12,7 @@ import snakebite.frontends.rules.operators:
     writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: placeAt, unplaced;
-import snakebite.frontends.rules.types: commonType, factsOf;
+import snakebite.frontends.rules.types: commonType, factsOf, promoted;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -27,6 +27,7 @@ private Value targetOf(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
@@ -44,11 +45,22 @@ private Value targetOf(Reading)(
                 node,
                 "an assignment to an expression that is no variable",
             );
-        case integer, boolean, comma, andAnd, orOr, unary, not, postfixStep:
+        case unary: {
+            // D puts the operand in the place of `+a`, after it converts it.
+            if (item.operator != Operator.plus)
+                break;
+            const target = targetOf(reading, reading.firstChild(node));
+            if (reading.isInvalid)
+                return Value.init;
+            if (target.basic == target.basic.promoted)
+                return target;
+            break;
+        }
+        case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
-                text, dollar, functionLiteral, missing, addressOf, dereference,
-                arrayLiteral, is_, traits, basicType, obsoleteType,
+                otherLiteral, dollar, functionLiteral, missing, addressOf,
+                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector: {
             reading.target = node;
             const target = anyOperand(reading, node);
@@ -72,7 +84,7 @@ private Value targetOf(Reading)(
                 template_, templateParameter, aliasAssign, staticIf,
                 staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
-            internalFailure("this node is not an expression");
+            internalFailure(text(item.kind, " is not an expression"));
     }
     return reading.invalid;
 }
@@ -173,8 +185,7 @@ package Value compoundAssignment(Reading)(
         operands.left = reading.settled(
             castTo(reading, target, operationType),
         );
-        operands.right =
-            reading.settled(castTo(reading, value, operationType));
+        operands.right = reading.settled(castTo(reading, value, operationType));
         writeArithmetic(reading, operator, operands, destination);
     }
     if (!isSameSize)
@@ -229,8 +240,7 @@ private void writeCompoundShift(Reading)(
         const kind =
             plan.signExtend ? CastKind.widenSigned : CastKind.widenUnsigned;
         reading.convert(kind, unplaced, target.place, width, facts.size);
-        operands.left =
-            reading.settled(Value.ofResult(type, Range.of(type)));
+        operands.left = reading.settled(Value.ofResult(type, Range.of(type)));
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
 }

@@ -224,11 +224,7 @@ private Meaning matches(Lookup)(
     if (!nameSlot.isNone)
         elaboration.bind(scope_, nameSlot, saved[numDone++]);
     foreach (parameter; parameters.nodes.save)
-        elaboration.bind(
-            scope_,
-            slotAt(scope_, parameter),
-            saved[numDone++],
-        );
+        elaboration.bind(scope_, slotAt(scope_, parameter), saved[numDone++]);
     return Meaning.ofBool(false);
 }
 

@@ -4,17 +4,14 @@ module snakebite.frontends.rules.names;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Declaration, SlotUse, Visibility;
-
-
-private enum orderOfAnalysis =
-    "a compile-time test that depends on the order of analysis";
+    Declaration, Node, SlotUse, Visibility;
 
 
 // What the slot that the node `node` uses means.
@@ -84,12 +81,7 @@ package Meaning moduleMeaning(Lookup)(
     const known = elaboration.meaningOfName(scope_.module_, name);
     return known.isValid
         ? known
-        : moduleMeaningAt(
-            elaboration,
-            scope_,
-            name,
-            scope_.positionOf(node),
-        );
+        : moduleMeaningAt(elaboration, scope_, name, scope_.positionOf(node));
 }
 
 
@@ -120,16 +112,18 @@ private Meaning found(Lookup)(
     in NameIndex name,
     in uint position,
 ) {
-    const module_ = elaboration.scopeOf(scope_.module_);
-    const own = declaredMeaning(elaboration, module_, name);
+    const outermost = elaboration.scopeOf(scope_.module_);
+    const own = declaredMeaning(elaboration, outermost, name);
     if (own != Meaning.unset)
         return own;
     if (scope_.hasHiddenNames)
         scope_.notImplementedAt(position, hiddenName);
 
     const identifier = scope_.identifierOf(name);
+    if (elaboration.startsModuleName(identifier))
+        scope_.notImplementedAt(position, "the name of a module or a package");
     const imported =
-        importedMeaning(elaboration, module_, identifier, OnlyPublic.no);
+        importedMeaning(elaboration, outermost, identifier, OnlyPublic.no);
     if (imported != Meaning.unset)
         return imported;
     const object = elaboration.objectModule;
@@ -147,72 +141,86 @@ private Meaning found(Lookup)(
 }
 
 
-private enum hiddenName =
-    "a name of a module that has a mixin of declarations";
+private enum hiddenName = "a name of a module that has a mixin of declarations";
 
 
 // The meaning of the declarations of `name` in the module, or `Meaning.unset`
 // when it does not have one.
 private Meaning declaredMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope module_,
+    in Scope scope_,
     in NameIndex name,
 ) {
     import snakebite.frontends.rules.declarations: moduleDeclaration;
 
     // `auto`: a declaration gives it a value.
     auto result = Meaning.unset;
+    // The first declaration, and the last template.
+    bool isFirstTemplate;
+    bool isFirstImported;
     TemplateIndex lastTemplate;
     // `auto`: it goes to each declaration.
-    auto index = module_.declarationOf(name);
-    for (; !index.isNone; index = module_.declaration(index).next) {
-        const declaration = module_.declaration(index);
-        if (!isActive(elaboration, module_, declaration.condition))
+    auto index = scope_.declarationOf(name);
+    for (; !index.isNone; index = scope_.declaration(index).next) {
+        const declaration = scope_.declaration(index);
+        if (!isActive(elaboration, scope_, declaration.condition))
             continue;
         const meaning = declaration.import_.isNone
-            ? moduleDeclaration(elaboration, module_, index)
-            : boundMeaning(elaboration, module_, declaration);
-        if (result == Meaning.unset || result == meaning) {
+            ? moduleDeclaration(elaboration, scope_, index)
+            : boundMeaning(elaboration, scope_, declaration);
+        // The parse of the declaration gave it a node.
+        const isTemplate = declaration.import_.isNone
+            && declaresTemplate(scope_, scope_.declaration(index));
+        if (result == Meaning.unset) {
             result = meaning;
-            if (meaning.isSymbol)
+            isFirstTemplate = isTemplate;
+            isFirstImported = !declaration.import_.isNone;
+            if (isTemplate)
                 lastTemplate = elaboration.symbolOf(meaning).template_;
             continue;
         }
+        // Two imports can give the same thing to a name.
+        if (isFirstImported && !declaration.import_.isNone && result == meaning)
+            continue;
         if (!result.isValid || !meaning.isValid)
             return Meaning.invalid;
-        const areOverloads = result.isSymbol && meaning.isSymbol
-            && declaration.import_.isNone
-            && elaboration.symbolOf(result).module_ == module_.module_;
-        if (!areOverloads)
-            module_.notImplementedAt(
+        if (!isFirstTemplate || !isTemplate)
+            scope_.notImplementedAt(
                 declaration.start,
                 "two declarations of one name",
             );
         const next = elaboration.symbolOf(meaning).template_;
-        elaboration.chainOverload(module_.module_, lastTemplate, next);
+        elaboration.chainOverload(scope_.module_, lastTemplate, next);
         lastTemplate = next;
     }
     return result;
 }
 
 
+private bool declaresTemplate(in Scope scope_, in Declaration declaration)
+    @safe @nogc nothrow pure
+{
+    return scope_.node(declaration.node).kind == Node.Kind.template_;
+}
+
+
 // Whether the module has what is in `condition`, which can be none.
 private bool isActive(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope module_,
+    in Scope scope_,
     in ConditionIndex condition,
 ) {
     import snakebite.frontends.rules.compiletime: truthOf;
 
     if (condition.isNone)
         return true;
-    if (!isActive(elaboration, module_, module_.condition(condition).outer))
+    if (!isActive(elaboration, scope_, scope_.condition(condition).outer))
         return false;
-    elaboration.demandCondition(module_.module_, condition);
-    const item = module_.condition(condition);
-    const truth = truthOf(elaboration, module_, item.node);
+    elaboration.demandCondition(scope_.module_, condition);
+    const item = scope_.condition(condition);
+    const truth = truthOf(elaboration, scope_, item.node);
     if (truth.isNull)
-        module_.notImplementedAt(
+        scope_.notImplementedAt(
             item.start,
             "the condition of this `static if`",
         );
@@ -226,8 +234,7 @@ package Meaning boundMeaning(Lookup)(
     in Scope scope_,
     in Declaration binding,
 ) {
-    const from =
-        elaboration.importedModule(scope_.module_, binding.import_);
+    const from = elaboration.importedModule(scope_.module_, binding.import_);
     const identifier = scope_.identifierOf(binding.importedName);
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier);
@@ -245,24 +252,25 @@ private enum OnlyPublic : bool {
 // `Meaning.unset`.
 private Meaning importedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope module_,
+    in Scope scope_,
     in IdentifierNumber identifier,
     in OnlyPublic onlyPublic,
 ) {
     // `auto`: an import gives it a value.
     auto result = Meaning.unset;
-    foreach (index; module_.importIndices) {
-        const import_ = module_.import_(index);
-        if (!import_.isOpen || (onlyPublic && !import_.isPublic)
-                || !isActive(elaboration, module_, import_.condition))
+    foreach (index; scope_.importIndices) {
+        const import_ = scope_.import_(index);
+        const canHave = import_.isOpen && !import_.isLocal
+            && (!onlyPublic || import_.isPublic);
+        if (!canHave || !isActive(elaboration, scope_, import_.condition))
             continue;
-        const from = elaboration.importedModule(module_.module_, index);
+        const from = elaboration.importedModule(scope_.module_, index);
         const meaning =
-            publicMeaning(elaboration, module_.module_, from, identifier);
+            publicMeaning(elaboration, scope_.module_, from, identifier);
         if (meaning == Meaning.unset || meaning == result)
             continue;
         if (result != Meaning.unset)
-            module_.notImplementedAt(
+            scope_.notImplementedAt(
                 import_.start,
                 "one name in two imported modules",
             );
@@ -280,18 +288,18 @@ private Meaning publicMeaning(Lookup)(
     in ModuleIndex from,
     in IdentifierNumber identifier,
 ) {
-    const module_ = elaboration.scopeOf(from);
+    const scope_ = elaboration.scopeOf(from);
     bool isHidden;
     // `auto`: it goes to each declaration.
-    auto index = module_.declarationOf(identifier);
-    for (; !index.isNone; index = module_.declaration(index).next) {
-        const declaration = module_.declaration(index);
-        if (!isActive(elaboration, module_, declaration.condition))
+    auto index = scope_.declarationOf(identifier);
+    for (; !index.isNone; index = scope_.declaration(index).next) {
+        const declaration = scope_.declaration(index);
+        if (!isActive(elaboration, scope_, declaration.condition))
             continue;
-        if (isVisible(elaboration, user, module_, declaration))
+        if (isVisible(elaboration, user, scope_, declaration))
             return moduleMeaningAt(
                 elaboration,
-                module_,
+                scope_,
                 declaration.name,
                 declaration.start,
             );
@@ -299,13 +307,13 @@ private Meaning publicMeaning(Lookup)(
     }
     if (isHidden)
         return Meaning.unset;
-    if (module_.hasHiddenNames)
-        module_.notImplementedAt(/*position*/ 0, hiddenName);
+    if (scope_.hasHiddenNames)
+        scope_.notImplementedAt(/*position*/ 0, hiddenName);
     // Two modules can import each other.
     if (elaboration.setSearched(from, /*isSearched*/ true))
         return Meaning.unset;
     scope(exit) elaboration.setSearched(from, /*isSearched*/ false);
-    return importedMeaning(elaboration, module_, identifier, OnlyPublic.yes);
+    return importedMeaning(elaboration, scope_, identifier, OnlyPublic.yes);
 }
 
 

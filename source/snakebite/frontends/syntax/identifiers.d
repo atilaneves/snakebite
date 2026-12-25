@@ -33,7 +33,8 @@ package(snakebite) struct Identifiers {
     package(snakebite.frontends) mixin(() {
         import std.conv: text;
 
-        string code = "enum WellKnown : IdentifierNumber { ";
+        // `auto`: each spelling adds to it.
+        auto code = "enum WellKnown : IdentifierNumber { ";
         foreach (i, spelling; wellKnown)
             code ~= text(
                 spelling,
@@ -47,9 +48,9 @@ package(snakebite) struct Identifiers {
     @disable this(this);
 
     private struct Entry {
-        uint start;
-        uint length;
-        uint hash;
+        private uint start;
+        private uint length;
+        private uint hash;
     }
 
     private Column!(Entry, IdentifierNumber) _entries;
@@ -121,7 +122,8 @@ package(snakebite) struct Identifiers {
         in Hash hash,
     ) @safe nothrow pure {
         const mask = _slots.length - 1;
-        size_t index = hash._value & mask;
+        // `auto`: it goes from slot to slot.
+        auto index = hash._value & mask;
         while (!_slots[index].isNone) {
             const number = _slots[index];
             if (_entries[number].hash == hash._value
@@ -166,7 +168,8 @@ package(snakebite) struct Identifiers {
         _slots = new IdentifierNumber[growthFactor * _slots.length];
         const mask = _slots.length - 1;
         foreach (number, entry; _entries.items) {
-            size_t index = entry.hash & mask;
+            // `auto`: it goes from slot to slot.
+            auto index = entry.hash & mask;
             while (!_slots[index].isNone)
                 index = (index + 1) & mask;
             _slots[index] = IdentifierNumber(cast(uint) number);
