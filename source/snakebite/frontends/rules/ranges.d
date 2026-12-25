@@ -14,11 +14,33 @@ import snakebite.frontends.syntax.representation: BasicType, Operator;
 // the one of dmd is as wrong as one that is worse. So each function here
 // follows the steps of dmd.
 package struct Range {
-    package Bound least;
-    package Bound greatest;
+    // The two bounds. The signs are together, so that a range is small: the
+    // rules copy one for each operand.
+    private ulong _leastLow;
+    private ulong _greatestLow;
+    private bool _isLeastNegative;
+    private bool _isGreatestNegative;
     // Whether these are the bounds that dmd finds. If not, no conversion can
     // depend on them.
     package bool isExact = true;
+
+    package this(in Bound least, in Bound greatest, in bool isExact = true)
+        @safe @nogc nothrow pure
+    {
+        _leastLow = least.low;
+        _greatestLow = greatest.low;
+        _isLeastNegative = least.isNegative;
+        _isGreatestNegative = greatest.isNegative;
+        this.isExact = isExact;
+    }
+
+    package Bound least() const @safe @nogc nothrow pure {
+        return Bound(_leastLow, _isLeastNegative);
+    }
+
+    package Bound greatest() const @safe @nogc nothrow pure {
+        return Bound(_greatestLow, _isGreatestNegative);
+    }
 
     package static Range of(in BasicType type) @safe @nogc nothrow pure {
         const mask = maskOf(type);

@@ -200,10 +200,11 @@ package Value foldedOperands(Lookup)(
 ) {
     import snakebite.frontends.rules.constants: folded;
 
-    const value = folded(operator, operands.left, operands.right);
-    return value.isNull
-        ? reading.unfoldable(operands.type)
-        : value.get;
+    const bits = folded(operator, operands.left, operands.right);
+    if (bits.isNull)
+        return reading.unfoldable(operands.type);
+    const type = operator.isComparison ? BasicType.bool_ : operands.type;
+    return Value.ofConstant(bits.get, type);
 }
 
 
