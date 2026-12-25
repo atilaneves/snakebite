@@ -457,6 +457,8 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         declared.range = value.range;
         if (value.isConstant)
             declared.constant = value.constant;
+        else
+            declared.initializer = parts.initializer;
     }
     const local = reading.elaboration.addLocal(declared);
     reading.elaboration

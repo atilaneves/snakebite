@@ -753,6 +753,8 @@ package struct Local {
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
+    // The expression that gives such a variable another value, or none.
+    package NodeIndex initializer;
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;

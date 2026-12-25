@@ -136,13 +136,18 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex valueNode,
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
-        const value = oneMeaningOf(elaboration, inside, valueNode);
+        const value = valueMeaningOf(elaboration, inside, valueNode);
+        const item = scope_.node(valueNode);
+        // Nothing asks for a constant of a function before the function does.
+        const isCallOutside = item.kind == Node.Kind.call
+            && (scope_.instance.isNone
+                || !elaboration.templateOf(scope_.instance).isFunction);
         const hasOnlyType = !value.isValid
-            && scope_.node(valueNode).isOperator
+            && (item.isOperator || isCallOutside)
             && !checkedType(elaboration, inside, valueNode).isNull;
         // dmd finds this error, such as `1 / 0`, after it reads all the
         // declarations. A test that asked for the constant before hides it.

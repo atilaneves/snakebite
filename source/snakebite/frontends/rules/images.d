@@ -181,6 +181,24 @@ private TextIndex textOf(Lookup)(
 }
 
 
+// The array of `type` whose elements have the images in `image`.
+package TypedValue ofElements(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in ubyte[] image,
+) {
+    import snakebite.frontends.rules.meanings: bitsOf;
+
+    if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+        return ofImage(elaboration, type, image);
+    // An empty literal is `null`.
+    if (image.length == 0)
+        return TypedValue(type);
+    const text = elaboration.ofText(cast(const(char)[]) image);
+    return TypedValue(type, bitsOf(text));
+}
+
+
 // The value of `type` whose image is `image`.
 private TypedValue ofImage(Lookup)(
     ref Elaboration!Lookup elaboration,

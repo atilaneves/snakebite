@@ -1,0 +1,101 @@
+module snakebite.frontends.rules.arrayconstants;
+
+
+// Array literals whose value the program needs to compile.
+private:
+
+
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+
+
+// What the array literal at `node` means when its use does not say which type
+// it has.
+package Meaning arrayMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.commontypes: commonTypeOf;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
+    import std.typecons: Nullable;
+
+    if (scope_.children(node).empty)
+        scope_.notImplemented(node, "an empty array literal of no known type");
+    // `auto`: each element can change it.
+    auto common = Nullable!Type.init;
+    foreach (child; scope_.children(node)) {
+        const meaning = valueMeaningOf(elaboration, scope_, child);
+        if (!meaning.isValue)
+            return Meaning.invalid;
+        const value = knownValue(elaboration, scope_, meaning, child);
+        if (common.isNull) {
+            common = value.type;
+            continue;
+        }
+        common = commonTypeOf(
+            elaboration,
+            scope_,
+            node,
+            valueOfType(common.get),
+            value,
+        );
+        if (common.isNull)
+            return Meaning.invalid;
+    }
+    // D drops the qualifiers of some elements.
+    if (common.get.qualifiers != 0)
+        scope_.notImplemented(node, "an array literal of `const` elements");
+    const type = elaboration.arrayOf(common.get);
+    return arrayMeaningAs(elaboration, scope_, node, type);
+}
+
+
+// A value of `type` that is not a literal.
+private auto valueOfType(in Type type) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.value: Value;
+
+    return Value.ofPlace(/*place*/ 0, type);
+}
+
+
+// What the array literal at `node` means as one of `type`, a dynamic or a
+// static array.
+package Meaning arrayMeaningAs(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.checking: convertedMeaningAt;
+    import snakebite.frontends.rules.images: ofElements;
+    import snakebite.frontends.rules.initials: writeImage;
+    import snakebite.frontends.rules.layouts: factsOf;
+    import std.range: walkLength;
+
+    const length = scope_.children(node).walkLength;
+    const isStatic = elaboration.kindOf(type) == TypeTable.Kind.staticArray;
+    if (isStatic && length != elaboration.lengthOf(type))
+        scope_.notImplemented(
+            node,
+            "an array literal with another length than its static array",
+        );
+    const element = elaboration.nextOf(type);
+    const size = factsOf(elaboration, element).size;
+    // `auto`: it gets its bytes.
+    auto image = new ubyte[length * size];
+    size_t start;
+    foreach (child; scope_.children(node)) {
+        const meaning =
+            convertedMeaningAt(elaboration, scope_, child, element);
+        if (!meaning.isValue)
+            return Meaning.invalid;
+        const value = elaboration.valueOf(meaning);
+        writeImage(elaboration, value, image[start .. start + size]);
+        start += size;
+    }
+    return elaboration.ofValue(ofElements(elaboration, type, image));
+}

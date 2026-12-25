@@ -183,6 +183,17 @@ private Value localValue(Reading)(
     // Only the type of a part that D drops counts.
     if (Reading.hasCode && !reading.isOwn(meaning.local)
             && !reading.isDropped) {
+        if (!local.initializer.isNone) {
+            import snakebite.frontends.rules.checking: knownValue, ofLocal;
+
+            // `auto`: the rules change it.
+            auto elaboration = reading.elaboration;
+            const known =
+                ofLocal(*elaboration, reading.source, meaning, node);
+            const value =
+                knownValue(*elaboration, reading.source, known, node);
+            return value.isUsable ? value : reading.invalid;
+        }
         // The code runs while the program compiles, and only a variable that
         // cannot change can have a value then.
         enum fixed = Qualifiers.const_ | Qualifiers.immutable_;

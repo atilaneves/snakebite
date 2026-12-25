@@ -96,8 +96,13 @@ package Nullable!Value convertedText(Reading)(
             || elaboration.kindOf(value.type) != TypeTable.Kind.dynamicArray)
         return Nullable!Value.init;
     const element = elaboration.nextOf(type);
-    if (!element.isCharacter)
+    if (!element.isCharacter) {
+        const isOfArray = kind == TypeTable.Kind.staticArray
+            && !elaboration.nextOf(value.type).isCharacter;
+        if (isOfArray)
+            reading.notImplemented(node, "this array constant as a static array");
         return Nullable!Value.init;
+    }
 
     const isArray = kind == TypeTable.Kind.staticArray;
     const canChange = (element.qualifiers

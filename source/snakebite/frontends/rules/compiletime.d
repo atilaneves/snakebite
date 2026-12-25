@@ -27,6 +27,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
+    import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import std.conv: text;
 
@@ -121,7 +122,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case functionLiteral:
             return literalMeaning(elaboration, scope_, node);
         case arrayLiteral:
-            scope_.notImplemented(node, "an array literal at compile time");
+            return arrayMeaning(elaboration, scope_, node);
         case comma:
             scope_.notImplemented(node, "a `,` at compile time");
         case missing:
@@ -187,6 +188,23 @@ package Meaning oneMeaningOf(Lookup)(
 }
 
 
+// As `oneMeaningOf`, where D needs a value. A function that needs no argument
+// gives one.
+package Meaning valueMeaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.calls: isFunctionTemplate;
+    import snakebite.frontends.rules.evaluation: evaluated;
+
+    const meaning = oneMeaningOf(elaboration, scope_, node);
+    const isFunction = meaning.isFunction
+        || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
+    return isFunction ? evaluated(elaboration, scope_, node) : meaning;
+}
+
+
 // The type at `node`, or null when it is not a valid type.
 package Nullable!Type typeAt(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -205,7 +223,7 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const meaning = oneMeaningOf(elaboration, scope_, node);
+    const meaning = valueMeaningOf(elaboration, scope_, node);
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
