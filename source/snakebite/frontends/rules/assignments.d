@@ -203,6 +203,27 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// As `assignment`, when something uses the result. D gives an assignment of one
+// value to each element of a static array the type of a slice.
+package Value usedAssignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.arrays: isForEachElement;
+
+    const result = assignment(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    const value = reading.parts!AssignParts(node).value;
+    if (isForEachElement(reading, value, result.type))
+        reading.notImplemented(
+            node,
+            "the value of an assignment to each element",
+        );
+    return result;
+}
+
+
 // Stops at the assignment at `node` when the new value changes what gives the
 // address of `target`: some compilers read that after they make the value. They
 // agree on an element of a slice in a variable, because its index has a check.

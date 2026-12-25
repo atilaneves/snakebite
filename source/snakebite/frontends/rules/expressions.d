@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.arrays: elementsAssignment, literalOf;
 import snakebite.frontends.rules.assignments:
-    assignment, compoundAssignment, Kept, step;
+    compoundAssignment, Kept, step, usedAssignment;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
@@ -20,7 +20,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: doubted, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Qualifiers, CastParts, isOfFunctions, Node, Operator;
+    BasicType, CastParts, isOfFunctions, Node, Operator, Qualifiers;
 
 
 // Reads the expression at `node` and writes its code. The result is where the
@@ -44,7 +44,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             const target = reading.node(reading.firstChild(node));
             return target.kind == slice
                 ? elementsAssignment(reading, node)
-                : assignment(reading, node);
+                : usedAssignment(reading, node);
         }
         case conditional:
             return conditionalValue(reading, node);

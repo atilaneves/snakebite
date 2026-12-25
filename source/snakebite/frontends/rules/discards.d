@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.assignments: Kept, step;
+import snakebite.frontends.rules.assignments: assignment, Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
@@ -56,7 +56,16 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, prefixStep:
+        case assign: {
+            const target = reading.node(reading.firstChild(node));
+            if (item.operator != Operator.none
+                    || target.kind == Node.Kind.slice)
+                return dropped(Use.effect);
+            const value = assignment(reading, node);
+            reading.drop(value);
+            return Discarded(value.withNoUse, Use.effect);
+        }
+        case prefixStep:
             return dropped(Use.effect);
         case call, name, slot, dot, moduleScope, instance: {
             // A name can be a call of a function, and a call the literal of a
