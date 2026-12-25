@@ -934,7 +934,6 @@ package(snakebite.frontends) struct Parser {
             with (Token.Kind) switch (token.kind) {
                 case concatenateAssign: missing("the operator `~=`");
                 case powerAssign: missing("the operator `^^=`");
-                case arrow: missing("a function literal");
                 default: return;
             }
         }
@@ -1304,6 +1303,8 @@ package(snakebite.frontends) struct Parser {
             case identifier:
                 if (token.isKeyword)
                     return keywordExpression;
+                if (startsLiteral(this))
+                    return functionLiteral(this);
                 const number = token.identifier;
                 advance;
                 addName(this, number, position);

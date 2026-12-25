@@ -505,6 +505,8 @@ package bool startsLiteral(ref Parser parser) @safe {
         return true;
     if (parser.token == Keyword.ref_)
         return parser.peek == Token.Kind.parenOpen;
+    if (parser.token.isName)
+        return parser.peek == Token.Kind.arrow;
     if (parser.token != Token.Kind.parenOpen)
         return false;
     // `auto`: `next` and `skipGroup` move it.
@@ -540,7 +542,9 @@ package void functionLiteral(ref Parser parser) @safe {
         parser.skipGroup;
         FunctionAttributes attributes;
         readAttributes(parser, attributes, Place.after);
-    } else if (parser.token == Token.Kind.braceOpen
+    } else if (parser.token.isName)
+        parser.advance;
+    else if (parser.token == Token.Kind.braceOpen
             && !hasStatement(parser.lexerAfterToken))
         parser.missing("a value in braces");
     if (parser.token == Token.Kind.arrow) {
@@ -619,8 +623,11 @@ package void literalBody(ref Parser parser) @safe {
     if (parser.token == Token.Kind.parenOpen) {
         calledWith(parser, record);
         readAttributes(parser, record.attributes, Place.after);
-    } else
+    } else {
+        if (parser.token.isName)
+            parser.missing("a function literal with a parameter with no type");
         record.calledWith = record.calledWithEnd = parser.nextNode;
+    }
     record.type = record.constraint = parser.nextNode;
     parser.absent;
 

@@ -228,8 +228,6 @@ package void aliased(ref Parser parser) @safe {
         return parser.wholeAssignment;
     if (parser.token == Token.Kind.at_)
         parser.missing("an attribute of an `alias`");
-    if (parser.peek == Token.Kind.arrow)
-        parser.missing("a function literal with a parameter with no type");
     parser.wholeType;
     if (parser.token == Token.Kind.parenOpen)
         parser.missing("the type of a function");
