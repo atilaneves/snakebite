@@ -8,6 +8,7 @@ import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
+import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -119,6 +120,10 @@ package Meaning aliasedMeaning(Lookup)(
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.traits)
         scope_.notImplemented(node, "an alias of a value that a trait gives");
+    // D permits it when the item is the name of a constant. The rules do not
+    // know of an item if it was a name.
+    if (kind == Node.Kind.index)
+        scope_.notImplemented(node, "an alias of a value in a sequence");
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
@@ -151,10 +156,14 @@ package Meaning constantMeaning(Lookup)(
                 valueNode,
                 "a constant with no value in a module that has a test",
             );
+        if (!value.isValue)
+            return Meaning.invalid;
+        const type = elaboration.valueOf(value).type;
+        // A trait does not see such a constant as a function.
+        if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+            scope_.notImplemented(valueNode, "a constant that is a function");
         // Only a parameter or a variable of a function can be `inout`.
-        const isInvalid = !value.isValue
-            || elaboration.hasInout(elaboration.valueOf(value).type);
-        return isInvalid ? Meaning.invalid : value;
+        return elaboration.hasInout(type) ? Meaning.invalid : value;
     }
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull || elaboration.hasInout(type.get))

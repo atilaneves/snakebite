@@ -64,24 +64,25 @@ package Meaning traitsMeaning(Lookup)(
             return parentOf(elaboration, scope_, node, meaning);
         }
         case isArithmetic_.value:
-            return each!isArithmeticType(elaboration, scope_, arguments);
+            return each!isArithmeticType(elaboration, scope_, node, arguments);
         case isFloating_.value:
-            return each!isFloatingType(elaboration, scope_, arguments);
+            return each!isFloatingType(elaboration, scope_, node, arguments);
         case isIntegral_.value:
-            return each!isIntegralType(elaboration, scope_, arguments);
+            return each!isIntegralType(elaboration, scope_, node, arguments);
         case isUnsigned_.value:
-            return each!isUnsignedType(elaboration, scope_, arguments);
+            return each!isUnsignedType(elaboration, scope_, node, arguments);
         case isScalar_.value:
-            return each!isScalarType(elaboration, scope_, arguments);
+            return each!isScalarType(elaboration, scope_, node, arguments);
         case isStaticArray_.value:
-            return each!isStaticArray(elaboration, scope_, arguments);
+            return each!isStaticArray(elaboration, scope_, node, arguments);
         case isAssociativeArray_.value:
-            return each!isAssociativeArray(elaboration, scope_, arguments);
+            return each!isAssociativeArray(elaboration, scope_, node, arguments);
         case isAbstractClass_.value, isFinalClass_.value:
             // No type that the rules have is a class.
             return each!((ref const types, in type) => false)(
                 elaboration,
                 scope_,
+                node,
                 arguments,
             );
         case isAbstractFunction_.value, isFinalFunction_.value,
@@ -275,11 +276,24 @@ private bool isFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    if (isLiteral(elaboration, meaning))
+        return true;
     if (!meaning.isSymbol)
         return meaning.isFunction;
     const symbol = elaboration.symbolOf(meaning);
     return elaboration.scopeOf(symbol.module_).template_(symbol.template_)
         .form == Template.Form.function_;
+}
+
+
+// Whether `meaning` is a function literal.
+private bool isLiteral(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    return meaning.isValue && elaboration.kindOf(
+        elaboration.valueOf(meaning).type,
+    ) == TypeTable.Kind.functionLiteral;
 }
 
 
@@ -291,15 +305,20 @@ private bool isAggregate(Lookup)(
 }
 
 
-// Whether the function or the aggregate `meaning` can use the variables of a
-// function around it. None is in a function, but an argument of an instance
-// around it can be from one.
+// Whether the function or the aggregate `meaning` uses, or can use, the
+// variables of a function around it. Only a literal can be in a function, but
+// an argument of an instance around another one can be from one.
 private bool isNested(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Meaning meaning,
 ) {
+    if (isLiteral(elaboration, meaning)) {
+        const type = elaboration.valueOf(meaning).type;
+        checkIsNoDelegate(elaboration, scope_, node, type);
+        return false;
+    }
     const instance = meaning.isType
         ? elaboration.declaredType(meaning.type).instance
         : meaning.isSymbol
@@ -308,6 +327,24 @@ private bool isNested(Lookup)(
     if (!instance.isNone || meaning.isFunction)
         scope_.notImplemented(node, "this trait of what is in a template");
     return false;
+}
+
+
+// Stops when the function literal that has `type` is in a function: it is a
+// delegate when it uses a variable of that function.
+private void checkIsNoDelegate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    // Not `auto`, which is `const` here: the loop goes out.
+    InstanceIndex around = elaboration.declaredType(type).instance;
+    while (!around.isNone) {
+        if (elaboration.templateOf(around).isFunction)
+            scope_.notImplemented(node, "this trait of a function literal");
+        around = elaboration.instance(around).outer;
+    }
 }
 
 
@@ -392,8 +429,10 @@ private bool isUnsignedType(ref const TypeTable types, in Type type)
 private bool isScalarType(ref const TypeTable types, in Type type)
     @safe @nogc nothrow pure
 {
-    return isArithmeticType(types, type)
-        || types.kindOf(type) == TypeTable.Kind.pointer;
+    // The type of a function literal is a pointer.
+    const kind = types.kindOf(type);
+    return isArithmeticType(types, type) || kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.functionLiteral;
 }
 
 
@@ -416,6 +455,7 @@ private bool isAssociativeArray(ref const TypeTable types, in Type type)
 private Meaning each(alias isOne, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
+    in NodeIndex node,
     in Children arguments,
 ) {
     scope held = elaboration.startHolding;
@@ -428,8 +468,11 @@ private Meaning each(alias isOne, Lookup)(
         const own = typeOfArgument(elaboration, meaning);
         if (own.isNull)
             return Meaning.ofBool(false);
-        if (!isOne(elaboration, elaboration.valuesOf(own.get)))
+        const type = elaboration.valuesOf(own.get);
+        if (!isOne(elaboration, type))
             return Meaning.ofBool(false);
+        if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+            checkIsNoDelegate(elaboration, scope_, node, type);
     }
     return Meaning.ofBool(numArguments != 0);
 }
@@ -504,6 +547,12 @@ private Meaning areSame(Lookup)(
     const second = meaningOf(elaboration, scope_, secondNode);
     if (!first.isValid || !second.isValid)
         return Meaning.invalid;
+    if (elaboration.isImportedTwice(first)
+            || elaboration.isImportedTwice(second))
+        scope_.notImplemented(
+            firstNode,
+            "`__traits(isSame)` of a template that two imports name",
+        );
     if (!first.isSequence && !second.isSequence)
         return Meaning.ofBool(
             isSameDeclaration(first, second) && (!first.isValue

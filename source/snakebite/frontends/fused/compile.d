@@ -109,7 +109,6 @@ private struct Compilation {
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
         return checkModule(elaboration, Modules.root) == Validity.invalid
-                || elaboration.hasEndlessTemplate
             ? Validity.invalid
             : addStartData(elaboration);
     }

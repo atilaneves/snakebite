@@ -53,7 +53,10 @@ package Meaning memberNamed(Lookup)(
         case symbol:
             // D can call a function with no `()`, and gives each template a
             // name.
-            if (isTextOf(name) || isFunctionTemplate(elaboration, base))
+            const isHard = isTextOf(name)
+                || isFunctionTemplate(elaboration, base)
+                || elaboration.isImportedTwice(base);
+            if (isHard)
                 scope_.notImplemented(node, "a member of a template");
             return Meaning.invalid;
         case container:

@@ -1821,6 +1821,14 @@ package(snakebite.frontends) struct Representation {
     ) const @safe {
         source.notImplemented(position, construct);
     }
+
+    // Stops the compile at the error `message` in the program at `node`.
+    package(snakebite.frontends) noreturn refuse(
+        in NodeIndex node,
+        in char[] message,
+    ) const @safe {
+        source.refuse(positionOf(node), message);
+    }
 }
 
 

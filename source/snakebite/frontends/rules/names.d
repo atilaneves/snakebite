@@ -238,8 +238,11 @@ private Meaning declaredMeaning(Lookup)(
         // dmd refuses the same constant.
         const isSame = isFirstImported && !declaration.import_.isNone
             && result == meaning;
-        if (isSame && !meaning.isValue)
+        if (isSame && !meaning.isValue) {
+            if (meaning.isSymbol)
+                elaboration.noteImportedTwice(meaning);
             continue;
+        }
         if (!result.isValid || !meaning.isValid)
             return Meaning.invalid;
         if (!isFirstTemplate || !isTemplate)

@@ -900,16 +900,19 @@ private Value element(Reading)(
             "an element of a static array that is not a variable",
         );
     if (array.isText && isSlice && index.isConstant) {
+        if (index.constant < reading.lengthOfText(array))
+            return characterOf(reading, array, index.constant);
         // dmd refuses the index when it folds the constants.
-        if (index.constant >= reading.lengthOfText(array)) {
-            if (reading.elaboration.isInTypeof)
-                reading.notImplemented(
-                    node,
-                    "a constant index that a string does not have",
-                );
-            return reading.invalid;
-        }
-        return characterOf(reading, array, index.constant);
+        const type = reading.elaboration.nextOf(array.type);
+        // `auto`: it gets the qualifiers.
+        auto character = reading.unfoldable(type.basic);
+        if (reading.isInvalid && reading.elaboration.isInTypeof)
+            reading.notImplemented(
+                node,
+                "a constant index that a string does not have",
+            );
+        character.type = type;
+        return character;
     }
 
     const type = reading.elaboration.nextOf(array.type);

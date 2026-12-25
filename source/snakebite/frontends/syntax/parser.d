@@ -1061,6 +1061,15 @@ package(snakebite.frontends) struct Parser {
         fail;
     }
 
+    // Whether the nodes from `first` on are a type that starts with a keyword
+    // and has a `*` or a `[]`. For D a `(` after it is a syntax error.
+    private bool isPointerOrArray(in NodeIndex first) const {
+        const kind = _nodes.kindOfLate(first);
+        return _syntax.node(first).kind == Node.Kind.basicType
+            && (kind == Node.Kind.pointer || kind == Node.Kind.index
+                || kind == Node.Kind.slice);
+    }
+
     // The nodes from `first` on are an expression, not a type.
     private void noteExpression(in NodeIndex first) {
         if (first == _possibleType._first)
@@ -1136,15 +1145,24 @@ package(snakebite.frontends) struct Parser {
         const cast_ = open(Node.Kind.cast_);
         advance;
         expect(Token.Kind.parenOpen);
-        if (token == Token.Kind.parenClose
-                || (qualifierOf(token) != Qualifiers.none
-                    && peek == Token.Kind.parenClose))
+        if (hasOnlyQualifiers)
             missing("a cast that only changes the qualifiers");
         wholeType;
         expect(Token.Kind.parenClose);
         nested!unary;
         _nodes.close(cast_);
         noteExpression(cast_);
+    }
+
+    // Whether there are only qualifiers before the next `)`, or nothing.
+    private bool hasOnlyQualifiers() {
+        // `auto`: the loop moves it.
+        auto lexer = lexerAfterToken;
+        // Not `auto`, which is `const` here: as `lexer`.
+        Token next = token;
+        while (qualifierOf(next) != Qualifiers.none)
+            next = lexer.next;
+        return next == Token.Kind.parenClose;
     }
 
     private void prefix(in Node.Kind kind, in Operator operator) {
@@ -1177,6 +1195,8 @@ package(snakebite.frontends) struct Parser {
                     postfixStep(first, Operator.subtract);
                     break;
                 case parenOpen:
+                    if (!isInParentheses && isPointerOrArray(first))
+                        return fail;
                     const call =
                         _nodes.startLate(first, Node.ofKind(Node.Kind.call));
                     arguments;
