@@ -20,21 +20,28 @@ import std.typecons: nullable, Nullable;
 package(snakebite.frontends) Meaning meaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
-    import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
+    import snakebite.frontends.rules.names:
+        lateMeaning, moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import std.conv: text;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
         case slot:
             return slotMeaning(elaboration, scope_, node);
+        case lateName:
+            return lateMeaning(elaboration, scope_, node);
         case name:
             return moduleMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
@@ -133,7 +140,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                 uninitialized, compound, expression, if_, while_, do_, for_,
                 return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                staticIf, staticForeach, staticAssert, assert_, mixin_,
+                mixinDeclaration:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -171,12 +179,16 @@ private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
 package Meaning oneMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.checking: ofLocal;
     import snakebite.frontends.rules.evaluation: evaluated, withValue;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     if (scope_.node(node).kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
     const meaning = meaningOf(elaboration, scope_, node);
@@ -292,8 +304,13 @@ private bool isOfAggregates(Lookup)(
 package Nullable!bool staticCondition(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Nullable!bool.init;
     const inside = scope_.reading(Reads.whatDecides);
     final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
         case not: {
@@ -409,12 +426,15 @@ private Meaning typeOf(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D does not check the attributes of what a `typeof` calls.
     const outer = elaboration.isInTypeof.setUntilEnd(true);
-    const child = scope_.firstChild(node);
     const inside = scope_.reading(Reads.all);
+    const child = unmixed(elaboration, inside, scope_.firstChild(node));
+    if (child.isNone)
+        return Meaning.invalid;
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {
         const type = checkedType(elaboration, inside, child);

@@ -48,10 +48,12 @@ package struct Entity {
 
 
 // What the expression at `node` is.
-package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
+package Entity entityOf(Reading)(ref Reading reading, in NodeIndex written) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.expressions: valueAt = expression;
 
+    const node = unmixed(reading, written);
     if (reading.isInvalid)
         return Entity(Value.init);
     final switch (reading.node(node).kind) with (Node.Kind) {
@@ -88,7 +90,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 cast_, andAnd, orOr, not, assign, prefixStep, postfixStep,
                 comma:
             return Entity(valueAt(reading, node));
-        case name, slot, moduleScope, instance, null_, otherLiteral, string_,
+        case name, lateName, slot, moduleScope, instance, null_, otherLiteral, string_,
                 functionLiteral, missing, arrayLiteral, is_,
                 basicType, obsoleteType, qualified, pointer, typeof_, vector:
         // The meaning at compile time stops at each of these.
@@ -97,7 +99,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -1150,7 +1152,7 @@ package void failBounds(Reading, size_t numPlaces)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const fileAndLine = reading.fileAndLine(
-        elaboration.fileNameAddress(reading.source.module_),
+        elaboration.fileNameAddress(reading.source, node),
         elaboration.lineOf(reading.source, node),
     );
     enum numBefore = fileAndLine.length;

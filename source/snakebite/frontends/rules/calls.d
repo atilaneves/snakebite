@@ -79,11 +79,15 @@ package bool isFunctionTemplate(Lookup)(
 
 // What the callee at `node` of a call means. Holds its arguments when it is a
 // template with arguments.
-private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
+private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex written) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.entities: entityOf;
     import snakebite.frontends.rules.plainfunctions: areFunctions;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
 
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return Meaning.invalid;
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.dot)
         return calledMember(reading, node);

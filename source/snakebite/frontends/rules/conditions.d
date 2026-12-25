@@ -98,11 +98,14 @@ package void checkCondition(Reading)(
 // which part cannot be reached.
 package Condition branchOn(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in NodeIndex written,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
     in ConditionOf place = ConditionOf.other,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const node = unmixed(reading, written);
     if (reading.isInvalid)
         return Condition.init;
     const item = reading.node(node);

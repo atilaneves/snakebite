@@ -94,7 +94,7 @@ private Nullable!Named namedAt(Lookup)(
                 qualified, pointer, typeof_, vector, alias_, enumConstant,
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                staticAssert, assert_, lateName, mixin_, mixinDeclaration:
             return Nullable!Named.init;
     }
 }
@@ -181,7 +181,8 @@ private Nullable!Named namedByInstance(Lookup)(
             return Named(instance.module_, index).nullable;
         case alias_:
             return namedAt(elaboration, instance, template_.value);
-        case functionTemplate, function_, literal:
+        case functionTemplate, function_, literal, mixedStatements,
+                mixedDeclarations:
             return Nullable!Named.init;
         case block, struct_, union_:
             return template_.eponymousSlot.isNone

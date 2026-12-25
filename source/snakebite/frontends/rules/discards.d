@@ -40,11 +40,13 @@ package struct Discarded {
 
 
 // Reads the expression at `node`, whose value nothing uses.
-package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
+package Discarded discarded(Reading)(ref Reading reading, in NodeIndex written) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: typeAt;
     import std.conv: text;
 
+    const node = unmixed(reading, written);
     // Reads the expression as one whose value something uses.
     Discarded dropped(in Use use) {
         const value = expression(reading, node);
@@ -67,7 +69,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         }
         case prefixStep:
             return dropped(Use.effect);
-        case call, name, slot, dot, moduleScope, instance: {
+        case call, name, lateName, slot, dot, moduleScope, instance: {
             // A name can be a call of a function, and a call the literal of a
             // struct.
             const start = reading.mark;
@@ -131,7 +133,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

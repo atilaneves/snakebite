@@ -57,12 +57,14 @@ package(snakebite.frontends) Validity parseTemplateBody(
 
 // Gives the names of the template that the text is in their meaning, for the
 // nodes from `first` on: they can use a name before its declaration.
-private void bindInBlock(ref Parser parser, in NodeIndex first) @safe {
+package void bindInBlock(ref Parser parser, in NodeIndex first) @safe {
     import snakebite.frontends.syntax.aliasassignments: checkAliasAssignments;
 
     if (parser.isInvalid)
         return;
     bindLaterNames(parser, first, parser.nextNode, /*depth*/ 0);
+    if (parser.hasOwnMixin)
+        delayNames(parser, first, parser.nextNode, /*depth*/ 0);
     checkAliasAssignments(parser, first);
 }
 
@@ -109,6 +111,37 @@ package void bindLaterNames(
 }
 
 
+// Makes each name from `index` to `end` one that the rules look for later when
+// the template that the text is in, whose block has a mixin, does not declare
+// it itself. `depth` is as for `bindLaterNames`.
+private void delayNames(
+    ref Parser parser,
+    NodeIndex index,
+    in NodeIndex end,
+    in uint depth,
+) @safe {
+    while (index != end) {
+        const node = parser.node(index);
+        if (node.kind == Node.Kind.template_) {
+            delayNames(
+                parser,
+                parser.firstChild(index),
+                node.end,
+                depth + 1,
+            );
+            index = node.end;
+            continue;
+        }
+        const isOutside = node.kind == Node.Kind.slot
+            && (node.slotUse.depth > depth || (node.slotUse.depth == depth
+                && isParameter(parser, node.slotUse.slot)));
+        if (isOutside || node.kind == Node.Kind.name)
+            parser.setNode(index, Node.ofLateName(node.name));
+        index = NodeIndex(index.value + 1);
+    }
+}
+
+
 // Adds the node of a use of `identifier` in a template.
 package void addName(
     ref Parser parser,
@@ -117,6 +150,10 @@ package void addName(
 ) @safe {
     const nameIndex = parser.nameOf(identifier);
     const name = parser.templateNameOf(identifier);
+    if (parser.isLate(name)) {
+        parser.add(Node.ofLateName(nameIndex), position);
+        return;
+    }
     if (name.isNull) {
         parser.add(Node.ofName(nameIndex), position);
         return;

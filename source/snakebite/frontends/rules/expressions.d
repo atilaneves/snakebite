@@ -25,10 +25,12 @@ import snakebite.frontends.syntax.representation:
 
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
-package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
+package Value expression(Reading)(ref Reading reading, in NodeIndex written) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
+    const node = unmixed(reading, written);
     if (reading.isInvalid)
         return Value.init;
     const wanted = reading.takeWanted;
@@ -72,7 +74,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, slot, dot, index, slice, moduleScope, instance, addressOf,
+        case name, lateName, slot, dot, index, slice, moduleScope, instance,
+                addressOf,
                 dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
@@ -86,7 +89,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -225,9 +228,14 @@ package Value lastOperand(Reading)(ref Reading reading, in NodeIndex node) {
 // cast.
 package Value converted(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in NodeIndex written,
     in Type type,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return Value.init;
     if (reading.node(node).kind == Node.Kind.arrayLiteral) {
         const literal = literalOf(reading, node, type);
         if (!literal.isNull)

@@ -311,8 +311,18 @@ private struct Compilation {
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
     }
 
-    // The name of the source file of `module_` as the program sees it.
-    package(snakebite.frontends) string fileNameOf(in ModuleIndex module_) {
+    // The name of the source file of `module_` with the byte `position` as the
+    // program sees it.
+    package(snakebite.frontends) string fileNameOf(
+        in ModuleIndex module_,
+        in uint position,
+    ) {
+        return modules.syntaxOf(module_)
+            .source
+            .fileNameAt(position, fileNameOf(module_));
+    }
+
+    private string fileNameOf(in ModuleIndex module_) {
         return module_ == Modules.root
             ? _fileName
             : modules.syntaxOf(module_).fileName;

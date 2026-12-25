@@ -42,9 +42,8 @@ package struct TemplateScope {
     // For each identifier, the last name that has it, or none. An identifier
     // with no item has none.
     private Column!(Place, IdentifierNumber) _latest;
-    // Where the text of the parse starts, and how many names it had there.
-    private uint _start;
-    private uint _numEntered;
+    // How many of the names are those of mixins.
+    private uint _numMixins;
 
     // `numIdentifiers` is an estimate of the number of identifiers.
     package this(in size_t numIdentifiers) {
@@ -70,23 +69,29 @@ package struct TemplateScope {
         removeFrom(Place(0));
         _position = Position.init;
         enter(syntax, template_, start);
-        _start = start;
-        _numEntered = _names.length;
     }
 
     private void enter(
         scope const Representation* syntax,
         in TemplateIndex template_,
-        in uint start,
+        in uint position,
     ) {
         if (template_.isNone)
             return;
         const record = syntax.template_(template_);
+        const start = syntax.placeIn(template_, position);
         enter(syntax, record.outer, start);
-        foreach (name; syntax.namesOf(template_))
+        foreach (name; syntax.namesOf(template_)) {
             // The names of a template can be used before their declarations.
-            if (!record.isFunction || name.start <= start)
-                put(name);
+            if (record.isFunction && name.start > start)
+                continue;
+            // Not `auto`, which is `const` here: it can get another end.
+            TemplateName entered = name;
+            // The text of this parse is all before the end.
+            if (name.end > start)
+                entered.end = uint.max;
+            put(entered);
+        }
         _position = Position(
             template_,
             record.level,
@@ -108,6 +113,7 @@ package struct TemplateScope {
         }
         _names.put(name);
         _hidden.put(before);
+        _numMixins += name.kind == TemplateName.Kind.mixin_;
     }
 
     // Takes out the names from `first` on.
@@ -115,6 +121,7 @@ package struct TemplateScope {
         while (_names.length != first.value) {
             const last = Place(_names.length - 1);
             const identifier = _names[last].identifier;
+            _numMixins -= _names[last].kind == TemplateName.Kind.mixin_;
             if (!identifier.isNone && _latest[identifier] == last)
                 _latest[identifier] = _hidden[last];
             _names.truncate(last.value);
@@ -178,11 +185,35 @@ package struct TemplateScope {
         return place;
     }
 
-    // Whether the text can use the name. One that was there at the start can
-    // have its end after the text of this parse.
+    // Whether the text can use the name.
     private bool isVisible(in Place place) const @nogc {
-        const end = _names[place].end;
-        return end == uint.max || (place.value < _numEntered && end > _start);
+        return _names[place].end == uint.max;
+    }
+
+    // Whether a mixin that the text can use can declare a name that hides
+    // `name`, which is null when the text finds none. D does not permit that for
+    // a name of the function or of the block that the mixin is in, but for a
+    // parameter of a template.
+    package bool isLate(in Nullable!TemplateName name) const @nogc {
+        if (_numMixins == 0)
+            return false;
+        foreach_reverse (index; 0 .. _names.length) {
+            const mixin_ = _names.items[index];
+            if (mixin_.kind != TemplateName.Kind.mixin_
+                    || !isVisible(Place(index)))
+                continue;
+            return name.isNull || mixin_.level > name.get.level
+                || (mixin_.level == name.get.level && name.get.isParameter);
+        }
+        return false;
+    }
+
+    // Whether the block of the template that the text is in has a mixin.
+    package bool hasOwnMixin() const @nogc {
+        import std.algorithm.searching: any;
+
+        return _numMixins != 0
+            && ownNames.any!(name => name.kind == TemplateName.Kind.mixin_);
     }
 
     // The slot that `identifier` has in the template that the text is in, or

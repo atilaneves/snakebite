@@ -472,7 +472,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         const name =
             record.nameNode.isNone ? record.calledWith : record.nameNode;
         reading.trapAtEnd(
-            elaboration.fileNameOf(reading.source),
+            elaboration.fileNameOf(reading.source, name),
             elaboration.lineOf(reading.source, name),
         );
     } else if (flow.possible.falls)

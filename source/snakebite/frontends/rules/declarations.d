@@ -42,7 +42,7 @@ package Meaning moduleDeclaration(Lookup)(
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 typeof_, vector, is_, traits, enumMember, field,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                staticAssert, assert_, lateName, mixin_, mixinDeclaration:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -96,7 +96,8 @@ private Meaning declared(Lookup)(
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
                 field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, lateName, mixin_,
+                mixinDeclaration:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -109,10 +110,14 @@ private Meaning declared(Lookup)(
 package Meaning aliasedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.properties: isEnumMember;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     const meaning = meaningOf(elaboration, scope_, node);
     if (!meaning.isValue)
         return meaning;
@@ -120,6 +125,7 @@ package Meaning aliasedMeaning(Lookup)(
     if (kind == Node.Kind.traits)
         scope_.notImplemented(node, "an alias of a value that a trait gives");
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
+        || kind == Node.Kind.lateName
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
         || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
@@ -133,11 +139,15 @@ package Meaning constantMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex typeNode,
-    in NodeIndex valueNode,
+    in NodeIndex writtenValue,
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
 
+    const valueNode = unmixed(elaboration, scope_, writtenValue);
+    if (valueNode.isNone)
+        return Meaning.invalid;
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = valueMeaningOf(elaboration, inside, valueNode);
@@ -222,6 +232,7 @@ package bool declareOne(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.mixins: declareMixed;
     import std.conv: text;
 
     const item = scope_.node(node);
@@ -270,6 +281,8 @@ package bool declareOne(Lookup)(
             const truth = staticCondition(elaboration, scope_, condition);
             return !truth.isNull && truth.get;
         }
+        case mixinDeclaration:
+            return declareMixed(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -281,7 +294,7 @@ package bool declareOne(Lookup)(
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 typeof_, vector, is_, traits, enumMember, field,
-                templateParameter, assert_:
+                templateParameter, assert_, lateName, mixin_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

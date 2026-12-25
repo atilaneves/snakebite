@@ -128,14 +128,18 @@ package Meaning convertedMeaning(Lookup)(
 package Meaning convertedMeaningAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
     in Type type,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.arrayconstants: arrayMeaningAs;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.evaluation: evaluated;
     import snakebite.frontends.rules.expressions: converted;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     const item = scope_.node(node);
     const kind = elaboration.kindOf(type);
     // D gives a literal the type that its use needs.
@@ -186,7 +190,7 @@ package Meaning ofLocal(Lookup)(
             stopAtRuntime(scope_, node);
         return convertedMeaningAt(
             elaboration,
-            scope_,
+            elaboration.scopeOf(local.instance),
             local.initializer,
             local.type,
         );

@@ -162,11 +162,15 @@ private Meaning compiles(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkedMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
     const inside = scope_.reading(Reads.all);
-    foreach (argument; arguments.save) {
+    foreach (written; arguments.save) {
+        const argument = unmixed(elaboration, inside, written);
+        if (argument.isNone)
+            return Meaning.ofBool(false);
         // The operands need no value that is known at compile time.
         const isLogical = scope_.node(argument).isLogical;
         const meaning = isLogical

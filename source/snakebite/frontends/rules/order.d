@@ -9,6 +9,7 @@ module snakebite.frontends.rules.order;
 private:
 
 
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -47,7 +48,10 @@ package Value heldForCall(Reading)(
 }
 
 
-private bool canDivide(Reading)(ref Reading reading, in NodeIndex node) {
+private bool canDivide(Reading)(ref Reading reading, in NodeIndex written) {
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return false;
     const item = reading.node(node);
     const hasOperator =
         item.kind == Node.Kind.binary || item.kind == Node.Kind.assign;
@@ -72,7 +76,10 @@ package Value placedBefore(Reading)(
 
 
 // Whether the code of the expression at `node` can change a variable.
-package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
+package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return false;
     const item = reading.node(node);
     if (!item.assigns)
         return false;
@@ -85,7 +92,10 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
 
 // Whether the code of the expression at `node` can end the program or the
 // function in another way than a load from a null pointer does.
-private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
+private bool canStop(Reading)(ref Reading reading, in NodeIndex written) {
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return false;
     final switch (reading.node(node).kind) with (Node.Kind) {
         // A division can fail, but dmd and ldc do not agree on the order of
         // that and of the load of the other operand.
@@ -98,7 +108,7 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
         case dot:
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
-        case name, moduleScope, instance, index, slice, call, comma,
+        case name, lateName, moduleScope, instance, index, slice, call, comma,
                 functionLiteral, missing, arrayLiteral, is_, traits,
                 obsoleteType, qualified, pointer, typeof_, vector:
         // None of these is an expression.
@@ -107,7 +117,7 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration:
         case Node.Kind.expression:
             return true;
     }
@@ -126,7 +136,10 @@ private bool anyChild(alias predicate, Reading)(
 
 
 // Whether the expression at `node` has a `$` in it.
-package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
+package bool hasDollar(Reading)(ref Reading reading, in NodeIndex written) {
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return false;
     return reading.node(node).kind == Node.Kind.dollar
         || anyChild!hasDollar(reading, node);
 }

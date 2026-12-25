@@ -30,20 +30,23 @@ package(snakebite) enum Validity {
 // Stops at a text for which the lexer does not have all the rules of D: the
 // characters that end a line and are not ASCII, and what is not UTF-8.
 private void checkEncoding(ref const Representation syntax) @safe {
+    if (!hasKnownEncoding(syntax.text))
+        syntax.notImplementedAt(
+            /*position*/ 0,
+            "a text with a Unicode line end or with bytes that are not UTF-8",
+        );
+}
+
+
+private bool hasKnownEncoding(in char[] text) @safe {
     import std.algorithm.searching: all, canFind;
     import std.ascii: isASCII;
     import std.uni: lineSep, paraSep;
     import std.utf: byCodeUnit, byDchar, replacementDchar;
 
-    const text = syntax.text;
-    if (text.byCodeUnit.all!isASCII)
-        return;
     // `byDchar` gives the replacement character for what is not UTF-8.
-    if (text.byDchar.canFind(lineSep, paraSep, replacementDchar))
-        syntax.notImplementedAt(
-            /*position*/ 0,
-            "a text with a Unicode line end or with bytes that are not UTF-8",
-        );
+    return text.byCodeUnit.all!isASCII
+        || !text.byDchar.canFind(lineSep, paraSep, replacementDchar);
 }
 
 
@@ -55,6 +58,8 @@ package(snakebite.frontends) struct Parser {
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
         functionLiteral, startsLiteral;
+    import snakebite.frontends.syntax.mixins:
+        mixedPart, mixinDeclaration, startsMixedText;
     import snakebite.frontends.syntax.templates: addName;
     import snakebite.frontends.syntax.types:
         basicPart, basicSuffixes, basicTypeOf, bracketSuffix, dotSuffix,
@@ -164,6 +169,14 @@ package(snakebite.frontends) struct Parser {
         return _templates.find(identifier);
     }
 
+    package bool isLate(in Nullable!TemplateName name) const {
+        return _templates.isLate(name);
+    }
+
+    package bool hasOwnMixin() const {
+        return _templates.hasOwnMixin;
+    }
+
     package IdentifierNumber identifierOf(in MemberSlot slot) const {
         return _templates.identifierOf(slot);
     }
@@ -195,6 +208,10 @@ package(snakebite.frontends) struct Parser {
 
     package bool isInInnermostBlock(in IdentifierNumber identifier) const {
         return _templates.isInBlock(identifier);
+    }
+
+    package bool isInBrackets() const {
+        return _isInBrackets;
     }
 
     package bool isInTrial() const {
@@ -320,7 +337,22 @@ package(snakebite.frontends) struct Parser {
 
     // The text is in the `[]` of an index or a slice until the result goes.
     package auto enterBrackets() return @nogc {
-        return _isInBrackets.setUntilEnd(true);
+        return enterBrackets(/*isInside*/ true);
+    }
+
+    package auto enterBrackets(in bool isInside) return @nogc {
+        return _isInBrackets.setUntilEnd(isInside);
+    }
+
+    // The statements up to the end of the text.
+    package void statementsUntilEnd() {
+        while (token != Token.Kind.end)
+            nested!statement(Place.inBlock);
+    }
+
+    // Stops at bytes in `text` for which the lexer does not have the rules.
+    package static bool hasForeignEnds(in char[] text) {
+        return !hasKnownEncoding(text);
     }
 
     package noreturn missing(in char[] construct) {
@@ -527,6 +559,12 @@ package(snakebite.frontends) struct Parser {
                 return declarationIn(place);
             case auto_, const_, immutable_, inout_, shared_:
                 return variablesIn(place);
+            case mixin_:
+                if (startsVariable)
+                    return variablesIn(place);
+                return startsMixedText(this)
+                    ? mixinIn(place)
+                    : expressionOrMissingMixin;
             // `typeof(a);` is an expression with no effect.
             case typeof_:
                 return startsVariable
@@ -588,6 +626,19 @@ package(snakebite.frontends) struct Parser {
         closeFor(node);
     }
 
+    private void mixinIn(in Place place) {
+        const node = openFor(place);
+        mixinDeclaration(this);
+        closeFor(node);
+    }
+
+    private void expressionOrMissingMixin() {
+        if (peek == Token.Kind.parenOpen)
+            expressionStatement;
+        else
+            missingStatement;
+    }
+
     private void variablesIn(in Place place) {
         const node = openFor(place);
         variables;
@@ -607,12 +658,13 @@ package(snakebite.frontends) struct Parser {
             _nodes.close(compound);
     }
 
-    // Whether the name or the `typeof` at the position is the start of a type
+    // Whether the name, the `typeof` or the `mixin` at the position is the start
+    // of a type
     // and the name of a variable follows that type.
     private bool startsVariable() {
         // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;
-        const isTypeof = token == Keyword.typeof_
+        const isTypeof = (token == Keyword.typeof_ || token == Keyword.mixin_)
             && lexer.next == Token.Kind.parenOpen && lexer.skipGroup;
         const isName = token.isName
             || (token == Token.Kind.dot && lexer.next.isName);
@@ -1263,7 +1315,7 @@ package(snakebite.frontends) struct Parser {
         noteExpression(first);
     }
 
-    private void arguments() {
+    package void arguments() {
         advance;
         while (token != Token.Kind.parenClose) {
             nested!assignment;
@@ -1521,6 +1573,13 @@ package(snakebite.frontends) struct Parser {
                 return;
             case __traits_:
                 traitsExpression(this);
+                return;
+            case mixin_:
+                // Such a text can only be a type where this text can be one.
+                mixedPart(
+                    this,
+                    /*canBeType*/ _nodes.next == _possibleType._first,
+                );
                 return;
             default:
                 if (!startsType(token))

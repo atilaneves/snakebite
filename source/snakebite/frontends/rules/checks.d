@@ -218,7 +218,7 @@ private bool isValidNow(Lookup)(
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
                 field, templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                staticAssert, assert_, lateName, mixin_, mixinDeclaration:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

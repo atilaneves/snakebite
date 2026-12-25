@@ -51,34 +51,123 @@ private Meaning laterMeaning(Lookup)(
         return member;
 
     const name = scope_.node(node).name;
+    return meaningOutside(elaboration, scope_, owner, name, node);
+}
+
+
+// What the name at `node` means, which a mixin can declare.
+package Meaning lateMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const name = scope_.node(node).name;
+    return
+        meaningOutside(elaboration, scope_, scope_.instance, name, node);
+}
+
+
+// What `name`, which `node` uses, means in the first instance that has it, from
+// `innermost` on to the outside, or in the module.
+private Meaning meaningOutside(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in InstanceIndex innermost,
+    in NameIndex name,
+    in NodeIndex node,
+) {
     const identifier = scope_.identifierOf(name);
     // Not `auto`, which is `const` here: it goes out.
-    InstanceIndex around = owner;
+    InstanceIndex around = innermost;
+    // `auto`: as `around`, for a text that is in another one.
+    auto position = scope_.positionOf(node);
     while (!around.isNone) {
-        const meaning = meaningAround(elaboration, around, identifier);
+        const instance = elaboration.instance(around);
+        const outer = elaboration.scopeOf(around);
+        position = outer.placeIn(instance.template_, position);
+        const meaning =
+            meaningAround(elaboration, outer, identifier, position);
         if (meaning != Meaning.unset)
             return meaning;
-        around = elaboration.instance(around).outer;
+        around = instance.outer;
     }
     return moduleMeaning(elaboration, scope_, name, node);
+}
+
+
+// What `identifier` means at the byte `position` as a name that the instance of
+// `scope_` has, or `Meaning.unset`. A declaration of a mixin hides a parameter
+// of the template.
+private Meaning meaningAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+    in uint position,
+) {
+    import snakebite.frontends.rules.mixins: mixedMeaning;
+
+    const own = ownMeaning(elaboration, scope_, identifier, position);
+    if (own != Meaning.unset)
+        return own;
+    const mixed = mixedMeaning(elaboration, scope_, identifier, position);
+    return mixed == Meaning.unset
+        ? namedMeaning(
+            elaboration,
+            scope_,
+            identifier,
+            position,
+            AreParameters.yes,
+        )
+        : mixed;
+}
+
+
+// As `meaningAround`, for the names that the text of the template declares and
+// that are no parameters.
+package Meaning ownMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+    in uint position,
+) {
+    return namedMeaning(
+        elaboration,
+        scope_,
+        identifier,
+        position,
+        AreParameters.no,
+    );
+}
+
+
+private enum AreParameters : bool {
+    no,
+    yes,
 }
 
 
 // What the last declaration of `identifier` that the instance has means, or
 // `Meaning.unset` when it has none. An `is()` can declare the name of a
 // parameter again: an instance for which it does not match has the parameter.
-private Meaning meaningAround(Lookup)(
+private Meaning namedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in InstanceIndex index,
+    in Scope scope_,
     in IdentifierNumber identifier,
+    in uint position,
+    in AreParameters areParameters,
 ) {
     import snakebite.frontends.rules.declarations: demandMember;
     import std.algorithm.iteration: filter;
     import std.range: retro;
 
-    const scope_ = elaboration.scopeOf(index);
-    const names = scope_.namesOf(elaboration.instance(index).template_);
-    foreach (name; names.retro.filter!(a => a.isVisibleAs(identifier))) {
+    const template_ = elaboration.instance(scope_.instance).template_;
+    const names = scope_.namesOf(template_);
+    // A name of a function is not known before its declaration.
+    const isFunction = scope_.template_(template_).isFunction;
+    foreach (name; names.retro.filter!(a =>
+        a.identifier == identifier && a.isParameter == areParameters
+            && position < a.end && (!isFunction || a.start <= position)
+    )) {
         const known = elaboration.meaningIn(scope_, name.slot);
         const meaning = known == Meaning.unset
             ? demandMember(elaboration, scope_, name.slot)
@@ -100,6 +189,8 @@ package Meaning declaredIn(Lookup)(
     in InstanceIndex index,
     in IdentifierNumber identifier,
 ) {
+    import snakebite.frontends.rules.mixins: memberOf;
+
     const scope_ = elaboration.scopeOf(index);
     const template_ = elaboration.instance(index).template_;
     foreach (name; scope_.namesOf(template_)) {
@@ -117,7 +208,7 @@ package Meaning declaredIn(Lookup)(
         if (scope_.identifierOf(binding.name) == identifier)
             user.notImplemented(node, "a member that is an import");
     }
-    return meaningAround(elaboration, index, identifier);
+    return memberOf(elaboration, index, identifier);
 }
 
 

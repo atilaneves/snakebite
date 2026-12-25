@@ -154,6 +154,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
+        case mixinDeclaration:
+            return mixedStatements(reading, node);
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
@@ -192,9 +194,35 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumType, enumMember, field, templateParameter, aliasAssign:
+                enumType, enumMember, field, templateParameter, aliasAssign,
+                lateName, mixin_:
             internalFailure(text(kind, " is not a statement"));
     }
+}
+
+
+// The statements of the text of the mixin at `node`. They are in the block that
+// the mixin is in.
+private Flow mixedStatements(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.mixins: hasOwnNames, mixedInstance;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const instance = mixedInstance(*elaboration, reading.source, node);
+    const isValid = !instance.isNone
+        && hasOwnNames(*elaboration, reading.source, node, instance);
+    if (!isValid) {
+        reading.invalid;
+        return Flow.init;
+    }
+    const outer =
+        reading.source.setUntilEnd(elaboration.scopeOf(instance));
+    const template_ = elaboration.instance(instance).template_;
+    return statement(reading, reading.source.bodyOf(template_));
 }
 
 
@@ -392,7 +420,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
             const body_ = source.parts!StaticForeachParts(node).body_;
             return isAnyVisible(body_) ? Visible.unknown : Visible.no;
         }
-        case template_:
+        case template_, mixinDeclaration:
             return Visible.unknown;
         case compound, expression, if_, while_, do_, for_, return_, break_,
                 continue_, assert_, staticAssert, importedName, missing:
@@ -404,7 +432,8 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign:
+                enumMember, field, templateParameter, aliasAssign, lateName,
+                mixin_:
             internalFailure("this node is not a statement");
     }
 }
@@ -469,8 +498,10 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         declared.range = value.range;
         if (value.isConstant)
             declared.constant = value.constant;
-        else
+        else {
             declared.initializer = parts.initializer;
+            declared.instance = reading.source.instance;
+        }
     }
     const local = reading.elaboration.addLocal(declared);
     reading.elaboration
@@ -548,7 +579,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.placeOf(settled),
                 reading.factsOf(settled.type).size,
                 message,
-                reading.elaboration.fileNameOf(reading.source),
+                reading.elaboration.fileNameOf(reading.source, node),
                 reading.elaboration.lineOf(reading.source, node),
             );
         }

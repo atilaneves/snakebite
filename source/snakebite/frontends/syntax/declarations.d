@@ -129,9 +129,21 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 }
 
 
+// The declarations up to the end of the text of a mixin.
+package void declarationsUntilEnd(ref Parser parser) @safe {
+    while (parser.token != Token.Kind.end) {
+        if (parser.token == Token.Kind.braceClose)
+            return parser.fail;
+        declaration(parser);
+    }
+}
+
+
 // One declaration of a template or of a function.
 package void declaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: startsFunction;
+    import snakebite.frontends.syntax.mixins:
+        mixinDeclaration, startsMixedText;
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     const isPrivate = parser.token == Keyword.private_;
@@ -163,6 +175,8 @@ package void declaration(ref Parser parser) @safe {
         && startsEnumType(parser);
     if (!isLocalEnum && knownDeclaration(parser))
         return;
+    if (!isInFunction && startsMixedText(parser))
+        return mixinDeclaration(parser);
     if (!isInFunction && startsFunction(parser))
         return memberFunction(parser);
 

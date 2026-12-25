@@ -49,6 +49,14 @@ package struct Lexer {
         _position = position;
     }
 
+    // Goes to `position` in `source`, which got more text.
+    package void moveTo(in Source source, in uint position)
+        @safe @nogc nothrow pure
+    {
+        _text = source.text;
+        moveTo(position);
+    }
+
     private char at(in uint distance) const @safe @nogc nothrow pure {
         const index = _position + distance;
         return index < _text.length ? _text[index] : Source.end;

@@ -162,6 +162,14 @@ package struct TokenReader {
         advance;
     }
 
+    // Goes to `position`, in a text that the representation got after this was
+    // made. An error that was found in another text does not count.
+    package void startAt(in uint position) {
+        _validity = Validity.valid;
+        _lexer.moveTo(_syntax.source, position);
+        advance;
+    }
+
     // Makes `earlier`, a token that this read before, the present one again.
     package void backTo(in Token earlier) {
         _token = earlier;

@@ -10,6 +10,7 @@ import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings, Symbol;
+import snakebite.frontends.rules.mixins: MixedTexts;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -83,6 +84,11 @@ package(snakebite.frontends) struct Scope {
 //     did before;
 //   `chainOverload(module_, template_, next)`: makes `next` the overload after
 //     `template_`;
+//   `readMixedPart(module_, mixin_, around, text)`: what the text of a mixin
+//     that is an expression or a type is; the mixin is in the template
+//     `around`;
+//   `readMixedDeclarations(module_, mixin_, around, text)`: the same for one
+//     with statements or declarations;
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
 // It has also what the code of the functions needs:
@@ -98,8 +104,9 @@ package(snakebite.frontends) struct Scope {
 //     sets;
 //   `arguments(numArguments)`: storage for the arguments of a call;
 //   `planOf(hook)`: how to call a hook of druntime;
-//   `fileNameOf(module_)`: the name of a source file as the program sees it;
-//   `fileNameAddress(module_)`: the address of that name;
+//   `fileNameOf(module_, position)`: the name of the source file of a byte as
+//     the program sees it;
+//   `fileNameAddress(module_)`: the address of the name of a source file;
 //   `lineOf(module_, position)`: the line of a byte of a source file.
 //
 // It is a template because the rules do not know which frontend asks them.
@@ -109,6 +116,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package(snakebite.frontends) Meanings meanings;
     alias meanings this;
     private Instances _instances;
+    package MixedTexts mixedTexts;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
     private Column!Meaning _held;
@@ -181,11 +189,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         // Estimates for a program that imports a module of traits.
         enum numExpectedTypes = 1024;
         enum numExpectedInstances = 4096;
+        // Most programs have none.
+        enum numExpectedMixins = 16;
 
         _lookup = lookup;
         _stackStart = stackAddress;
         meanings = Meanings(numExpectedTypes);
         _instances = Instances(numExpectedInstances);
+        mixedTexts = MixedTexts(numExpectedMixins);
     }
 
     // What the code of the functions needs.
@@ -228,12 +239,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.planOf(hook);
     }
 
-    package auto fileNameAddress(in ModuleIndex module_) {
-        return _lookup.fileNameAddress(module_);
+    package auto fileNameAddress(in Scope scope_, in NodeIndex node) {
+        if (!scope_.source.isMixed(scope_.positionOf(node)))
+            return _lookup.fileNameAddress(scope_.module_);
+        const name = fileNameOf(scope_, node);
+        return _lookup.textAddress(ofText(name), name);
     }
 
-    package string fileNameOf(in Scope scope_) {
-        return _lookup.fileNameOf(scope_.module_);
+    package string fileNameOf(in Scope scope_, in NodeIndex node) {
+        return _lookup.fileNameOf(scope_.module_, scope_.positionOf(node));
     }
 
     package size_t lineOf(in Scope scope_, in NodeIndex node) {
@@ -696,6 +710,22 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.readBody(module_, template_);
     }
 
+    // What `text`, that of the mixin at `mixin_`, is. The mixin is in the
+    // template `around`.
+    package auto readMixed(
+        in Scope scope_,
+        in NodeIndex mixin_,
+        in TemplateIndex around,
+        in char[] text,
+    ) {
+        import snakebite.frontends.syntax.representation: Node;
+
+        return scope_.node(mixin_).kind == Node.Kind.mixin_
+            ? _lookup.readMixedPart(scope_.module_, mixin_, around, text)
+            : _lookup
+                .readMixedDeclarations(scope_.module_, mixin_, around, text);
+    }
+
     // Records that `next` is the overload after `template_`.
     package void chainOverload(
         in ModuleIndex module_,
@@ -760,8 +790,10 @@ package struct Local {
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
-    // The expression that gives such a variable another value, or none.
+    // The expression that gives such a variable another value, or none, and
+    // the instance that the expression is in.
     package NodeIndex initializer;
+    package InstanceIndex instance;
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;

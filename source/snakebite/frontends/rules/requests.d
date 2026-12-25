@@ -260,11 +260,15 @@ package Meaning holdArguments(Lookup)(
 private Meaning argumentMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     const meaning = meaningOf(elaboration, scope_, node);
     if (!meaning.isRuntime)
         return meaning;
@@ -331,10 +335,14 @@ package InstanceIndex knownInstance(Lookup)(
 private Meaning templateAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
         const base = meaningOf(elaboration, scope_, scope_.firstChild(node));
@@ -522,8 +530,8 @@ private Meaning resultOf(Lookup)(
             return memberOfBlock(elaboration, scope_);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
-        case literal:
-            internalFailure("a function literal has no name");
+        case literal, mixedStatements, mixedDeclarations:
+            internalFailure("this has no name");
             return Meaning.invalid;
     }
 }
