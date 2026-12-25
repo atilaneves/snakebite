@@ -270,8 +270,12 @@ private Value otherConverted(Reading)(
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
         reading.notImplemented(node, "a conversion to this type");
     if (value.isNumber && type.basicOfValues.isFloating) {
-        if (value.isInteger && value.isConstant
-                && !isLossless(value, type.basicOfValues))
+        const isRefused = value.isInteger && (value.isConstant
+            ? !isLossless(value, type.basicOfValues)
+            : value.rounded.isInexactIn(type.basicOfValues));
+        if (isRefused && value.rounded.isCast)
+            reading.notImplemented(node, "the arms of a `?:` after a cast");
+        if (isRefused)
             return reading.invalid;
         // `auto`: it gets the qualifiers.
         auto number = castTo(reading, value, type.basicOfValues);
@@ -348,6 +352,8 @@ package Value castTo(Reading)(
         result.isChoice = value.isChoice;
         result.assignment = Value.init.assignment;
         result.conversions = conversionsAfterCast(value, result);
+        result.rounded = value.rounded;
+        result.rounded.isCast = true;
         return result;
     }
     if (type == BasicType.bool_) {

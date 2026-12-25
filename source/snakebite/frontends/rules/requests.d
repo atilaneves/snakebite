@@ -13,7 +13,7 @@ import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Node, Qualifiers, Template, TemplateParameterParts;
+    Node, ParameterParts, Qualifiers, Template, TemplateParameterParts;
 import std.typecons: Nullable;
 
 
@@ -81,6 +81,8 @@ package Meaning calledMeaning(Lookup)(
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
             checkSlice(elaboration, scope_, argument.node, symbol);
         const value = argument.value;
+        if (value.isAddressUnknown)
+            checkRef(elaboration, scope_, argument.node, symbol);
         const isNewArray = value.isConstant
             && elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
         if (isNewArray)
@@ -97,6 +99,22 @@ package Meaning calledMeaning(Lookup)(
 }
 
 
+// Stops when a function that `symbol` means can refer to the argument at `node`,
+// a `?:`: the rules do not know whether it has an address.
+private void checkRef(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    bool isRef(in Scope module_, in NodeIndex parameter) {
+        return module_.node(parameter).passedAs.isRef;
+    }
+    if (anyParameter!isRef(elaboration, symbol))
+        scope_.notImplemented(node, "this argument of a call");
+}
+
+
 // Stops when a function that `symbol` means can take the constant at `node`, a
 // static array, as a slice of elements that are `immutable`. D permits that for
 // a new value, and the answer to a request depends only on the types of the
@@ -107,9 +125,9 @@ private void checkImmutable(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
-    bool isImmutableSlice(in Scope module_, in NodeIndex type) {
+    bool isImmutableSlice(in Scope module_, in NodeIndex parameter) {
         // Not `auto`, which is `const` here: it goes to the inner types.
-        NodeIndex each = type;
+        NodeIndex each = module_.parts!ParameterParts(parameter).type;
         bool isSlice;
         bool isImmutable;
         while (true) {
@@ -123,7 +141,7 @@ private void checkImmutable(Lookup)(
             each = module_.firstChild(each);
         }
     }
-    if (anyParameterType!isImmutableSlice(elaboration, symbol))
+    if (anyParameter!isImmutableSlice(elaboration, symbol))
         scope_.notImplemented(node, "a new static array as this slice");
 }
 
@@ -139,23 +157,23 @@ private void checkSlice(Lookup)(
 ) {
     import snakebite.frontends.rules.deduction: withoutQualifiers;
 
-    bool isStaticArray(in Scope module_, in NodeIndex type) {
+    bool isStaticArray(in Scope module_, in NodeIndex parameter) {
+        const type = module_.parts!ParameterParts(parameter).type;
         const inner = withoutQualifiers(module_, type).node;
         return module_.node(inner).kind == Node.Kind.index;
     }
-    if (anyParameterType!isStaticArray(elaboration, symbol))
+    if (anyParameter!isStaticArray(elaboration, symbol))
         scope_.notImplemented(node, "a slice as a static array");
 }
 
 
-// Whether `predicate` is true for the type of a parameter of a function that
-// `symbol` means.
-private bool anyParameterType(alias predicate, Lookup)(
+// Whether `predicate` is true for a parameter of a function that `symbol`
+// means.
+private bool anyParameter(alias predicate, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
 ) {
     import snakebite.frontends.rules.overloads: overloadAfter;
-    import snakebite.frontends.syntax.representation: ParameterParts;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
@@ -163,8 +181,7 @@ private bool anyParameterType(alias predicate, Lookup)(
     TemplateIndex each = set.template_;
     for (; !each.isNone; each = overloadAfter(module_, set, each))
         foreach (parameter; module_.calledWith(each)) {
-            const type = module_.parts!ParameterParts(parameter).type;
-            if (predicate(module_, type))
+            if (predicate(module_, parameter))
                 return true;
         }
     return false;

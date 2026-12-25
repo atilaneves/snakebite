@@ -13,7 +13,7 @@ import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
 import snakebite.frontends.rules.equality: comparisonOfOthers;
 import snakebite.frontends.rules.floating:
-    areFloating, floatingComparison, unifiedNumbers;
+    areFloating, floatingComparison, roundedArms, unifiedNumbers;
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
     Operands, operandsOf, unified, wordsOf;
@@ -588,7 +588,10 @@ package Value conditionalValue(Reading)(
             place,
             afterFirst,
         );
-        return Value.ofPlace(both, common);
+        // `auto`: it gets what the rules know of the arms.
+        auto value = Value.ofPlace(both, common);
+        value.rounded = roundedArms(reading, first, second, node);
+        return value;
     }
     if (!first.isInteger || !second.isInteger) {
         if (first.type.isAny(BasicType.null_))
@@ -597,6 +600,7 @@ package Value conditionalValue(Reading)(
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.isAddressUnknown = first.hasAddress && second.hasAddress;
+        value.rounded = roundedArms(reading, first, second, node);
         reading.store(second, place);
         reading.resolveHere(afterFirst);
         return value;
@@ -610,7 +614,10 @@ package Value conditionalValue(Reading)(
     auto result = Value.ofPlace(resultPlace, type);
     result.isChoice = true;
     result.type = resultType;
-    result.isAddressUnknown = first.hasAddress && second.hasAddress;
+    // Two arms of two types give a new value.
+    result.isAddressUnknown = first.hasAddress && second.hasAddress
+        && first.type == second.type;
+    result.rounded = roundedArms(reading, first, second, node);
     result.assignment = assignmentOf(first, second, type);
     result.range = unionOf(castRange(first, type), castRange(second, type));
     const firstArm = armConversions(first, type);
@@ -649,7 +656,10 @@ private size_t storedArms(Reading)(
     CodeWriter.PendingJumps end;
     reading.addPending(end, reading.jump);
     reading.resolveHere(afterFirst);
-    const storedFirst = Value.ofPlace(place, first.basic);
+    // D does not round a constant to the type of the arm first.
+    const storedFirst = first.isConstant
+        ? first.reinterpreted(first.type)
+        : Value.ofPlace(place, first.basic);
     reading.store(castTo(reading, storedFirst, type), resultPlace);
     reading.resolveHere(end);
     return resultPlace;
@@ -715,7 +725,14 @@ private Value chosenArm(Reading)(
         reading.notImplemented(parts.first, conditionalOfLives);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
-    if (chosen.type != other.type && Operands(chosen, other).areFloating)
+    const isUnified =
+        chosen.type != other.type && Operands(chosen, other).areFloating;
+    if (isUnified && isOtherRefused)
+        reading.notImplemented(
+            parts.first,
+            "a dropped arm that dmd can refuse when it converts it",
+        );
+    if (isUnified)
         return castTo(reading, chosen, commonType(chosen.basic, other.basic));
     if (!chosen.isInteger || !other.isInteger) {
         const arm = chosen.reinterpreted(chosen.type);

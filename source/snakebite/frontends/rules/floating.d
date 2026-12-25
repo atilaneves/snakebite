@@ -14,6 +14,7 @@ import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, isFloating, Operator;
 
@@ -37,9 +38,10 @@ package real realOf(Lookup)(
 ) {
     if (value.basic.isFloating)
         return elaboration.realOf(value.constant);
-    return value.basic.factsOf.isUnsigned
-        ? value.constant
-        : cast(long) value.constant;
+    // Not one `?:`: its two arms would both be a `ulong`.
+    if (value.basic.factsOf.isUnsigned)
+        return value.constant;
+    return cast(long) value.constant;
 }
 
 
@@ -53,6 +55,11 @@ package Value floatingCast(Reading)(
     import snakebite.frontends.rules.value: Truth;
     import snakebite.language.operators.floating: numberCast;
 
+    if (value.rounded.isKnown && !value.isConstant && losesArm(value, type))
+        reading.notImplemented(
+            reading.roundedChoice,
+            "a cast of a `?:` that has a rounded constant",
+        );
     if (type == BasicType.bool_) {
         if (value.isConstant)
             return Value.ofConstant(value.truth == Truth.alwaysTrue, type);
@@ -72,7 +79,79 @@ package Value floatingCast(Reading)(
     const to = type.factsOf;
     const source = reading.settled(value).place;
     reading.convertNumber(numberCast(from, to), unplaced, source, to, from);
-    return reading.lastResult(Type(type));
+    // `auto`: it gets what the rules know of the arms.
+    auto result = reading.lastResult(Type(type));
+    result.rounded = value.rounded;
+    return result;
+}
+
+
+// Whether the code of a cast to `type` can give another value than D: D casts
+// each arm of a `?:` alone, and a constant keeps the precision of a `real`
+// there. The code casts the value that the arms have stored.
+private bool losesArm(in Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    const rounded = value.rounded;
+    if (value.isInteger)
+        return rounded.isCast;
+    if (type.factsOf.size > value.basic.factsOf.size || !type.isFloating)
+        return rounded.isInexactIn(value.basic);
+    return rounded.isTwiceRounded;
+}
+
+
+// What the constant arms of the `?:` at `node` lose when code stores them.
+package Value.Rounded roundedArms(Reading)(
+    ref Reading reading,
+    in Value first,
+    in Value second,
+    in NodeIndex node,
+) {
+    import std.algorithm.comparison: max;
+
+    Value.Rounded result;
+    void add(in Value arm) {
+        const rounded = arm.isConstant
+            ? roundedConstant(*reading.elaboration, arm)
+            : arm.rounded;
+        result.needed = max(result.needed, rounded.needed);
+        result.isTwiceRounded |= rounded.isTwiceRounded;
+        result.isCast |= rounded.isCast;
+    }
+    add(first);
+    add(second);
+    if (result.isKnown)
+        reading.roundedChoice = node;
+    return result;
+}
+
+
+private Value.Rounded roundedConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Value constant,
+) {
+    Value.Rounded result;
+    // Each integer up to this one is a `float`, and most constants are small.
+    enum maxExact = 1UL << float.mant_dig;
+    if (constant.isInteger && constant.constant + maxExact <= 2 * maxExact)
+        return result;
+    if (constant.isInteger) {
+        if (!isLossless(constant, BasicType.float_))
+            result.needed = neededFor(isLossless(constant, BasicType.double_));
+        return result;
+    }
+    if (!constant.isFloating)
+        return result;
+    const value = realOf(elaboration, constant);
+    const single = cast(float) value;
+    const double_ = cast(double) value;
+    // A NaN has the same bits in each type.
+    if (single == value || value != value)
+        return result;
+    result.needed = neededFor(double_ == value);
+    result.isTwiceRounded = cast(float) double_ != single;
+    return result;
 }
 
 
@@ -94,6 +173,14 @@ private ulong integerOf(in real value, in BasicType type)
         case void_, bool_, float_, double_, real_, null_, noreturn_:
             internalFailure("a cast of a number to a type that is no integer");
     }
+}
+
+
+private Value.Rounded.Needed neededFor(in bool isDouble)
+    @safe @nogc nothrow pure
+{
+    with (Value.Rounded.Needed)
+        return isDouble ? double_ : real_;
 }
 
 
@@ -184,12 +271,21 @@ private real folded(in Operator operator, in real left, in real right)
 
     switch (operator) with (Operator) {
         case add: return left + right;
-        case subtract: return left - right;
+        // dmd writes it this way, and the sign of a NaN shows it.
+        case subtract: return left + negated(right);
         case multiply: return left * right;
         case divide: return left / right;
         case modulo: return left % right;
         default: internalFailure("this operator is not an arithmetic one");
     }
+}
+
+
+// A compiler can replace `a + -b` with `a - b`, which gives a NaN another sign.
+// It cannot do that when it does not see the `-`.
+pragma(inline, false)
+private real negated(in real value) @safe @nogc nothrow pure {
+    return -value;
 }
 
 

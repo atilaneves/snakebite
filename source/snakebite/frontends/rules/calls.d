@@ -16,7 +16,8 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Access, Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
-import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
+import snakebite.frontends.syntax.representation:
+    BasicType, isFloating, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
 
 
@@ -429,8 +430,6 @@ private bool readArguments(Reading)(
             reading.readFolded(argument, () => anyOperand(reading, argument));
         if (reading.isInvalid)
             return false;
-        if (value.isAddressUnknown)
-            reading.notImplemented(argument, "this argument of a call");
         // An array can become a slice of itself, which is no copy.
         const isCopied = value.isShared
             && elaboration.kindOf(value.type).isAggregate
@@ -1065,6 +1064,8 @@ private Value passed(Reading)(
             argument.node,
             "an argument of a `ref` parameter that has another type",
         );
+    if (argument.value.isAddressUnknown)
+        reading.notImplemented(argument.node, "this argument of a call");
     const canPass = argument.value.hasAddress || isThis;
     const place = canPass
         ? kept(reading, argument.value, argument.node)
@@ -1126,7 +1127,9 @@ package Nullable!Match matchOf(Lookup)(
         && elaboration.nextOf(from).isCharacter
         && (wanted == TypeTable.Kind.pointer
             || wanted == TypeTable.Kind.staticArray);
+    // No value of a floating point type converts to an integer.
     const isCertain = match != Match.none
+        || (kind == TypeTable.Kind.basic && from.basic.isFloating)
         || (kind != wanted && !isSliced && !canBeText);
     return isCertain ? Nullable!Match(match) : Nullable!Match.init;
 }

@@ -136,6 +136,8 @@ package struct Reading(Lookup, Writer) {
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
+    // The last `?:` whose constant arms lose something when code stores them.
+    package NodeIndex roundedChoice;
     // How many statements around the position have a part that the program can
     // skip.
     package uint numBranches;

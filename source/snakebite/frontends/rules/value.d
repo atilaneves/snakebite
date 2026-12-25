@@ -212,6 +212,33 @@ package(snakebite.frontends) struct Value {
     // Whether the value is new and the one of a literal of a struct, with each
     // field in the text: dmd takes a field of it for that text.
     package bool isLiteral;
+    // What the constant arms of a `?:` lose when code stores them as a number.
+    // It is here because a value with it still has only 64 bytes.
+    package static struct Rounded {
+        // The smallest floating point type that has the value of each arm.
+        package enum Needed : ubyte { float_, double_, real_ }
+
+        package Needed needed;
+        // Whether a `float` made of the `double` is not the nearest one.
+        package bool isTwiceRounded;
+        // Whether a cast to another integer type can have changed an arm.
+        package bool isCast;
+
+        package bool isKnown() const @safe @nogc nothrow pure {
+            return needed != Needed.float_ || isTwiceRounded;
+        }
+
+        // Whether `type`, a floating point one, does not have the value of an
+        // arm.
+        package bool isInexactIn(in BasicType type) const
+            @safe @nogc nothrow pure
+        {
+            if (type == BasicType.float_)
+                return needed > Needed.float_;
+            return type == BasicType.double_ && needed > Needed.double_;
+        }
+    }
+    package Rounded rounded;
     // The values that an integer can have, or the lengths that a slice can
     // have.
     package Range range;
