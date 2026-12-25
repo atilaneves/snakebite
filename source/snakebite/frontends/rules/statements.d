@@ -249,7 +249,7 @@ private void checkFallThrough(Reading)(
     in NodeIndex before,
     in NodeIndex next,
 ) {
-    if (!isCase(reading.node(next).kind))
+    if (reading.isInSkipped || !isCase(reading.node(next).kind))
         return;
     // Not `auto`, which is `const` here: it goes to the last statement in each
     // block.
@@ -474,7 +474,7 @@ private Value bracedValue(Reading)(
     const isOfFields = reading.elaboration.kindOf(type).isAggregate
         && !declares(*reading.elaboration, type, Identifiers.WellKnown.__ctor_);
     if (!isOfFields)
-        reading.notImplemented(node, "`{ a: b }` for this type");
+        reading.notImplemented(node, "`{ a: b }` for no struct of only fields");
     // dmd gives a value in the braces to a constructor of the field.
     foreach (index; demandFields(*reading.elaboration, type).indices) {
         const field = reading.elaboration.field(index).type;
@@ -653,7 +653,7 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
     Flow result;
     if (truth == Truth.alwaysFalse)
-        reading.readUnreachable({ statement(reading, parts.body_); });
+        reading.readSkipped({ statement(reading, parts.body_); });
     else
         result = statement(reading, parts.body_);
 
@@ -666,7 +666,7 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
             hasElse ? statement(reading, parts.else_) : Flow.of(falling),
         );
     else if (hasElse)
-        reading.readUnreachable({ statement(reading, parts.else_); });
+        reading.readSkipped({ statement(reading, parts.else_); });
     reading.resolveHere(toEnd);
     if (canThrow)
         result.addThrow;
@@ -770,7 +770,7 @@ private Flow loopWithTest(Reading)(
             reading.jump(start);
     }
     if (truth == Truth.alwaysFalse)
-        reading.readUnreachable(&iterate);
+        reading.readSkipped(&iterate);
     else
         iterate;
     reading.resolveHere(toEnd);

@@ -165,7 +165,7 @@ package bool isNewOverload(Lookup)(
             elaboration.functionAt(other.function_),
         ))
             continue;
-        if (!haveSameAttributes(scope_, each, template_))
+        if (canDiffer(scope_, each, template_))
             scope_.notImplementedAt(
                 scope_.positionOf(node),
                 "two functions with the same parameters",
@@ -199,7 +199,7 @@ package bool isRepeated(Lookup)(
         const known = elaboration.functionAt(second.function_);
         const isSame = haveSameParameters(elaboration, function_, known)
             && function_.findings.returnType == known.findings.returnType
-            && haveSameAttributes(scope_, one, other);
+            && !canDiffer(scope_, one, other);
         if (isSame)
             return true;
     }
@@ -211,18 +211,26 @@ package bool isRepeated(Lookup)(
 }
 
 
-// Whether all but the parameters and the result of two functions is known to
-// be the same.
-private bool haveSameAttributes(
+// Whether D can take two functions with one name and the same types of
+// parameters for different ones, or for one function with one body.
+private bool canDiffer(
     in Scope scope_,
-    in TemplateIndex one,
-    in TemplateIndex other,
-) @safe @nogc nothrow pure {
-    const own = &scope_.template_(one);
-    const second = &scope_.template_(other);
-    return own.attributes == second.attributes
-        && own.extraArguments == second.extraArguments
-        && !hasStorage(scope_, one) && !hasStorage(scope_, other);
+    in TemplateIndex first,
+    in TemplateIndex second,
+) @safe {
+    import std.algorithm.searching: any;
+    import std.range: only;
+
+    const own = &scope_.template_(first);
+    const other = &scope_.template_(second);
+    // D infers the attributes of a function that has no type.
+    return own.attributes != other.attributes
+        || own.extraArguments != other.extraArguments
+        || only(first, second).any!((index) {
+            const function_ = &scope_.template_(index);
+            return function_.attributes.isStatic || hasStorage(scope_, index)
+                || scope_.isAbsent(function_.type);
+        });
 }
 
 

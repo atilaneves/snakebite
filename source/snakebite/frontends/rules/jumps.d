@@ -50,6 +50,8 @@ package struct Label {
     package bool isClosed;
     // Whether the code after it is written.
     package bool isWritten;
+    // Whether a `break` with its name leaves its statement.
+    package bool isLeft;
 }
 
 
@@ -139,6 +141,8 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
             else
                 target.isContinued = true;
         }
+        if (isBreak && hasLabel)
+            leaveLabel(reading, label);
         return Flow(Exits.init, Exits(
             breaks: isBreak && !hasLabel,
             continues: !isBreak,
@@ -147,6 +151,16 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
     }
     reading.invalid;
     return Flow.init;
+}
+
+
+// The code has a `break` of the statement with the label `name`.
+private void leaveLabel(Reading)(ref Reading reading, in IdentifierNumber name) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    foreach (index; reading.firstLabel .. elaboration.labels.length)
+        if (elaboration.labels[index].name == name)
+            elaboration.labels[index].isLeft = true;
 }
 
 
@@ -213,6 +227,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
     const place = reading.targetHere;
     const visible = reading.visible.last;
+    const own = elaboration.labels.length;
     elaboration.labels.put(Label(
         name: name,
         place: place,
@@ -251,6 +266,9 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
             : IdentifierNumber.init;
         result.follow(statement(reading, each));
     }
+    // For dmd, control comes to the end also when nothing reaches the `break`.
+    if (elaboration.labels[own].isLeft)
+        result.assumed.falls = true;
     return result;
 }
 

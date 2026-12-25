@@ -735,16 +735,6 @@ package(snakebite) struct CodeWriter {
         }
     }
 
-    // The frame slot whose address `place` is at or after, or null for a place
-    // in the frame.
-    package(snakebite) static Destination slotOfAddress(in size_t place)
-        @safe @nogc nothrow pure
-    {
-        return place.isFrameOperand
-            ? Destination.init
-            : Destination(place.addressSlotOf);
-    }
-
     // The frame slot that holds the address of `place` already, or null.
     package(snakebite) static Destination slotWithAddressOf(in size_t place)
         @safe @nogc nothrow pure
@@ -1264,7 +1254,7 @@ package(snakebite) struct CodeWriter {
 
     // How much code there is, to take back what comes after it.
     package(snakebite) struct Mark {
-        private size_t _numInstructions;
+        package(snakebite) size_t numInstructions;
         private size_t _numCallSites;
         private size_t _numRelocs;
         private size_t _lastTarget;
@@ -1290,10 +1280,10 @@ package(snakebite) struct CodeWriter {
         import std.algorithm.comparison: min;
 
         foreach (ref instruction; code.instructions.data
-                [mark._numInstructions .. $])
+                [mark.numInstructions .. $])
             _numUnplaced -= instruction.destination == noPlace;
-        code.instructions.truncate(mark._numInstructions);
-        _callsEnd = min(_callsEnd, mark._numInstructions);
+        code.instructions.truncate(mark.numInstructions);
+        _callsEnd = min(_callsEnd, mark.numInstructions);
         _lastTarget = mark._lastTarget;
         _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);

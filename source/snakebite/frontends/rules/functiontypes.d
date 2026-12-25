@@ -111,6 +111,7 @@ package Type typeOfFunction(Lookup)(
 // only the program knows when it runs.
 package FunctionIndex functionOfType(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
 ) {
     import snakebite.frontends.rules.layouts: factsOf;
@@ -139,7 +140,7 @@ package FunctionIndex functionOfType(Lookup)(
             isRef: each.passing.isRef,
         );
         parameter.offset =
-            result.frame.reserve(factsOf(elaboration, parameter));
+            result.frame.reserve(factsOf(elaboration, scope_, parameter));
         elaboration.setParameter(result.firstParameter + numDone++, parameter);
     }
     const index = elaboration.addFunction(result);

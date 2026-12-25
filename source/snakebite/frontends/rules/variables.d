@@ -430,7 +430,11 @@ private bool demandAddress(Lookup)(
     if (storageFor(whereDefined(elaboration, variable)).isOwn) {
         if (!demandInitial(elaboration, index))
             return false;
-        own = elaboration.staticData(factsOf(elaboration, variable.type));
+        own = elaboration.staticData(factsOf(
+            elaboration,
+            elaboration.scopeOf(variable),
+            variable.type,
+        ));
         if (!writeInitialOf(elaboration, index, cast(ubyte[]) own.bytes))
             return false;
     }
@@ -475,17 +479,17 @@ private bool writeInitialOf(Lookup)(
     // Native code has zeros for `= void`.
     if (variable.record.isUninitialized)
         return true;
+    const scope_ = elaboration.scopeOf(variable);
     if (variable.initial.isValue) {
-        writeMeaning(elaboration, variable.initial, bytes);
+        writeMeaning(elaboration, scope_, variable.initial, bytes);
         return true;
     }
     if (!hasInitializer(elaboration, variable)) {
-        writeInitial(elaboration, variable.type, bytes);
+        writeInitial(elaboration, scope_, variable.type, bytes);
         return true;
     }
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
-    const scope_ = elaboration.scopeOf(variable);
     const node = scope_.parts!StaticVariableParts(variable.node).initializer;
     return writeValue(elaboration, scope_, node, variable.type, bytes);
 }
@@ -493,6 +497,7 @@ private bool writeInitialOf(Lookup)(
 
 private void writeMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Meaning meaning,
     scope ubyte[] bytes,
 ) {
@@ -500,7 +505,7 @@ private void writeMeaning(Lookup)(
     import snakebite.frontends.rules.checking: valueOfTyped;
 
     const value = valueOfTyped(elaboration.valueOf(meaning));
-    writeConstant(elaboration, value, bytes);
+    writeConstant(elaboration, scope_, value, bytes);
 }
 
 
@@ -522,7 +527,7 @@ private bool writeValue(Lookup)(
     if (!isInParts(elaboration, scope_, node, type)) {
         const meaning = valueAt(elaboration, scope_, node, type);
         if (meaning.isValue)
-            writeMeaning(elaboration, meaning, bytes);
+            writeMeaning(elaboration, scope_, meaning, bytes);
         return meaning.isValid;
     }
     const element = elaboration.nextOf(type);
@@ -538,7 +543,7 @@ private bool writeValue(Lookup)(
     }
     if (numElements == 0)
         return true;
-    const facts = factsOf(elaboration, element);
+    const facts = factsOf(elaboration, scope_, element);
     const TypeFacts storageFacts = {
         size: facts.size * numElements,
         alignment: facts.alignment,
@@ -572,7 +577,7 @@ private bool fillElements(Lookup)(
 ) {
     import snakebite.frontends.rules.layouts: factsOf;
 
-    const size = factsOf(elaboration, element).size;
+    const size = factsOf(elaboration, scope_, element).size;
     if (!writeValue(elaboration, scope_, node, element, bytes[0 .. size]))
         return false;
     foreach (i; 1 .. bytes.length / size)
@@ -592,7 +597,7 @@ private bool writeElements(Lookup)(
 ) {
     import snakebite.frontends.rules.layouts: factsOf;
 
-    const size = factsOf(elaboration, element).size;
+    const size = factsOf(elaboration, scope_, element).size;
     size_t start;
     foreach (child; scope_.children(node)) {
         const end = start + size;

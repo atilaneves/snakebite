@@ -8,10 +8,10 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.ffi.abi: ValueKind;
 import snakebite.ffi.argumentplan: Linkage;
 import snakebite.ffi.callplan: CallPlan, NativeSignature;
-import snakebite.frontends.rules.elaboration: CallArgument, Elaboration;
+import snakebite.frontends.rules.elaboration: CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.mangling: isConstructor;
-import snakebite.frontends.rules.meanings: FunctionIndex;
+import snakebite.frontends.rules.meanings: FunctionIndex, InstanceIndex;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -23,6 +23,9 @@ import snakebite.native.address: Address;
 // value of the type, or it is `void`.
 private struct NativeType(Lookup) {
     private Elaboration!Lookup* _elaboration;
+    // The function whose value it is: a type that the functions do not have yet
+    // stops there.
+    private InstanceIndex _function;
     private Type _type;
 
     public ValueKind kind() {
@@ -44,7 +47,11 @@ private struct NativeType(Lookup) {
             case struct_, union_:
                 return ValueKind.aggregate;
             case enum_:
-                return NativeType(_elaboration, _elaboration.nextOf(_type)).kind;
+                return NativeType(
+                    _elaboration,
+                    _function,
+                    _elaboration.nextOf(_type),
+                ).kind;
             case functionLiteral, function_, parameter, placeholder:
                 internalFailure("no function has a value of this type");
         }
@@ -82,11 +89,16 @@ private struct NativeType(Lookup) {
     private auto facts() {
         import snakebite.frontends.rules.layouts: factsOf;
 
-        return factsOf(*_elaboration, _type);
+        const scope_ = _elaboration.scopeOf(_function);
+        return factsOf(*_elaboration, scope_, _type);
     }
 
     public NativeType element() {
-        return NativeType(_elaboration, _elaboration.nextOf(_type));
+        return NativeType(
+            _elaboration,
+            _function,
+            _elaboration.nextOf(_type),
+        );
     }
 
     public size_t numElements() {
@@ -103,10 +115,11 @@ private struct NativeType(Lookup) {
 
         // `auto`: the function literal takes the types from it.
         auto elaboration = _elaboration;
+        const function_ = _function;
         return elaboration.aggregateOf(_type).indices.map!((index) {
             const field = elaboration.field(index);
             return Field(
-                NativeType(elaboration, field.type),
+                NativeType(elaboration, function_, field.type),
                 cast(size_t) field.offset,
             );
         });
@@ -217,8 +230,7 @@ private noreturn stopAtPromoted(Reading)(
     import snakebite.frontends.rules.layouts: missingFor;
     import std.conv: text;
 
-    const value =
-        missingFor(*reading.elaboration, argument.value.type);
+    const value = missingFor(*reading.elaboration, argument.value.type);
     reading.notImplemented(
         argument.node,
         text(value, ", as an argument of a variadic function"),
@@ -227,8 +239,8 @@ private noreturn stopAtPromoted(Reading)(
 
 
 // Writes the call of the compiled function `index`, which returns `type`, with
-// the arguments `given`. Gives what the function returns: the place of a value when
-// it returns one.
+// the arguments `given`. Gives what the function returns: the place of a value
+// when it returns one.
 package Value writeNativeCall(Reading)(
     ref Reading reading,
     in FunctionIndex index,
@@ -359,6 +371,7 @@ private NativeSignature nativeSignatureOf(Lookup)(
     const template_ = &elaboration.templateOf(function_.instance);
     return nativeSignatureOf(
         elaboration,
+        function_.instance,
         function_,
         given,
         template_.attributes.linkage,
@@ -368,8 +381,11 @@ private NativeSignature nativeSignatureOf(Lookup)(
 }
 
 
+// As above, for a function with the attributes of the last parameters. `user` is
+// the function whose code has the values.
 private NativeSignature nativeSignatureOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in InstanceIndex user,
     in DeclaredFunction function_,
     in GivenArguments given,
     in Linkage linkage,
@@ -388,7 +404,7 @@ private NativeSignature nativeSignatureOf(Lookup)(
         hasContext: function_.hasThis,
         isVariadic: isVariadic,
         isVariadicCall: isVariadic,
-        result: Native(&elaboration, function_.returnType),
+        result: Native(&elaboration, user, function_.returnType),
         returnsAddress: returnsAddress,
     );
     // `auto`: the signature goes over them.
@@ -399,11 +415,12 @@ private NativeSignature nativeSignatureOf(Lookup)(
         if (i >= function_.numParameters)
             return NativeArgument!Native(Native(
                 &elaboration,
+                user,
                 elaboration.callArguments[given.first + i].value.type,
             ));
         const parameter = elaboration.parametersOf(function_)[i];
         return NativeArgument!Native(
-            Native(&elaboration, parameter.type),
+            Native(&elaboration, user, parameter.type),
             isIndirect: parameter.isRef,
         );
     });
@@ -415,6 +432,7 @@ private NativeSignature nativeSignatureOf(Lookup)(
 // is `functionOfType` of the function type `type`.
 package const(CallPlan)* planOfType(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
     in FunctionIndex index,
 ) {
@@ -424,6 +442,7 @@ package const(CallPlan)* planOfType(Lookup)(
     // `auto`: `Elaboration` keeps it.
     auto plan = elaboration.planOf(nativeSignatureOf(
         elaboration,
+        scope_.instance,
         function_,
         GivenArguments(/*first*/ 0, function_.numParameters),
         elaboration.useOf(type).linkage,
@@ -439,6 +458,7 @@ package const(CallPlan)* planOfType(Lookup)(
 package(snakebite.frontends)
 imported!"snakebite.native.signature".Shape shapeOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
     import snakebite.frontends.rules.layouts: factsOf;
@@ -447,7 +467,7 @@ imported!"snakebite.native.signature".Shape shapeOf(Lookup)(
     const class_ = parameter.isRef
         ? Shape.Class.integer
         : classOf(elaboration, parameter.type);
-    return Shape.of(factsOf(elaboration, parameter), class_);
+    return Shape.of(factsOf(elaboration, scope_, parameter), class_);
 }
 
 

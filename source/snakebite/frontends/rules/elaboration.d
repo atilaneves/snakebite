@@ -166,9 +166,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package bool isInWith() const @safe @nogc nothrow pure {
         return withs.length != 0;
     }
-    // What the code of the functions that the rules are reading reads and
-    // changes, the innermost function last.
-    package Column!(imported!"snakebite.frontends.rules.touches".Touch) touches;
     // The attributes of the function or the function literal that the rules are
     // reading, or none for an instance that is not in it. An expression that
     // only a test reads has to keep them, but not in a `typeof`.
@@ -270,8 +267,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.addressOfGuest(code, signature);
     }
 
-    package auto signatureOf(in DeclaredFunction function_) {
-        return _lookup.signatureOf(this, function_);
+    // The parameters of `function_`, which the code of the function of `scope_`
+    // calls, as a call through a pointer compares them.
+    package auto signatureOf(in Scope scope_, in DeclaredFunction function_) {
+        return _lookup.signatureOf(this, scope_, function_);
     }
 
     package auto fileNameAddress(in ModuleIndex module_) {
@@ -293,14 +292,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return isOfFunctions(this, type);
     }
 
-    // The address of the constant `value`.
-    package auto constantOf(in Value value) {
+    // The address of the constant `value` in the function of `scope_`.
+    package auto constantOf(in Scope scope_, in Value value) {
         import snakebite.frontends.rules.initials: writeConstant;
         import snakebite.frontends.rules.layouts: factsOf;
 
         return _lookup.constant(
-            factsOf(this, value.type),
-            (scope ubyte[] bytes) => writeConstant(this, value, bytes),
+            factsOf(this, scope_, value.type),
+            (scope ubyte[] bytes) =>
+                writeConstant(this, scope_, value, bytes),
         );
     }
 
@@ -413,13 +413,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
 
-    package Scope scopeOf(in InstanceIndex index) {
+    package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }
 
     // Where the names in the declaration of `variable` mean what they mean.
-    package Scope scopeOf(in DeclaredVariable variable) {
+    package(snakebite.frontends) Scope scopeOf(in DeclaredVariable variable) {
         const syntax = _lookup.syntaxOf(variable.module_);
         return Scope(syntax, variable.module_, variable.instance);
     }

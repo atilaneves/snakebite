@@ -81,7 +81,10 @@ private bool checkFunctions(Lookup)(
             return false;
         // An alias of the same name can be the one that is chosen.
         if (!symbol.isSymbol)
-            scope_.notImplemented(record.nameNode, "this declaration");
+            scope_.notImplemented(
+                record.nameNode,
+                "an alias and a function with one name",
+            );
         if (!demandPlain(elaboration, scope_, symbol, template_))
             return false;
     }

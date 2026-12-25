@@ -148,9 +148,7 @@ package Meaning functionMeaning(Lookup)(
             ? 0
             : elaboration.numInProgress,
     };
-    // `auto` says that the body gives the type.
-    if (attributes.isAuto && !attributes.isRef
-            && !scope_.isAbsent(template_.type))
+    if (!hasPermittedParameters(template_))
         return Meaning.invalid;
     if (attributes.isRef && attributes.isAuto)
         scope_.notImplementedAt(
@@ -191,9 +189,12 @@ package Meaning functionMeaning(Lookup)(
         const number = numDone++;
         const place = result.firstParameter + result.numParameters++;
         const passedAs = scope_.node(node).passedAs;
-        // Only a parameter of a template can be `auto ref`.
-        if (passedAs.isAuto && template_.form == Template.Form.function_)
+        if (passedAs.isAuto && template_.form == Template.Form.function_) {
+            // The default says then whether it is a `ref`.
+            if (!scope_.isAbsent(parameter.get.default_))
+                scope_.notImplemented(node, "a default of an `auto ref`");
             return Meaning.invalid;
+        }
         parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
         if (!isDefaultValid(elaboration, scope_, parameter.get))
             return Meaning.invalid;
@@ -204,7 +205,7 @@ package Meaning functionMeaning(Lookup)(
         if (storage.isLazy || !elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {
-            const facts = factsOf(elaboration, parameter.get);
+            const facts = factsOf(elaboration, scope_, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
         hasInoutParameter = hasInoutParameter
@@ -212,11 +213,18 @@ package Meaning functionMeaning(Lookup)(
         elaboration.setParameter(place, parameter.get);
     }
 
+    // Such a function has no object. D permits a `return` that has no effect.
+    const needsObject =
+        attributes.isReturn && template_.thisSlot.isNone
+        && template_.form != Template.Form.literal;
     if (!scope_.isAbsent(template_.type)) {
         if (attributes.isAuto && !attributes.isRef)
             return Meaning.invalid;
         const type = typeAt(elaboration, scope_, template_.type);
         if (type.isNull)
+            return Meaning.invalid;
+        if (needsObject && (attributes.isRef
+                || holdsAddress(elaboration, scope_, type.get)))
             return Meaning.invalid;
         if (!type.get.isAny(BasicType.void_)
                 && !elaboration.isOfFunctions(type.get))
@@ -225,12 +233,42 @@ package Meaning functionMeaning(Lookup)(
         // Nothing says what the `inout` stands for then.
         if (elaboration.hasInout(type.get) && !hasInoutParameter)
             return Meaning.invalid;
-    } else if (attributes.isRef)
+    } else if (needsObject)
+        return Meaning.invalid;
+    else if (attributes.isRef)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
+}
+
+
+// Whether D permits the number of parameters of `template_`, a function, with
+// its attributes.
+private bool hasPermittedParameters(
+    in imported!"snakebite.frontends.syntax.representation".Template template_,
+) @safe @nogc nothrow pure {
+    import snakebite.ffi.argumentplan: Linkage;
+    import snakebite.frontends.syntax.representation: Template;
+
+    // With a `@property`: `a.b = c` calls it with `a` and `c`.
+    enum maxNumOfProperty = 2;
+    const attributes = &template_.attributes;
+    final switch (template_.extraArguments) with (Template.ExtraArguments) {
+        case none:
+            return !attributes.isProperty
+                || template_.numCalledWith <= maxNumOfProperty;
+        case untyped: {
+            // A function of C finds them after a parameter.
+            const isOfD = attributes.linkage == Linkage.default_
+                || attributes.linkage == Linkage.d;
+            return !attributes.isProperty
+                && (isOfD || template_.numCalledWith != 0);
+        }
+        case typed:
+            return !attributes.isProperty;
+    }
 }
 
 
@@ -248,6 +286,30 @@ private bool canBeOut(Lookup)(
     return !(type.qualifiers & fixed)
         && (!elaboration.kindOf(type).isAggregate
             || hasDefault(elaboration, type));
+}
+
+
+// Whether a value of `type`, which the function of `scope_` returns, can have
+// an address.
+private bool holdsAddress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+) {
+    import snakebite.frontends.rules.layouts: stopAtValue;
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return false;
+        case pointer, dynamicArray, associativeArray:
+            return true;
+        case staticArray, enum_:
+            return holdsAddress(elaboration, scope_, elaboration.nextOf(type));
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
+            stopAtValue(elaboration, scope_);
+    }
 }
 
 
@@ -373,12 +435,53 @@ package bool isInferred(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.syntax.representation: Template;
 
     const instance = elaboration.functionAt(index).instance;
-    const template_ = elaboration.templateOf(instance);
-    return template_.form != Template.Form.function_
-        || elaboration.scopeOf(instance).isAbsent(template_.type);
+    const template_ = &elaboration.templateOf(instance);
+    if (template_.block.isNone)
+        return false;
+    const scope_ = elaboration.scopeOf(instance);
+    if (template_.form != Template.Form.function_
+            || scope_.isAbsent(template_.type))
+        return true;
+    const outer = elaboration.instance(instance).outer;
+    if (outer.isNone)
+        return false;
+    const around = &elaboration.templateOf(outer);
+    final switch (around.form) with (Template.Form) {
+        case function_, functionTemplate, literal:
+            return true;
+        case members:
+            return isInTemplate(elaboration, outer)
+                || isInSafe(elaboration, outer);
+        // Only the function that a use of the template stands for.
+        case block:
+            return elaboration.scopeOf(outer).identifierOf(around.name)
+                == scope_.identifierOf(template_.name);
+        case constant, alias_, struct_, union_:
+            return false;
+    }
+}
+
+
+// Whether the function around the struct whose members are `members` says that
+// it is `@safe`.
+private bool isInSafe(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.meanings".InstanceIndex members,
+) {
+    import snakebite.frontends.rules.meanings: InstanceIndex;
+
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = members;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const template_ = &elaboration.templateOf(around);
+        if (template_.isFunction)
+            return template_.attributes.safety == Safety.safe;
+    }
+    return false;
 }
 
 
@@ -417,7 +520,6 @@ private void compile(Lookup)(
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
-    const truncated = elaboration.touches.truncatedAtEnd;
     // Only what the body says of the function counts when another object has
     // the code.
     if (isCompiled)

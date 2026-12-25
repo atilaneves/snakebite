@@ -192,14 +192,11 @@ private Value movedTarget(Reading)(
 ) {
     if (reading.isInvalid)
         return Value.init;
-    import snakebite.frontends.rules.touches: noteChange;
-
     const operator = reading.node(node).operator;
     if (operator != Operator.add && operator != Operator.subtract)
         return reading.invalid;
     const value = moved(reading, node, operator, target, index);
     reading.store(value, target.place);
-    noteChange(reading, target);
     reading.addEffect;
     return target;
 }
@@ -216,29 +213,27 @@ package CodeWriter.Destination destinationOf(in Value target)
 package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constructors: setsFirst;
     import snakebite.frontends.rules.lifetimes: construct, replace;
-    import snakebite.frontends.rules.order: placedBefore;
-    import snakebite.frontends.rules.touches: nextTouch, noteChange;
 
     const parts = reading.parts!AssignParts(node);
     const isFirst = setsFirst(reading, parts.target);
-    const start = nextTouch(reading);
-    const target = placedBefore(
+    // `auto`: it gets the target. The place of a field of `this` never changes.
+    auto timed = isFirst
+        ? TimedTarget(targetOf(reading, parts.target, isFirst))
+        : startTarget!targetOf(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    const value = timed.finish!targetOf(
         reading,
-        targetOf(reading, parts.target, isFirst),
-        parts.value,
+        parts.target,
+        valueFor(reading, parts.value, timed.target.type, IsInitial.no),
     );
-    const middle = nextTouch(reading);
     if (reading.isInvalid)
         return Value.init;
-    const value = valueFor(reading, parts.value, target.type, IsInitial.no);
-    if (reading.isInvalid)
-        return Value.init;
-    checkTarget(reading, target, start, middle, node);
+    const target = timed.target;
     if (isFirst)
         construct(reading, value, target.place, node);
     else
         replace(reading, target, value, node);
-    noteChange(reading, target);
     reading.addEffect;
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
@@ -249,30 +244,53 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// Stops at the assignment at `node` when the new value changes what gives the
-// address of `target`: some compilers read that after they make the value. They
-// agree on an element of a slice in a variable, because its index has a check.
-// The code of the target has the touches from `start` to `middle`.
-private void checkTarget(Reading)(
+// The target of an assignment, whose place compiled code finds before or after
+// it makes the new value.
+package struct TimedTarget {
+    package Value target;
+    // Whether the rules have to read it again, after the value.
+    private bool _isReadAgain;
+
+    // Gives `value`, the new value, whose code is there, for a store in the
+    // target. `read` reads the target at `node`.
+    package Value finish(alias read, Reading)(
+        ref Reading reading,
+        in NodeIndex node,
+        in Value value,
+    ) {
+        if (!_isReadAgain || reading.isInvalid)
+            return value;
+        const settled = reading.settled(value);
+        target = read(reading, node);
+        return settled;
+    }
+}
+
+
+// Reads the target of the assignment at `node` with `read`, before the new
+// value.
+package TimedTarget startTarget(alias read, Reading)(
     ref Reading reading,
-    in Value target,
-    in uint start,
-    in uint middle,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.order: partType;
-    import snakebite.frontends.rules.touches: checkOrder, nextTouch;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import snakebite.frontends.rules.order: isOrderSeen, placedBefore;
 
-    if (nextTouch(reading) == middle || CodeWriter.isInFrame(target.place))
-        return;
-    const targetNode = reading.firstChild(node);
-    if (reading.node(targetNode).kind == Node.Kind.index) {
-        const array = partType(reading, reading.firstChild(targetNode));
-        if (!array.isNull && reading.elaboration.kindOf(array.get)
-                == TypeTable.Kind.dynamicArray)
-            return;
-    }
-    checkOrder(reading, start, middle, node);
+    const parts = reading.parts!AssignParts(node);
+    if (!isOrderSeen(reading, parts.target, parts.value))
+        return TimedTarget(read(reading, parts.target));
+    const start = reading.mark;
+    const target = read(reading, parts.target);
+    if (reading.isInvalid)
+        return TimedTarget.init;
+    // Such an assignment is a call of a function of the target.
+    const isCall = hasLifetime(reading, target.type);
+    if (isCall || reading.runsOnceSince(start))
+        return TimedTarget(placedBefore(reading, target, parts.value));
+    const isReadAgain = reading.hasCodeSince(start);
+    if (isReadAgain)
+        reading.discardSince(start);
+    return TimedTarget(target, isReadAgain);
 }
 
 
@@ -282,54 +300,65 @@ package Value compoundAssignment(Reading)(
 ) {
     import snakebite.frontends.rules.floating: floatingAssignment;
     import snakebite.frontends.rules.order: canAssign, placedBefore;
-    import snakebite.frontends.rules.touches: nextTouch, noteChange;
 
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const start = nextTouch(reading);
-    const target = placedBefore(
-        reading,
-        numberTargetOf(reading, parts.target),
-        parts.value,
-    );
-    const middle = nextTouch(reading);
+    // `auto`: it gets the target.
+    auto timed = startTarget!numberTargetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
-    if (!target.isNumber) {
-        const index = lastOperand(reading, parts.value);
-        if (!reading.isInvalid)
-            checkTarget(reading, target, start, middle, node);
-        return movedTarget(reading, node, target, index);
+    if (!timed.target.isNumber) {
+        const index = timed.finish!numberTargetOf(
+            reading,
+            parts.target,
+            lastOperand(reading, parts.value),
+        );
+        return movedTarget(reading, node, timed.target, index);
     }
-    if (target.basic == BasicType.bool_ && !operator.isBitwise)
+    const type = timed.target.type;
+    if (type.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
-    // The right operand comes first: its effects can change the target. dmd
-    // takes a target that it promotes from before it, and most of these are a
-    // `float`. The type of the operation is not known yet.
     bool canChange() {
         return canAssign(reading, parts.value);
     }
-    const before = target.basic == BasicType.float_ && canChange()
-        ? reading.owned(target)
-        : target;
-    const value = target.basic == BasicType.bool_
-        ? reading.settled(converted(reading, parts.value, target.type))
+    // dmd takes a `float` that it promotes from before the right operand. For
+    // each other target, that operand comes first: its effects can change the
+    // target.
+    const isFloat = type.basic == BasicType.float_;
+    if (isFloat && timed._isReadAgain && isPromotedBy(reading, parts.value))
+        timed = TimedTarget(placedBefore(
+            reading,
+            numberTargetOf(reading, parts.target),
+            parts.value,
+        ));
+    const isTakenBefore = isFloat && !timed._isReadAgain && canChange;
+    const before =
+        isTakenBefore ? reading.owned(timed.target) : Value.init;
+    const operand = type.basic == BasicType.bool_
+        ? reading.settled(converted(reading, parts.value, type))
         : lastNumber(reading, parts.value);
+    const value =
+        timed.finish!numberTargetOf(reading, parts.target, operand);
     if (reading.isInvalid)
         return Value.init;
-    checkTarget(reading, target, start, middle, node);
+    const target = timed.target;
     if (target.isFloating || value.isFloating) {
         reading.addEffect;
-        noteChange(reading, target);
         // dmd and ldc do not agree on the value of the target here.
         const isPromoted = !target.isFloating || value.basic > target.basic;
-        if (isPromoted && target.basic != BasicType.float_ && canChange)
+        if (isPromoted && !isFloat && canChange)
             reading.notImplemented(
                 node,
                 "an assignment that promotes a target that its step can change",
             );
-        return floatingAssignment(reading, operator, target, before, value);
+        return floatingAssignment(
+            reading,
+            operator,
+            target,
+            isTakenBefore ? before : target,
+            value,
+        );
     }
 
     const operationType = commonType(target.basic, value.basic);
@@ -357,9 +386,19 @@ package Value compoundAssignment(Reading)(
     }
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
-    noteChange(reading, target);
     reading.addEffect;
     return target;
+}
+
+
+// Whether an operation on a `float` and the expression at `node` has a wider
+// type than `float`. The code of the expression goes: the target, which the
+// answer is for, comes before it.
+private bool isPromotedBy(Reading)(ref Reading reading, in NodeIndex node) {
+    const start = reading.mark;
+    const value = lastNumber(reading, node);
+    reading.discardSince(start);
+    return value.isFloating && value.basic > BasicType.float_;
 }
 
 
@@ -429,7 +468,6 @@ package Value step(Reading)(
 ) {
     import snakebite.frontends.rules.floating:
         floatingAssignment, floatingConstant;
-    import snakebite.frontends.rules.touches: noteChange;
 
     const target = numberTargetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
@@ -458,7 +496,6 @@ package Value step(Reading)(
         Operands(target, one),
         destinationOf(target),
     );
-    noteChange(reading, target);
     reading.addEffect;
     return result;
 }

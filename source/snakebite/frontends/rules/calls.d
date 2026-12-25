@@ -126,7 +126,7 @@ private Value constructed(Reading)(
         if (hasContext(reading, type))
             reading.notImplemented(
                 node,
-                "this value of a struct with a constructor in a function",
+                "`S()` of a struct in a function that uses its variables",
             );
         return hasDefault(*reading.elaboration, type)
             ? Value.ofInitial(type)
@@ -332,7 +332,7 @@ private Callee calledValue(Reading)(
     const type = elaboration.nextOf(value.type);
     checkParts(reading, node, type);
     Callee result = {
-        meaning: Meaning(functionOfType(*elaboration, type)),
+        meaning: Meaning(functionOfType(*elaboration, reading.source, type)),
         // The arguments cannot change it.
         pointer: FunctionPointer(type, reading.owned(value).place).nullable,
     };
@@ -591,7 +591,7 @@ private void keepBefore(Reading)(
     in NodeIndex later,
 ) {
     import snakebite.frontends.rules.order:
-        canAssign, heldBefore, heldForCall, placedBefore;
+        canAssign, heldBefore, placedBefore;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -614,7 +614,7 @@ private void keepBefore(Reading)(
     final switch (taken) with (Taken) {
         case value:
             elaboration.callArguments[index].value =
-                heldForCall(reading, argument.value, later);
+                heldBefore(reading, argument.value, later);
             break;
         case place:
             elaboration.callArguments[index].value =
@@ -838,7 +838,8 @@ private Value invoked(Reading)(
         dropReceiver(reading, node, firstCalled);
     const numGiven = elaboration.callArguments.length - firstCalled;
     const isVariadic = isUntypedVariadicOfC(*template_);
-    if (template_.extraArguments != Template.ExtraArguments.none && !isVariadic)
+    const hasExtra = template_.extraArguments != Template.ExtraArguments.none;
+    if (hasExtra && !isVariadic)
         reading.notImplemented(node, "a call of this variadic function");
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
@@ -1006,6 +1007,8 @@ private Nullable!Qualifiers inoutOf(Reading)(
     const numTyped = min(numGiven, function_.numParameters);
     foreach (i, ref parameter;
             elaboration.parametersOf(function_)[0 .. numTyped]) {
+        if (!elaboration.hasInout(parameter.type))
+            continue;
         const place = firstCalled + cast(uint) i;
         const actual = qualifiersFor(
             *elaboration,
@@ -1079,7 +1082,6 @@ private size_t writeCall(Reading)(
     else {
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
-        import snakebite.frontends.rules.layouts: canHoldAddress;
         import snakebite.frontends.rules.nativecalls: planOfType;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
@@ -1092,8 +1094,6 @@ private size_t writeCall(Reading)(
         const returnsPlace = function_.returnsPlace && !isVoid;
         const facts = returnsPlace ? TypeFacts.pointer : valueFacts;
         const window = reading.windowOf(function_.frame, facts);
-        const givesAddress = returnsPlace
-            || (!isVoid && canHoldAddress(*elaboration, type));
         // `auto`: the loop sets them.
         auto arguments = elaboration.arguments(function_.numParameters);
         foreach (i, ref parameter; elaboration.parametersOf(function_)) {
@@ -1105,7 +1105,6 @@ private size_t writeCall(Reading)(
                 reading.storeAddress(value.place, operand);
             else
                 reading.store(reading.settledForWindow(*value), operand);
-            noteArgument(reading, *value, parameter, givesAddress);
             arguments[i] = Arg(operand, parameter.offset, width);
         }
         if (!through.isNull) {
@@ -1117,6 +1116,7 @@ private size_t writeCall(Reading)(
                 facts.size,
                 planOfType(
                     *elaboration,
+                    reading.source,
                     through.get.type,
                     through.get.function_,
                 ),
@@ -1126,7 +1126,7 @@ private size_t writeCall(Reading)(
             const result = isVoid ? discardResult : reading.temporary(type);
             reading.callThroughPointer(
                 site,
-                elaboration.signatureOf(function_),
+                elaboration.signatureOf(reading.source, function_),
                 window,
                 result,
             );
@@ -1145,37 +1145,6 @@ private size_t writeCall(Reading)(
         reading.callInWindow(site, window, address);
         return CodeWriter.placeBehind(address);
     }
-}
-
-
-// Notes what a call can change through `value`, which `parameter` gets.
-// `givesAddress` says that the result of the call can refer to an argument.
-private void noteArgument(Reading)(
-    ref Reading reading,
-    in Value value,
-    in DeclaredFunction.Parameter parameter,
-    in bool givesAddress,
-) {
-    import snakebite.frontends.rules.layouts: canHoldAddress, innermost;
-    import snakebite.frontends.rules.touches:
-        canChangeThrough, noteAddress, noteChange, noteChangeBehind,
-        noteReadByCall;
-    import snakebite.frontends.syntax.representation: Qualifiers;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const inner = innermost(elaboration.types, parameter.type);
-    if (parameter.isRef || canHoldAddress(*elaboration, inner))
-        noteReadByCall(reading);
-    if (canChangeThrough(reading, parameter.type))
-        noteChangeBehind(reading);
-    if (!parameter.isRef)
-        return;
-    if (givesAddress)
-        noteAddress(reading, value);
-    enum constant = Qualifiers.const_ | Qualifiers.immutable_;
-    if ((parameter.type.qualifiers & constant) == 0)
-        noteChange(reading, value);
 }
 
 
@@ -1273,12 +1242,19 @@ private Nullable!Qualifiers qualifiersFor(Lookup)(
     if (!elaboration.hasInout(parameter))
         return Nullable!Qualifiers.init;
     // `inout` says nothing of `shared`.
-    const outer = cast(Qualifiers)
-        (argument.qualifiers & ~Qualifiers.shared_);
+    const outer = cast(Qualifiers) (argument.qualifiers & ~Qualifiers.shared_);
     const own = parameter.qualifiers & Qualifiers.inout_
         ? Nullable!Qualifiers(outer)
         : Nullable!Qualifiers.init;
-    if (!hasNext(elaboration, parameter) || !hasNext(elaboration, argument))
+    if (isRef && !own.isNull)
+        return own;
+    const kind = elaboration.kindOf(argument);
+    // A pointer that goes to the function by value can lose its own
+    // qualifiers, so what it points to decides.
+    const isCopied = !isRef && (kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray);
+    const isKnown = !isCopied && !own.isNull;
+    if (isKnown || !kind.hasNext || !elaboration.kindOf(parameter).hasNext)
         return own;
     const next = qualifiersFor(
         elaboration,
@@ -1286,23 +1262,17 @@ private Nullable!Qualifiers qualifiersFor(Lookup)(
         elaboration.nextOf(argument),
         /*isRef*/ true,
     );
-    // A pointer that goes to the function by value can lose its own
-    // qualifiers, so what it points to decides.
-    const kind = elaboration.kindOf(argument);
-    const isCopied = !isRef && (kind == TypeTable.Kind.pointer
-        || kind == TypeTable.Kind.dynamicArray);
-    return next.isNull || (!isCopied && !own.isNull) ? own : next;
+    return next.isNull ? own : next;
 }
 
 
-// Whether `type` is a pointer or an array.
-private bool hasNext(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
+// Whether a type of `kind` is a pointer or an array.
+private bool hasNext(
+    in imported!"snakebite.frontends.rules.typetable".TypeTable.Kind kind,
+) @safe @nogc nothrow pure {
     import snakebite.frontends.rules.typetable: TypeTable;
 
-    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+    final switch (kind) with (TypeTable.Kind) {
         case pointer, dynamicArray, staticArray, associativeArray:
             return true;
         case basic, enum_, struct_, union_, functionLiteral, function_,

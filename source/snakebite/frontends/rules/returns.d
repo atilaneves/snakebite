@@ -238,7 +238,7 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     }
     // D can find one type for two others.
     if (type != returned.get)
-        reading.notImplemented(node, "the type of this function");
+        reading.notImplemented(node, "results with different types");
     if (type.isAny(BasicType.void_)) {
         returnNothing(reading, node);
         return;

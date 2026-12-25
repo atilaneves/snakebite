@@ -352,14 +352,16 @@ private Nullable!Match matchedCall(Lookup)(
         if (result == Match.possible)
             scope_.notImplementedAt(
                 scope_.positionOf(template_.calledWith),
-                "this qualifier of a member function",
+                "a member function whose qualifier needs a conversion",
             );
         if (result == Match.none)
             return result.nullable;
     }
     if (!arguments.numCalled.isNull) {
         const numCalled = arguments.numCalled.get;
-        if (template_.extraArguments != Template.ExtraArguments.none && hasOthers)
+        const isVariadic =
+            template_.extraArguments != Template.ExtraArguments.none;
+        if (isVariadic && hasOthers)
             scope_.notImplementedAt(
                 scope_.positionOf(template_.calledWith),
                 "the choice of a variadic function",

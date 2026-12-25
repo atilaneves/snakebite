@@ -51,7 +51,7 @@ private struct Compilation {
     import snakebite.ffi.plan: PlanCache;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
-    import snakebite.frontends.rules.elaboration: Elaboration;
+    import snakebite.frontends.rules.elaboration: Elaboration, Scope;
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.rules.variables: DeclaredVariable;
     import snakebite.frontends.syntax.column: Column;
@@ -178,17 +178,16 @@ private struct Compilation {
         return Address(Target.Kind.functionWord, code);
     }
 
-    // The parameters of `function_`, as a call through a pointer compares
-    // them.
     package(snakebite.frontends) auto signatureOf(
         ref Elaboration!Compilation elaboration,
+        in Scope scope_,
         in DeclaredFunction function_,
     ) {
         import snakebite.frontends.rules.nativecalls: shapeOf;
 
         _shapes.truncate(0);
         foreach (parameter; elaboration.parametersOf(function_))
-            _shapes.put(shapeOf(elaboration, parameter));
+            _shapes.put(shapeOf(elaboration, scope_, parameter));
         return _program.signatureOf(_shapes.items);
     }
 
@@ -205,21 +204,22 @@ private struct Compilation {
         HostCallLayout layout;
         layout.name = nameOf(elaboration, function_);
         layout.parameters = _hostArguments.take(function_.numParameters);
+        const scope_ = elaboration.scopeOf(function_.instance);
         foreach (i, parameter; elaboration.parametersOf(function_))
             layout.parameters[i] = HostCallLayout.Argument.of(
                 parameter.offset,
-                factsOf(elaboration, parameter),
+                factsOf(elaboration, scope_, parameter),
             );
         const type = function_.returnType;
         const returnFacts = function_.returnsPlace
             ? TypeFacts.pointer
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
-                : factsOf(elaboration, type));
+                : factsOf(elaboration, scope_, type));
         writer.completeInto(
             function_.code,
             returnFacts,
-            signatureOf(elaboration, function_),
+            signatureOf(elaboration, scope_, function_),
             layout,
             *_runner,
             _functionArrays,
@@ -282,7 +282,11 @@ private struct Compilation {
             ? modules.spellingOf(variable.name).idup
             : null;
         if (variable.isThreadLocal) {
-            const facts = factsOf(elaboration, variable.type);
+            const facts = factsOf(
+                elaboration,
+                elaboration.scopeOf(variable),
+                variable.type,
+            );
             // `auto`: it gets the descriptor.
             auto placed = _module.reserveData(
                 TypeFacts(TlsDescriptor.sizeof, TlsDescriptor.alignof),
