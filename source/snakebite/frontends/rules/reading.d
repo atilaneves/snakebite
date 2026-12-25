@@ -29,44 +29,83 @@ package struct Loop {
 }
 
 
-// The fields of `this` that a constructor gave a first value up to a place. It
-// has a bit for each of the first fields.
+// The fields of `this` that a constructor gave a first value up to a place, as
+// dmd finds them (`ctorflow.d`). It has a bit for each of the first fields.
 package struct FieldsSet {
     package enum maxNumFields = 64;
 
-    // On a path to the place.
-    private ulong _some;
-    // On each path to it.
-    private ulong _all;
+    private ulong _fields;
+    // The code before the place has a `return`.
+    private bool _hasReturn;
+    // The code before the place has an `assert` that always fails.
+    private bool _hasHalt;
 
-    package bool hasSome(in uint field) const @safe @nogc nothrow pure
+    package bool has(in uint field) const @safe @nogc nothrow pure
     in (field < maxNumFields)
     {
-        return (_some >> field & 1) != 0;
+        return (_fields >> field & 1) != 0;
     }
 
-    package bool hasAll(in uint field) const @safe @nogc nothrow pure
+    package void add(in uint field) @safe @nogc nothrow pure
     in (field < maxNumFields)
     {
-        return (_all >> field & 1) != 0;
-    }
-
-    package void add(in uint field, in bool isCertain)
-        @safe @nogc nothrow pure
-    in (field < maxNumFields)
-    {
-        _some |= 1UL << field;
-        if (isCertain)
-            _all |= 1UL << field;
+        _fields |= 1UL << field;
     }
 
     // Another constructor gave each field its value.
     package void addEach() @safe @nogc nothrow pure {
-        _some = _all = ulong.max;
+        _fields = ulong.max;
+    }
+
+    package void addReturn() @safe @nogc nothrow pure {
+        _hasReturn = true;
+    }
+
+    package void addHalt() @safe @nogc nothrow pure {
+        _hasHalt = true;
     }
 
     package bool isEmpty() const @safe @nogc nothrow pure {
-        return _some == 0;
+        return _fields == 0;
+    }
+
+    // What the code after two paths, this one and `other`, has: dmd takes the
+    // path that gets there (`mergeFieldInit`).
+    package FieldsSet joined(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        if (this == other)
+            return this;
+        if (_hasHalt && other._hasHalt)
+            return FieldsSet(/*_fields*/ 0, /*_hasReturn*/ false, _hasHalt);
+        if (other.leaves)
+            return !other._hasHalt || !_hasReturn ? this : other;
+        if (leaves)
+            return other;
+        return FieldsSet(_fields | other._fields);
+    }
+
+    private bool leaves() const @safe @nogc nothrow pure {
+        return _hasReturn || _hasHalt;
+    }
+
+    // Whether one of two paths, this one and `other`, leaves `field` with no
+    // value while the other one gives it one.
+    package bool isSkippedWith(in FieldsSet other, in uint field) const
+        @safe @nogc nothrow pure
+    {
+        const isSame = _hasReturn == other._hasReturn
+            && _hasHalt == other._hasHalt && has(field) == other.has(field);
+        if (isSame || (_hasHalt && other._hasHalt))
+            return false;
+        // The value counts only on a path that returns or that gets further.
+        if (!other._hasHalt && other._hasReturn)
+            return !other.has(field);
+        if (!_hasHalt && _hasReturn)
+            return !has(field);
+        if (other._hasHalt)
+            return !has(field);
+        return _hasHalt ? !other.has(field) : true;
     }
 }
 
@@ -114,6 +153,11 @@ package struct Wanted {
         unknown,
         // A field or an element of a new value: `Wanted.place` has its place.
         part,
+        // A field that gets its first value in a constructor: `Wanted.place`
+        // has its place.
+        field,
+        // A variable that has no place yet.
+        variable,
         // The variable that the function returns.
         returnedVariable,
         // The caller of the function.
@@ -184,6 +228,9 @@ package struct Reading(Lookup, Writer) {
     // How many statements around the position have a part that the program can
     // skip.
     package uint numBranches;
+    // Whether the position is in a loop, with the condition and the increment
+    // of it, but not the condition of a `do`.
+    package bool isInLoop;
     // The fields that the constructor gave a value.
     package FieldsSet fieldsSet;
     // How many operations with a side effect the code has: an assignment or a
@@ -229,6 +276,13 @@ package struct Reading(Lookup, Writer) {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
         return numBranches.setUntilEnd(numBranches + 1);
+    }
+
+    // The position is in a loop until the result goes.
+    package auto startLoop() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return isInLoop.setUntilEnd(true);
     }
 
     // Whether the program can skip the expression at the position when it runs
@@ -674,6 +728,11 @@ package struct Reading(Lookup, Writer) {
             return value;
         const place = temporary(value.type);
         store(value, place);
+        return movedTo(value, place);
+    }
+
+    // `value`, whose bytes the code puts at `place`.
+    package Value movedTo(in Value value, in size_t place) {
         if (value.isResult)
             foreach (i; firstTemporary .. numLives)
                 if (live(i).isNewOne(value))

@@ -57,8 +57,10 @@ package size_t placeForNew(Reading)(
     in IsConstructed isConstructed,
 ) {
     final switch (wanted.taker) with (Wanted.Taker) {
-        case unknown:
+        case unknown, variable:
             break;
+        case field:
+            return wanted.place;
         case part:
             if (!isConstructed)
                 return wanted.place;
@@ -75,6 +77,24 @@ package size_t placeForNew(Reading)(
         }
     }
     return reading.reserveVariable(reading.factsOf(type));
+}
+
+
+// `value` after a function that returns it in memory made it at `place`, the
+// place of a variable or of a field of `this`. The caller stores each other
+// value.
+package Value builtAt(Reading)(
+    ref Reading reading,
+    in Value value,
+    in size_t place,
+) {
+    static if (Reading.hasCode)
+        if (value.isResult && isReturnedInMemory(reading, value.type)) {
+            // Nothing calls a constructor with a `this` that is null.
+            reading.placeResultThere(value.instruction, place);
+            return reading.movedTo(value, place);
+        }
+    return value;
 }
 
 

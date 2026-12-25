@@ -1121,6 +1121,7 @@ private Value passed(Reading)(
     in bool isRef,
     in bool isThis = false,
 ) {
+    import snakebite.frontends.rules.constructors: addAddressed;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
 
     // `auto`: the rules change it.
@@ -1137,6 +1138,8 @@ private Value passed(Reading)(
             implicitlyConverted(reading, value, type, argument.node);
         return argumentOf(reading, converted, argument.node);
     }
+    if (!isThis)
+        addAddressed(reading, argument.node);
     const match =
         matchOf(*elaboration, argument.value.type, type, /*isRef*/ true);
     if (match.isNull)

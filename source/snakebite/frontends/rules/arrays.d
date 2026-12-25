@@ -73,6 +73,7 @@ package Value elementsAssignment(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.assignments: canChange;
+    import snakebite.frontends.rules.constructors: setsFirst;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.value: Assignment;
 
@@ -86,7 +87,8 @@ package Value elementsAssignment(Reading)(
     if (elaboration.kindOf(target.slice.type) != TypeTable.Kind.dynamicArray)
         reading.notImplemented(node, "an assignment to this slice");
     const element = elaboration.nextOf(target.slice.type);
-    if (!canChange(reading, element, node))
+    if (!setsFirst(reading, parts.target)
+            && !canChange(reading, element, node))
         return reading.invalid;
 
     if (hasLifetime(reading, element))
@@ -396,6 +398,8 @@ package Value valueFor(Reading)(
     if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
             || reading.node(node).kind == Node.Kind.arrayLiteral)
         return converted(reading, node, type);
+    // The value can be the one of each element.
+    reading.takeWanted;
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
         return Value.init;
@@ -480,11 +484,15 @@ private Value structFor(Reading)(
         );
     if (constructor == Meaning.unset)
         return implicitlyConverted(reading, value, type, node);
-    if (wanted.taker == Wanted.Taker.returnedVariable && value.isNew
-            && value.isAt(reading.returnPlace))
+    const isThere = value.isNew
+        && ((wanted.taker == Wanted.Taker.returnedVariable
+                && value.isAt(reading.returnPlace))
+            || (wanted.taker == Wanted.Taker.field
+                && value.isAt(wanted.place)));
+    if (isThere)
         reading.notImplemented(
             node,
-            "a returned variable that a constructor makes from a struct",
+            "a variable or a field that a constructor makes from a struct",
         );
     return constructedFrom(reading, node, type, constructor, value, wanted);
 }

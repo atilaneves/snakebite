@@ -385,6 +385,8 @@ package Value behind(Reading)(
 
 // `&a`.
 private Value address(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.constructors: addAddressed;
+
     const operandNode = reading.firstChild(node);
     if (reading.node(operandNode).kind == Node.Kind.dot) {
         Meaning member;
@@ -411,6 +413,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // The rules keep the value and not the variable.
     if (value.isConstant)
         reading.notImplemented(node, "the address of a constant variable");
+    addAddressed(reading, operandNode);
     reading.findings.isSafe = false;
     return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
 }

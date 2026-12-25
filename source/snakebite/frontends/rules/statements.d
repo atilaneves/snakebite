@@ -160,6 +160,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return forStatement(reading, node);
         case return_:
             returnStatement(reading, node);
+            reading.fieldsSet.addReturn;
             enum leaving = Exits(leaves: true);
             return Flow.of(leaving);
         case break_, continue_: {
@@ -265,8 +266,10 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const isReturned = (isInferred || isReturnedInMemory(reading, type))
         && isReturnedVariable(reading, item.memberSlot, node);
     beginExpression(reading);
-    if (isReturned)
-        reading.wanted = Wanted(Wanted.Taker.returnedVariable);
+    if (!isInitial)
+        reading.wanted = isReturned
+            ? Wanted(Wanted.Taker.returnedVariable)
+            : Wanted(Wanted.Taker.variable);
     // `auto`: a type gives it a value.
     auto value = Value.init;
     if (isInferred) {
@@ -479,9 +482,10 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     endExpression(reading, reading.firstTemporary, node);
     // One that always fails ends the program.
     enum leaving = Exits(leaves: true);
-    return value.truth == Truth.alwaysFalse
-        ? Flow.of(leaving)
-        : flowSince(reading, start);
+    if (value.truth != Truth.alwaysFalse)
+        return flowSince(reading, start);
+    reading.fieldsSet.addHalt;
+    return Flow.of(leaving);
 }
 
 
@@ -526,6 +530,8 @@ private string stopAtMessage(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.constructors: joinPaths;
+
     scope branches = reading.startBranches;
     const parts = reading.parts!IfParts(node);
     const hasElse = !reading.isAbsent(parts.else_);
@@ -541,6 +547,7 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     ).truth;
     const canThrow = reading.canThrowSince(start);
 
+    const beforeBranches = reading.fieldsSet;
     Flow result;
     if (truth == Truth.alwaysFalse)
         reading.readUnreachable({ statement(reading, parts.body_); });
@@ -551,12 +558,15 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (hasElse && result.possible.falls && truth == Truth.unknown)
         reading.addPending(toEnd, reading.jump);
     reading.resolveHere(toElse);
+    const setInBody = reading.fieldsSet;
+    reading.fieldsSet = beforeBranches;
     if (truth != Truth.alwaysTrue)
         result.add(
             hasElse ? statement(reading, parts.else_) : Flow.of(falling),
         );
     else if (hasElse)
         reading.readUnreachable({ statement(reading, parts.else_); });
+    joinPaths(reading, setInBody);
     reading.resolveHere(toEnd);
     if (canThrow)
         result.addThrow;
@@ -573,6 +583,7 @@ private Flow loopBody(Reading)(
 ) {
     // `auto`: it goes back into the reading.
     auto outer = reading.loop;
+    scope inLoop = reading.startLoop;
     loop.firstLive = reading.numLives;
     reading.loop = loop;
     const flow = statement(reading, node);
@@ -628,6 +639,7 @@ private Flow loopWithTest(Reading)(
     in NodeIndex increment,
     in NodeIndex body_,
 ) {
+    scope inLoop = reading.startLoop;
     Loop loop;
     const start = reading.numInstructions;
     const beforeCondition = reading.mark;

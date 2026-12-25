@@ -210,6 +210,8 @@ private Discarded discardedLogical(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.constructors: joinRight;
+
     scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
@@ -217,11 +219,14 @@ private Discarded discardedLogical(Reading)(
     const start = logicalStart(reading);
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
+    const isRead = left.truth != truthOf(deciding);
+    const before = reading.fieldsSet;
     Discarded right;
-    if (left.truth == truthOf(deciding))
+    if (!isRead)
         reading.readDropped({ right = discarded(reading, rightNode); });
     else
         right = discarded(reading, rightNode);
+    joinRight(reading, before, isRead);
     checkCondition(reading, right.value);
     if (reading.isInvalid)
         return Discarded.init;
@@ -251,6 +256,8 @@ private Discarded discardedConditional(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.constructors: joinPaths;
+
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
@@ -276,12 +283,16 @@ private Discarded discardedConditional(Reading)(
         reading.discardSince(start);
         toSecond = CodeWriter.PendingJumps.init;
     }
+    const beforeArms = reading.fieldsSet;
     const first = readArm(parts.first, Truth.alwaysTrue);
     CodeWriter.PendingJumps end;
     if (truth == Truth.unknown)
         reading.addPending(end, reading.jump);
     reading.resolveHere(toSecond);
+    const setInFirst = reading.fieldsSet;
+    reading.fieldsSet = beforeArms;
     const second = readArm(parts.second, Truth.alwaysFalse);
+    joinPaths(reading, setInFirst);
     reading.resolveHere(end);
 
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))

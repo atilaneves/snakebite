@@ -38,46 +38,161 @@ package bool isInConstructor(Reading)(ref Reading reading) {
 }
 
 
-// Whether the assignment to the expression at `node` gives a field its first
-// value in a constructor. The field then has one.
-package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.lifetimes: hasLifetime;
-    import snakebite.frontends.syntax.representation: Qualifiers;
+// The field of `this` that an expression in a constructor changes as a whole or
+// in a part.
+private struct Changed {
+    private FieldIndex field;
+    // The type of the expression.
+    private Type type;
+    private bool isPart;
 
+    private bool isNone() const @safe @nogc nothrow pure {
+        return field.isNone;
+    }
+
+    private Changed part(in Type type) const @safe @nogc nothrow pure {
+        return Changed(field, type, /*isPart*/ true);
+    }
+}
+
+
+// Whether `setsFirst` would say yes for the expression at `node` now.
+package bool canSetFirst(Reading)(ref Reading reading, in NodeIndex node) {
+    if (!reading.isOfConstructor || reading.isInLoop)
+        return false;
+    const field = changedAt(reading, node).field;
+    if (field.isNone)
+        return false;
+    const number = numberOf(reading, field);
+    return number >= FieldsSet.maxNumFields || !reading.fieldsSet.has(number);
+}
+
+
+// The code changes what the expression at `node` names. Returns whether that
+// gives a field its first value in a constructor. A change of a part of a field
+// counts as one of the field (`checkModifiable` and `modifyFieldVar` in
+// `expressionsem.d` of dmd), so the part gets its first value too, and each
+// later assignment to the field replaces a value.
+package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
     if (!reading.isOfConstructor)
         return false;
-    const index = fieldOfThis(reading, node);
-    if (index.isNone)
-        return false;
+    const changed = changedAt(reading, node);
+    return !changed.isNone && addSet(reading, changed, node);
+}
+
+
+// The code takes the address of what the expression at `node` names. D then
+// takes a field of `this` as one with a value, but not when the address is the
+// one of a part of it (`toLvalue` in `expressionsem.d` of dmd).
+package void addAddressed(Reading)(ref Reading reading, in NodeIndex node) {
+    if (!reading.isOfConstructor)
+        return;
+    const field = fieldOfThis(reading, node);
+    if (field.isNone || reading.fieldsSet.has(numberOf(reading, field)))
+        return;
+    addSet(reading, Changed(field, reading.elaboration.field(field).type), node);
+}
+
+
+private bool addSet(Reading)(
+    ref Reading reading,
+    in Changed changed,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: canBeAbsent;
+    import snakebite.frontends.rules.contexts: hasContext;
+    import snakebite.frontends.syntax.representation: Qualifiers;
+
+    enum constant = Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.inout_;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const type = elaboration.field(index).type;
-    enum constant = Qualifiers.const_ | Qualifiers.immutable_;
-    const isPlain =
-        !(type.qualifiers & constant) && !hasLifetime(reading, type);
-    const number = index.value
-        - elaboration.aggregateOf(typeOfStruct(reading)).first.value;
-    if (number >= FieldsSet.maxNumFields) {
-        if (!isPlain)
-            reading.notImplemented(node, "a constructor of so many fields");
-        return false;
-    }
-    // D refuses a second value for a constant field.
-    if (reading.fieldsSet.hasAll(number)) {
-        if (type.qualifiers & constant)
-            reading.invalid;
-        return false;
-    }
-    // The rules of dmd for a place that has more than one path to it.
-    if (!isPlain && (reading.fieldsSet.hasSome(number)
-            || !reading.loop.isNull || reading.isConditional))
+    const type = elaboration.field(changed.field).type;
+    const number = numberOf(reading, changed.field);
+    if (number >= FieldsSet.maxNumFields)
+        reading.notImplemented(node, "a constructor of so many fields");
+    const isSet = reading.fieldsSet.has(number);
+    const own = typeOfStruct(reading);
+    const canBeSkipped = canBeAbsent(*elaboration, own, changed.field);
+    if (changed.isPart && !isSet && !canBeSkipped)
         reading.notImplemented(
             node,
-            "a field that some paths of a constructor set",
+            "a part of a field with no initial value in a constructor",
         );
-    const isCertain = reading.numBranches == 0 && !reading.isConditional;
-    reading.fieldsSet.add(number, isCertain);
-    return true;
+    const needsOne = ((type.qualifiers | own.qualifiers) & constant) != 0;
+    const isRefused = isSet
+        ? needsOne
+        : reading.isInLoop && (needsOne || !canBeSkipped
+            || hasContext(reading, type));
+    if (isRefused) {
+        reading.invalid;
+        return false;
+    }
+    const first = elaboration.aggregateOf(own).first.value;
+    const layout = elaboration.field(changed.field);
+    const end = layout.offset + reading.factsOf(type).size;
+    foreach (index; elaboration.aggregateOf(own).indices) {
+        const other = elaboration.field(index);
+        const otherNumber = index.value - first;
+        const isOverlapped = other.offset < end
+            && layout.offset < other.offset + reading.factsOf(other.type).size;
+        if ((isOverlapped || index == changed.field)
+                && otherNumber < FieldsSet.maxNumFields)
+            reading.fieldsSet.add(otherNumber);
+    }
+    return !isSet && !reading.isInLoop;
+}
+
+
+private uint numberOf(Reading)(ref Reading reading, in FieldIndex field) {
+    return field.value
+        - reading.elaboration.aggregateOf(typeOfStruct(reading)).first.value;
+}
+
+
+// The code after two paths starts: one is the code up to now, and `other` is
+// what the other one set.
+package void joinPaths(Reading)(
+    ref Reading reading,
+    in FieldsSet other,
+) {
+    import snakebite.frontends.rules.aggregates: canBeAbsent;
+    import snakebite.frontends.rules.contexts: hasContext;
+
+    if (!reading.isOfConstructor || reading.isInvalid)
+        return;
+    const before = reading.fieldsSet;
+    reading.fieldsSet = before.joined(other);
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    uint number;
+    foreach (index; elaboration.aggregateOf(typeOfStruct(reading)).indices) {
+        const field = number++;
+        if (field >= FieldsSet.maxNumFields
+                || !before.isSkippedWith(other, field))
+            continue;
+        const type = elaboration.field(index).type;
+        if (hasContext(reading, type)
+                || !canBeAbsent(*elaboration, typeOfStruct(reading), index)) {
+            reading.invalid;
+            return;
+        }
+    }
+}
+
+
+// The code after `a && b` or `a || b` starts. `before` is what the code set
+// before `b`. When `a` decides the value, `isRead` is false: dmd never reads
+// `b`, so it sets nothing.
+package void joinRight(Reading)(
+    ref Reading reading,
+    in FieldsSet before,
+    in bool isRead,
+) {
+    if (isRead)
+        joinPaths(reading, before);
+    else
+        reading.fieldsSet = before;
 }
 
 
@@ -103,9 +218,11 @@ private FieldIndex fieldOfThis(Reading)(
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.slot || kind == Node.Kind.name) {
         const meaning = meaningOf(*reading.elaboration, reading.source, node);
-        if (!meaning.isField)
-            return FieldIndex.init;
         const own = typeOfStruct(reading).unqualified;
+        // In a `with`, the name can be of a field of another struct.
+        if (!meaning.isField
+                || !reading.elaboration.aggregateOf(own).has(meaning.field))
+            return FieldIndex.init;
         const subject = subjectFor(
             reading,
             node,
@@ -126,6 +243,54 @@ private FieldIndex fieldOfThis(Reading)(
         node,
     );
     return meaning.isField ? meaning.field : FieldIndex.init;
+}
+
+
+// The field of `this` that a change of the expression at `node` changes, or
+// none. It is no field when the expression goes through a pointer.
+private Changed changedAt(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const field = fieldOfThis(reading, node);
+    if (!field.isNone)
+        return Changed(field, elaboration.field(field).type);
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.dereference) {
+        const inner = reading.firstChild(node);
+        return reading.node(inner).kind == Node.Kind.addressOf
+            ? changedAt(reading, reading.firstChild(inner))
+            : Changed.init;
+    }
+    if (kind != Node.Kind.dot && kind != Node.Kind.index
+            && kind != Node.Kind.slice)
+        return Changed.init;
+    const base = changedAt(reading, reading.firstChild(node));
+    if (base.isNone)
+        return base;
+    const holder = elaboration.kindOf(base.type);
+    if (kind != Node.Kind.dot) {
+        if (holder != TypeTable.Kind.staticArray)
+            return Changed.init;
+        // A slice of a static array names the elements of it.
+        return kind == Node.Kind.slice
+            ? base
+            : base.part(elaboration.nextOf(base.type));
+    }
+    if (!holder.isAggregate)
+        return Changed.init;
+    const member = memberOf(
+        *elaboration,
+        base.type,
+        reading.source.identifierAt(reading.parts!DotParts(node).name),
+        reading.source,
+        node,
+    );
+    return member.isField
+        ? base.part(elaboration.field(member.field).type)
+        : Changed.init;
 }
 
 
@@ -170,7 +335,7 @@ package Meaning constructorOfThis(Reading)(
 
 
 // Stops at the constructor at `node` if a field has a type with no initial
-// value and the body does not surely give the field one.
+// value and the body does not give the field one.
 package void checkFieldsSet(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.aggregates: canBeAbsent, demandFields;
     import snakebite.frontends.rules.contexts: hasContext;
@@ -186,7 +351,7 @@ package void checkFieldsSet(Reading)(ref Reading reading, in NodeIndex node) {
         const needsValue = hasContext(reading, type)
             || !canBeAbsent(*elaboration, typeOfStruct(reading), index);
         const isSet = field < FieldsSet.maxNumFields
-            && reading.fieldsSet.hasAll(field);
+            && reading.fieldsSet.has(field);
         if (needsValue && !isSet)
             reading.notImplemented(
                 node,

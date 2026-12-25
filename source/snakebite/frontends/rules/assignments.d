@@ -13,9 +13,9 @@ import snakebite.frontends.rules.operators:
     writeCombination;
 import snakebite.frontends.rules.pointers: isPointer, moved;
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.reading: placeAt, unplaced;
+import snakebite.frontends.rules.reading: placeAt, unplaced, Wanted;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -32,9 +32,7 @@ private Value targetOf(Reading)(
     in bool isFirst = false,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.constructors: isInConstructor;
-    import snakebite.frontends.rules.lifetimes:
-        hasLifetime, isPlainLiteral;
+    import snakebite.frontends.rules.lifetimes: hasLifetime, isPlainLiteral;
     import std.conv: text;
 
     const item = reading.node(node);
@@ -91,16 +89,8 @@ private Value targetOf(Reading)(
                     node,
                     "an assignment to a member or to elements",
                 );
-            enum constant = Qualifiers.const_ | Qualifiers.immutable_
-                | Qualifiers.inout_;
             if (isFirst)
                 return target;
-            if (target.hasAddress && (target.type.qualifiers & constant)
-                    && isInConstructor(reading))
-                reading.notImplemented(
-                    node,
-                    "an assignment to a constant field in a constructor",
-                );
             if (!target.hasAddress || !canChange(reading, target.type, node))
                 break;
             return target;
@@ -168,6 +158,9 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.constructors: setsFirst;
+
+    setsFirst(reading, node);
     const target = targetOf(reading, node);
     if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
         reading.notImplemented(
@@ -209,26 +202,41 @@ private CodeWriter.Destination destinationOf(in Value target)
 
 
 package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.constructors: setsFirst;
+    import snakebite.frontends.rules.constructors: canSetFirst, setsFirst;
     import snakebite.frontends.rules.lifetimes: construct, replace;
+    import snakebite.frontends.rules.returns: builtAt;
 
     const parts = reading.parts!AssignParts(node);
-    const isFirst = setsFirst(reading, parts.target);
-    // `auto`: it gets the target. The place of a field of `this` never changes.
+    const isFirst = canSetFirst(reading, parts.target);
+    // `auto`: it gets the target.
     auto timed = isFirst
-        ? TimedTarget(targetOf(reading, parts.target, isFirst))
+        ? startFirst(reading, node)
         : startTarget!targetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
+    if (isFirst)
+        reading.wanted = Wanted(Wanted.Taker.field, timed.target.place);
+    const isInitial = isFirst ? IsInitial.yes : IsInitial.no;
     const value = timed.finish(
         reading,
-        valueFor(reading, parts.value, timed.target.type, IsInitial.no),
+        valueFor(reading, parts.value, timed.target.type, isInitial),
     );
+    // dmd reads the new value before it asks whether the field has one.
+    if (setsFirst(reading, parts.target) != isFirst && !reading.isInvalid)
+        reading.notImplemented(
+            node,
+            "an assignment in the value of a field of a constructor",
+        );
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
     if (isFirst)
-        construct(reading, value, target.place, node);
+        construct(
+            reading,
+            builtAt(reading, value, target.place),
+            target.place,
+            node,
+        );
     else
         replace(reading, target, value, node);
     reading.addEffect;
@@ -238,6 +246,33 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     result.range = value.range;
     result.assignment = Assignment.itself;
     return result;
+}
+
+
+// The target of the assignment at `node`, which gives a field of `this` or a
+// part of one its first value. D makes a new struct or array there.
+private TimedTarget startFirst(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.order: isOrderSeen;
+
+    const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
+    const target = targetOf(reading, parts.target, /*isFirst*/ true);
+    if (reading.isInvalid)
+        return TimedTarget.init;
+    const code = reading.codeSince(start);
+    if (code.first == code.end
+            || !isOrderSeen(reading, parts.target, parts.value))
+        return TimedTarget(target);
+    const kind = reading.elaboration.kindOf(target.type);
+    if (kind.isAggregate || kind == TypeTable.Kind.staticArray)
+        reading.notImplemented(
+            node,
+            "a first value for a part of a field that has an index",
+        );
+    return timedTarget(reading, node, target, start);
 }
 
 
@@ -266,20 +301,38 @@ package TimedTarget startTarget(alias read, Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.lifetimes: hasLifetime;
-    import snakebite.frontends.rules.order: isOrderSeen, placedBefore;
+    import snakebite.frontends.rules.order: isOrderSeen;
 
     const parts = reading.parts!AssignParts(node);
     if (!isOrderSeen(reading, parts.target, parts.value))
         return TimedTarget(read(reading, parts.target));
     const start = reading.mark;
     const target = read(reading, parts.target);
-    if (reading.isInvalid)
-        return TimedTarget.init;
+    return reading.isInvalid
+        ? TimedTarget.init
+        : timedTarget(reading, node, target, start);
+}
+
+
+// `target`, whose code came since `start`, as the one of the assignment at
+// `node`, where the program can show which part runs first.
+private TimedTarget timedTarget(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value target,
+    in Reading.Mark start,
+) {
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import snakebite.frontends.rules.order: placedBefore;
+
     // Such an assignment is a call of a function of the target.
     const isCall = hasLifetime(reading, target.type);
     if (isCall || reading.runsOnceSince(start))
-        return TimedTarget(placedBefore(reading, target, parts.value));
+        return TimedTarget(placedBefore(
+            reading,
+            target,
+            reading.parts!AssignParts(node).value,
+        ));
     const settled = reading.settled(target);
     return TimedTarget(settled, reading.codeSince(start).nullable);
 }

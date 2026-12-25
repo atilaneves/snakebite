@@ -46,7 +46,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 : assignment(reading, node);
         }
         case conditional:
-            return conditionalValue(reading, node);
+            return conditionalValue(reading, node, wanted);
         case andAnd, orOr:
             return logical(reading, node);
         case binary:

@@ -1068,6 +1068,18 @@ package(snakebite) struct CodeWriter {
             copyValue(destination, result, facts.size);
             return;
         }
+        placeResultThere(instruction, destination);
+    }
+
+    // As above, for a `destination` that the instruction can write itself: one
+    // in the frame, or one behind a pointer that is not null and that the frame
+    // has before the instruction runs.
+    package(snakebite) void placeResultThere(
+        in size_t instruction,
+        in size_t destination,
+    ) {
+        if (_isAbandoned)
+            return;
         // `auto`: it gets its destination.
         auto waiting = &code.instructions.data[instruction];
         if (waiting.destination != noPlace)
