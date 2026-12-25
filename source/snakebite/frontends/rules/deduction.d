@@ -278,7 +278,8 @@ private bool canLoseQualifiers(Lookup)(
         }
         case associativeArray:
             return false;
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(node, "a copy of this argument");
     }
 }
@@ -332,6 +333,11 @@ private Match deduced(Lookup)(
                 break;
             return ofType(elaboration, scope_, node, outer, type);
         }
+        case functionType, parameterType:
+            scope_.notImplemented(
+                node,
+                "a pattern with the type of a function",
+            );
         case basicType, name, moduleScope, typeof_:
             if (parameters.areIn(node))
                 break;
@@ -406,7 +412,7 @@ private void checkArgument(Lookup)(
             const next = elaboration.nextOf(type);
             return checkArgument(elaboration, scope_, node, next);
         case basic, pointer, dynamicArray, enum_, struct_, union_,
-                functionLiteral:
+                functionLiteral, function_, parameter:
             return;
     }
 }
@@ -473,7 +479,8 @@ private Match withType(Lookup)(
                     elaboration.nextOf(type),
                 );
             break;
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             break;
     }
     return conversionOf(elaboration, type, wanted);
@@ -698,7 +705,8 @@ private bool isTable(in Scope scope_, in NodeIndex node)
     const index = scope_.parts!IndexParts(node).index;
     final switch (scope_.node(index).kind) with (Node.Kind) {
         case name, slot, dot, moduleScope, instance, basicType, obsoleteType,
-                qualified, pointer, typeof_, slice, vector:
+                qualified, pointer, functionType, parameterType, typeof_, slice,
+                vector:
         case Node.Kind.index:
             return true;
         case parameter, integer, boolean, absent, break_, continue_, breakTo,

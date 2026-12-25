@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.deduction: Parameters, specialised;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functiontypes: hasFunction;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: isDeclaredByName, TypeTable;
@@ -134,7 +135,7 @@ private Match typeMatch(Lookup)(
     }
     if (argument.isAny)
         return Match.none;
-    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+    if (hasFunction(elaboration, type))
         scope_.notImplemented(special, "a test of the type of a function");
     const match = specialised(elaboration, parameters, special, type);
     if (match == Match.none)
@@ -277,7 +278,7 @@ private Match aliasMatchOf(Lookup)(
         case placeholder:
             return Match.none;
         case basic, pointer, dynamicArray, staticArray, associativeArray,
-                struct_, union_, functionLiteral:
+                struct_, union_, functionLiteral, function_, parameter:
             return Match.converts;
     }
 }

@@ -111,7 +111,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case null_, floating_, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
                 namedArgument, basicType, obsoleteType, qualified, pointer,
-                typeof_, vector:
+                functionType, parameterType, typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,

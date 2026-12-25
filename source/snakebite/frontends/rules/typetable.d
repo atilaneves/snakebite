@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.frontends.syntax.numbers: Number;
-import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+import snakebite.frontends.syntax.representation:
+    BasicType, FunctionTypeUse, Passing, Qualifiers;
 
 
 // The place of a type, without its qualifiers, in the `TypeTable`. The basic
@@ -173,21 +174,34 @@ package(snakebite.frontends) struct TypeTable {
         // is a type.
         functionLiteral,
 
+        function_,
+        // A parameter of a function type. The type of a function has the first
+        // one, and each one has the next one.
+        parameter,
+
         // It stands for the types that a parameter of a template can be.
         placeholder,
     }
 
     private static struct Entry {
         private Kind _kind;
-        // The type of the elements, of what a pointer points to, or of the
-        // values of an enum.
+        // The type of the elements, of what a pointer points to, of the values
+        // of an enum, of what a function returns, or of a parameter.
         private Type _next;
-        // Of an associative array.
+        // Of an associative array. For a function it is the first parameter,
+        // and for a parameter the next one, or `void`.
         private Type _key;
         // Of a type that a source declares.
         private DeclaredIndex _declaration;
-        // Of a static array. For a placeholder it is the number of it.
+        // Of a static array. For a placeholder it is the number of it, for a
+        // function a `FunctionTypeUse`, and for a parameter a `Passing`.
         private ulong _length;
+    }
+
+    // One parameter of a function type.
+    package static struct ParameterType {
+        package Type type;
+        package Passing passing;
     }
 
     @disable this(this);
@@ -268,6 +282,9 @@ package(snakebite.frontends) struct TypeTable {
         final switch (entry._kind) with (Kind) {
             case basic, enum_, struct_, union_, functionLiteral, placeholder:
                 return type.withQualifiers(all);
+            // A pointer to a function can be `const`, and its function not.
+            case function_, parameter:
+                return type;
             case pointer, dynamicArray, associativeArray:
                 entry._next = qualified(entry._next, all);
                 return typeOf(entry, all);
@@ -312,7 +329,8 @@ package(snakebite.frontends) struct TypeTable {
     // `key`: what is in a key does not change.
     private Type storedKeyOf(in Type key) {
         final switch (kindOf(key)) with (Kind) {
-            case basic, struct_, union_, functionLiteral, placeholder:
+            case basic, struct_, union_, functionLiteral, function_, parameter,
+                    placeholder:
                 return key;
             case enum_: {
                 // dmd looks through the enum, and puts `const` on what it
@@ -357,6 +375,75 @@ package(snakebite.frontends) struct TypeTable {
         return kind >= Kind.enum_ && kind <= Kind.functionLiteral;
     }
 
+    package Type functionOf(
+        in Type result,
+        in ParameterType[] parameters,
+        in FunctionTypeUse use,
+    ) {
+        // `auto`: it gets the parameters, the last one first.
+        auto first = Type.init;
+        foreach_reverse (ref parameter; parameters) {
+            const entry = Entry(
+                _kind: Kind.parameter,
+                _next: parameter.type,
+                _key: first,
+                _length: parameter.passing,
+            );
+            first = typeOf(entry, Qualifiers.none);
+        }
+        const entry = Entry(
+            _kind: Kind.function_,
+            _next: result,
+            _key: first,
+            _length: use.packed,
+        );
+        return typeOf(entry, Qualifiers.none);
+    }
+
+    package FunctionTypeUse useOf(in Type function_) const @nogc
+    in (kindOf(function_) == Kind.function_)
+    {
+        return FunctionTypeUse
+            .unpacked(cast(uint) _entries[function_.index]._length);
+    }
+
+    // The parameters of a function type, as a range.
+    package auto parameterTypes(in Type function_) const @nogc
+    in (kindOf(function_) == Kind.function_)
+    {
+        static struct Parameters {
+            private const(TypeTable)* _types;
+            private Type _parameter;
+
+            public bool empty() const @safe @nogc nothrow pure {
+                return _parameter == Type.init;
+            }
+
+            public ParameterType front() const @safe @nogc nothrow pure {
+                const entry = _types._entries[_parameter.index];
+                return ParameterType(
+                    entry._next,
+                    cast(Passing) entry._length,
+                );
+            }
+
+            public void popFront() @safe @nogc nothrow pure {
+                _parameter = _types._entries[_parameter.index]._key;
+            }
+        }
+
+        return (() @trusted => Parameters(
+            &this,
+            _entries[function_.index]._key,
+        ))();
+    }
+
+    // Whether `type` is a pointer to a function.
+    package bool isFunctionPointer(in Type type) {
+        return kindOf(type) == Kind.pointer
+            && kindOf(nextOf(type)) == Kind.function_;
+    }
+
     // Two placeholders are the same type when their numbers are equal.
     package Type placeholder(in uint number) {
         const entry = Entry(_kind: Kind.placeholder, _length: number);
@@ -369,7 +456,8 @@ package(snakebite.frontends) struct TypeTable {
         if (type.qualifiers & Qualifiers.inout_)
             return true;
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            case basic, enum_, struct_, union_, functionLiteral, function_,
+                    parameter, placeholder:
                 return false;
             case pointer, dynamicArray, staticArray, associativeArray:
                 return hasInout(nextOf(type));
@@ -387,7 +475,8 @@ package(snakebite.frontends) struct TypeTable {
             )
             : type.qualifiers;
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            case basic, enum_, struct_, union_, functionLiteral, function_,
+                    parameter, placeholder:
                 return type.withQualifiers(own);
             case pointer:
                 return qualified(
@@ -422,7 +511,8 @@ package(snakebite.frontends) struct TypeTable {
             return type;
         const own = cast(Qualifiers) (type.qualifiers & ~removed);
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            case basic, enum_, struct_, union_, functionLiteral, function_,
+                    parameter, placeholder:
                 return type.withQualifiers(own);
             case pointer:
                 const next = without(nextOf(type), removed);

@@ -150,6 +150,48 @@ private struct Compilation {
         return _plans.store.planOfSymbol(signature, symbol, declaredBy);
     }
 
+    package(snakebite.frontends) auto planOf(NativeSignature signature) {
+        return _plans.store.plan(signature);
+    }
+
+    package(snakebite.frontends) Address addressOfSymbol(
+        in char[] symbol,
+        in char[] declaredBy,
+    ) {
+        import snakebite.native.address: Target;
+
+        // Each name is of the start of its symbol.
+        enum distance = 0;
+        // `auto`: the store changes the name.
+        auto name = _plans.store.names
+            .named(symbol.idup, distance, declaredBy.idup);
+        return Address(Target.Kind.hostSymbol, name);
+    }
+
+    package(snakebite.frontends) Address addressOfGuest(
+        in Function* code,
+        NativeSignature signature,
+    ) {
+        import snakebite.native.address: Target;
+
+        _plans.store.callbacks.register(code, signature);
+        return Address(Target.Kind.functionWord, code);
+    }
+
+    // The parameters of `function_`, as a call through a pointer compares
+    // them.
+    package(snakebite.frontends) auto signatureOf(
+        ref Elaboration!Compilation elaboration,
+        in DeclaredFunction function_,
+    ) {
+        import snakebite.frontends.rules.nativecalls: shapeOf;
+
+        _shapes.truncate(0);
+        foreach (parameter; elaboration.parametersOf(function_))
+            _shapes.put(shapeOf(elaboration, parameter));
+        return _program.signatureOf(_shapes.items);
+    }
+
     // Gives `function_` the code of `writer`.
     package(snakebite.frontends) void complete(
         ref Elaboration!Compilation elaboration,
@@ -158,27 +200,16 @@ private struct Compilation {
     ) {
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.types: factsOfBasic = factsOf;
-        import snakebite.frontends.rules.typetable: TypeTable;
         import snakebite.frontends.syntax.representation: BasicType;
 
         HostCallLayout layout;
         layout.name = nameOf(elaboration, function_);
         layout.parameters = _hostArguments.take(function_.numParameters);
-        _shapes.truncate(0);
-        foreach (i, parameter; elaboration.parametersOf(function_)) {
-            const kind = elaboration.kindOf(parameter.type);
-            const facts = factsOf(elaboration, parameter);
-            layout.parameters[i] =
-                HostCallLayout.Argument.of(parameter.offset, facts);
-            // Nothing calls one from native code but `main`, which has none
-            // of the other types.
-            const isInRegister = parameter.isRef
-                || kind == TypeTable.Kind.basic
-                || kind == TypeTable.Kind.pointer;
-            const class_ =
-                isInRegister ? Shape.Class.integer : Shape.Class.other;
-            _shapes.put(Shape.of(facts, class_));
-        }
+        foreach (i, parameter; elaboration.parametersOf(function_))
+            layout.parameters[i] = HostCallLayout.Argument.of(
+                parameter.offset,
+                factsOf(elaboration, parameter),
+            );
         const type = function_.returnType;
         const returnFacts = function_.returnsPlace
             ? TypeFacts.pointer
@@ -188,7 +219,7 @@ private struct Compilation {
         writer.completeInto(
             function_.code,
             returnFacts,
-            _program.signatureOf(_shapes.items),
+            signatureOf(elaboration, function_),
             layout,
             *_runner,
             _functionArrays,

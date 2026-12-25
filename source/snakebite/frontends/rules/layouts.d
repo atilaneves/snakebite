@@ -59,7 +59,7 @@ package Layout layoutOf(Lookup)(
         }
         case struct_, union_:
             return ofAggregate(elaboration, scope_, node, type);
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             scope_.notImplemented(node, "the layout of this type");
     }
 }
@@ -245,7 +245,7 @@ package bool canHoldAddress(Lookup)(
         case struct_, union_:
             return elaboration.aggregateOf(type).canHoldAddress;
         case pointer, dynamicArray, associativeArray, staticArray,
-                functionLiteral, placeholder:
+                functionLiteral, function_, parameter, placeholder:
             return true;
     }
 }
@@ -298,7 +298,8 @@ package bool isOfFunctions(Lookup)(
                 && elaboration.aggregateOf(type).isOfFunctions;
         case enum_:
             return isOfFunctions(elaboration, elaboration.nextOf(type));
-        case associativeArray, functionLiteral, placeholder:
+        case associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             return false;
     }
 }
@@ -399,7 +400,8 @@ private imported!"snakebite.native.value".TypeFacts factsOfOther(Lookup)(
         }
         case enum_:
             return .factsOf(elaboration, elaboration.nextOf(type));
-        case associativeArray, functionLiteral, placeholder:
+        case associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             internalFailure("a function has no value of this type");
             return TypeFacts.init;
     }

@@ -574,6 +574,7 @@ private void beginOut(Reading)(
     in DeclaredFunction function_,
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.statements: initialOf;
     import std.range: lockstep;
 
     const template_ =
@@ -586,7 +587,7 @@ private void beginOut(Reading)(
         if (!reading.source.storageOf(node).isOut)
             continue;
         reading.store(
-            Value.ofInitial(parameter.type),
+            initialOf(reading, parameter.type),
             CodeWriter.placeBehind(parameter.offset),
         );
     }

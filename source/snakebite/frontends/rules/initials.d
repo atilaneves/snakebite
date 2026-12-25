@@ -65,7 +65,8 @@ package void writeInitial(Lookup)(
             const value = valueOfTyped(elaboration.valueOf(first));
             return writeConstant(elaboration, value, bytes);
         }
-        case associativeArray, functionLiteral, placeholder:
+        case associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             internalFailure("a function has no value of this type");
     }
 }

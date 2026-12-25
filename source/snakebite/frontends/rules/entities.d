@@ -88,8 +88,8 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
         }
         case name, slot, moduleScope, null_, floating_, string_,
                 functionLiteral, missing, arrayLiteral, is_, traits, basicType,
-                obsoleteType, qualified, pointer, typeof_, vector,
-                namedArgument:
+                obsoleteType, qualified, pointer, functionType, parameterType,
+                typeof_, vector, namedArgument:
         // The meaning at compile time stops at each of these.
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
@@ -258,6 +258,8 @@ package struct Receiver {
     package Nullable!Value value;
     // Whether the callee is a member of the struct that `a` is.
     package HasReceiver isMember;
+    // The callee when it is a field, whose value is a pointer to a function.
+    package Nullable!Value pointer;
 }
 
 
@@ -276,7 +278,9 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
     const value = holderOf(reading, own, name, node);
     const member = memberIn(reading, value.type, name, node);
     if (member.isField)
-        reading.notImplemented(node, "a call of a field");
+        return Receiver(
+            pointer: fieldValue(reading, value, member.field, node).nullable,
+        );
     if (namesFunction(reading, member))
         return Receiver(
             member,
@@ -388,6 +392,8 @@ package Value behind(Reading)(
 ) {
     import snakebite.frontends.rules.expressions: checkRunnable;
 
+    if (reading.elaboration.isFunctionPointer(pointer.type))
+        reading.notImplemented(node, "a function behind a pointer, as a value");
     const type = pointer.type.isAny(BasicType.null_)
         ? Type(BasicType.noreturn_)
         : reading.elaboration.nextOf(pointer.type);
@@ -437,7 +443,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (!operand.isValue) {
         if (namesFunction(reading, operand.meaning))
-            reading.notImplemented(node, "the address of a function");
+            return addressOfFunction(reading, node, operand.meaning);
         if (operand.meaning.isSequence)
             reading.notImplemented(node, "`&` before a sequence");
         // Nothing else that is known at compile time has an address.
@@ -455,6 +461,59 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     if (isVariable(reading, operandNode))
         reading.findings.isSafe = false;
     return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
+}
+
+
+// `&f`, where `callee` is what `f` means.
+private Value addressOfFunction(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning callee,
+) {
+    import snakebite.frontends.rules.calls: isKnown;
+    import snakebite.frontends.rules.functiontypes: typeOfFunction;
+    import snakebite.frontends.rules.nativecalls: addressOf;
+    import snakebite.frontends.rules.plainfunctions: isOneFunction;
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // `auto`: it gets the function that the name means.
+    auto function_ = Meaning.init;
+    if (callee.isFunction)
+        function_ = callee;
+    else {
+        const set = elaboration.symbolOf(callee);
+        if (!isOneFunction(*elaboration, set))
+            reading.notImplemented(
+                node,
+                "the address of one of more functions or of a template",
+            );
+        function_ = plainFunction(
+            *elaboration,
+            reading.source,
+            node,
+            set,
+            set.template_,
+        );
+    }
+    if (!function_.isFunction)
+        return reading.invalid;
+    const index = function_.function_;
+    if (!elaboration.functionAt(index).notRunnable.isNone)
+        reading.notImplemented(node, "the address of this function");
+    if (!isKnown(reading, node, index, /*needsAttributes*/ true))
+        return reading.invalid;
+    const type = elaboration.pointerTo(
+        typeOfFunction(*elaboration, reading.source, node, index),
+    );
+    const place = reading.temporary(type);
+    static if (Reading.hasCode)
+        reading.loadFixedAddress(
+            place,
+            addressOf(*elaboration, index),
+        );
+    return Value.ofPlace(place, type);
 }
 
 
@@ -826,7 +885,8 @@ private Value holderOf(Reading)(
             return memberIn(reading, next, name, node) == Meaning.unset
                 ? value
                 : behind(reading, value, node);
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case associativeArray, enum_, functionLiteral, function_, parameter,
+                placeholder:
             reading.notImplemented(node, "a member behind a pointer");
     }
 }
@@ -1050,7 +1110,7 @@ private bool isArray(Reading)(
             with (TypeTable.Kind) {
         case dynamicArray, staticArray:
             return true;
-        case basic, functionLiteral, placeholder:
+        case basic, functionLiteral, function_, parameter, placeholder:
             return false;
         case pointer, associativeArray, enum_, struct_, union_:
             reading.notImplemented(node, "an index or a slice of this value");

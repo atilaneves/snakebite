@@ -211,6 +211,9 @@ package(snakebite.frontends) struct Node {
         namedArgument,   // plainName, expression
         qualified,       // type; `qualifiers`
         pointer,         // type
+        functionType,    // type of the result, `parameterType`...;
+                         // `functionTypeUse`
+        parameterType,   // type; `passing`
         typeof_,         // expression
         vector,          // type
         is_,             // `IsParts`, templateParameter...; `operator`,
@@ -361,6 +364,32 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.qualified, qualifiers, /*operand*/ 0);
     }
 
+    package static Node ofFunctionType(in FunctionTypeUse use)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.functionType, use.packed, /*operand*/ 0);
+    }
+
+    package(snakebite.frontends) FunctionTypeUse functionTypeUse() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.functionType)
+    {
+        return FunctionTypeUse.unpacked(_small);
+    }
+
+    package static Node ofParameterType(in Passing passing)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.parameterType, passing, /*operand*/ 0);
+    }
+
+    package(snakebite.frontends) Passing passing() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.parameterType)
+    {
+        return cast(Passing) _small;
+    }
+
     // An `index` or a `slice` whose end is not known yet. `isInExpression` says
     // whether D reads it as an expression and never as a type.
     package static Node ofBrackets(in Kind kind, in bool isInExpression)
@@ -416,11 +445,11 @@ package(snakebite.frontends) struct Node {
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
-                    namedArgument, qualified, pointer, typeof_, vector, is_,
-                    traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, staticVariable, template_,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert:
+                    namedArgument, qualified, pointer, functionType,
+                    parameterType, typeof_, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    staticVariable, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert:
                 return true;
         }
     }
@@ -549,19 +578,19 @@ package(snakebite.frontends) struct Node {
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, floating_, string_, dollar,
-                    obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, foreachForm, variableRecord, namedArgument,
-                    with_, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, switch_, finalSwitch,
-                    case_, caseRange, default_, gotoCase, label, foreach_,
-                    foreachReverse, return_, comma, assign, prefixStep,
-                    postfixStep, call, addressOf, dereference, moduleScope, dot,
-                    instance, index, slice, arrayLiteral, qualified, pointer,
-                    typeof_, vector, is_, traits, alias_, enumConstant,
-                    enumType, enumMember, aggregate, field, staticVariable,
-                    template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_:
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                    gotoCase, label, foreach_, foreachReverse, return_, comma,
+                    assign, prefixStep, postfixStep, call, addressOf,
+                    dereference, moduleScope, dot, instance, index, slice,
+                    arrayLiteral, qualified, pointer, functionType,
+                    parameterType, typeof_, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    staticVariable, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -601,11 +630,11 @@ package(snakebite.frontends) struct Node {
                     gotoCase, label, foreach_, foreachReverse, return_, comma,
                     assign, binary, unary, prefixStep, postfixStep, cast_, call,
                     addressOf, dereference, moduleScope, dot, instance, index,
-                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                    traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, staticVariable, template_,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_:
+                    slice, arrayLiteral, qualified, pointer, functionType,
+                    parameterType, typeof_, vector, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    staticVariable, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -662,16 +691,16 @@ package(snakebite.frontends) struct Node {
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, floating_, string_, dollar,
-                    obsoleteType, typeKeyword, templateRecord, functionLiteral,
-                    foreachForm, variableRecord, missing, variable,
-                    uninitialized, compound, expression, if_, while_, do_, for_,
-                    switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                    label, foreach_, foreachReverse, return_, comma, assign,
-                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                    postfixStep, cast_, call, addressOf, dereference,
-                    moduleScope, dot, instance, index, slice, arrayLiteral,
-                    qualified, pointer, typeof_, vector, is_, traits,
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, functionLiteral, foreachForm,
+                    variableRecord, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, switch_, finalSwitch,
+                    case_, caseRange, default_, gotoCase, label, foreach_,
+                    foreachReverse, return_, comma, assign, conditional, andAnd,
+                    orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                    call, addressOf, dereference, moduleScope, dot, instance,
+                    index, slice, arrayLiteral, qualified, pointer,
+                    functionType, parameterType, typeof_, vector, is_, traits,
                     enumMember, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
@@ -1097,6 +1126,94 @@ package(snakebite.frontends) struct ParameterStorage {
         foreach (i, field; this.tupleof)
             bits |= uint(field) << i;
         return StorageBits(bits);
+    }
+}
+
+
+// How a type of a function says that an argument is passed.
+package(snakebite.frontends) enum Passing : ubyte {
+    byValue,
+    byRef,
+    byOut,
+    // As `byValue`, for D another type.
+    byIn,
+}
+
+
+// Whether the function gets the address of the argument.
+package(snakebite.frontends) bool isRef(in Passing passing)
+    @safe @nogc nothrow pure
+{
+    return passing == Passing.byRef || passing == Passing.byOut;
+}
+
+
+package(snakebite.frontends) Passing passingOf(
+    in PassedAs passedAs,
+    in ParameterStorage storage,
+) @safe @nogc nothrow pure {
+    if (storage.isOut)
+        return Passing.byOut;
+    if (passedAs.isRef)
+        return Passing.byRef;
+    return storage.isIn ? Passing.byIn : Passing.byValue;
+}
+
+
+// What a type of a function says besides the types in it. Two types of a
+// function with other values here are not the same type.
+package(snakebite.frontends) struct FunctionTypeUse {
+    package(snakebite.frontends) Linkage linkage;
+    // `inferred` also for `@system`: for a type they are the same.
+    package(snakebite.frontends) Safety safety;
+    package(snakebite.frontends) bool isPure;
+    package(snakebite.frontends) bool isNothrow;
+    package(snakebite.frontends) bool isNogc;
+
+    private enum pureBit = 1;
+    private enum nothrowBit = 2;
+    private enum nogcBit = 4;
+    private enum safetyShift = 3;
+    private enum safetyMask = 3;
+    private enum linkageShift = 5;
+    static assert(Safety.max <= safetyMask);
+
+    package(snakebite.frontends) static FunctionTypeUse of(
+        in Linkage linkage,
+        in Safety safety,
+        in bool isPure,
+        in bool isNothrow,
+        in bool isNogc,
+    ) @safe @nogc nothrow pure {
+        const own = linkage == Linkage.default_ ? Linkage.d : linkage;
+        return FunctionTypeUse(
+            // `extern(System)` is `extern(C)` here.
+            own == Linkage.system ? Linkage.c : own,
+            safety == Safety.system ? Safety.inferred : safety,
+            isPure,
+            isNothrow,
+            isNogc,
+        );
+    }
+
+    package(snakebite.frontends) static FunctionTypeUse unpacked(in uint bits)
+        @safe @nogc nothrow pure
+    {
+        return FunctionTypeUse(
+            cast(Linkage) (bits >> linkageShift),
+            cast(Safety) (bits >> safetyShift & safetyMask),
+            (bits & pureBit) != 0,
+            (bits & nothrowBit) != 0,
+            (bits & nogcBit) != 0,
+        );
+    }
+
+    package(snakebite.frontends) uint packed() const
+        @safe @nogc nothrow pure
+    {
+        return linkage << linkageShift | safety << safetyShift
+            | (isPure ? pureBit : 0) | (isNothrow ? nothrowBit : 0)
+            | (isNogc ? nogcBit : 0);
     }
 }
 

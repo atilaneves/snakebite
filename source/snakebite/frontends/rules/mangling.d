@@ -13,8 +13,8 @@ import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Safety,
-    Template;
+    BasicType, FunctionAttributes, isRef, ParameterStorage, Passing, Qualifiers,
+    Safety, Template;
 
 
 // The linker symbol of `function_`, as dmd makes it. The body of a function
@@ -524,12 +524,44 @@ private struct Mangler(Lookup) {
             case struct_, union_:
                 output.put('S');
                 return declaredName(type);
-            case functionLiteral, placeholder:
+            case function_:
+                return functionType(type);
+            case functionLiteral, parameter, placeholder:
                 _elaboration.scopeOfDeclared(type).notImplementedAt(
                     /*position*/ 0,
                     "the symbol of something with this type",
                 );
         }
+    }
+
+    // Writes the type of a function that a pointer points to.
+    private void functionType(in Type type) {
+        const use = _elaboration.useOf(type);
+        output.put(letterOf(use.linkage));
+        if (use.isPure)
+            output.put("Na");
+        if (use.isNothrow)
+            output.put("Nb");
+        if (use.isNogc)
+            output.put("Ni");
+        if (use.safety == Safety.trusted)
+            output.put("Ne");
+        else if (use.safety == Safety.safe)
+            output.put("Nf");
+        foreach (parameter; _elaboration.parameterTypes(type)) {
+            const isIn = parameter.passing == Passing.byIn;
+            const ParameterStorage storage = {
+                isIn: isIn,
+                isOut: parameter.passing == Passing.byOut,
+            };
+            storageOf(storage, parameter.passing.isRef);
+            this.type(
+                parameter.type,
+                isIn ? Qualifiers.const_ : Qualifiers.none,
+            );
+        }
+        output.put(endOf(Template.ExtraArguments.none));
+        this.type(_elaboration.nextOf(type), Qualifiers.none);
     }
 
     private void qualifiers(in Qualifiers qualifiers) {

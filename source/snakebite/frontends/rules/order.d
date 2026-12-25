@@ -94,9 +94,9 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
         case dot:
             return partType(reading, node).isNull;
         // Nothing of these runs here.
-        case basicType, qualified, pointer, typeof_, vector, is_, traits,
-                functionLiteral, obsoleteType, integer, boolean, null_,
-                floating_, string_, dollar:
+        case basicType, qualified, pointer, functionType, parameterType,
+                typeof_, vector, is_, traits, functionLiteral, obsoleteType,
+                integer, boolean, null_, floating_, string_, dollar:
             return false;
         // The parts of another expression say it for the expression.
         case slot, name, moduleScope, binary, unary, conditional, cast_,
@@ -152,8 +152,8 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
         // Loading an operand early is right also when nothing can fail.
         case slot, name, moduleScope, instance, index, slice, call, comma,
                 functionLiteral, missing, arrayLiteral, is_, traits,
-                obsoleteType, qualified, pointer, typeof_, vector,
-                namedArgument:
+                obsoleteType, qualified, pointer, functionType, parameterType,
+                typeof_, vector, namedArgument:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,

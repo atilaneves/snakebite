@@ -216,16 +216,16 @@ private bool isValidNow(Lookup)(
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
-                variableRecord, namedArgument, with_, missing,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, is_, traits, enumMember,
-                field, templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                variableRecord, namedArgument, with_, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, foreachReverse, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                functionType, parameterType, typeof_, vector, is_, traits,
+                enumMember, field, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

@@ -31,6 +31,17 @@ private struct Callee {
     // Whether the code of the callee, such as that of the value that a member
     // is called on, can have an effect.
     private bool hasEffect;
+    // When the callee is a value. `meaning` is then `functionOfType`.
+    private Nullable!FunctionPointer pointer;
+}
+
+
+// The value of a pointer to a function.
+private struct FunctionPointer {
+    // The type of the function.
+    private Type type;
+    // Where the frame has the pointer.
+    private size_t place;
 }
 
 
@@ -246,6 +257,7 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.entities: entityOf, thisValue;
     import snakebite.frontends.rules.plainfunctions: areFunctions;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
+    import snakebite.frontends.rules.variables: storedVariable;
 
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.dot)
@@ -285,12 +297,69 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
             .addCallArgument(CallArgument(thisValue(reading).get, node));
         return Callee(constructor, HasReceiver.yes);
     }
-    const entity = entityOf(reading, node);
+    // `(*p)()` is `p()`.
+    const isBehind = kind == Node.Kind.dereference;
+    const entity =
+        entityOf(reading, isBehind ? reading.firstChild(node) : node);
     if (reading.isInvalid)
         return Callee(Meaning.invalid);
     if (entity.isValue)
+        return calledValue(reading, node, entity.value);
+    if (!isBehind)
+        return ofThis(reading, entity.meaning, node);
+    if (entity.meaning.isVariable)
+        return calledValue(
+            reading,
+            node,
+            storedVariable(reading, entity.meaning.variable, node),
+        );
+    reading.notImplemented(node, "a call of what is behind this pointer");
+}
+
+
+// The callee `value`, which the expression at `node` gives.
+private Callee calledValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+) {
+    import snakebite.frontends.rules.functiontypes: functionOfType;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (!elaboration.isFunctionPointer(value.type))
         reading.notImplemented(node, "a call of a value");
-    return ofThis(reading, entity.meaning, node);
+    const type = elaboration.nextOf(value.type);
+    checkParts(reading, node, type);
+    Callee result = {
+        meaning: Meaning(functionOfType(*elaboration, type)),
+        // The arguments cannot change it.
+        pointer: FunctionPointer(type, reading.owned(value).place).nullable,
+    };
+    return result;
+}
+
+
+// Stops when a function of the type `type` gets or gives a value that the
+// rules for functions do not have.
+private void checkParts(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const result = elaboration.nextOf(type);
+    // `auto`: the loop changes it.
+    auto isKnown = result.isAny(BasicType.void_)
+        || elaboration.isOfFunctions(result);
+    foreach (parameter; elaboration.parameterTypes(type))
+        isKnown = isKnown && elaboration.isOfFunctions(parameter.type);
+    if (!isKnown)
+        reading.notImplemented(
+            node,
+            "a call of a function with this parameter or result",
+        );
 }
 
 
@@ -393,8 +462,19 @@ package Nullable!Value calledInstance(Reading)(
 // first argument of the call.
 private Callee calledMember(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.entities: receiverOf;
+    import snakebite.frontends.rules.variables: storedVariable;
 
     const receiver = receiverOf(reading, node);
+    if (reading.isInvalid)
+        return Callee(Meaning.invalid);
+    if (!receiver.pointer.isNull)
+        return calledValue(reading, node, receiver.pointer.get);
+    if (receiver.callee.isVariable)
+        return calledValue(
+            reading,
+            node,
+            storedVariable(reading, receiver.callee.variable, node),
+        );
     if (receiver.value.isNull)
         return ofThis(reading, receiver.callee, node);
     reading.elaboration.addCallArgument(CallArgument(
@@ -686,6 +766,14 @@ private Value callOf(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const meaning = callee.meaning;
+    if (!callee.pointer.isNull)
+        return invokedThrough(
+            reading,
+            node,
+            callee.pointer.get,
+            meaning.function_,
+            firstCalled,
+        );
     if (meaning.isType || meaning.isSequence || meaning.isValue)
         reading.notImplemented(node, "a call of this callee");
     if (meaning.isFunction)
@@ -820,6 +908,54 @@ private Value invoked(Reading)(
 }
 
 
+// The value of a call through `pointer`.
+// `index` is `functionOfType`. The arguments are as for `callOf`.
+private Value invokedThrough(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in FunctionPointer pointer,
+    in FunctionIndex index,
+    in uint firstCalled,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const function_ = elaboration.functionAt(index);
+    const numGiven = elaboration.callArguments.length - firstCalled;
+    if (numGiven != function_.numParameters)
+        return reading.invalid;
+    reading.findings.addCall(function_.findings);
+    passArguments(reading, function_, Nullable!Qualifiers.init, firstCalled);
+    if (reading.isInvalid)
+        return Value.init;
+    reading.addEffect;
+    if (!function_.findings.isNothrow)
+        reading.addThrow;
+    const type = function_.returnType;
+    const place = writeCall(
+        reading,
+        function_,
+        type,
+        firstCalled,
+        PointerCall(index, pointer.type, pointer.place).nullable,
+    );
+    if (type.isAny(BasicType.void_))
+        return Value.init;
+    const result = Value.ofNew(place, type);
+    addUnowned(reading, result, node);
+    return result;
+}
+
+
+// A call through a pointer to a function.
+private struct PointerCall {
+    // `functionOfType` of the type of the function.
+    private FunctionIndex function_;
+    private Type type;
+    // Where the frame has the pointer.
+    private size_t pointer;
+}
+
+
 // Takes the first argument from `firstCalled` on out of the arguments of the
 // innermost call: a `static` function gets no value that it is called on.
 private void dropReceiver(Reading)(
@@ -929,12 +1065,14 @@ private bool passArguments(Reading)(
 
 // Writes the call of `function_`, which returns `type`, with the values that
 // `passArguments` made. Gives the place that the function returns, if it
-// returns one.
+// returns one. With `through`, the callee is what a pointer points to, and the
+// call gives the place of its result.
 private size_t writeCall(Reading)(
     ref Reading reading,
     ref const(DeclaredFunction) function_,
     in Type type,
     in uint firstCalled,
+    in Nullable!PointerCall through = Nullable!PointerCall.init,
 ) {
     static if (!Reading.hasCode)
         return 0;
@@ -942,6 +1080,7 @@ private size_t writeCall(Reading)(
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.layouts: canHoldAddress;
+        import snakebite.frontends.rules.nativecalls: planOfType;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
 
@@ -968,6 +1107,30 @@ private size_t writeCall(Reading)(
                 reading.store(reading.settledForWindow(*value), operand);
             noteArgument(reading, *value, parameter, givesAddress);
             arguments[i] = Arg(operand, parameter.offset, width);
+        }
+        if (!through.isNull) {
+            // `auto`: the code that is written keeps it.
+            auto site = CallSite.indirect(
+                through.get.pointer,
+                arguments,
+                arguments,
+                facts.size,
+                planOfType(
+                    *elaboration,
+                    through.get.type,
+                    through.get.function_,
+                ),
+            );
+            // The function can write the result while it reads what an argument
+            // refers to, so no variable is the place of it.
+            const result = isVoid ? discardResult : reading.temporary(type);
+            reading.callThroughPointer(
+                site,
+                elaboration.signatureOf(function_),
+                window,
+                result,
+            );
+            return result;
         }
         // `auto`: the code that is written keeps it.
         auto site = CallSite.guest(function_.code, arguments, facts.size);
@@ -1048,11 +1211,26 @@ private CallArgument defaultArgument(Reading)(
 }
 
 
-// Demands the body of the function. False when it is not valid.
+// Demands the body of the function for a call. False when it is not valid.
 private bool isReady(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in FunctionIndex index,
+) {
+    if (!isKnown(reading, node, index, reading.needsAttributes))
+        return false;
+    reading.findings.addCall(reading.elaboration.functionAt(index).findings);
+    return true;
+}
+
+
+// Demands the body of the function. False when it is not valid. With
+// `needsAttributes` the rules also know the attributes of the function then.
+package bool isKnown(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in FunctionIndex index,
+    in bool needsAttributes,
 ) {
     import snakebite.frontends.rules.functions:
         demandBody, isInferred, readNow;
@@ -1063,7 +1241,7 @@ private bool isReady(Reading)(
         return false;
     // The body says what the type or the attributes of the function are.
     const saysAttributes =
-        reading.needsAttributes && isInferred(*elaboration, index);
+        needsAttributes && isInferred(*elaboration, index);
     const hasNoType = elaboration.functionAt(index).findings.returnType.isNull;
     if (saysAttributes || hasNoType) {
         if (!readNow(*elaboration, index))
@@ -1076,7 +1254,6 @@ private bool isReady(Reading)(
                 "a call of a function in itself that needs its body",
             );
     }
-    reading.findings.addCall(elaboration.functionAt(index).findings);
     return true;
 }
 
@@ -1128,7 +1305,8 @@ private bool hasNext(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case pointer, dynamicArray, staticArray, associativeArray:
             return true;
-        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+        case basic, enum_, struct_, union_, functionLiteral, function_,
+                parameter, placeholder:
             return false;
     }
 }

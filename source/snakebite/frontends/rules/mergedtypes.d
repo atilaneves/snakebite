@@ -57,10 +57,11 @@ package bool isMerged(
                 label, foreach_, foreachReverse, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, arrayLiteral, typeof_, vector, is_, traits,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticVariable,
-                staticIf, staticForeach, staticAssert, assert_:
+                dot, instance, arrayLiteral, typeof_, functionType,
+                parameterType, vector, is_, traits, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             return false;
     }
 }
@@ -138,10 +139,11 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 label, foreach_, foreachReverse, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, arrayLiteral, typeof_, vector, is_, traits,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticVariable,
-                staticIf, staticForeach, staticAssert, assert_:
+                dot, instance, arrayLiteral, typeof_, functionType,
+                parameterType, vector, is_, traits, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             return false;
     }
 }
@@ -180,19 +182,20 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                 break;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, floating_, string_, dollar,
-                    obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, foreachForm, variableRecord, namedArgument,
-                    with_, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, switch_, finalSwitch,
-                    case_, caseRange, default_, gotoCase, label, foreach_,
-                    foreachReverse, return_, comma, assign, conditional, andAnd,
-                    orOr, binary, unary, not, prefixStep, postfixStep, cast_,
-                    call, addressOf, dereference, moduleScope, dot, instance,
-                    arrayLiteral, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    template_, templateParameter, aliasAssign, staticVariable,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                    gotoCase, label, foreach_, foreachReverse, return_, comma,
+                    assign, conditional, andAnd, orOr, binary, unary, not,
+                    prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, arrayLiteral,
+                    typeof_, functionType, parameterType, vector, is_, traits,
+                    alias_, enumConstant, enumType, enumMember, aggregate,
+                    field, template_, templateParameter, aliasAssign,
+                    staticVariable, staticIf, staticForeach, staticAssert,
+                    assert_:
                 return;
         }
         part = scope_.firstChild(part);

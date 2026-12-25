@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
+import snakebite.frontends.rules.functiontypes: functionTypeAt;
 import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -109,6 +110,8 @@ private Meaning anyMeaningOf(Lookup)(
                 ? Meaning.invalid
                 : Meaning(elaboration.pointerTo(next.get));
         }
+        case functionType:
+            return functionTypeAt(elaboration, scope_, node);
         case typeof_:
             return typeOf(elaboration, scope_, node);
         case dollar:
@@ -153,7 +156,8 @@ private Meaning anyMeaningOf(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
 
-        case parameter, plainName, absent, break_, continue_, breakTo,
+        case parameter, parameterType, plainName, absent, break_,
+                continue_, breakTo,
                 continueTo, goto_, gotoDefault, typeKeyword, templateRecord,
                 importedName, foreachForm, variableRecord, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
@@ -288,7 +292,7 @@ private bool isOfAggregates(Lookup)(
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
             return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, functionLiteral, placeholder:
+        case basic, pointer, functionLiteral, function_, parameter, placeholder:
             return false;
     }
 }
@@ -618,7 +622,7 @@ private bool isMeasured(Lookup)(
             return isMeasured(elaboration, elaboration.nextOf(element));
         case pointer, dynamicArray, staticArray, associativeArray:
             return true;
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             return false;
     }
 }
@@ -753,7 +757,7 @@ private bool canBeDereferenced(Lookup)(
             // A field is no operator.
             demandFields(elaboration, type);
             return false;
-        case pointer, functionLiteral, placeholder:
+        case pointer, functionLiteral, function_, parameter, placeholder:
             return true;
     }
 }

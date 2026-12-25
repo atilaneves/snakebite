@@ -1166,7 +1166,29 @@ package(snakebite) struct CodeWriter {
         _callsEnd = numInstructions;
     }
 
-    // As above, for a result that waits for its place.
+    // As above, for a `site` whose callee is the value of a pointer to a
+    // function. `signature` is that of the type of the function.
+    package(snakebite) void callThroughPointer(
+        CallSite site,
+        const(imported!"snakebite.native.signature".Signature)* signature,
+        in CallSite.Window window,
+        in size_t destination,
+    ) {
+        const siteIndex = code.callSites.length;
+        site.kind = CallSite.Kind.value;
+        site.value.signature = signature;
+        site.useWindow(window);
+        code.callSites ~= site;
+        emit(
+            indirectWindowCallHandler(destination),
+            destination,
+            siteIndex,
+            unused,
+        );
+        _callsEnd = numInstructions;
+    }
+
+    // As `callInWindow`, for a result that waits for its place.
     package(snakebite) void callInWindow(
         CallSite site,
         in CallSite.Window window,
@@ -1423,6 +1445,17 @@ package(snakebite) size_t inWindow(
     in size_t offset,
 ) @safe @nogc nothrow pure {
     return indirectStorage(window.baseSlot) + window.frame + offset;
+}
+
+
+package Instruction.Handler indirectWindowCallHandler(in size_t destOffset)
+    @safe @nogc nothrow pure
+{
+    if (destOffset == discardResult)
+        return &opCallIndirectWindowDiscard;
+    return (destOffset & (1UL << 63)) != 0
+        ? &opCallIndirectWindowIndirect
+        : &opCallIndirectWindowFrame;
 }
 
 

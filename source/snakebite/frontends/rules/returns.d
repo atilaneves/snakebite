@@ -173,10 +173,10 @@ private void readReturns(Reading)(
         // The condition of a statement.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                null_, floating_, string_, dollar, functionLiteral,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector:
+                null_, floating_, string_, dollar, functionLiteral, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
+                pointer, functionType, parameterType, typeof_, vector:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
                 field, templateParameter, aliasAssign, namedArgument:

@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, Qualifiers;
+    BasicType, isFloating, isRef, Qualifiers, Safety;
 
 
 // How well a type or an argument goes where another one is asked for, from
@@ -53,7 +53,7 @@ package Match conversionOf(Lookup)(
             return ofAssociativeArray(elaboration, from, to);
         case struct_, union_:
             return ofAggregate(elaboration, from, to);
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies
                 : Match.none;
@@ -97,7 +97,8 @@ private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
             return ofNull(types, types.nextOf(to));
         case basic:
             return to.isAny(BasicType.null_) ? Match.qualifies : Match.none;
-        case staticArray, struct_, union_, functionLiteral, placeholder:
+        case staticArray, struct_, union_, functionLiteral, function_,
+                parameter, placeholder:
             return Match.none;
     }
 }
@@ -130,6 +131,8 @@ private Match ofSlice(ref TypeTable types, in Type from, in Type to)
         return Match.none;
     const next = types.nextOf(from);
     const target = types.nextOf(to);
+    if (types.kindOf(next) == TypeTable.Kind.function_)
+        return ofFunction(types, next, target);
     // dmd looks at the qualifiers behind a pointer only for `void*`: a pointer
     // to an associative array can lose them.
     const isCompared = target.isAny(BasicType.void_)
@@ -140,6 +143,85 @@ private Match ofSlice(ref TypeTable types, in Type from, in Type to)
         return next.isAny(BasicType.void_) ? Match.qualifies : Match.converts;
     const match = constantConversion(types, next, target);
     return min(match, Match.qualifies);
+}
+
+
+// The conversion of a pointer to a function of the type `from`:
+// `implicitPointerConv` of dmd.
+private Match ofFunction(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    if (from == to)
+        return Match.qualifies;
+    if (to.isAny(BasicType.void_))
+        return Match.converts;
+    return types.kindOf(to) == TypeTable.Kind.function_
+            && isCovariant(types, from, to)
+        ? Match.converts
+        : Match.none;
+}
+
+
+// Whether a function of the type `from` can take the place of one of the type
+// `to`: `covariant` of dmd.
+private bool isCovariant(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    const own = types.useOf(from);
+    const wanted = types.useOf(to);
+    const keepsPromises = own.isPure >= wanted.isPure
+        && own.isNothrow >= wanted.isNothrow && own.isNogc >= wanted.isNogc
+        && (own.safety != Safety.inferred || wanted.safety == Safety.inferred);
+    if (own.linkage != wanted.linkage || !keepsPromises)
+        return false;
+    // `auto`: each loses the parameters that are done.
+    auto parameters = types.parameterTypes(from);
+    auto others = types.parameterTypes(to);
+    for (; !parameters.empty && !others.empty;
+            parameters.popFront, others.popFront) {
+        const one = parameters.front;
+        const other = others.front;
+        const isSame = one.passing == other.passing
+            || (!one.passing.isRef && !other.passing.isRef);
+        if (!isSame || !isCovariantPart(types, other.type, one.type))
+            return false;
+    }
+    return parameters.empty && others.empty
+        && isCovariantResult(types, types.nextOf(from), types.nextOf(to));
+}
+
+
+private bool isCovariantResult(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    if (from.isAny(BasicType.noreturn_))
+        return true;
+    if (from.isAny(BasicType.null_))
+        return to.isAny(BasicType.null_)
+            || types.kindOf(to) == TypeTable.Kind.pointer;
+    // Of two basic types, only one that has other qualifiers converts.
+    return isCovariantPart(types, from, to)
+        || (types.kindOf(from) == types.kindOf(to)
+            && from.unqualified == to.unqualified
+            && canQualify(from.qualifiers, to.qualifiers));
+}
+
+
+private bool isCovariantPart(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    if (from == to)
+        return true;
+    final switch (types.kindOf(from)) with (TypeTable.Kind) {
+        case pointer, dynamicArray:
+            return ofSlice(types, from, to) != Match.none;
+        case struct_, union_:
+            return from.unqualified == to.unqualified
+                && canQualify(from.qualifiers, to.qualifiers);
+        case basic, enum_, staticArray, associativeArray, functionLiteral,
+                function_, parameter, placeholder:
+            return false;
+    }
 }
 
 
@@ -250,7 +332,8 @@ private Match constantConversion(
             && !canQualify(from.qualifiers, to.qualifiers))
         return Match.none;
     final switch (types.kindOf(from)) with (TypeTable.Kind) {
-        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+        case basic, enum_, struct_, union_, functionLiteral, function_,
+                parameter, placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies
                 : Match.none;

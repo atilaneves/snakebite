@@ -196,11 +196,12 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
                 floating_, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, functionLiteral, foreachForm,
-                variableRecord, addressOf, dereference, moduleScope, dot,
-                instance, index, slice, arrayLiteral, qualified, pointer,
-                typeof_, vector, is_, traits, namedArgument, enumMember, field,
-                templateParameter, aliasAssign, staticForeach:
+                templateRecord, functionLiteral, foreachForm, variableRecord,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, qualified, pointer, functionType,
+                parameterType, typeof_, vector, is_, traits, namedArgument,
+                enumMember, field, templateParameter, aliasAssign,
+                staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
 }
@@ -536,8 +537,9 @@ private Type typeOfVariable(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// The value of a variable of `type` that the text gives none.
-private Value initialOf(Reading)(ref Reading reading, in Type type) {
+// The value of a variable of `type` that the text gives none, and the first one
+// of an `out` parameter.
+package Value initialOf(Reading)(ref Reading reading, in Type type) {
     import snakebite.frontends.rules.checking: valueOfTyped;
     import snakebite.frontends.rules.properties: initialBits, initialValue;
 

@@ -114,6 +114,10 @@ package(snakebite.frontends) struct Parser {
 
     // The attributes that the text around the position gives each function.
     package FunctionAttributes outerAttributes;
+    // The attributes of the declaration whose type is at the position, with
+    // those around it: a type of a function in it gets them. Null for a
+    // declaration that says none.
+    package Nullable!FunctionAttributes typeAttributes;
 
     // Whether the text is one of a module that the program imports: it has no
     // error.
@@ -657,7 +661,8 @@ package(snakebite.frontends) struct Parser {
                 case star:
                     break;
                 default:
-                    return next.isName;
+                    // No expression has a `function` after a name.
+                    return next.isName || next == Keyword.function_;
             }
             next = lexer.next;
         }
@@ -1450,6 +1455,8 @@ package(snakebite.frontends) struct Parser {
     // What follows the expression or the type whose nodes start at `first`.
     // `isInParentheses` says whether it is in parentheses.
     package void postfixes(in NodeIndex first, bool isInParentheses) {
+        import snakebite.frontends.syntax.functions: functionSuffix;
+
         while (true) {
             with (Token.Kind) switch (token.kind) {
                 case increment:
@@ -1491,10 +1498,13 @@ package(snakebite.frontends) struct Parser {
                 case power:
                     missing("the operator `^^`");
                 default:
-                    if (token == Keyword.function_
-                            || token == Keyword.delegate_)
-                        missing("the type of a function");
-                    return;
+                    if (token == Keyword.delegate_)
+                        missing("the type of a delegate");
+                    if (token != Keyword.function_)
+                        return;
+                    noteType(first);
+                    functionSuffix(this, first);
+                    break;
             }
             isInParentheses = false;
         }

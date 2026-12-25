@@ -66,11 +66,10 @@ private Value targetOf(Reading)(
         case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
-                floating_, string_, dollar, functionLiteral, missing,
-                addressOf,
+                floating_, string_, dollar, functionLiteral, missing, addressOf,
                 dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
-                namedArgument,
-                qualified, pointer, typeof_, vector: {
+                namedArgument, qualified, pointer, functionType, parameterType,
+                typeof_, vector: {
             reading.target = node;
             const target = anyOperand(reading, node);
             if (reading.isInvalid)

@@ -209,7 +209,7 @@ private bool isMemory(Lookup)(
         case enum_:
             return isMemory(elaboration, elaboration.nextOf(inner));
         case dynamicArray, staticArray, associativeArray, functionLiteral,
-                placeholder:
+                function_, parameter, placeholder:
             return false;
     }
 }

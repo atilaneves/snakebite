@@ -20,8 +20,9 @@ import snakebite.backends.bytecode.emitted: ColdRange, finish,
 import snakebite.backends.bytecode.inlining: appendInlined, InlineBody;
 import snakebite.backends.bytecode.program: Module, Program;
 import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler,
-    CodeWriter, floatingComparisonHandler, floatingHandler, inWindow,
-    mirrored, shiftHandler, swappedForm, threeAddress, windowCallHandler;
+    CodeWriter, floatingComparisonHandler, floatingHandler,
+    indirectWindowCallHandler, inWindow, mirrored, shiftHandler, swappedForm,
+    threeAddress, windowCallHandler;
 import snakebite.language.traversal.lowering: LoweringVisitor;
 import snakebite.language.operators.comparison:
     IdentityPlan, identityPlan, ComparisonPlan, comparisonPlan;
@@ -8762,15 +8763,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         if (layout.returnPlace.offset != size_t.max)
             include(layout.returnPlace.offset, size_t.sizeof);
         return end;
-    }
-
-    private static Instruction.Handler indirectWindowCallHandler(
-        in size_t destOffset,
-    ) {
-        if (destOffset == discardResult)
-            return &opCallIndirectWindowDiscard;
-        return (destOffset & (1UL << 63)) != 0
-            ? &opCallIndirectWindowIndirect : &opCallIndirectWindowFrame;
     }
 
     // A call whose arguments are evaluated straight into the parameter

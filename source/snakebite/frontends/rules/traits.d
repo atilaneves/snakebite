@@ -375,7 +375,8 @@ private bool startsAsZero(Lookup)(
                 scope_.notImplemented(node, "the initial value of this enum");
             return elaboration.valueOf(first).bits == 0;
         }
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }
 }

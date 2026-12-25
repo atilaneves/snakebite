@@ -4,6 +4,8 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
+import snakebite.backends.bytecode.vm: Function;
+import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
@@ -126,6 +128,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(Field, FieldIndex) _fields;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
+    // See `knownFunctionOf`. The key is the number of the type.
+    private FunctionIndex[uint] _functionsOfTypes;
     // See `DeclaredFunction.firstParameter`.
     private Column!(DeclaredFunction.Parameter) _parameters;
     private Column!(DeclaredVariable, VariableIndex) _variables;
@@ -248,6 +252,28 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.planOf(signature, symbol, declaredBy);
     }
 
+    // How to call native code whose address only the program knows.
+    package auto planOf(NativeSignature signature) {
+        return _lookup.planOf(signature);
+    }
+
+    package auto addressOfSymbol(in char[] symbol, in char[] declaredBy) {
+        return _lookup.addressOfSymbol(symbol, declaredBy);
+    }
+
+    // The address of `code` as the program has it. `signature` is for a call
+    // from native code.
+    package auto addressOfGuest(
+        in Function* code,
+        NativeSignature signature,
+    ) {
+        return _lookup.addressOfGuest(code, signature);
+    }
+
+    package auto signatureOf(in DeclaredFunction function_) {
+        return _lookup.signatureOf(this, function_);
+    }
+
     package auto fileNameAddress(in ModuleIndex module_) {
         return _lookup.fileNameAddress(module_);
     }
@@ -324,6 +350,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package FunctionIndex addFunction(DeclaredFunction function_) {
         function_.code = _lookup.newFunction;
         return _functions.put(function_);
+    }
+
+    // The function that `functionOfType` made for the function type `type`, or
+    // none.
+    package FunctionIndex knownFunctionOf(in Type type) const
+        @safe nothrow pure
+    {
+        const known = type.number in _functionsOfTypes;
+        return known is null ? FunctionIndex.init : *known;
+    }
+
+    package void setFunctionOf(in Type type, in FunctionIndex index)
+        @safe nothrow pure
+    {
+        _functionsOfTypes[type.number] = index;
     }
 
     package(snakebite.frontends) ref DeclaredFunction functionAt(

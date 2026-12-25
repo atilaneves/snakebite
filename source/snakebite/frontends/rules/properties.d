@@ -296,7 +296,7 @@ private bool mayHaveMember(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case pointer:
             return false;
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             return true;
         case enum_: {
             const values = elaboration.valuesOf(type);

@@ -730,8 +730,8 @@ private Meaning special(Lookup)(
     if (parameters.areIn(node))
         foreach (item; scope_.tree(node))
             final switch (item.kind) with (Node.Kind) {
-                case basicType, qualified, pointer, slice, index, slot, name,
-                        moduleScope, integer, absent:
+                case basicType, qualified, pointer, functionType, parameterType,
+                        slice, index, slot, name, moduleScope, integer, absent:
                     break;
                 case parameter, boolean, break_, continue_, breakTo, continueTo,
                         goto_, gotoDefault, plainName, null_, floating_,
