@@ -63,7 +63,7 @@ private bool checkFunctions(Lookup)(
 ) {
     import snakebite.frontends.rules.functions: demandBody, readNow;
     import snakebite.frontends.rules.meanings: Symbol;
-    import snakebite.frontends.rules.plainfunctions: checkOthers;
+    import snakebite.frontends.rules.plainfunctions: isRepeated;
     import snakebite.frontends.rules.requests: plainFunction;
     import snakebite.frontends.syntax.representation: Template;
 
@@ -82,7 +82,8 @@ private bool checkFunctions(Lookup)(
         );
         if (!meaning.isValid || !demandBody(elaboration, meaning.function_))
             return false;
-        checkOthers(elaboration, scope_, set, meaning.function_);
+        if (isRepeated(elaboration, scope_, set, meaning.function_))
+            return false;
     }
     while (true) {
         const next = elaboration.dequeue;

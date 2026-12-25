@@ -205,8 +205,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.lineOf(scope_.module_, scope_.positionOf(node));
     }
 
-    // The address of the constant `value`.
-    package auto constantOf(in Value value) {
+    // The address of the constant `value` in the function of `scope_`.
+    package auto constantOf(in Scope scope_, in Value value) {
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.properties: initialBits;
         import snakebite.frontends.rules.typetable: TypeTable;
@@ -221,8 +221,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             : element.initialBits;
         return _lookup.constant(
             bits,
-            factsOf(types, element).size,
-            factsOf(types, value.type),
+            factsOf(this, scope_, element).size,
+            factsOf(this, scope_, value.type),
         );
     }
 
@@ -279,7 +279,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
 
-    package Scope scopeOf(in InstanceIndex index) {
+    package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }

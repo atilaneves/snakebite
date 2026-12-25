@@ -124,6 +124,9 @@ package Meaning functionMeaning(Lookup)(
             ? 0
             : elaboration.numInProgress,
     };
+    enum maxOfProperty = 2;
+    if (attributes.isProperty && template_.numCalledWith > maxOfProperty)
+        return Meaning.invalid;
     if (attributes.isRef && attributes.isAuto)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
@@ -147,8 +150,12 @@ package Meaning functionMeaning(Lookup)(
             return Meaning.invalid;
         const number = result.numParameters++;
         const passedAs = scope_.node(node).passedAs;
-        if (passedAs.isAuto && template_.form == Template.Form.function_)
+        if (passedAs.isAuto && template_.form == Template.Form.function_) {
+            // The default says then whether it is a `ref`.
+            if (!scope_.isAbsent(parameter.get.default_))
+                scope_.notImplemented(node, "a default of an `auto ref`");
             return Meaning.invalid;
+        }
         parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
         if (!isDefaultValid(elaboration, scope_, parameter.get))
             return Meaning.invalid;
@@ -156,7 +163,7 @@ package Meaning functionMeaning(Lookup)(
         if (!elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {
-            const facts = factsOf(elaboration.types, parameter.get);
+            const facts = factsOf(elaboration, scope_, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
         hasInoutParameter = hasInoutParameter
@@ -165,11 +172,17 @@ package Meaning functionMeaning(Lookup)(
             .setParameter(result.firstParameter + number, parameter.get);
     }
 
+    // Such a function has no object. D permits a `return` that has no effect.
+    const needsObject =
+        attributes.isReturn && template_.form != Template.Form.literal;
     if (!scope_.isAbsent(template_.type)) {
         if (attributes.isAuto && !attributes.isRef)
             return Meaning.invalid;
         const type = typeAt(elaboration, scope_, template_.type);
         if (type.isNull)
+            return Meaning.invalid;
+        if (needsObject && (attributes.isRef
+                || holdsAddress(elaboration, scope_, type.get)))
             return Meaning.invalid;
         if (!type.get.isAny(BasicType.void_)
                 && !elaboration.isOfFunctions(type.get))
@@ -178,12 +191,37 @@ package Meaning functionMeaning(Lookup)(
         // Nothing says what the `inout` stands for then.
         if (elaboration.hasInout(type.get) && !hasInoutParameter)
             return Meaning.invalid;
-    } else if (attributes.isRef)
+    } else if (needsObject)
+        return Meaning.invalid;
+    else if (attributes.isRef)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
+}
+
+
+// Whether a value of `type`, which the function of `scope_` returns, can have
+// an address.
+private bool holdsAddress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+) {
+    import snakebite.frontends.rules.layouts: stopAtValue;
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return false;
+        case pointer, dynamicArray, associativeArray:
+            return true;
+        case staticArray:
+            return holdsAddress(elaboration, scope_, elaboration.nextOf(type));
+        case enum_, struct_, union_, functionLiteral, placeholder:
+            stopAtValue(elaboration, scope_);
+    }
 }
 
 

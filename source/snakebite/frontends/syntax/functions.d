@@ -25,7 +25,9 @@ package void functionDeclaration(ref Parser parser) @safe {
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionAttributes attributes;
-    const hasAttributes = readAttributes(parser, attributes, Place.before);
+    SeenKeywords seen;
+    const last = readAttributes(parser, attributes, seen, Place.before);
+    const hasAttributes = last != Attribute.none;
     if (hasAttributes && parser.token == Token.Kind.colon)
         parser.missing("an attribute for all declarations after it");
     if (hasAttributes && parser.token.isName
@@ -45,7 +47,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         const type = parser.nextNode;
         parser.wholeType;
         parser.takeBack(type);
-    } else if (!hasAttributes)
+    } else if (last != Attribute.storageClass)
         return parser.fail;
 
     const nameNode = parser.nextNode;
@@ -62,7 +64,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         default:
             return parser.fail;
     }
-    functionAfterName(parser, nameNode, attributes, hasType, typeStart);
+    functionAfterName(parser, nameNode, attributes, seen, hasType, typeStart);
     parser.close(node);
 }
 
@@ -85,11 +87,12 @@ private bool startsDeclaration(ref Parser parser) @safe {
 
 // The rest of the declaration of the function whose name is at `nameNode`, from
 // its parameters on. The type that it returns, if it has one, is at the byte
-// `typeStart`.
+// `typeStart`. `seen` has the keywords before the name.
 private void functionAfterName(
     ref Parser parser,
     in NodeIndex nameNode,
     in FunctionAttributes attributes,
+    SeenKeywords seen,
     in bool hasType,
     in uint typeStart,
 ) @safe {
@@ -121,7 +124,7 @@ private void functionAfterName(
         bindTemplateParameters(parser, record.parameters);
 
     calledWith(parser, record);
-    readAttributes(parser, record.attributes, Place.after);
+    readAttributes(parser, record.attributes, seen, Place.after);
     if (isTemplate)
         constraint(parser, record);
     else {
@@ -129,6 +132,9 @@ private void functionAfterName(
         parser.absent;
     }
     record.block = functionBlock(parser);
+    // D takes the text for a variable whose type is the name.
+    if (!hasType && !isTemplate && record.block.isNone)
+        parser.fail;
 
     parser.setTemplate(template_, record);
     finish(parser);
@@ -173,28 +179,46 @@ private enum Place {
 }
 
 
-// The attributes at the position. Returns whether there is one.
-private bool readAttributes(
-    ref Parser parser,
-    ref FunctionAttributes attributes,
-    in Place place,
-) @safe {
-    SeenKeywords seen;
-    bool isAny;
-    for (; readAttribute(parser, attributes, seen, place); isAny = true) {}
-    return isAny;
+// What the parser reads at a place where an attribute can be.
+private enum Attribute {
+    none,
+    // It cannot be in the place of the type of a function.
+    visibility,
+    storageClass,
 }
 
 
-// The keywords at one place of a declaration. D does not permit one of them
-// two times.
+// The attributes at the position. Returns the last one.
+private Attribute readAttributes(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    ref SeenKeywords seen,
+    in Place place,
+) @safe {
+    // Not `auto`, which is `const` here: the loop changes it.
+    Attribute last;
+    while (true) {
+        const next = readAttribute(parser, attributes, seen, place);
+        if (next == Attribute.none)
+            return last;
+        last = next;
+    }
+}
+
+
+// The keywords before and after the name of a declaration, or of a parameter.
+// D does not permit one of them two times.
 private struct SeenKeywords {
     private bool[Keyword.max + 1] _isSeen;
 
     // Adds the token of `parser`, which is a keyword.
     private void add(ref Parser parser) @safe {
+        // Both say the visibility, and a declaration has one.
+        const keyword = parser.token == Keyword.private_
+            ? Keyword.public_
+            : parser.token.keyword;
         // `auto`: it changes.
-        auto isSeen = &_isSeen[parser.token.keyword];
+        auto isSeen = &_isSeen[keyword];
         if (*isSeen)
             return parser.fail;
         *isSeen = true;
@@ -210,7 +234,7 @@ private void addAttribute(ref Parser parser, ref bool attribute) @safe {
 }
 
 
-private bool readAttribute(
+private Attribute readAttribute(
     ref Parser parser,
     ref FunctionAttributes attributes,
     ref SeenKeywords seen,
@@ -219,12 +243,14 @@ private bool readAttribute(
     if (parser.token == Token.Kind.at_)
         return readNamedAttribute(parser, attributes);
     if (!parser.token.isKeyword)
-        return false;
+        return Attribute.none;
     const isElsewhere = place == Place.after
         ? isOnlyBefore(parser.token)
         : parser.token == Keyword.return_;
     if (isElsewhere)
-        return false;
+        return Attribute.none;
+    // `auto`: the keyword can change it.
+    auto result = Attribute.storageClass;
     with (Keyword) switch (parser.token.keyword) {
         case pure_:
             addAttribute(parser, attributes.isPure);
@@ -239,19 +265,28 @@ private bool readAttribute(
             attributes.isAuto = true;
             break;
         // Only a use from another scope reads the visibility, which the
-        // skimmer has. `return` and `scope` have no effect on a function that
-        // is not a member.
-        case private_, public_, static_, return_, scope_:
+        // skimmer has.
+        case private_, public_:
+            result = Attribute.visibility;
+            break;
+        case return_:
+            attributes.isReturn = true;
+            break;
+        // It has no effect on a function that is not a member.
+        case scope_:
+            break;
+        case static_:
+            attributes.hasMore = true;
             break;
         default:
-            return false;
+            return Attribute.none;
     }
     // D found the attribute two times.
     if (parser.isInvalid)
-        return false;
+        return Attribute.none;
     seen.add(parser);
     parser.advance;
-    return true;
+    return result;
 }
 
 
@@ -265,7 +300,7 @@ private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
 }
 
 
-private bool readNamedAttribute(
+private Attribute readNamedAttribute(
     ref Parser parser,
     ref FunctionAttributes attributes,
 ) @safe {
@@ -285,12 +320,13 @@ private bool readNamedAttribute(
             break;
         // It has no effect on a call that is not an assignment.
         case property_.value:
+            addAttribute(parser, attributes.isProperty);
             break;
         default:
             parser.missing("this attribute of a function");
     }
     parser.advance;
-    return true;
+    return Attribute.storageClass;
 }
 
 
@@ -311,7 +347,7 @@ private void calledWith(ref Parser parser, ref Template record) @safe {
     record.calledWith = parser.nextNode;
     parser.expect(Token.Kind.parenOpen);
     while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
-        parameter(parser);
+        parameter(parser, record.attributes);
         ++record.numCalledWith;
         if (parser.token != Token.Kind.parenClose)
             parser.expect(Token.Kind.comma);
@@ -345,14 +381,18 @@ private void showParameters(ref Parser parser, in Template record) @safe {
 }
 
 
-private void parameter(ref Parser parser) @safe {
+// A parameter of a function that has `attributes`.
+private void parameter(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+) @safe {
     import snakebite.frontends.syntax.representation: TemplateName;
     import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
 
     PassedAs passedAs;
     const parameter = parser.open(Node.Kind.parameter);
     SeenKeywords seen;
-    while (readStorage(parser, passedAs, seen)) {}
+    while (readStorage(parser, passedAs, attributes, seen)) {}
     // `(a) => a`: such a literal is a template.
     const isUntyped = parser.token.isName && isInLiteral(parser)
         && (parser.peek == Token.Kind.comma
@@ -402,6 +442,7 @@ private bool isInLiteral(ref Parser parser) @safe {
 private bool readStorage(
     ref Parser parser,
     ref PassedAs passedAs,
+    ref FunctionAttributes attributes,
     ref SeenKeywords seen,
 ) @safe {
     if (!parser.token.isKeyword)
@@ -417,6 +458,7 @@ private bool readStorage(
             break;
         // They only say where the address in an argument can go.
         case scope_, return_:
+            attributes.hasMore = true;
             break;
         case in_, out_, lazy_, final_, alias_, this_, static_:
             parser.missingAtToken("this parameter of a function");
@@ -471,7 +513,8 @@ package void functionLiteral(ref Parser parser) @safe {
     if (parser.token == Token.Kind.parenOpen) {
         parser.skipGroup;
         FunctionAttributes attributes;
-        readAttributes(parser, attributes, Place.after);
+        SeenKeywords seen;
+        readAttributes(parser, attributes, seen, Place.after);
     }
     if (parser.token == Token.Kind.arrow) {
         parser.advance;
@@ -498,7 +541,8 @@ package void literalBody(ref Parser parser) @safe {
     record.attributes.isRef = parser.accept(Keyword.ref_);
     if (parser.token == Token.Kind.parenOpen) {
         calledWith(parser, record);
-        readAttributes(parser, record.attributes, Place.after);
+        SeenKeywords seen;
+        readAttributes(parser, record.attributes, seen, Place.after);
     } else
         record.calledWith = record.calledWithEnd = parser.nextNode;
     record.type = record.constraint = parser.nextNode;

@@ -151,9 +151,10 @@ private struct Compilation {
         layout.name = nameOf(elaboration, function_);
         layout.parameters = _hostArguments.take(function_.numParameters);
         _shapes.truncate(0);
+        const scope_ = elaboration.scopeOf(function_.instance);
         foreach (i, parameter; elaboration.parametersOf(function_)) {
             const kind = elaboration.kindOf(parameter.type);
-            const facts = factsOf(elaboration.types, parameter);
+            const facts = factsOf(elaboration, scope_, parameter);
             layout.parameters[i] =
                 HostCallLayout.Argument.of(parameter.offset, facts);
             // Nothing calls one from native code but `main`, which has none
@@ -170,7 +171,7 @@ private struct Compilation {
             ? TypeFacts.pointer
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
-                : factsOf(elaboration.types, type));
+                : factsOf(elaboration, scope_, type));
         writer.completeInto(
             function_.code,
             returnFacts,

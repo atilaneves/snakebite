@@ -171,14 +171,14 @@ package struct Reading(Lookup, Writer) {
     package TypeFacts factsOf(in Type type) {
         import snakebite.frontends.rules.layouts: factsOf;
 
-        return factsOf(elaboration.types, type);
+        return factsOf(*elaboration, source, type);
     }
 
     // The layout of what a call gives `parameter`.
     package TypeFacts factsOf(in DeclaredFunction.Parameter parameter) {
         import snakebite.frontends.rules.layouts: factsOf;
 
-        return factsOf(elaboration.types, parameter);
+        return factsOf(*elaboration, source, parameter);
     }
 
     // The address of the constant `value`.
@@ -186,12 +186,11 @@ package struct Reading(Lookup, Writer) {
     in (value.isConstant)
     {
         static if (hasCode) {
-            if (!elaboration.isOfFunctions(value.type)) {
-                import snakebite.failure.report: internalFailure;
+            import snakebite.frontends.rules.layouts: stopAtValue;
 
-                internalFailure("this constant has no code");
-            }
-            return elaboration.constantOf(value);
+            if (!elaboration.isOfFunctions(value.type))
+                stopAtValue(*elaboration, source);
+            return elaboration.constantOf(source, value);
         }
         else {
             import snakebite.native.address: Address;
@@ -357,7 +356,10 @@ package struct Reading(Lookup, Writer) {
 
     // Storage for a value of `type` that only the code reads.
     package size_t temporary(in Type type) {
-        return writer.reserveTemporary(factsOf(type));
+        static if (hasCode)
+            return writer.reserveTemporary(factsOf(type));
+        else
+            return 0;
     }
 
     // As above.
@@ -367,28 +369,33 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
-        const width = factsOf(value.type).size;
-        if (value.isConstant)
-            writer.loadConstant(place, constantOf(value), width);
-        else if (value.isResult)
-            writer.placeResult(value.instruction, place);
-        else if (value.isUsable)
-            writer.copyValue(place, value.place, width);
+        static if (hasCode) {
+            const width = factsOf(value.type).size;
+            if (value.isConstant)
+                writer.loadConstant(place, constantOf(value), width);
+            else if (value.isResult)
+                writer.placeResult(value.instruction, place);
+            else if (value.isUsable)
+                writer.copyValue(place, value.place, width);
+        }
     }
 
     // Returns `value` from the function.
     package void returnValue(in Value value) {
-        const facts = factsOf(value.type);
-        if (value.isResult)
-            writer.returnResult(value.instruction, facts);
-        else
-            writer.returnLast(placeOf(value), facts.size);
+        static if (hasCode) {
+            const facts = factsOf(value.type);
+            if (value.isResult)
+                writer.returnResult(value.instruction, facts);
+            else
+                writer.returnLast(placeOf(value), facts.size);
+        }
     }
 
     // Nothing uses `value`.
     package void drop(in Value value) {
-        if (value.isResult && !isInvalid)
-            writer.dropResult(value.instruction, factsOf(value.type));
+        static if (hasCode)
+            if (value.isResult && !isInvalid)
+                writer.dropResult(value.instruction, factsOf(value.type));
     }
 
     // `value` with a place that stays when more code is written, or a
