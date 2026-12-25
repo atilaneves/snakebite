@@ -98,9 +98,10 @@ private void specification(ref Parser parser, in NodeIndex is_) @safe {
     const keyword = typeKeywordOf(parser.token);
     if (isEqual && !keyword.isNull && isAlone(parser)) {
         parser.add(Node.ofTypeKeyword(keyword.get), parser.token.start);
-        parser.advance;
-    } else
-        parser.wholeType;
+        // D permits no parameters after a keyword.
+        return parser.advance;
+    }
+    parser.wholeType;
     if (!parser.accept(Token.Kind.comma))
         return;
 

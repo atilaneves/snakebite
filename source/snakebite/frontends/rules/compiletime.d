@@ -549,6 +549,8 @@ package Meaning indexed(Lookup)(
     if (index.isSequence)
         return Meaning.invalid;
     if (index.isType) {
+        if (scope_.node(node).isValueAsked)
+            return Meaning.invalid;
         checkBrackets(elaboration, scope_, index.type, node);
         // Neither the keys nor the values of a table can be `void`.
         const isTable = !base.type.isAny(BasicType.void_)

@@ -494,6 +494,9 @@ private void enumDeclaration(ref Parser parser) @safe {
     }
 
     const name = parser.plainName;
+    // It is an error only for what uses it.
+    if (hasType && parser.token != Token.Kind.assign)
+        return missingInstead(parser, enum_, "a constant with no value");
     parser.expect(Token.Kind.assign);
     parser.wholeAssignment;
     setSlot(parser, enum_, name);

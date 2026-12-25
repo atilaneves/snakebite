@@ -246,6 +246,8 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
     in bool isInParentheses,
 ) @safe {
     parser.advance;
+    // No type starts with a parenthesis: `(int)` is an expression for D.
+    const isValueAsked = parser.token == Token.Kind.parenOpen;
     // `auto`: a `..` changes it.
     auto kind = Node.Kind.index;
     if (parser.token == Token.Kind.bracketClose) {
@@ -266,7 +268,7 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
     // `(a)[b]` and `a[b].c` are no types.
     const isInExpression =
         isInParentheses || parser.token == Token.Kind.dot;
-    parser.wrap(first, Node.ofBrackets(kind, isInExpression));
+    parser.wrap(first, Node.ofBrackets(kind, isInExpression, isValueAsked));
     return kind;
 }
 
