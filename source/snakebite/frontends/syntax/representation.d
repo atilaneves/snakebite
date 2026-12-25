@@ -1016,9 +1016,19 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isDisabled;
     // The result can have the address of the object of a member function.
     package(snakebite.frontends) bool isReturn;
+    // Whether that is a `return scope`: the result can have the addresses in
+    // the object, and not the one of the object.
+    package(snakebite.frontends) bool isReturnScope;
     // Whether a parameter says where the address in its argument can go. The
     // type of the function has these words, and nothing else reads them.
     package(snakebite.frontends) bool saysWhere;
+
+    // Whether the result can have the address of the object.
+    package(snakebite.frontends) bool givesObject() const
+        @safe @nogc nothrow pure
+    {
+        return isReturn && !isReturnScope;
+    }
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const

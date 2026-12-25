@@ -409,6 +409,7 @@ private Attribute readAttribute(
             break;
         case return_:
             attributes.isReturn = true;
+            attributes.isReturnScope = parser.peek == Keyword.scope_;
             break;
         // It only says where an address can go.
         case scope_:

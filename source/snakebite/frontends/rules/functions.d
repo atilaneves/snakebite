@@ -26,6 +26,9 @@ package struct Findings {
     package bool isPure = true;
     package bool isNothrow = true;
     package bool isNogc = true;
+    // Whether what the function returns can have the address of what a `ref`
+    // parameter or `this` refers to: D infers `return` for that one.
+    package bool givesAddress;
 
     // The body calls a function with the attributes `called`.
     package void addCall(in Findings called) @safe @nogc nothrow pure {
@@ -141,6 +144,9 @@ package Meaning functionMeaning(Lookup)(
             ? 0
             : elaboration.numInProgress,
     };
+    // The qualifiers are those of a `this`, which such a function does not have.
+    if (attributes.isStatic && attributes.qualifiers != Qualifiers.none)
+        return Meaning.invalid;
     enum maxOfProperty = 2;
     if (attributes.isProperty && template_.numCalledWith > maxOfProperty)
         return Meaning.invalid;

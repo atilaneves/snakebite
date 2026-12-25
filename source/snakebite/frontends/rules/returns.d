@@ -273,6 +273,8 @@ private void returnValue(Reading)(
     // A pointer to what the caller has can go back to it.
     const isOfCaller =
         value.points == Owner.caller && kind == TypeTable.Kind.pointer;
+    if (isOfCaller)
+        reading.findings.givesAddress = true;
     if (value.points != Owner.other && !isOfCaller)
         reading.notImplemented(
             node,
