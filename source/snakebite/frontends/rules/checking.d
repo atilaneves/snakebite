@@ -6,11 +6,13 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.nocode: NoCode;
 import snakebite.frontends.rules.reading: Reading;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: NameIndex, NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, isOfFunctions, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
 
 
@@ -25,7 +27,13 @@ package Meaning checkedMeaning(Lookup)(
         return Meaning.invalid;
     return checked.get.lacksValue
         ? Meaning.invalid
-        : ofChecked(elaboration, scope_, checked.get.value, node);
+        : ofChecked(
+            elaboration,
+            scope_,
+            checked.get.value,
+            Type(checked.get.value.type),
+            node,
+        );
 }
 
 
@@ -66,13 +74,44 @@ private Nullable!Checked checkedValue(Lookup)(
     import snakebite.frontends.rules.expressions: expression;
 
     // `auto`: the reading changes both.
-    auto checking = Checking!Lookup(&elaboration, scope_);
-    auto reading = Reading!(Checking!Lookup)(&checking, scope_);
-    reading.restart(elaboration.unusedWriter, /*function_*/ null);
+    auto operands = Operands!Lookup(&elaboration, scope_);
+    auto reading = checkingOf(operands);
     Checked checked;
     checked.lacksValue =
         reading.readDropped(() { checked.value = expression(reading, node); });
-    return reading.isInvalid ? Nullable!Checked.init : checked.nullable;
+    if (reading.isInvalid)
+        return Nullable!Checked.init;
+    if (operands.areQualified && keepsType(scope_.node(node)))
+        scope_.notImplemented(node, "an operator on a value that is `const`");
+    return checked.nullable;
+}
+
+
+// What the expression at `node` means as a value of `type`, when D converts it
+// with no cast. dmd converts the expression as it is written: `cast(ubyte) 200`
+// converts to `byte`, and 200 does not.
+package Meaning convertedMeaningAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.expressions: converted;
+
+    const isWritten = scope_.node(node).isOperator && type.isBasic
+        && type.basic.isOfFunctions && type.basic != BasicType.void_;
+    if (!isWritten) {
+        const meaning = oneMeaningOf(elaboration, scope_, node);
+        return convertedMeaning(elaboration, scope_, meaning, type, node);
+    }
+    // `auto`: the reading changes both.
+    auto operands = Operands!Lookup(&elaboration, scope_);
+    auto reading = checkingOf(operands);
+    const value = converted(reading, node, type.basic);
+    return reading.isInvalid
+        ? Meaning.invalid
+        : ofChecked(elaboration, scope_, value, type, node);
 }
 
 
@@ -100,35 +139,32 @@ package Meaning convertedMeaning(Lookup)(
         return Meaning.invalid;
 
     // `auto`: the reading changes both.
-    auto checking = Checking!Lookup(&elaboration, scope_);
-    auto reading = Reading!(Checking!Lookup)(&checking, scope_);
-    reading.restart(elaboration.unusedWriter, /*function_*/ null);
+    auto operands = Operands!Lookup(&elaboration, scope_);
+    auto reading = checkingOf(operands);
     const value = implicitlyConverted(
         reading,
         knownValue(elaboration, scope_, meaning, node),
         type.basic,
         node,
     );
-    if (reading.isInvalid)
-        return Meaning.invalid;
-    const bits = elaboration
-        .valueOf(ofChecked(elaboration, scope_, value, node))
-        .bits;
-    return elaboration.ofValue(TypedValue(type, bits));
+    return reading.isInvalid
+        ? Meaning.invalid
+        : ofChecked(elaboration, scope_, value, type, node);
 }
 
 
-// The meaning of the valid expression at `node`, of which the rules know
-// `value`.
+// The meaning of the valid expression at `node` of the type `type`, of which
+// the rules know `value`.
 private Meaning ofChecked(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Value value,
+    in Type type,
     in NodeIndex node,
 ) {
     if (!value.isConstant)
         scope_.notImplemented(node, "this expression at compile time");
-    return elaboration.ofValue(TypedValue(Type(value.type), value.constant));
+    return elaboration.ofValue(TypedValue(type, value.constant));
 }
 
 
@@ -171,36 +207,45 @@ private Value knownValue(Lookup)(
 }
 
 
-// The `Lookup` of a reading that only checks an expression.
-private struct Checking(Lookup) {
-    import snakebite.backends.bytecode.vm: Arg;
-    import snakebite.frontends.rules.functions: FunctionType;
-    import snakebite.native.address: Address;
-    import snakebite.native.value: TypeFacts;
+// A reading of an expression that nothing runs, whose operands have the values
+// that `operands` gives.
+private auto checkingOf(Lookup)(ref Operands!Lookup operands) {
+    // `auto`: the rules change it.
+    auto reading =
+        Reading!(Operands!Lookup, NoCode)(&operands, operands._scope);
+    reading.reads = operands._scope.reads;
+    return reading;
+}
 
+
+// The operands, in an expression that nothing runs, that only their meaning at
+// compile time gives a value. It is the `Lookup` of the reading.
+private struct Operands(Lookup) {
     private Elaboration!Lookup* _elaboration;
     private Scope _scope;
+    // Whether one of them has a type with a qualifier. The result of an
+    // operator can keep the qualifier, and this frontend does not know when.
+    private bool areQualified;
 
     package Value valueAt(in NodeIndex node) {
-        import snakebite.frontends.rules.compiletime: meaningOf;
+        import snakebite.frontends.rules.compiletime: checkOperand, meaningOf;
 
         const meaning = meaningOf(*_elaboration, _scope, node);
+        if (meaning.isType)
+            checkOperand(*_elaboration, _scope, meaning.type, node);
+        if (meaning.isValue)
+            areQualified = areQualified || _elaboration
+                .valueOf(meaning).type.qualifiers != Qualifiers.none;
         return knownValue(*_elaboration, _scope, meaning, node);
     }
+}
 
-    // A name of a function has no meaning, so the lookup of `valueAt` stops
-    // at it.
-    package const(FunctionType)* functionAt(in NodeIndex declaration) {
-        return null;
-    }
 
-    // Nothing runs the code, so it needs no constant and no argument.
+// Whether the type of the expression with the operator of `node` depends on the
+// one of an operand.
+private bool keepsType(in Node node) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.operators: isComparison;
 
-    package Address constant(in ulong value, in TypeFacts facts) {
-        return Address.init;
-    }
-
-    package Arg[] arguments(in size_t numArguments) {
-        return new Arg[numArguments];
-    }
+    return node.kind == Node.Kind.unary || node.kind == Node.Kind.conditional
+        || (node.kind == Node.Kind.binary && !node.operator.isComparison);
 }

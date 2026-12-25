@@ -30,8 +30,7 @@ package struct Modules {
         private Representation* syntax;
         alias syntax this;
         private Parser parser;
-        // The parts of its name. The program is in no package, so it has
-        // none.
+        // The parts of its name.
         private const(IdentifierNumber)[] path;
         // The module of each import that something asked for.
         private NumberTable!(ImportIndex, ModuleIndex) imported;
@@ -43,8 +42,6 @@ package struct Modules {
     private Column!(Loaded*, ModuleIndex) _modules;
     // The module `object`, or none when nothing asked for it yet.
     private ModuleIndex _object;
-    // The name of the program when its source has no `module` declaration.
-    private IdentifierNumber _rootFileName;
 
     // The program is in the file `fileName`. The compile has the version
     // identifiers `versionIdentifiers`.
@@ -58,7 +55,6 @@ package struct Modules {
 
         _identifiers = identifiers;
         _importPaths = importPaths;
-        _rootFileName = identifiers.numberOf(fileName.baseName.stripExtension);
         // `auto`: it gets the version identifiers.
         auto versions = new Versions.Set;
         foreach (spelling; versionIdentifiers) {
@@ -67,7 +63,9 @@ package struct Modules {
                 versions.add(identifier, identifier);
         }
         _versions = versions;
-        add(fileName, /*path*/ null);
+        // The program has this name when its source declares none.
+        const name = identifiers.numberOf(fileName.baseName.stripExtension);
+        add(fileName, [name]);
     }
 
     private ModuleIndex add(
@@ -84,7 +82,19 @@ package struct Modules {
 
     // Reads the declarations of the module of the program.
     package Validity parseProgram() {
-        return _modules[root].parser.parseModule;
+        import std.algorithm.iteration: map;
+        import std.array: array;
+
+        // `auto`: it changes.
+        auto program = _modules[root];
+        const validity = program.parser.parseModule;
+        // `auto`: a range.
+        auto declared = program.moduleName;
+        if (!declared.empty)
+            program.path = declared
+                .map!(node => program.identifierOf(program.node(node).name))
+                .array;
+        return validity;
     }
 
     // Reads the function body `block` of the program.
@@ -136,18 +146,30 @@ package struct Modules {
         in ModuleIndex module_,
         in ImportIndex import_,
     ) {
-        return fileNameOf(syntaxOf(module_).pathOf(import_)) !is null;
+        const path = syntaxOf(module_).pathOf(import_);
+        return !loadedModule(path).isNone || fileNameOf(path) !is null;
     }
 
-    // The module whose name has the parts `path`, or none when no file has it.
-    // An import finds its module only one time, and a program has few modules,
-    // so this looks at each of them.
-    private ModuleIndex moduleWithName(in IdentifierNumber[] path) {
-        import snakebite.frontends.syntax.skimmer: skim;
-
+    // The module whose name has the parts `path`, or none when nothing read it
+    // yet. An import finds its module only one time, and a program has few
+    // modules, so this looks at each of them.
+    private ModuleIndex loadedModule(in IdentifierNumber[] path) const
+        @safe @nogc nothrow pure
+    {
         foreach (index; _modules.indices)
             if (_modules[index].path == path)
                 return index;
+        return ModuleIndex.init;
+    }
+
+    // As `loadedModule`, but reads the module. The result is none when no file
+    // has it.
+    private ModuleIndex moduleWithName(in IdentifierNumber[] path) {
+        import snakebite.frontends.syntax.skimmer: skim;
+
+        const known = loadedModule(path);
+        if (!known.isNone)
+            return known;
         const fileName = fileNameOf(path);
         if (fileName is null)
             return ModuleIndex.init;
@@ -204,16 +226,8 @@ package struct Modules {
     package(snakebite.frontends) bool startsModuleName(
         in IdentifierNumber identifier,
     ) const @safe {
-        const root = _modules[root].syntax;
-        // `auto`: a range.
-        auto declared = root.moduleName;
-        const first = declared.empty
-            ? _rootFileName
-            : root.identifierOf(root.node(declared.front).name);
-        if (identifier == first)
-            return true;
         foreach (loaded; _modules.items) {
-            if (loaded.path.length && loaded.path[0] == identifier)
+            if (loaded.path[0] == identifier)
                 return true;
             foreach (index; loaded.importIndices)
                 if (loaded.pathOf(index)[0] == identifier)

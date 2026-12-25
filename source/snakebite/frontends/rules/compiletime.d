@@ -4,22 +4,13 @@ module snakebite.frontends.rules.compiletime;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, IndexParts, IsParts, Node, OperandParts, SliceParts;
+    BasicType, ConditionalParts, IndexParts, IsParts, Node, OperandParts, SliceParts;
 import std.typecons: nullable, Nullable;
-
-
-// Whether D reads both operands of `&&` and `||`. In a condition, such as the
-// one of a `static if`, it does not read the right one when the left one
-// decides.
-package enum Reads : bool {
-    whatDecides,
-    all,
-}
 
 
 // What the type or the expression at `node` means at compile time.
@@ -27,7 +18,6 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Reads reads = Reads.all,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning;
@@ -36,6 +26,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.frontends.rules.properties: memberMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
+    import std.conv: text;
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
@@ -113,11 +104,13 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             );
         case not: {
             const operand = scope_.firstChild(node);
-            const truth = truthOf(elaboration, scope_, operand, reads);
+            const truth = truthOf(elaboration, scope_, operand);
             return truth.isNull ? Meaning.invalid : Meaning.ofBool(!truth.get);
         }
-        case andAnd, orOr:
-            return logical(elaboration, scope_, node, reads);
+        case andAnd, orOr: {
+            const truth = logicalTruth!truthOf(elaboration, scope_, node);
+            return truth.isNull ? Meaning.invalid : Meaning.ofBool(truth.get);
+        }
         case binary, unary, conditional, cast_:
             return checkedMeaning(elaboration, scope_, node);
         case addressOf:
@@ -153,7 +146,9 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert:
-            internalFailure("this node is not a type or an expression");
+            internalFailure(
+                text(item.kind, " is not a type or an expression"),
+            );
     }
 }
 
@@ -171,9 +166,8 @@ package Meaning oneMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Reads reads = Reads.all,
 ) {
-    const meaning = meaningOf(elaboration, scope_, node, reads);
+    const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     return meaning;
@@ -191,14 +185,16 @@ package Nullable!Type typeAt(Lookup)(
 }
 
 
-// Whether the condition at `node` is true, or null when it is not valid.
+// Whether the operand of a condition at `node` is true, or null when it is not
+// valid.
 package Nullable!bool truthOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Reads reads = Reads.whatDecides,
 ) {
-    const meaning = oneMeaningOf(elaboration, scope_, node, reads);
+    const meaning = oneMeaningOf(elaboration, scope_, node);
+    if (meaning.isType)
+        checkOperand(elaboration, scope_, meaning.type, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
@@ -208,36 +204,104 @@ package Nullable!bool truthOf(Lookup)(
 }
 
 
-// The value of `&&` or `||`. The operands of a chain, as in `a && b && c`, are
-// read in a loop, as `branchOnLeft` does.
-private Meaning logical(Lookup)(
+// Stops at the type `type` in the place of an operand, at `node`, unless D
+// always refuses it there. For some operators dmd takes a type as a value of
+// that type.
+package void checkOperand(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+    in NodeIndex node,
+) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            if (type.basic == BasicType.void_)
+                return;
+            break;
+        case struct_, union_:
+            return;
+        case pointer, dynamicArray, staticArray, associativeArray, enum_,
+                functionLiteral, placeholder:
+            break;
+    }
+    scope_.notImplemented(node, "a type as an operand");
+}
+
+
+// Whether the condition at `node` of a declaration such as a `static if` is
+// true, or null when it is not valid. D reads only what decides it, also in a
+// `?:`.
+package Nullable!bool staticCondition(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Reads reads,
+) {
+    const inside = scope_.reading(Reads.whatDecides);
+    final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
+        case not: {
+            const operand = scope_.firstChild(node);
+            const truth = staticCondition(elaboration, inside, operand);
+            return truth.isNull ? truth : nullable(!truth.get);
+        }
+        case logical:
+            return logicalTruth!staticCondition(elaboration, inside, node);
+        case conditional: {
+            const parts = scope_.parts!ConditionalParts(node);
+            const truth = staticCondition(elaboration, inside, parts.condition);
+            if (truth.isNull)
+                return truth;
+            const chosen = truth.get ? parts.first : parts.second;
+            return staticCondition(elaboration, inside, chosen);
+        }
+        case boolean, is_, other:
+            return truthOf(elaboration, inside, node);
+    }
+}
+
+
+// The truth of the `&&` or `||` at `node`, or null when it is not valid.
+// `operandTruth` gives the one of an operand. The operands of a chain, as in
+// `a && b && c`, are read in a loop, as `branchOnLeft` does.
+private Nullable!bool logicalTruth(alias operandTruth, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.conditions: decidingValueOf;
 
     const deciding = decidingValueOf(scope_.node(node).kind);
     // `auto`: a loop goes over it.
     auto chain = scope_.leftChain(node);
-    const first = truthOf(elaboration, scope_, chain.operand, reads);
-    if (first.isNull)
-        return Meaning.invalid;
     // Not `auto`, which is `const` here: each operand can change it.
-    bool truth = first.get;
+    Nullable!bool truth = operandTruth(elaboration, scope_, chain.operand);
     foreach (each; chain) {
+        if (truth.isNull)
+            return truth;
         const right = scope_.parts!OperandParts(each).right;
-        if (truth == deciding
-                && (reads == Reads.whatDecides || cannotFail(scope_, right)))
-            continue;
-        const rightTruth = truthOf(elaboration, scope_, right, reads);
-        if (rightTruth.isNull)
-            return Meaning.invalid;
-        if (truth != deciding)
-            truth = rightTruth.get;
+        if (truth.get != deciding)
+            truth = operandTruth(elaboration, scope_, right);
+        else if (!isValidDropped(elaboration, scope_, right))
+            return Nullable!bool.init;
     }
-    return Meaning.ofBool(truth);
+    return truth;
+}
+
+
+// Whether D accepts the operand at `node`, which it does not evaluate because
+// the one before it decides. The operand can have an operation with no value,
+// such as `1 / 0`.
+private bool isValidDropped(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: checkedType;
+
+    if (scope_.reads == Reads.whatDecides || cannotFail(scope_, node))
+        return true;
+    return scope_.node(node).isOperator
+        ? !checkedType(elaboration, scope_, node).isNull
+        : !truthOf(elaboration, scope_, node).isNull;
 }
 
 
@@ -246,28 +310,31 @@ private Meaning logical(Lookup)(
 private bool cannotFail(in Scope scope_, in NodeIndex node)
     @safe @nogc nothrow pure
 {
-    const kind = scope_.node(node).kind;
-    if (kind == Node.Kind.boolean)
-        return true;
-    if (kind == Node.Kind.not)
-        return cannotFail(scope_, scope_.firstChild(node));
-    if (kind == Node.Kind.is_) {
-        // An error in the type that the tested one is compared with is an
-        // error of the program.
-        const pattern = scope_.parts!IsParts(node).pattern;
-        return scope_.isAbsent(pattern)
-            || scope_.node(pattern).kind == Node.Kind.typeKeyword;
-    }
-    if (kind != Node.Kind.andAnd && kind != Node.Kind.orOr)
-        return false;
-    // `auto`: a loop goes over it.
-    auto chain = scope_.leftChain(node);
-    if (!cannotFail(scope_, chain.operand))
-        return false;
-    foreach (each; chain)
-        if (!cannotFail(scope_, scope_.parts!OperandParts(each).right))
+    final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
+        case boolean:
+            return true;
+        case not:
+            return cannotFail(scope_, scope_.firstChild(node));
+        case is_: {
+            // An error in the type that the tested one is compared with is an
+            // error of the program.
+            const pattern = scope_.parts!IsParts(node).pattern;
+            return scope_.isAbsent(pattern)
+                || scope_.node(pattern).kind == Node.Kind.typeKeyword;
+        }
+        case logical: {
+            // `auto`: a loop goes over it.
+            auto chain = scope_.leftChain(node);
+            if (!cannotFail(scope_, chain.operand))
+                return false;
+            foreach (each; chain)
+                if (!cannotFail(scope_, scope_.parts!OperandParts(each).right))
+                    return false;
+            return true;
+        }
+        case conditional, other:
             return false;
-    return true;
+    }
 }
 
 
@@ -279,12 +346,13 @@ private Meaning typeOf(Lookup)(
     import snakebite.frontends.rules.checking: checkedType;
 
     const child = scope_.firstChild(node);
+    const inside = scope_.reading(Reads.all);
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {
-        const type = checkedType(elaboration, scope_, child);
+        const type = checkedType(elaboration, inside, child);
         return type.isNull ? Meaning.invalid : Meaning(type.get);
     }
-    const meaning = meaningOf(elaboration, scope_, child);
+    const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type:
             return Meaning.invalid;
@@ -305,6 +373,8 @@ private Meaning indexed(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import std.range.primitives: empty;
+
     const parts = scope_.parts!IndexParts(node);
     const base = meaningOf(elaboration, scope_, parts.base);
     if (!base.isValid)
@@ -314,7 +384,15 @@ private Meaning indexed(Lookup)(
         if (place.isNull)
             return Meaning.invalid;
         const items = elaboration.itemsOf(base);
-        return place.get < items.length ? items[place.get] : Meaning.invalid;
+        if (place.get < items.length)
+            return items[place.get];
+        // dmd accepts it, as long as nothing uses it.
+        const isAfterType = place.get == items.length
+            && (items.empty || items[$ - 1].isType)
+            && scope_.node(parts.index).kind == Node.Kind.dollar;
+        if (isAfterType)
+            scope_.notImplemented(node, "`[$]` of a sequence");
+        return Meaning.invalid;
     }
     if (base.isValue)
         scope_.notImplemented(node, "an index at compile time");

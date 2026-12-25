@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.vm: Function;
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.reading: Reading;
 import snakebite.frontends.syntax.numbers: DeclarationIndex, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Representation;
@@ -99,13 +100,15 @@ package(snakebite.frontends) bool canBeMain(in FunctionType type)
 
 
 // Reads the body at `node` of a function of `type` with `reading`, and writes
-// its code to `writer`. The result says whether the body is valid.
+// its code to `writer`. `fileName` is the name of the source file as the program
+// sees it. The result says whether the body is valid.
 package(snakebite.frontends)
     imported!"snakebite.frontends.syntax.parser".Validity readBody(Lookup)(
-    ref Reading!Lookup reading,
-    imported!"snakebite.backends.bytecode.writer".CodeWriter writer,
+    ref Reading!(Lookup, CodeWriter) reading,
+    CodeWriter writer,
     in FunctionType* type,
     in NodeIndex node,
+    in string fileName,
 ) {
     import snakebite.frontends.rules.reading: Local;
     import snakebite.frontends.rules.statements: statement;
@@ -124,7 +127,8 @@ package(snakebite.frontends)
     if (returnsValue && flow.assumed.falls)
         reading.invalid;
     else if (returnsValue && flow.possible.falls)
-        reading.trapAtEnd;
+        // A path ends that does not return the value that it must return.
+        reading.trapAtEnd(fileName, reading.lineOfFunction);
     else if (flow.possible.falls)
         reading.returnVoid;
     return reading.isInvalid ? Validity.invalid : Validity.valid;

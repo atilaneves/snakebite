@@ -4,7 +4,6 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
-import snakebite.backends.bytecode.program: Program;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Meanings;
@@ -23,6 +22,14 @@ package enum orderOfAnalysis =
     "a compile-time test that depends on the order of analysis";
 
 
+// Whether D reads both operands of `&&` and `||`. In the condition of a `static
+// if`, for example, it does not read the right one when the left one decides.
+package enum Reads : bool {
+    all,
+    whatDecides,
+}
+
+
 // Where the source of a node is, for the rules: the names in it mean what
 // they mean in this module and this instance.
 package(snakebite.frontends) struct Scope {
@@ -32,6 +39,12 @@ package(snakebite.frontends) struct Scope {
     package ModuleIndex module_;
     // None at the level of the module.
     package InstanceIndex instance;
+    package Reads reads;
+
+    // The same place, in a part of the source where D reads what `reads` says.
+    package Scope reading(in Reads reads) const @safe @nogc nothrow pure {
+        return Scope(syntax, module_, instance, reads);
+    }
 
     // The identifier that the name at `index` is.
     package IdentifierNumber identifierAt(in NodeIndex index) const
@@ -63,7 +76,6 @@ package(snakebite.frontends) struct Scope {
 //     program; the result says whether the text is valid.
 package(snakebite.frontends) struct Elaboration(Lookup) {
     private Lookup* _lookup;
-    private Program* _program;
     // The rules make types and values through the elaboration.
     package Meanings meanings;
     alias meanings this;
@@ -111,24 +123,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     @disable this(this);
     @disable this();
 
-    // The code that a rule writes for an expression that is only checked
-    // needs a program, `program`, but it does not go into it.
-    package(snakebite.frontends) this(Lookup* lookup, Program* program) {
+    package(snakebite.frontends) this(Lookup* lookup) {
         // Estimates for a program that imports a module of traits.
         enum numExpectedTypes = 1024;
         enum numExpectedInstances = 4096;
 
         _lookup = lookup;
-        _program = program;
         meanings = Meanings(numExpectedTypes);
         _instances = Instances(numExpectedInstances);
-    }
-
-    // A writer of code that nothing runs.
-    package auto unusedWriter() {
-        import snakebite.backends.bytecode.writer: CodeWriter;
-
-        return CodeWriter(_program);
     }
 
     // Scopes and the slots of instances.

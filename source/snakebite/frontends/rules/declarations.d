@@ -4,9 +4,9 @@ module snakebite.frontends.rules.declarations;
 private:
 
 
-import snakebite.frontends.rules.compiletime: meaningOf, truthOf;
+import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
@@ -110,24 +110,18 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime:
-        oneMeaningOf, Reads, typeAt;
+    import snakebite.frontends.rules.checking: convertedMeaningAt;
+    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     if (scope_.isAbsent(typeNode)) {
-        const value = oneMeaningOf(
-            elaboration,
-            scope_,
-            valueNode,
-            Reads.whatDecides,
-        );
+        const inside = scope_.reading(Reads.whatDecides);
+        const value = oneMeaningOf(elaboration, inside, valueNode);
         return value.isValue ? value : Meaning.invalid;
     }
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull)
         return Meaning.invalid;
-    const value = oneMeaningOf(elaboration, scope_, valueNode);
-    return convertedMeaning(elaboration, scope_, value, type.get, valueNode);
+    return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
 }
 
 
@@ -177,13 +171,13 @@ private bool declareOne(Lookup)(
             return declareMember(elaboration, scope_, node, isConditional);
         case aliasAssign: {
             const value = scope_.firstChild(node);
-            const meaning = meaningOf(elaboration, scope_, value);
+            const meaning = aliasedMeaning(elaboration, scope_, value);
             elaboration.bind(scope_, item.memberSlot, meaning);
             return meaning.isValid;
         }
         case staticIf: {
             const parts = scope_.parts!StaticIfParts(node);
-            const truth = truthOf(elaboration, scope_, parts.condition);
+            const truth = staticCondition(elaboration, scope_, parts.condition);
             if (truth.isNull)
                 return false;
             const chosen = truth.get ? parts.body_ : parts.else_;
@@ -194,7 +188,7 @@ private bool declareOne(Lookup)(
             return declareEach(elaboration, scope_, node);
         case staticAssert: {
             const condition = scope_.firstChild(node);
-            const truth = truthOf(elaboration, scope_, condition);
+            const truth = staticCondition(elaboration, scope_, condition);
             return !truth.isNull && truth.get;
         }
         case missing:

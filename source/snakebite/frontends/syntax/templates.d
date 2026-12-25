@@ -43,9 +43,12 @@ package(snakebite.frontends) Validity parseTemplateBody(
 // Ends the text of the template that the text is in. Its nodes from `first` on
 // can use a name before its declaration.
 private void finish(ref Parser parser, in NodeIndex first) @safe {
+    import snakebite.frontends.syntax.aliasassignments: checkAliasAssignments;
+
     if (parser.isInvalid)
         return;
     bindLaterNames(parser, first, parser.nextNode, /*depth*/ 0);
+    checkAliasAssignments(parser, first);
     parser.keepNames;
 }
 
@@ -228,6 +231,8 @@ package TemplateIndex templateDeclaration(
     in NameIndex name,
     in imported!"std.typecons".Nullable!uint typeStart,
 ) @safe {
+    import snakebite.frontends.syntax.declarations: conditionInParentheses;
+
     // `auto`: it gets what the text says.
     auto record = newTemplate(parser, form, name);
     const template_ = parser.addTemplate(record);
@@ -244,9 +249,7 @@ package TemplateIndex templateDeclaration(
     record.constraint = parser.nextNode;
     // The short forms of `alias` and `enum` have no constraint.
     if (form == Template.Form.block && parser.accept(Keyword.if_)) {
-        parser.expect(Token.Kind.parenOpen);
-        parser.wholeExpression;
-        parser.expect(Token.Kind.parenClose);
+        conditionInParentheses(parser);
         // The block does not see the names that the constraint declares.
         const numSlots = parser.templatePosition.numSlots;
         foreach (slot; list.numParameters .. numSlots)
@@ -272,7 +275,7 @@ package TemplateIndex templateDeclaration(
         if (form == Template.Form.alias_)
             parser.aliased;
         else
-            parser.typeOrAssignment;
+            parser.wholeAssignment;
         endOfDeclaration(parser);
     }
 
@@ -399,10 +402,15 @@ private ParameterUse parameter(alias slotOf)(
 private void specialisation(ref Parser parser, in ParameterUse.Kind kind)
     @safe
 {
-    if (kind == ParameterUse.Kind.type)
-        parser.wholeType;
-    else
-        parser.typeOrConditional;
+    import snakebite.failure.report: internalFailure;
+
+    final switch (kind) with (ParameterUse.Kind) {
+        case type: return parser.wholeType;
+        case value: return parser.wholeConditional;
+        case alias_: return parser.typeOrConditional;
+        case sequence:
+            internalFailure("a sequence parameter has no specialisation");
+    }
 }
 
 
@@ -410,7 +418,7 @@ private void defaultArgument(ref Parser parser, in ParameterUse.Kind kind)
     @safe
 {
     if (kind == ParameterUse.Kind.value)
-        parser.typeOrAssignment;
+        parser.wholeAssignment;
     else
         specialisation(parser, kind);
 }

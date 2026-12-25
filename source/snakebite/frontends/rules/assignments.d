@@ -21,8 +21,8 @@ import snakebite.frontends.syntax.representation:
 
 // The variable that an assignment to the expression at `node` changes, or none
 // when D refuses the assignment.
-private LocalIndex targetOf(Lookup)(
-    ref Reading!Lookup reading,
+private LocalIndex targetOf(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
@@ -91,8 +91,8 @@ private LocalIndex targetOf(Lookup)(
 }
 
 
-package Value assignment(Lookup)(
-    ref Reading!Lookup reading,
+package Value assignment(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!AssignParts(node);
@@ -113,8 +113,8 @@ package Value assignment(Lookup)(
 }
 
 
-package Value compoundAssignment(Lookup)(
-    ref Reading!Lookup reading,
+package Value compoundAssignment(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const operator = reading.node(node).operator;
@@ -167,8 +167,8 @@ package Value compoundAssignment(Lookup)(
 
 // Writes the low bytes of the result of the last instruction, which has the
 // type `type`, to the variable `target`.
-private void writeNarrowed(Lookup)(
-    ref Reading!Lookup reading,
+private void writeNarrowed(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in BasicType type,
     in Local target,
 ) {
@@ -186,8 +186,8 @@ private void writeNarrowed(Lookup)(
 
 
 // Writes a shift of `variable` by `count`, at the size of `type`.
-private void writeCompoundShift(Lookup)(
-    ref Reading!Lookup reading,
+private void writeCompoundShift(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in LocalIndex variable,
     in Value count,
@@ -224,8 +224,8 @@ package enum Kept {
 }
 
 
-package Value step(Lookup)(
-    ref Reading!Lookup reading,
+package Value step(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in Kept kept,
 ) {

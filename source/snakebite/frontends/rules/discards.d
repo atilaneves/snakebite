@@ -38,8 +38,8 @@ package struct Discarded {
 
 
 // Reads the expression at `node`, whose value nothing uses.
-package Discarded discarded(Lookup)(
-    ref Reading!Lookup reading,
+package Discarded discarded(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
@@ -104,8 +104,8 @@ package Discarded discarded(Lookup)(
 
 
 // The result of `operand` after a cast to `type`, which is not `void`.
-private Discarded discardedCast(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedCast(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Discarded operand,
     in BasicType type,
 ) {
@@ -121,8 +121,8 @@ private Discarded discardedCast(Lookup)(
 }
 
 
-private Discarded discardedComma(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedComma(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const start = reading.mark;
@@ -150,8 +150,8 @@ private Discarded discardedComma(Lookup)(
 }
 
 
-private Discarded discardedLogical(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedLogical(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const deciding = decidingValueOf(reading.node(node).kind);
@@ -190,8 +190,8 @@ private Discarded discardedLogical(Lookup)(
 }
 
 
-private Discarded discardedConditional(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedConditional(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!ConditionalParts(node);

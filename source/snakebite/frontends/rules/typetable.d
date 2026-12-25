@@ -173,6 +173,16 @@ package struct TypeTable {
             : qualified(entry.next, type.qualifiers);
     }
 
+    // `type`, or the type of its values when it is an enum. The values of an
+    // enum can be of another enum, and this goes on to a type that is none.
+    package Type valuesOf(in Type type) {
+        // Not `auto`, which is `const` here: the loop changes it.
+        Type values = type;
+        while (kindOf(values) == Kind.enum_)
+            values = nextOf(values);
+        return qualified(values, type.qualifiers);
+    }
+
     package ulong lengthOf(in Type type) const @nogc
     in (kindOf(type) == Kind.staticArray)
     {
@@ -233,8 +243,38 @@ package struct TypeTable {
     }
 
     package Type associativeArrayOf(in Type value, in Type key) {
-        const entry = Entry(kind: Kind.associativeArray, next: value, key: key);
+        const entry = Entry(
+            kind: Kind.associativeArray,
+            next: value,
+            key: storedKeyOf(key),
+        );
         return Type(intern(entry), Qualifiers.none);
+    }
+
+    // The type of the keys that an associative array has when the source says
+    // `key`: what is in a key does not change.
+    private Type storedKeyOf(in Type key) {
+        final switch (kindOf(key)) with (Kind) {
+            case basic, struct_, union_, functionLiteral, placeholder:
+                return key;
+            case enum_: {
+                // dmd looks through the enum, and puts `const` on what it
+                // finds there. The enum itself only loses its qualifiers.
+                const base = nextOf(key);
+                return storedKeyOf(base) == base ? key : key.unqualified;
+            }
+            case pointer, dynamicArray, staticArray, associativeArray: {
+                if (nextOf(key).qualifiers & Qualifiers.immutable_)
+                    return key;
+                const constant = qualified(key, Qualifiers.const_);
+                // The qualifiers of a static array are those of its elements,
+                // and dmd takes away the `const` only.
+                const kept = kindOf(key) == staticArray
+                    ? constant.qualifiers & Qualifiers.shared_
+                    : Qualifiers.none;
+                return Type(constant.index, cast(Qualifiers) kept);
+            }
+        }
     }
 
     // The type that `declaration` declares. `base` is the type of the values

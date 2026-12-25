@@ -457,6 +457,47 @@ package(snakebite.frontends) struct Node {
             || kind == Kind.andAnd || kind == Kind.orOr || kind == Kind.not;
     }
 
+    // What a node is as a condition, or as a part of one.
+    package(snakebite.frontends) enum ConditionForm {
+        boolean,
+        not,
+        // `&&` or `||`.
+        logical,
+        conditional,
+        is_,
+        other,
+    }
+
+    package(snakebite.frontends) ConditionForm conditionForm() const
+        @safe @nogc nothrow pure
+    {
+        final switch (kind) with (Kind) {
+            case boolean:
+                return ConditionForm.boolean;
+            case not:
+                return ConditionForm.not;
+            case andAnd, orOr:
+                return ConditionForm.logical;
+            case conditional:
+                return ConditionForm.conditional;
+            case is_:
+                return ConditionForm.is_;
+            case basicType, name, parameter, block, integer, local, absent,
+                    break_, continue_, slot, plainName, null_, otherLiteral,
+                    dollar, obsoleteType, typeKeyword, templateRecord,
+                    importedName, functionLiteral, foreachForm, missing,
+                    function_, variable, uninitialized, compound, expression,
+                    if_, while_, do_, for_, return_, comma, assign, binary,
+                    unary, prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, index, slice,
+                    arrayLiteral, qualified, pointer, typeof_, vector, traits,
+                    alias_, enumConstant, enumType, enumMember, aggregate,
+                    field, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert:
+                return ConditionForm.other;
+        }
+    }
+
     // Whether the node gives a meaning to a slot of the template that it is
     // in.
     package(snakebite.frontends) bool hasMemberSlot() const
@@ -489,7 +530,8 @@ package(snakebite.frontends) struct Node {
         _small = cast(ushort) slot.value;
     }
 
-    // Makes the parent, which was read as a constant, a template.
+    // Makes the declaration, which has parameters after its name, one of a
+    // template.
     package void becomeTemplate() @safe @nogc nothrow pure
     in (kind == Kind.alias_ || kind == Kind.enumConstant
         || kind == Kind.template_)

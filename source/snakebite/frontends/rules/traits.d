@@ -4,7 +4,7 @@ module snakebite.frontends.rules.traits;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
@@ -76,8 +76,9 @@ private Meaning compiles(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
+    const inside = scope_.reading(Reads.all);
     foreach (argument; arguments.save)
-        if (!meaningOf(elaboration, scope_, argument).isValid)
+        if (!meaningOf(elaboration, inside, argument).isValid)
             return Meaning.ofBool(false);
     return Meaning.ofBool(!arguments.empty);
 }
@@ -188,14 +189,10 @@ private Meaning each(alias isOne, Lookup)(
         const meaning = elaboration.heldFrom(first)[i];
         if (!meaning.isType && !meaning.isValue)
             return Meaning.ofBool(false);
-        // Not `auto`, which is `const` here: an enum becomes the type of its
-        // values.
-        Type type = meaning.isType
+        const type = meaning.isType
             ? meaning.type
             : elaboration.valueOf(meaning).type;
-        while (elaboration.kindOf(type) == TypeTable.Kind.enum_)
-            type = elaboration.nextOf(type);
-        if (!isOne(elaboration, type))
+        if (!isOne(elaboration, elaboration.valuesOf(type)))
             return Meaning.ofBool(false);
     }
     return Meaning.ofBool(numArguments != 0);

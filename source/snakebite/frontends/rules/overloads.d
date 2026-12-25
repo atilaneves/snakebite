@@ -71,15 +71,15 @@ package InstanceIndex choose(Lookup)(
             continue;
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
-            const isNew =
+            const newMatch =
                 asSpecial(elaboration, symbol, scope_, template_, old);
-            const isOld =
+            const oldMatch =
                 asSpecial(elaboration, symbol, scope_, old, template_);
-            if (isNew == isOld) {
+            if (newMatch == oldMatch) {
                 isAmbiguous = true;
                 continue;
             }
-            if (isOld > isNew) {
+            if (oldMatch > newMatch) {
                 isAmbiguous = false;
                 continue;
             }
@@ -127,7 +127,7 @@ private Nullable!Match matched(Lookup)(
     in WithConstraint withConstraint,
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
-    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.compiletime: staticCondition;
     import std.algorithm.comparison: min;
 
     const scope_ = elaboration.scopeOf(instance);
@@ -170,7 +170,7 @@ private Nullable!Match matched(Lookup)(
 
     if (!withConstraint || scope_.isAbsent(template_.constraint))
         return result.nullable;
-    const truth = truthOf(elaboration, scope_, template_.constraint);
+    const truth = staticCondition(elaboration, scope_, template_.constraint);
     if (truth.isNull)
         return Nullable!Match.init;
     return (truth.get ? result : Match.none).nullable;

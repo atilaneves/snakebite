@@ -45,8 +45,8 @@ package enum BoolOperands {
 
 
 // Reads the operands of the operator at `node` and converts them to one type.
-package Operands operandsOf(Lookup)(
-    ref Reading!Lookup reading,
+package Operands operandsOf(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in BoolOperands bools,
 ) {
@@ -57,8 +57,8 @@ package Operands operandsOf(Lookup)(
 
 
 // Reads the right operand, at `right`, after the left one, which is `left`.
-private Operands operandsAfter(Lookup)(
-    ref Reading!Lookup reading,
+private Operands operandsAfter(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value left,
     in NodeIndex right,
 ) {
@@ -69,8 +69,8 @@ private Operands operandsAfter(Lookup)(
 }
 
 
-private Operands unified(Lookup)(
-    ref Reading!Lookup reading,
+private Operands unified(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operands operands,
     in BoolOperands bools,
 ) {
@@ -88,8 +88,8 @@ private Operands unified(Lookup)(
 }
 
 
-private Operands convertedTo(Lookup)(
-    ref Reading!Lookup reading,
+private Operands convertedTo(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operands operands,
     in BasicType type,
 ) {
@@ -101,8 +101,8 @@ private Operands convertedTo(Lookup)(
 
 
 // The value of the operator at `node`.
-package Value binaryValue(Lookup)(
-    ref Reading!Lookup reading,
+package Value binaryValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     // `auto`: a loop goes over it.
@@ -121,8 +121,8 @@ package Value binaryValue(Lookup)(
 
 
 // Writes the code of `operator` on `operands`, which are not converted yet.
-private Value resultOf(Lookup)(
-    ref Reading!Lookup reading,
+private Value resultOf(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -158,8 +158,8 @@ private Value resultOf(Lookup)(
 }
 
 
-private Value arithmetic(Lookup)(
-    ref Reading!Lookup reading,
+private Value arithmetic(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -174,8 +174,8 @@ private Value arithmetic(Lookup)(
 }
 
 
-private Value bitwise(Lookup)(
-    ref Reading!Lookup reading,
+private Value bitwise(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -192,8 +192,8 @@ private Value bitwise(Lookup)(
 }
 
 
-package Value foldedOperands(Lookup)(
-    ref Reading!Lookup reading,
+package Value foldedOperands(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -207,8 +207,8 @@ package Value foldedOperands(Lookup)(
 }
 
 
-package void writeArithmetic(Lookup)(
-    ref Reading!Lookup reading,
+package void writeArithmetic(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
     in CodeWriter.Destination destination,
@@ -224,8 +224,8 @@ package void writeArithmetic(Lookup)(
 
 // Writes the instruction of the two-address handler `handler` in its form with
 // a destination of its own.
-package void writeCombination(Lookup, Handler)(
-    ref Reading!Lookup reading,
+package void writeCombination(Lookup, Writer, Handler)(
+    ref Reading!(Lookup, Writer) reading,
     Handler handler,
     Operands operands,
     in CodeWriter.Destination destination,
@@ -331,8 +331,8 @@ package bool isComparison(in Operator operator) @safe @nogc nothrow pure {
 }
 
 
-private Value shift(Lookup)(
-    ref Reading!Lookup reading,
+private Value shift(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -363,8 +363,8 @@ private Value shift(Lookup)(
 // The count `count` of a shift as a value of `type`, the type of the operation.
 // dmd converts each count to `int` first. A shift reads only the low bits of
 // its count, so that matters for a constant alone.
-package Value countAs(Lookup)(
-    ref Reading!Lookup reading,
+package Value countAs(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value count,
     in BasicType type,
 ) {
@@ -407,8 +407,8 @@ shiftOf(in Operator operator) @safe @nogc nothrow pure {
 }
 
 
-private Value comparison(Lookup)(
-    ref Reading!Lookup reading,
+private Value comparison(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -445,8 +445,8 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 }
 
 
-package Value unaryValue(Lookup)(
-    ref Reading!Lookup reading,
+package Value unaryValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.constants: folded;

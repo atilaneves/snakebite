@@ -20,7 +20,7 @@ package(snakebite) struct Identifiers {
         "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
         "init", "keys", "length", "mangleof", "mant_dig", "max",
         "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
-        "min_normal", "nan", "offsetof", "ptr", "sizeof", "stringof",
+        "im", "min_normal", "nan", "offsetof", "ptr", "re", "sizeof", "stringof",
         "tupleof", "values",
         "compiles", "getAliasThis", "getMember", "isArithmetic",
         "isAssociativeArray", "isFloating", "isIntegral", "isSame",

@@ -54,7 +54,7 @@ package imported!"std.typecons".Nullable!BasicType basicTypeOf(
 }
 
 
-private Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
+package Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
     if (!token.isKeyword)
         return Qualifiers.none;
     with (Keyword) switch (token.keyword) {
@@ -101,6 +101,23 @@ package bool hasBareQualifier(ref Parser parser) @safe {
 }
 
 
+// The `*` and the `[a]` after a basic type. The nodes of the type start at
+// `first`. Returns whether the last one is an `[a]`.
+package bool basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
+    // `auto`: it is the kind of the last suffix.
+    auto kind = Node.Kind.basicType;
+    while (true) {
+        if (parser.token == Token.Kind.star) {
+            pointerSuffix(parser, first);
+            kind = Node.Kind.pointer;
+        } else if (parser.token == Token.Kind.bracketOpen)
+            kind = bracketSuffix(parser, first);
+        else
+            return kind == Node.Kind.index;
+    }
+}
+
+
 // `isAfterName` says whether the type before them ends with a name: only then
 // can a `!` follow. `hasMembers` says whether a `.` can follow.
 private void suffixes(
@@ -116,9 +133,8 @@ private void suffixes(
                 hasMembers = false;
                 break;
             case bracketOpen:
-                bracketSuffix(parser, first);
+                const kind = bracketSuffix(parser, first);
                 // It can be an item of a sequence, but `a[]` is an array.
-                const kind = parser.node(first).kind;
                 hasMembers = hasMembers && kind == Node.Kind.index;
                 break;
             case dot:
@@ -229,8 +245,12 @@ private void functionLiteralWithParameters(ref Parser parser) @safe {
 }
 
 
-// `[]`, `[a .. b]` or `[a]`.
-package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
+// `[]`, `[a .. b]` or `[a]`. `readFirst` reads the `a`. Returns the kind
+// of the node.
+package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
+    ref Parser parser,
+    in NodeIndex first,
+) @safe {
     parser.advance;
     // `auto`: a `..` changes it.
     auto kind = Node.Kind.index;
@@ -239,16 +259,17 @@ package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
         parser.absent;
         parser.absent;
     } else {
-        parser.typeOrAssignment;
+        __traits(child, parser, readFirst);
         if (parser.accept(Token.Kind.range)) {
             kind = Node.Kind.slice;
-            parser.typeOrAssignment;
+            parser.wholeAssignment;
         }
         if (parser.token == Token.Kind.comma)
             parser.missing("an index with more than one part");
     }
     parser.expect(Token.Kind.bracketClose);
     parser.wrap(first, kind);
+    return kind;
 }
 
 

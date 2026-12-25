@@ -46,6 +46,7 @@ package(snakebite) Validity compile(
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.backends.bytecode.vm: Arg;
+    import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: FunctionType;
     import snakebite.frontends.rules.reading: Reading;
@@ -79,7 +80,7 @@ private struct Compilation {
     private Column!Shape _shapes;
 
     // The name of the source file as the program sees it.
-    package(snakebite.frontends) string fileName;
+    private string _fileName;
 
     private this(
         Modules* modules,
@@ -87,12 +88,12 @@ private struct Compilation {
         Program* program,
         Runner* runner,
     ) {
-        this.fileName = fileName;
+        _fileName = fileName;
         _program = program;
         _runner = runner;
         _module = program.newModule;
         _modules = modules;
-        _elaboration = Elaboration!Modules(modules, program);
+        _elaboration = Elaboration!Modules(modules);
         _root = modules.syntaxOf(Modules.root);
     }
 
@@ -108,7 +109,7 @@ private struct Compilation {
         _functions = typeof(_functions)(numBlocks);
 
         // `auto`: it reads each body.
-        auto reading = Reading!Compilation(&this, _root);
+        auto reading = Reading!(Compilation, CodeWriter)(&this, _root);
         // A program has the functions that nothing calls too, and D checks
         // each of them. The loop adds no block.
         foreach (i; 0 .. numBlocks)
@@ -120,10 +121,9 @@ private struct Compilation {
     }
 
     private Validity compileBody(
-        ref Reading!Compilation reading,
+        ref Reading!(Compilation, CodeWriter) reading,
         in BlockIndex block,
     ) {
-        import snakebite.backends.bytecode.writer: CodeWriter;
         import snakebite.frontends.rules.functions: readBody;
         import snakebite.frontends.rules.types: factsOf;
 
@@ -136,8 +136,14 @@ private struct Compilation {
         if (type is null || _modules.parseBody(block) == Validity.invalid)
             return Validity.invalid;
         const body_ = _root.block(block).firstNode;
-        if (readBody(reading, CodeWriter(_program), type, body_)
-                == Validity.invalid)
+        const validity = readBody(
+            reading,
+            CodeWriter(_program),
+            type,
+            body_,
+            _fileName,
+        );
+        if (validity == Validity.invalid)
             return Validity.invalid;
 
         reading.completeInto(
