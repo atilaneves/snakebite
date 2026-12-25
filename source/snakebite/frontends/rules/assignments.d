@@ -197,7 +197,7 @@ private void writeNarrowed(Reading)(
 ) {
     import snakebite.native.value: CastKind;
 
-    const wide = reading.settled(Value.ofResult(type, Range.of(type)));
+    const wide = reading.settled(reading.lastResult(type, Range.of(type)));
     reading.convert(
         CastKind.narrow,
         target.place,
@@ -233,7 +233,7 @@ private void writeCompoundShift(Reading)(
         const kind =
             plan.signExtend ? CastKind.widenSigned : CastKind.widenUnsigned;
         reading.convert(kind, unplaced, target.place, width, facts.size);
-        operands.left = reading.settled(Value.ofResult(type, Range.of(type)));
+        operands.left = reading.settled(reading.lastResult(type, Range.of(type)));
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
 }

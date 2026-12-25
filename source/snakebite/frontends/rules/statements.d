@@ -707,7 +707,8 @@ private void returnValue(Reading)(
         reading.findings.isSafe = false;
     if (type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
-    const address = reading.reserveTemporary(TypeFacts.pointer);
-    reading.loadAddress(address, value.place);
-    reading.returnValue(address, TypeFacts.pointer.size);
+    reading.returnValue(
+        reading.addressOf(value.place),
+        TypeFacts.pointer.size,
+    );
 }

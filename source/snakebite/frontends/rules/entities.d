@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.expressions: canAssign;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.properties: isOfType;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -168,10 +169,7 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
     const name = reading.source.identifierAt(parts.name);
     if (isProperty(reading, value, name, node))
         reading.notImplemented(node, "a call of a property");
-    return Receiver(
-        functionFor(reading, parts.name),
-        reading.settled(value).nullable,
-    );
+    return Receiver(functionFor(reading, parts.name), Nullable!Value(value));
 }
 
 
@@ -273,7 +271,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     reading.findings.isSafe = false;
     // `auto`: it gets the owner.
     auto pointer =
-        Value.ofResult(reading.elaboration.pointerTo(value.type));
+        reading.lastResult(reading.elaboration.pointerTo(value.type));
     pointer.points = value.owner;
     return pointer;
 }
@@ -314,7 +312,7 @@ private Entity memberAt(Reading)(
         reading,
         node,
         functionFor(reading, parts.name),
-        reading.settled(value).nullable,
+        Nullable!Value(value),
     ));
 }
 
@@ -670,7 +668,7 @@ private Value slicedArray(Reading)(
     const slice = keptBefore(reading, whole, parts);
     const length = lengthOf(reading, array, slice);
     const first = boundAt(reading, length, parts.first);
-    const kept = reading.node(parts.end).assigns
+    const kept = canAssign(reading, parts.end)
         ? reading.owned(first)
         : first;
     const end = boundAt(reading, length, parts.end);
@@ -685,8 +683,8 @@ private Value keptBefore(Reading)(
     in Value slice,
     in SliceParts parts,
 ) {
-    const isChanged = reading.node(parts.first).assigns
-        || reading.node(parts.end).assigns;
+    const isChanged = canAssign(reading, parts.first)
+        || canAssign(reading, parts.end);
     return isChanged ? reading.owned(slice) : reading.settled(slice);
 }
 

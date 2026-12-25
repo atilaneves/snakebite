@@ -39,17 +39,17 @@ package struct NoCode {
 }
 
 
-// Each function of a `CodeWriter` that gives nothing, or that gives a number,
+// Each function of a `CodeWriter` that gives nothing, a truth, or a number,
 // which is a place of storage or of an instruction. It does nothing here, and
-// nothing reads the number.
+// nothing reads what it gives.
 private mixin template WithNoCode() {
     static foreach (name; __traits(allMembers, CodeWriter)) {
         static if (givesNothing!name)
             mixin("package void ", name, "(Arguments...)(",
                 "scope auto ref Arguments) {}");
-        else static if (givesNumber!name)
-            mixin("package size_t ", name, "(Arguments...)(",
-                "scope auto ref Arguments) const { return 0; }");
+        else static if (givesValue!name)
+            mixin("package ResultOf!name ", name, "(Arguments...)(",
+                "scope auto ref Arguments) const { return ResultOf!name.init; }");
     }
 }
 
@@ -58,8 +58,8 @@ private enum bool givesNothing(string name) =
     isRule!name && is(ResultOf!name == void);
 
 
-private enum bool givesNumber(string name) =
-    isRule!name && is(ResultOf!name == size_t);
+private enum bool givesValue(string name) = isRule!name
+    && (is(ResultOf!name == size_t) || is(ResultOf!name == bool));
 
 
 // Whether the rules can call the function `name` of a `CodeWriter`.

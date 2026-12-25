@@ -594,7 +594,9 @@ private Conversions armConversions(in Value arm, in BasicType type)
     // `auto`: it gets what D knows of `arm`.
     auto result = arm.isConstant
         ? Value.ofConstant(arm.constant, type)
-        : Value.ofResult(type, castRange(arm, type));
+        : Value.unused(type);
+    if (!arm.isConstant)
+        result.range = castRange(arm, type);
     result.isChoice = arm.isChoice;
     result.conversions = conversionsAfterCast(arm, result);
     return conversionsOf(result);

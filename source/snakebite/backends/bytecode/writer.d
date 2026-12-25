@@ -219,8 +219,10 @@ package(snakebite) struct CodeWriter {
     private size_t _windowSlot = size_t.max;
     // How many bytes of the windows around the code being written are in use.
     private size_t _windowDepth;
-    // Whether the last instruction waits for `placeResult`.
-    private bool _hasUnplacedResult;
+    // How many instructions wait for `placeResult`.
+    private size_t _numUnplaced;
+    // The number of instructions up to and with the last call in a window.
+    private size_t _callsEnd;
     private bool _isAbandoned;
 
     package(snakebite) this(Program* program) @safe @nogc nothrow pure {
@@ -254,7 +256,7 @@ package(snakebite) struct CodeWriter {
     }
 
     // Where an instruction leaves its result: a place in the frame, or null
-    // when `placeResult` gives the place before the next instruction.
+    // when `placeResult` gives the place later.
     package(snakebite) alias Destination = Nullable!size_t;
 
     // The compiler found that the program is not valid: nothing runs the
@@ -265,6 +267,13 @@ package(snakebite) struct CodeWriter {
 
     package(snakebite) bool isAbandoned() const @safe @nogc nothrow pure {
         return _isAbandoned;
+    }
+
+    // The instruction that was written last.
+    package(snakebite) size_t lastInstruction() const
+        @safe @nogc nothrow pure
+    {
+        return numInstructions - 1;
     }
 
     package(snakebite) size_t numInstructions() const @safe @nogc nothrow pure {
@@ -278,14 +287,12 @@ package(snakebite) struct CodeWriter {
         in size_t width,
         in size_t sourceWidth = 0,
     ) {
-        if (_hasUnplacedResult && !_isAbandoned)
-            internalFailure("the result of an instruction has no place");
         code.emit(handler, destination, source, width, sourceWidth);
     }
 
     // What an instruction has as its destination until `placeResult` gives it
     // the place.
-    private enum size_t noPlace = 0;
+    private enum size_t noPlace = discardResult - 1;
 
     // An instruction whose `destination` is an address.
     package void emit(
@@ -428,7 +435,7 @@ package(snakebite) struct CodeWriter {
         in size_t width,
     ) {
         combine(handler, destination.get(noPlace), left, right, width);
-        _hasUnplacedResult = destination.isNull;
+        _numUnplaced += destination.isNull;
     }
 
     // As above, with a constant right operand.
@@ -463,7 +470,7 @@ package(snakebite) struct CodeWriter {
         in size_t sourceWidth,
     ) {
         convert(kind, destination.get(noPlace), source, width, sourceWidth);
-        _hasUnplacedResult = destination.isNull;
+        _numUnplaced += destination.isNull;
     }
 
     // Replaces the value at `place`, `width` bytes, with its negation.
@@ -519,6 +526,22 @@ package(snakebite) struct CodeWriter {
             loadWord(offset, displacement);
             emit(&opAdd, destination, offset, size_t.sizeof);
         }
+    }
+
+    // The frame slot that holds the address of `place` already, or null.
+    package(snakebite) static Destination slotWithAddressOf(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        const isWhole = !place.isFrameOperand && cast(uint) place == 0;
+        return isWhole ? Destination(place.addressSlotOf) : Destination.init;
+    }
+
+    // Whether `loadAddress` writes the address of `place` with one
+    // instruction, which can write it to any place.
+    package(snakebite) static bool isAddressInOneStep(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        return place.isFrameOperand || !slotWithAddressOf(place).isNull;
     }
 
     package(snakebite) void loadWord(in size_t destination, in long value) {
@@ -801,6 +824,7 @@ package(snakebite) struct CodeWriter {
         site.useWindow(window);
         code.callSites ~= site;
         emit(windowCallHandler(destination), destination, siteIndex, unused);
+        _callsEnd = numInstructions;
     }
 
     // As above, for a result that waits for its place.
@@ -808,32 +832,51 @@ package(snakebite) struct CodeWriter {
         CallSite site,
         in CallSite.Window window,
     ) {
-        callInWindow(site, window, discardResult);
-        _hasUnplacedResult = true;
+        callInWindow(site, window, noPlace);
+        ++_numUnplaced;
     }
 
-    // Gives the result of the last instruction, which waits for it, the place
-    // `destination`.
-    package(snakebite) void placeResult(in size_t destination) {
-        if (!_hasUnplacedResult && !_isAbandoned)
-            internalFailure("no result waits for a place");
-        _hasUnplacedResult = false;
+    // Whether the result of `instruction` can go into a window that opens now.
+    // The frame of a function that was called starts where that window does, so
+    // neither a call after `instruction` nor `instruction` itself can be one.
+    package(snakebite) bool canPlaceInWindow(in size_t instruction) const
+        @safe @nogc nothrow pure
+    {
+        return instruction >= _callsEnd;
+    }
+
+    // Gives the result of `instruction`, which waits for it, the place
+    // `destination`. Nothing read or wrote that place after the instruction.
+    package(snakebite) void placeResult(
+        in size_t instruction,
+        in size_t destination,
+    ) {
+        if (_isAbandoned)
+            return;
         // `auto`: it gets its destination.
-        auto last = &code.instructions.data[$ - 1];
-        if (last.handler is &opCallWindowDiscard)
-            last.handler = windowCallHandler(destination);
-        last.destination = destination;
+        auto waiting = &code.instructions.data[instruction];
+        if (waiting.destination != noPlace)
+            internalFailure("this result does not wait for a place");
+        --_numUnplaced;
+        if (waiting.handler is windowCallHandler(noPlace))
+            waiting.handler = windowCallHandler(destination);
+        waiting.destination = destination;
     }
 
-    // Nothing uses the result of the last instruction, which waits for its
-    // place. `facts` is of that result.
-    package(snakebite) void dropResult(in TypeFacts facts) {
+    // Nothing uses the result of `instruction`, which waits for its place.
+    // `facts` is of that result.
+    package(snakebite) void dropResult(
+        in size_t instruction,
+        in TypeFacts facts,
+    ) {
         // A call has a form with no result. Another instruction stays with its
         // result, because it can fail: a division by zero does.
-        if (code.instructions.data[$ - 1].handler is &opCallWindowDiscard)
-            _hasUnplacedResult = false;
-        else
-            placeResult(reserveTemporary(facts));
+        const isCall = code.instructions.data[instruction].handler
+            is windowCallHandler(noPlace);
+        placeResult(
+            instruction,
+            isCall ? discardResult : reserveTemporary(facts),
+        );
     }
 
     // How much code there is, to take back what comes after it.
@@ -856,8 +899,13 @@ package(snakebite) struct CodeWriter {
     package(snakebite) void discardSince(in Mark mark)
         @safe @nogc nothrow pure
     {
-        _hasUnplacedResult = false;
+        import std.algorithm.comparison: min;
+
+        foreach (ref instruction; code.instructions.data
+                [mark._numInstructions .. $])
+            _numUnplaced -= instruction.destination == noPlace;
         code.instructions.truncate(mark._numInstructions);
+        _callsEnd = min(_callsEnd, mark._numInstructions);
         code.callSites.truncate(mark._numCallSites);
         code.relocs = code.relocs[0 .. mark._numRelocs];
     }
@@ -932,6 +980,8 @@ package(snakebite) struct CodeWriter {
             /*copyable*/ false,
             /*recursiveTarget*/ null,
         );
+        if (_numUnplaced != 0)
+            internalFailure("the result of an instruction has no place");
         const finished = code.finish!(() => CallSite.init)(plan);
         Shape shape;
         shape.parameterOffsets = hostCall.parameters

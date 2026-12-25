@@ -82,7 +82,7 @@ private Meaning calledMember(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // Reads the arguments of the call at `node`, which come after the callee.
-// Their values stay in their place while more code is written.
+// The result of an instruction gets its place when the call is written.
 // `Elaboration.callArguments` has the arguments of the call from `firstCalled`
 // on.
 private bool readArguments(Reading)(
@@ -91,22 +91,21 @@ private bool readArguments(Reading)(
     in NodeIndex calleeNode,
     in uint firstCalled,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: anyOperand, canAssign;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
         // D evaluates the arguments from left to right.
-        if (reading.node(argument).assigns)
+        if (canAssign(reading, argument))
             foreach (i; firstCalled .. elaboration.callArguments.length) {
                 // `auto`: it gets the value from before the change.
                 auto before = &elaboration.callArguments[i];
                 if (before.value.isShared && before.kept.isNull)
                     before.kept = reading.owned(before.value);
             }
-        const value = reading.settled(
-            reading.readFolded(argument, () => anyOperand(reading, argument)),
-        );
+        const value =
+            reading.readFolded(argument, () => anyOperand(reading, argument));
         if (reading.isInvalid)
             return false;
         if (value.isAddressUnknown)
@@ -256,7 +255,7 @@ private Value invoked(Reading)(
         return Value.init;
     return function_.returnsPlace
         ? ofPlaceReturned(place, type, isOfOwn)
-        : Value.ofResult(type);
+        : reading.lastResult(type);
 }
 
 
@@ -376,12 +375,12 @@ private size_t writeCall(Reading)(
                 elaboration.parameters[function_.firstParameter + i];
             const value = elaboration.callArguments[firstCalled + i].value;
             const operand = inWindow(window, parameter.offset);
-            reading.store(value, operand);
-            arguments[i] = Arg(
-                operand,
-                parameter.offset,
-                reading.factsOf(value.type).size,
-            );
+            const width = reading.factsOf(parameter).size;
+            if (parameter.isRef)
+                reading.storeAddress(value.place, operand);
+            else
+                reading.store(reading.settledForWindow(value), operand);
+            arguments[i] = Arg(operand, parameter.offset, width);
         }
         // `auto`: the code that is written keeps it.
         auto site = CallSite.guest(function_.code, arguments, facts.size);
@@ -491,8 +490,8 @@ private Qualifiers qualifiersFor(Lookup)(
 }
 
 
-// The value that a parameter of `type` gets for `argument`: the address of the
-// argument when `isRef`.
+// The value that a parameter of `type` gets for `argument`. When `isRef`, the
+// parameter gets the address of the place of that value.
 private Value passed(Reading)(
     ref Reading reading,
     in CallArgument argument,
@@ -512,9 +511,7 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
-        return reading.settled(
-            implicitlyConverted(reading, value, type, argument.node),
-        );
+        return implicitlyConverted(reading, value, type, argument.node);
     }
     const match =
         matchOf(*elaboration, argument.value.type, type, /*isRef*/ true);
@@ -525,11 +522,8 @@ private Value passed(Reading)(
         );
     if (!argument.value.hasAddress || match.get == Match.none)
         return reading.invalid;
-    const pointer = elaboration.pointerTo(type);
-    const address = reading.temporary(pointer);
     // A variable with a constant cannot change, so a copy of it is as good.
-    reading.loadAddress(address, reading.placeOf(argument.value));
-    return Value.ofPlace(address, pointer);
+    return Value.ofPlace(reading.placeOf(argument.value), type);
 }
 
 
@@ -624,5 +618,5 @@ private Value callOfLiteral(Reading)(
         return Value.init;
     return called.returnsPlace
         ? ofPlaceReturned(/*place*/ 0, called.type, /*isOfOwn*/ true)
-        : Value.ofResult(called.type);
+        : reading.lastResult(called.type);
 }

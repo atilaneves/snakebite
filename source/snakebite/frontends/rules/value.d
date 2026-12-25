@@ -158,13 +158,12 @@ package(snakebite.frontends) struct Value {
         constant,
         // At a storage operand of an instruction.
         stored,
-        // The last instruction makes the value, and its destination is not
-        // set yet.
+        // An instruction makes the value, and its destination is not set yet.
         result,
     }
 
-    // The bits of a constant, as `normalised` gives them, or the storage
-    // operand of a stored value. For a constant of a type that is not an
+    // The bits of a constant, as `normalised` gives them, the storage operand
+    // of a stored value, or the instruction that makes a result. For a constant of a type that is not an
     // integer it is 0, and the value is the initial one of the type. The rules
     // copy a value for each operand, so this is no `SumType`: such a field
     // makes D assign the whole value field by field and not as one block.
@@ -248,15 +247,10 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
-    package static Value ofResult(in BasicType type, in Range range) {
-        // `auto`: it gets the range.
-        auto value = ofResult(Type(type));
-        value.range = range;
-        return value;
-    }
-
-    package static Value ofResult(in Type type) {
+    // What `instruction` makes.
+    package static Value ofResult(in Type type, in size_t instruction) {
         Value value;
+        value._payload = instruction;
         value._location = Location.result;
         value.type = type;
         value.range = rangeOf(type);
@@ -332,7 +326,7 @@ package(snakebite.frontends) struct Value {
         return _location == Location.constant;
     }
 
-    // Whether the last instruction makes the value and has no destination.
+    // Whether an instruction makes the value and has no destination.
     package bool isResult() const {
         return _location == Location.result;
     }
@@ -348,6 +342,15 @@ package(snakebite.frontends) struct Value {
 
         if (!isConstant)
             internalFailure("this value is not a constant");
+        return _payload;
+    }
+
+    // The instruction that makes the value and has no destination.
+    package size_t instruction() const {
+        import snakebite.failure.report: internalFailure;
+
+        if (!isResult)
+            internalFailure("this value has a place");
         return _payload;
     }
 

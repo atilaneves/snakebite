@@ -185,7 +185,7 @@ private Value arithmetic(Reading)(
         return foldedOperands(reading, operator, operands);
     writeArithmetic(reading, operator, operands, unplaced);
     const type = operands.type;
-    return Value.ofResult(
+    return reading.lastResult(
         type,
         rangeOf(operator, operands.left.range, operands.right.range, type),
     );
@@ -371,7 +371,7 @@ private Value shift(Reading)(
     writeCombination(reading, shiftHandler(plan), converted, unplaced);
     // dmd converts each count to `int`.
     const countRange = castRange(operands.right, BasicType.int_);
-    return Value.ofResult(
+    return reading.lastResult(
         type,
         rangeOf(operator, converted.left.range, countRange, type),
     );
@@ -438,7 +438,7 @@ private Value comparison(Reading)(
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = comparisonHandler(comparisonOf(operator), isUnsigned);
     writeCombination(reading, handler, operands, unplaced);
-    return Value.ofResult(BasicType.bool_, Range.of(BasicType.bool_));
+    return reading.lastResult(BasicType.bool_, Range.of(BasicType.bool_));
 }
 
 

@@ -166,6 +166,16 @@ package struct Reading(Lookup, Writer) {
         return factsOf(elaboration.types, type);
     }
 
+    // The layout of what a call gives `parameter`.
+    package TypeFacts factsOf(
+        in imported!"snakebite.frontends.rules.functions"
+            .DeclaredFunction.Parameter parameter,
+    ) {
+        import snakebite.frontends.rules.layouts: factsOf;
+
+        return factsOf(elaboration.types, parameter);
+    }
+
     // The address of the constant `value`.
     package auto constantOf(in Value value)
     in (value.isConstant)
@@ -300,6 +310,49 @@ package struct Reading(Lookup, Writer) {
         return Value.ofConstant(/*constant*/ 0, type);
     }
 
+    // The value `value` as one that can go into a window that opens now.
+    package Value settledForWindow(in Value value) {
+        return value.isResult && !writer.canPlaceInWindow(value.instruction)
+            ? owned(value)
+            : value;
+    }
+
+    // Writes the address of what is at `place` to `destination`.
+    package void storeAddress(in size_t place, in size_t destination) {
+        // An instruction that adds to an address needs it in the frame.
+        const isWhole = CodeWriter.isAddressInOneStep(place);
+        const address =
+            isWhole ? destination : writer.reserveTemporary(TypeFacts.pointer);
+        writer.loadAddress(address, place);
+        writer.copyValue(destination, address, TypeFacts.pointer.size);
+    }
+
+    // The frame slot that holds the address of what is at `place`.
+    package size_t addressOf(in size_t place) {
+        const slot = CodeWriter.slotWithAddressOf(place);
+        if (!slot.isNull)
+            return slot.get;
+        const address = writer.reserveTemporary(TypeFacts.pointer);
+        writer.loadAddress(address, place);
+        return address;
+    }
+
+    // The value that the last instruction makes, which has no destination yet.
+    package Value lastResult(in Type type) const {
+        return Value.ofResult(type, writer.lastInstruction);
+    }
+
+    // As above, when D knows the range of the value.
+    package Value lastResult(
+        in BasicType type,
+        in imported!"snakebite.frontends.rules.ranges".Range range,
+    ) const {
+        // `auto`: it gets the range.
+        auto value = lastResult(Type(type));
+        value.range = range;
+        return value;
+    }
+
     // Storage for a value of `type` that only the code reads.
     package size_t temporary(in Type type) {
         return writer.reserveTemporary(factsOf(type));
@@ -316,15 +369,15 @@ package struct Reading(Lookup, Writer) {
         if (value.isConstant)
             writer.loadConstant(place, constantOf(value), width);
         else if (value.isResult)
-            writer.placeResult(place);
+            writer.placeResult(value.instruction, place);
         else if (value.isUsable)
             writer.copyValue(place, value.place, width);
     }
 
-    // Nothing uses `value`, which the last code gives.
+    // Nothing uses `value`.
     package void drop(in Value value) {
         if (value.isResult && !isInvalid)
-            writer.dropResult(factsOf(value.type));
+            writer.dropResult(value.instruction, factsOf(value.type));
     }
 
     // `value` with a place that stays when more code is written, or a
