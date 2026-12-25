@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, Qualifiers;
@@ -134,12 +134,16 @@ private void assignElements(Reading)(
         const each = reading.settled(
             implicitlyConverted(reading, value, element, valueNode),
         );
-        if (!reading.isInvalid)
-            reading.fillElements(
-                reading.placeOf(slice),
-                reading.placeOf(each),
-                reading.factsOf(element).size,
-            );
+        if (reading.isInvalid)
+            return;
+        // A load through a null pointer fails also when there is no element.
+        const loaded =
+            each.access == Access.direct ? each : reading.owned(each);
+        reading.fillElements(
+            reading.placeOf(slice),
+            reading.placeOf(loaded),
+            reading.factsOf(element).size,
+        );
         return;
     }
 

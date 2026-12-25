@@ -669,7 +669,7 @@ private Value element(Reading)(
     const slice = isSlice
         ? reading.settled(array)
         : sliceOfArray(reading, array, node);
-    const length = lengthBefore(reading, array, slice, only(indexNode));
+    const length = lengthBefore(reading, array, slice, only(indexNode), node);
     const index = boundAt(reading, length, indexNode);
     if (reading.isInvalid)
         return Value.init;
@@ -710,20 +710,32 @@ private Value element(Reading)(
 
 
 // The value of `$` in the expressions at `bounds`: the number of elements of
-// `array`, whose elements `slice` has, before the code of them runs.
+// `array`, whose elements `slice` has, before the code of them runs. Stops at
+// the index or the slice at `node` when the compilers do not agree on whether
+// that code comes before they read `array`.
 private Value lengthBefore(Reading, Bounds)(
     ref Reading reading,
     in Value array,
     in Value slice,
     Bounds bounds,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.order: canAssign, hasDollar;
     import std.algorithm.searching: any;
 
     const length = lengthOf(reading, array, slice);
+    // A static array has a constant length, and its place does not change.
+    if (length.isConstant
+            || !bounds.save.any!(bound => canAssign(reading, bound)))
+        return length;
+    const kind = reading.node(reading.firstChild(node)).kind;
+    if (kind == Node.Kind.assign || kind == Node.Kind.conditional)
+        reading.notImplemented(
+            node,
+            "an index with an effect after an assignment or a `?:`",
+        );
     const isKept = length.isShared
-        && bounds.save.any!(node => canAssign(reading, node))
-        && bounds.any!(node => hasDollar(reading, node));
+        && bounds.any!(bound => hasDollar(reading, bound));
     return isKept ? reading.owned(length) : length;
 }
 
@@ -874,6 +886,7 @@ private Value slicedArray(Reading)(
         array,
         slice,
         only(parts.first, parts.end),
+        node,
     );
     const first = boundAt(reading, length, parts.first);
     const kept = heldBefore(reading, first, parts.end);
