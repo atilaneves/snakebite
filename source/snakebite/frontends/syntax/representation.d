@@ -316,9 +316,25 @@ package(snakebite.frontends) struct Node {
         return Node(kind, operator, /*operand*/ 0);
     }
 
+    // Every walk over the nodes asks this for each node, so it is a table that
+    // the compiler makes: a `switch` cost 4% of the instructions of a compile.
     package(snakebite.frontends) bool isParent() const
         @safe @nogc nothrow pure
     {
+        static immutable areParents = parentKinds;
+        return areParents[kind];
+    }
+
+    private static bool[Kind.max + 1] parentKinds() @safe @nogc nothrow pure {
+        import std.traits: EnumMembers;
+
+        bool[Kind.max + 1] result;
+        foreach (kind; EnumMembers!Kind)
+            result[kind] = isParentKind(kind);
+        return result;
+    }
+
+    private static bool isParentKind(in Kind kind) @safe @nogc nothrow pure {
         final switch (kind) with (Kind) {
             case basicType, name, parameter, block, integer, boolean, local,
                     absent, break_, continue_, slot, plainName, null_,
