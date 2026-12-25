@@ -520,6 +520,8 @@ package(snakebite.frontends) struct Parser {
                 return startsVariable
                     ? variablesIn(place)
                     : expressionStatement;
+            // A literal, which can have a `}` before the end of the statement.
+            case function_, delegate_: return expressionStatement;
             // No statement starts with these.
             case else_, in_: return fail;
             default:
