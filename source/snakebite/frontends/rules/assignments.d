@@ -175,6 +175,8 @@ package Value assignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.lifetimes: replace;
+
     const parts = reading.parts!AssignParts(node);
     const target = targetOf(reading, parts.target);
     if (reading.isInvalid)
@@ -182,7 +184,7 @@ package Value assignment(Reading)(
     const value = valueFor(reading, parts.value, target.type, IsInitial.no);
     if (reading.isInvalid)
         return Value.init;
-    reading.store(value, target.place);
+    replace(reading, target, value, node);
     reading.addEffect;
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.

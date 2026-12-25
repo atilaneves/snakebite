@@ -380,6 +380,7 @@ private auto readingOf(Lookup, Writer)(
 // `reading`. The result says whether it is valid.
 private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.lifetimes: begin, leave;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.native.value: TypeFacts;
 
@@ -411,7 +412,22 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         bindParameter(*elaboration, reading.source, parameter);
     }
 
-    const flow = statement(reading, reading.source.bodyOf(template_));
+    scope(exit) elaboration.lives.truncate(reading.firstLive);
+    // The first parameter ends first.
+    foreach_reverse (i; 0 .. function_.numParameters) {
+        const parameter =
+            elaboration.parameters[function_.firstParameter + i];
+        if (!parameter.isRef)
+            begin(
+                reading,
+                parameter.type,
+                parameter.offset,
+                reading.source.template_(template_).calledWith,
+            );
+    }
+    reading.body_ = reading.source.bodyOf(template_);
+
+    const flow = statement(reading, reading.body_);
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
     const returnsValue =
@@ -424,8 +440,10 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             elaboration.fileNameOf(reading.source),
             elaboration.lineOf(reading.source, name),
         );
-    } else if (flow.possible.falls)
+    } else if (flow.possible.falls) {
+        leave(reading, reading.firstLive);
         reading.returnVoid;
+    }
     return !reading.isInvalid;
 }
 

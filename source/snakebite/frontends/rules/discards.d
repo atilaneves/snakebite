@@ -46,12 +46,13 @@ package Discarded discarded(Reading)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.lifetimes: kept;
     import std.conv: text;
 
     // Reads the expression as one whose value something uses.
     Discarded dropped(in Use use) {
         const value = expression(reading, node);
-        reading.drop(value);
+        reading.drop(kept(reading, value, node));
         return Discarded(value.withNoUse, use);
     }
 
@@ -188,6 +189,8 @@ private Discarded discardedLogical(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    ++reading.numConditional;
+    scope(exit) --reading.numConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
 
@@ -228,6 +231,8 @@ private Discarded discardedConditional(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    ++reading.numConditional;
+    scope(exit) --reading.numConditional;
     const parts = reading.parts!ConditionalParts(node);
 
     const start = reading.mark;

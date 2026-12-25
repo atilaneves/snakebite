@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
@@ -102,6 +103,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // What the functions that the rules are reading have to destroy, the
+    // innermost last.
+    package Column!Live lives;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.

@@ -27,6 +27,7 @@ package imported!"std.typecons".Nullable!Value literalOf(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.expressions: checkRunnable, converted;
+    import snakebite.frontends.rules.lifetimes: construct, made;
     import snakebite.frontends.rules.reading: placeAt;
     import snakebite.frontends.rules.value: joined;
     import std.range: walkLength;
@@ -57,11 +58,11 @@ package imported!"std.typecons".Nullable!Value literalOf(Reading)(
         const value = converted(reading, child, element);
         if (reading.isInvalid)
             return Value.init.nullable;
-        reading.store(value, target);
+        construct(reading, value, target, child);
         result.points = result.points.joined(value.points);
         offset += size;
     }
-    return result.nullable;
+    return made(reading, result).nullable;
 }
 
 
@@ -73,6 +74,7 @@ package Value elementsAssignment(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates: hasFixedField;
     import snakebite.frontends.rules.expressions: anyOperand, keptBefore;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssignParts(node);
@@ -97,6 +99,11 @@ package Value elementsAssignment(Reading)(
             "an assignment to a value with a field that is `const`",
         );
 
+    if (hasLifetime(reading, element))
+        reading.notImplemented(
+            node,
+            "an assignment to elements that have a destructor or a postblit",
+        );
     const slice = keptBefore(reading, target, parts.value);
     assignElements(reading, slice, parts.value, node);
     if (reading.isInvalid)
@@ -305,6 +312,7 @@ package Value valueFor(Reading)(
     in IsInitial isInitial,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand, converted;
+    import snakebite.frontends.rules.lifetimes: finishCopy, hasLifetime, made;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
@@ -348,7 +356,16 @@ package Value valueFor(Reading)(
         reading.placeOf(each),
         elementSize,
     );
-    return array;
+    if (hasLifetime(reading, type)) {
+        if (!each.isShared && !each.isConstant)
+            reading.notImplemented(
+                node,
+                "an array whose elements are copies of a new value",
+            );
+        if (each.isShared)
+            finishCopy(reading, type, array.place, node);
+    }
+    return made(reading, array);
 }
 
 
@@ -380,6 +397,8 @@ private Value arrayOfSlice(Reading)(
     in Type type,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.lifetimes: finishCopy, hasLifetime, made;
+
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
     const element = elaboration.nextOf(type);
@@ -394,5 +413,7 @@ private Value arrayOfSlice(Reading)(
         Value.ofNew(reading.reserveVariable(reading.factsOf(type)), type);
     array.points = source.points;
     copyElements(reading, wholeSlice(reading, array, type, node), source, node);
-    return reading.isInvalid ? Value.init : array;
+    if (!reading.isInvalid && hasLifetime(reading, type))
+        finishCopy(reading, type, array.place, node);
+    return reading.isInvalid ? Value.init : made(reading, array);
 }

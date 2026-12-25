@@ -455,9 +455,13 @@ private Value fieldValue(Reading)(
 ) {
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.lifetimes: kept;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
+    const holder = kept(reading, value, node);
+    if (reading.isInvalid)
+        return Value.init;
     // dmd folds the constants of a literal.
     if (value.isLiteral || value.isConstant)
         reading.notImplemented(node, "a field of a literal");
@@ -471,7 +475,7 @@ private Value fieldValue(Reading)(
     // `auto`: it gets the owner.
     auto part = Value.ofStorage(
         CodeWriter.placeAfter(
-            reading.placeOf(value),
+            reading.placeOf(holder),
             cast(size_t) field.offset,
         ),
         elaboration.qualified(field.type, value.type.qualifiers),

@@ -88,6 +88,7 @@ private Owner storeField(Reading)(
     in NodeIndex argument,
     in size_t place,
 ) {
+    import snakebite.frontends.rules.lifetimes: construct;
     import snakebite.frontends.rules.meanings: FieldIndex;
     import snakebite.frontends.rules.expressions: converted;
     import snakebite.frontends.rules.reading: placeAt;
@@ -101,6 +102,6 @@ private Owner storeField(Reading)(
     const value = converted(reading, argument, fieldType);
     if (reading.isInvalid)
         return Owner.other;
-    reading.store(value, target);
+    construct(reading, value, target, argument);
     return value.points;
 }

@@ -9,6 +9,8 @@ import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.elaboration: Local;
+import snakebite.frontends.rules.lifetimes: begin, construct, endExpression,
+    endScope, hasLifetime, isReturnedVariable, leave;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -116,8 +118,12 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     const start = reading.mark;
     const kind = reading.node(node).kind;
     final switch (kind) with (Node.Kind) {
-        case compound:
-            return compoundStatement(reading, node);
+        case compound: {
+            const first = reading.elaboration.lives.length;
+            const flow = compoundStatement(reading, node);
+            endScope(reading, first, flow.possible.falls);
+            return flow;
+        }
         case variable, uninitialized:
             declareVariable(reading, node);
             return flowSince(reading, start);
@@ -133,8 +139,10 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
+            beginExpression(reading);
             if (discarded(reading, reading.firstChild(node)).use == Use.useless)
                 reading.invalid;
+            endExpression(reading, reading.firstTemporary, node);
             return flowSince(reading, start);
         case if_:
             return ifStatement(reading, node);
@@ -149,6 +157,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             enum leaving = Exits(leaves: true);
             return Flow.of(leaving);
         case break_, continue_: {
+            if (!reading.loop.isNull)
+                leave(reading, reading.loop.get.firstLive);
             if (reading.loop.isNull)
                 reading.invalid;
             else if (kind == break_)
@@ -175,6 +185,14 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// A full expression starts: what it makes and has to destroy comes after what
+// the function has to destroy now.
+private void beginExpression(Reading)(ref Reading reading) {
+    reading.firstTemporary = reading.elaboration.lives.length;
+}
+
+
+// The statements in the block at `node`, in the scope that is around it.
 private Flow compoundStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -211,7 +229,16 @@ private Flow staticIfStatement(Reading)(
     const chosen = truth.get ? parts.body_ : parts.else_;
     return reading.isAbsent(chosen)
         ? Flow.of(falling)
-        : statement(reading, chosen);
+        : inSameScope(reading, chosen);
+}
+
+
+// Reads the statement at `node`. Its block is no scope: what comes after it
+// uses its variables.
+private Flow inSameScope(Reading)(ref Reading reading, in NodeIndex node) {
+    return reading.node(node).kind == Node.Kind.compound
+        ? compoundStatement(reading, node)
+        : statement(reading, node);
 }
 
 
@@ -234,6 +261,7 @@ private void declareVariable(Reading)(
     if (reading.isInvalid)
         return;
     const isInitial = reading.isAbsent(parts.initializer);
+    beginExpression(reading);
     // `auto`: a type gives it a value.
     auto value = Value.init;
     if (isInferred) {
@@ -268,7 +296,11 @@ private void declareVariable(Reading)(
         ? value.place
         : reading.reserveVariable(reading.factsOf(type));
     if (item.kind != Node.Kind.uninitialized)
-        reading.store(value, place);
+        construct(reading, value, place, node);
+    endExpression(reading, reading.firstTemporary, node);
+    if (!hasLifetime(reading, type)
+            || !isReturnedVariable(reading, item.memberSlot, type))
+        begin(reading, type, place, node);
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
@@ -356,6 +388,7 @@ private Flow assertStatement(Reading)(
 
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
+    beginExpression(reading);
     const value = conditionAt(reading, parts.condition);
     if (reading.isInvalid)
         return Flow.init;
@@ -377,6 +410,7 @@ private Flow assertStatement(Reading)(
                 reading.elaboration.lineOf(reading.source, node),
             );
         }
+    endExpression(reading, reading.firstTemporary, node);
     // One that always fails ends the program.
     enum leaving = Exits(leaves: true);
     return value.truth == Truth.alwaysFalse
@@ -437,6 +471,7 @@ private Flow ifStatement(Reading)(
 
     const start = reading.mark;
     CodeWriter.PendingJumps toElse;
+    beginExpression(reading);
     const truth = branchOn(
         reading,
         parts.condition,
@@ -477,6 +512,7 @@ private Flow loopBody(Reading)(
 ) {
     // `auto`: it goes back into the reading.
     auto outer = reading.loop;
+    loop.firstLive = reading.elaboration.lives.length;
     reading.loop = loop;
     const flow = statement(reading, node);
     loop = reading.loop.get;
@@ -504,10 +540,11 @@ private Flow forStatement(Reading)(
     in NodeIndex node,
 ) {
     const parts = reading.parts!ForParts(node);
+    const firstLive = reading.elaboration.lives.length;
     // `auto`: the loop comes after it.
     auto result = Flow.of(falling);
     if (!reading.isAbsent(parts.initializer)) {
-        result = statement(reading, parts.initializer);
+        result = inSameScope(reading, parts.initializer);
         if (!reading.isInvalid && !result.possible.falls)
             reading.notImplemented(
                 parts.initializer,
@@ -520,6 +557,7 @@ private Flow forStatement(Reading)(
     result.follow(
         loopWithTest(reading, parts.condition, increment, parts.body_),
     );
+    endScope(reading, firstLive, result.possible.falls);
     return result;
 }
 
@@ -536,6 +574,7 @@ private Flow loopWithTest(Reading)(
     Loop loop;
     const start = reading.numInstructions;
     const beforeCondition = reading.mark;
+    beginExpression(reading);
     const truth = reading.isAbsent(condition)
         ? Truth.alwaysTrue
         : branchOn(
@@ -553,7 +592,9 @@ private Flow loopWithTest(Reading)(
     // reaches it.
     void readIncrement() {
         const beforeIncrement = reading.mark;
+        beginExpression(reading);
         discarded(reading, increment);
+        endExpression(reading, reading.firstTemporary, increment);
         if (reading.canThrowSince(beforeIncrement))
             flow.addThrow;
     }
@@ -601,6 +642,7 @@ private Flow doStatement(Reading)(
     bool canThrow;
     void readCondition() {
         const beforeCondition = reading.mark;
+        beginExpression(reading);
         truth = branchOn(
             reading,
             parts.condition,
@@ -658,6 +700,7 @@ private void returnStatement(Reading)(
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType;
 
+    beginExpression(reading);
     const operand = reading.firstChild(node);
     const isAbsent = reading.isAbsent(operand);
     // `auto`: the first `return` of a function can give the type.
@@ -668,7 +711,7 @@ private void returnStatement(Reading)(
         if (!returned.isNull && !isVoid)
             reading.invalid;
         reading.findings.returnType = Type(BasicType.void_);
-        reading.returnVoid;
+        returnNothing(reading, node);
         return;
     }
     if (isVoid) {
@@ -679,7 +722,7 @@ private void returnStatement(Reading)(
         const type = discarded(reading, operand).value.type;
         if (isComma || !type.isAny(BasicType.void_))
             reading.invalid;
-        reading.returnVoid;
+        returnNothing(reading, node);
         return;
     }
     if (isInferred) {
@@ -696,7 +739,7 @@ private void returnStatement(Reading)(
         if (type != returned.get)
             reading.notImplemented(node, "the type of this function");
         if (type.isAny(BasicType.void_)) {
-            reading.returnVoid;
+            returnNothing(reading, node);
             return;
         }
         if (Reading.hasCode)
@@ -711,6 +754,16 @@ private void returnStatement(Reading)(
         node,
         converted(reading, operand, returned.get),
     );
+}
+
+
+private void returnNothing(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    endExpression(reading, reading.firstTemporary, node);
+    leave(reading, reading.firstLive);
+    reading.returnVoid;
 }
 
 
@@ -737,10 +790,10 @@ private void returnValue(Reading)(
                 node,
                 "a function that returns a slice of its parameter",
             );
-        reading.returnValue(
-            reading.placeOf(value),
-            reading.factsOf(type).size,
-        );
+        const place = placeReturned(reading, node, value);
+        endExpression(reading, reading.firstTemporary, node);
+        leave(reading, reading.firstLive);
+        reading.returnValue(place, reading.factsOf(type).size);
         return;
     }
     if (value.isAddressUnknown)
@@ -761,5 +814,46 @@ private void returnValue(Reading)(
         reading.notImplemented(node, "a `ref` to a value of another type");
     const address = reading.reserveTemporary(TypeFacts.pointer);
     reading.loadAddress(address, value.place);
+    endExpression(reading, reading.firstTemporary, node);
+    leave(reading, reading.firstLive);
     reading.returnValue(address, TypeFacts.pointer.size);
+}
+
+
+// The place of `value`, which the `return` at `node` returns, after the
+// function destroyed its variables.
+private size_t placeReturned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+) {
+    if (hasLifetime(reading, value.type)) {
+        const operand = reading.node(reading.firstChild(node));
+        const isMoved = operand.kind == Node.Kind.slot
+            && operand.slotUse.depth == 0 && value.owner == Owner.function_
+            && isReturnedVariable(reading, operand.slotUse.slot, value.type)
+            && !isParameter(reading, value);
+        if (isMoved)
+            return value.place;
+        const place = reading.temporary(value.type);
+        construct(reading, value, place, node);
+        return place;
+    }
+    // A destructor can change what the value is a part of.
+    const canChange =
+        reading.elaboration.lives.length != reading.firstLive;
+    return canChange && value.isShared
+        ? reading.owned(value).place
+        : reading.placeOf(value);
+}
+
+
+private bool isParameter(Reading)(ref Reading reading, in Value value) {
+    import std.algorithm.searching: any;
+
+    const function_ = reading.elaboration.functionAt(reading.function_);
+    const first = function_.firstParameter;
+    return reading.elaboration.parameters
+        .items[first .. first + function_.numParameters]
+        .any!(parameter => parameter.offset == value.place);
 }

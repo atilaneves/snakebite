@@ -101,14 +101,17 @@ package Condition branchOn(Reading)(
     if (reading.isInvalid)
         return Condition.init;
     const item = reading.node(node);
-    if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr)
+    if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr) {
+        ++reading.numConditional;
+        scope(exit) --reading.numConditional;
         return branchOnLogical(reading, node, jumpWhen, jumps);
+    }
     if (item.kind == Node.Kind.not)
         return branchOnNegation(reading, node, jumpWhen, jumps);
     if (item.kind == Node.Kind.binary && item.operator.isComparison)
         return branchOnComparison(reading, node, jumpWhen, jumps);
 
-    const value = conditionAt(reading, node);
+    const value = beforeBranch(reading, conditionAt(reading, node), node);
     checkCondition(reading, value, place);
     if (reading.isInvalid)
         return Condition.init;
@@ -121,6 +124,23 @@ package Condition branchOn(Reading)(
         );
     }
     return condition;
+}
+
+
+// `value` for a branch. The values to destroy of the full expression end before
+// the branch, so they cannot change it.
+private Value beforeBranch(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: endExpression;
+
+    if (reading.isInvalid || reading.isConditional || !reading.hasTemporaries)
+        return value;
+    const result = value.isConstant ? value : reading.owned(value);
+    endExpression(reading, reading.firstTemporary, node);
+    return result;
 }
 
 
@@ -335,6 +355,10 @@ private Condition branchOnComparison(Reading)(
         comparison = mirrored(comparison);
         swap(operands.left, operands.right);
     }
+    operands.left = beforeBranchOfTwo(reading, operands.left);
+    operands.right = beforeBranch(reading, operands.right, node);
+    if (reading.isInvalid)
+        return Condition.init;
     const facts = operands.type.factsOf;
     const kind = facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed;
     const left = operands.left.place;
@@ -356,6 +380,18 @@ private Condition branchOnComparison(Reading)(
 }
 
 
+// The first of two operands of a branch. The values to destroy end after the
+// second one is kept.
+private Value beforeBranchOfTwo(Reading)(
+    ref Reading reading,
+    in Value value,
+) {
+    const isKept = !value.isConstant && reading.hasTemporaries
+        && !reading.isConditional;
+    return isKept ? reading.owned(value) : value;
+}
+
+
 // As `branchOn`, for a comparison of `operands` that are arrays or structs.
 private Condition branchOnOthers(Reading)(
     ref Reading reading,
@@ -364,7 +400,11 @@ private Condition branchOnOthers(Reading)(
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    const value = comparisonOfOthers(reading, node, operands);
+    const value = beforeBranch(
+        reading,
+        comparisonOfOthers(reading, node, operands),
+        node,
+    );
     if (reading.isInvalid)
         return Condition.init;
     if (value.isConstant)
@@ -379,6 +419,8 @@ private Condition branchOnOthers(Reading)(
 
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
+    ++reading.numConditional;
+    scope(exit) --reading.numConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
     const decided = Value.ofConstant(deciding, BasicType.bool_);
@@ -443,6 +485,10 @@ package Value conditionalValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
+    ++reading.numConditional;
+    scope(exit) --reading.numConditional;
     const parts = reading.parts!ConditionalParts(node);
 
     const start = reading.mark;
@@ -458,6 +504,8 @@ package Value conditionalValue(Reading)(
     const first = expression(reading, parts.first);
     // An arm with no value has no place.
     size_t place;
+    if (hasLifetime(reading, first.type))
+        reading.notImplemented(node, conditionalOfLives);
     if (first.isUsable) {
         place = reading.temporary(first.type);
         reading.store(first, place);
@@ -561,12 +609,18 @@ private Assignment assignmentOfArm(in Value arm, in BasicType type)
 }
 
 
+private enum conditionalOfLives =
+    "a `?:` of values that have a destructor or a postblit";
+
+
 // The value of `?:` when its condition has always the value `truth`.
 private Value chosenArm(Reading)(
     ref Reading reading,
     in Truth truth,
     in ConditionalParts parts,
 ) {
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
     const takesFirst = truth == Truth.alwaysTrue;
     const chosen = reading.settled(
         expression(reading, takesFirst ? parts.first : parts.second),
@@ -575,6 +629,8 @@ private Value chosenArm(Reading)(
     const isOtherRefused = reading.readDropped({
         other = expression(reading, takesFirst ? parts.second : parts.first);
     });
+    if (hasLifetime(reading, chosen.type) || hasLifetime(reading, other.type))
+        reading.notImplemented(parts.first, conditionalOfLives);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     if (!chosen.isInteger || !other.isInteger) {

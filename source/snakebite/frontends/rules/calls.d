@@ -8,6 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration:
     CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.lifetimes:
+    argumentOf, hasLifetime, kept, made;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
@@ -62,24 +64,27 @@ package Value callValue(Reading)(
     // An instance of a struct takes the place of the template.
     const isInstance = reading.node(calleeNode).kind == Node.Kind.instance
         && isAggregateTemplate(*elaboration, callee.meaning);
-    const made = isInstance
+    const named = isInstance
         ? meaningOf(*elaboration, reading.source, calleeNode)
         : callee.meaning;
-    if (made.isType && elaboration.kindOf(made.type).isAggregate) {
+    if (named.isType && elaboration.kindOf(named.type).isAggregate) {
         const constructor = memberOf(
             *elaboration,
-            made.type,
+            named.type,
             Identifiers.WellKnown.__ctor_,
             reading.source,
             node,
         );
         return constructor == Meaning.unset
-            ? structLiteral(reading, node, calleeNode, made.type, wanted)
+            ? made(
+                reading,
+                structLiteral(reading, node, calleeNode, named.type, wanted),
+            )
             : constructed(
                 reading,
                 node,
                 calleeNode,
-                made.type,
+                named.type,
                 constructor,
                 wanted,
             );
@@ -139,7 +144,7 @@ private Value constructed(Reading)(
     // `auto`: it gets the owner of what the arguments refer to.
     auto result = Value.ofNew(place, type);
     result.points = points;
-    return result;
+    return made(reading, result);
 }
 
 
@@ -296,8 +301,14 @@ private bool readArguments(Reading)(
             foreach (i; firstCalled .. elaboration.callArguments.length) {
                 // `auto`: it gets the value from before the change.
                 auto before = &elaboration.callArguments[i];
-                if (before.value.isShared && before.kept.isNull)
+                if (before.value.isShared && before.kept.isNull) {
+                    if (hasLifetime(reading, before.value.type))
+                        reading.notImplemented(
+                            argument,
+                            "a change after an argument that has a postblit",
+                        );
                     before.kept = reading.owned(before.value);
+                }
             }
         const value = reading.settled(anyOperand(reading, argument));
         if (reading.isInvalid)
@@ -438,7 +449,7 @@ private Value invoked(Reading)(
     if (function_.hasThis && !hasReceiver)
         return reading.invalid;
     if (hasReceiver && !function_.hasThis)
-        dropReceiver(*elaboration, firstCalled);
+        dropReceiver(reading, node, firstCalled);
     const numGiven = elaboration.callArguments.length - firstCalled;
     if (function_.numParameters < numGiven)
         return reading.invalid;
@@ -478,16 +489,20 @@ private Value invoked(Reading)(
         return Value.init;
     return function_.returnsPlace
         ? ofPlaceReturned(place, type, isOfOwn)
-        : Value.ofResult(type);
+        : made(reading, Value.ofResult(type));
 }
 
 
 // Takes the first argument from `firstCalled` on out of the arguments of the
 // innermost call: a `static` function gets no value that it is called on.
-private void dropReceiver(Lookup)(
-    ref Elaboration!Lookup elaboration,
+private void dropReceiver(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
     in uint firstCalled,
 ) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    kept(reading, elaboration.callArguments[firstCalled].value, node);
     const last = elaboration.callArguments.length - 1;
     foreach (i; firstCalled .. last)
         elaboration.callArguments[i] = elaboration.callArguments[i + 1];
@@ -749,9 +764,10 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
-        return reading.settled(
+        const converted = reading.settled(
             implicitlyConverted(reading, value, type, argument.node),
         );
+        return argumentOf(reading, converted, argument.node);
     }
     const match =
         matchOf(*elaboration, argument.value.type, type, /*isRef*/ true);
@@ -761,12 +777,17 @@ private Value passed(Reading)(
             "an argument of a `ref` parameter that has another type",
         );
     const canPass = argument.value.hasAddress || isThis;
+    const place = canPass
+        ? kept(reading, argument.value, argument.node)
+        : argument.value;
+    if (reading.isInvalid)
+        return Value.init;
     if (!canPass || match.get == Match.none)
         return reading.invalid;
     const pointer = elaboration.pointerTo(type);
     const address = reading.temporary(pointer);
     // A variable with a constant cannot change, so a copy of it is as good.
-    reading.loadAddress(address, reading.placeOf(argument.value));
+    reading.loadAddress(address, reading.placeOf(place));
     return Value.ofPlace(address, pointer);
 }
 

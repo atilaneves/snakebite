@@ -50,6 +50,10 @@ package struct Aggregate {
     package bool canHoldAddress;
     // Whether D permits no assignment to a field, or to a part of one.
     package bool hasFixedField;
+    // Whether the end of a value runs a function, its own or one of a field.
+    package bool hasDestructor;
+    // Whether a copy of a value does.
+    package bool hasPostblit;
     package FieldIndex first;
     package uint numFields;
     // The instance of the scope of its members.
@@ -318,20 +322,24 @@ private NodeIndex eachField(Lookup, Visit)(
 }
 
 
-// Whether the aggregate `type` itself has a function that runs when a value of
-// it is copied or ends.
-package bool controlsCopies(Lookup)(
+// Whether the aggregate `type` itself declares a function with the name `name`.
+package bool declares(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+) {
+    const scope_ = elaboration.scopeOfMembers(type);
+    const members = elaboration.instance(scope_.instance).template_;
+    return !scope_.slotOf(members, name).isNone;
+}
+
+
+// Whether the aggregate `type` can have a constructor that copies a value.
+package bool hasCopyConstructor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.syntax.identifiers: Identifiers;
-
     const scope_ = elaboration.scopeOfMembers(type);
-    const members = elaboration.instance(scope_.instance).template_;
-    with (Identifiers.WellKnown)
-        if (!scope_.slotOf(members, __dtor_).isNone
-                || !scope_.slotOf(members, __postblit_).isNone)
-            return true;
     foreach (template_; constructors(elaboration, type)) {
         // A constructor that can take only a `ref` can copy.
         const node = scope_.template_(template_).calledWith;

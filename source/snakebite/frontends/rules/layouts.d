@@ -5,9 +5,10 @@ private:
 
 
 import snakebite.frontends.rules.aggregates:
-    Aggregate, controlsCopies, demandFields, hasFixedField, readFields;
+    Aggregate, declares, demandFields, hasCopyConstructor, hasFixedField, readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
@@ -119,7 +120,13 @@ package Aggregate.State measure(Lookup)(
     auto alignment = ulong(1);
     ulong end;
     // `auto`: as `alignment`.
-    auto isOfFunctions = !controlsCopies(elaboration, type);
+    auto isOfFunctions = !hasCopyConstructor(elaboration, type);
+    // `auto`: as `alignment`.
+    auto hasDestructor =
+        declares(elaboration, type, Identifiers.WellKnown.__dtor_);
+    // `auto`: as `alignment`.
+    auto hasPostblit =
+        declares(elaboration, type, Identifiers.WellKnown.__postblit_);
     bool canHoldAddress;
     bool hasFixedField;
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
@@ -131,6 +138,9 @@ package Aggregate.State measure(Lookup)(
             if (measure(elaboration, inner) != Aggregate.State.known)
                 return elaboration.aggregateOf(type).layoutState =
                     Aggregate.State.invalid;
+            const own = elaboration.aggregateOf(inner);
+            hasDestructor = hasDestructor || own.hasDestructor;
+            hasPostblit = hasPostblit || own.hasPostblit;
         }
         const layout = layoutOf(elaboration, scope_, node, field);
         const offset = isUnion ? 0 : alignedUp(end, layout.alignment);
@@ -146,7 +156,11 @@ package Aggregate.State measure(Lookup)(
     auto aggregate = &elaboration.aggregateOf(type);
     // One with no fields has one byte.
     aggregate.layout = Layout(alignedUp(max(end, 1), alignment), alignment);
-    aggregate.isOfFunctions = isOfFunctions;
+    // Nothing says which field of a union to copy or to destroy.
+    aggregate.isOfFunctions =
+        isOfFunctions && !(isUnion && (hasDestructor || hasPostblit));
+    aggregate.hasDestructor = hasDestructor;
+    aggregate.hasPostblit = hasPostblit;
     aggregate.canHoldAddress = canHoldAddress;
     aggregate.hasFixedField = hasFixedField;
     return aggregate.layoutState = Aggregate.State.known;

@@ -21,6 +21,8 @@ import std.typecons: Nullable;
 package struct Loop {
     package CodeWriter.PendingJumps breaks;
     package CodeWriter.PendingJumps continues;
+    // The first variable in `Elaboration.lives` that is in the loop.
+    package uint firstLive;
 }
 
 
@@ -62,6 +64,8 @@ package struct Reading(Lookup, Writer) {
     // The function whose body this reads, or none for an expression or a
     // function literal.
     package FunctionIndex function_;
+    // The body of that function, or none.
+    package NodeIndex body_;
     // Whether the function returns the place of a value.
     package bool returnsPlace;
     // The expression that an assignment changes, or none. When it is a call
@@ -74,6 +78,16 @@ package struct Reading(Lookup, Writer) {
     package Nullable!Loop loop;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
+    // The first parameter or variable of the function in `Elaboration.lives`.
+    package uint firstLive;
+    // The first one there that ends with the full expression.
+    package uint firstTemporary;
+    // How many values that run code when they are copied or end have no owner
+    // yet. A full expression leaves none.
+    package int numUnowned;
+    // How many expressions around the position have a part that the program
+    // can skip.
+    package uint numConditional;
     // How many operations with a side effect the code has: an assignment or a
     // call. dmd drops some expressions that have none.
     private size_t _numEffects;
@@ -98,6 +112,18 @@ package struct Reading(Lookup, Writer) {
         _elaboration = elaboration;
         this.source = source;
         this.writer = writer;
+        firstLive = firstTemporary = elaboration.lives.length;
+    }
+
+    // Whether the program can skip the expression at the position when it runs
+    // the one around it.
+    package bool isConditional() const @safe @nogc nothrow pure {
+        return numConditional != 0;
+    }
+
+    // Whether the full expression up to now has values to destroy.
+    package bool hasTemporaries() const @safe @nogc nothrow pure {
+        return _elaboration.lives.length != firstTemporary;
     }
 
     package Elaboration!Lookup* elaborationPointer() {
@@ -198,10 +224,19 @@ package struct Reading(Lookup, Writer) {
         private size_t _numEffects;
         private size_t _numPureCalls;
         private size_t _numThrowing;
+        private uint _numLives;
+        private int _numUnowned;
     }
 
     package Mark mark() const {
-        return Mark(writer.mark, _numEffects, _numPureCalls, _numThrowing);
+        return Mark(
+            writer.mark,
+            _numEffects,
+            _numPureCalls,
+            _numThrowing,
+            _elaboration.lives.length,
+            numUnowned,
+        );
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
@@ -210,6 +245,8 @@ package struct Reading(Lookup, Writer) {
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
+        elaboration.lives.truncate(mark._numLives);
+        numUnowned = mark._numUnowned;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
