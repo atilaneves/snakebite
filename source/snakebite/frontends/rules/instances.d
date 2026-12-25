@@ -4,26 +4,31 @@ module snakebite.frontends.rules.instances;
 private:
 
 
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.hashindex: HashIndex;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.syntax.column: Column;
-import snakebite.frontends.syntax.numbertable: mixed;
+import snakebite.frontends.syntax.numbers:
+    MemberSlot, ModuleIndex, Number, TemplateIndex;
+
+
+// The place of a request in `Instances`.
+package alias RequestIndex = Number!"request";
 
 
 // A template with arguments, or one use of a function literal. It has no copy
 // of the nodes of the template: a slot for each name that the template
 // declares says what the name means here.
 package struct Instance {
-    package uint module_;
-    // The index in `Representation.templates`.
-    package uint template_;
-    // The instance around it, or `Instances.none`.
-    package uint outer;
-    // The first of its slots in `Instances.slots`.
-    package uint firstSlot;
+    package ModuleIndex module_;
+    package TemplateIndex template_;
+    // The instance around it, or none.
+    package InstanceIndex outer;
     // What the name of the template means in it.
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
+    // The first of its slots in `Instances`.
+    private uint _firstSlot;
 }
 
 
@@ -32,127 +37,166 @@ package struct Instance {
 package struct Instances {
     @safe nothrow pure:
 
-    package enum uint none = uint.max;
-
     // A template and the arguments in the source. More than one request can
     // be for one instance, because of default arguments and conversions.
     private static struct Request {
         private Meaning symbol;
-        private uint hash;
         private uint firstArgument;
         private uint numArguments;
-        private uint instance;
+        // None until the template is chosen.
+        private InstanceIndex instance;
     }
 
-    @disable this(this);
-
-    package Column!Instance items;
-    package Column!Meaning slots;
-    private Column!Request _requests;
+    private Column!(Instance, InstanceIndex) _items;
+    private Column!Meaning _slots;
+    private Column!(Request, RequestIndex) _requests;
     // The arguments of the requests.
     private Column!Meaning _arguments;
-    // The index in `_requests` plus one, or 0 for a free slot.
-    private uint[] _table;
+    private HashIndex!RequestIndex _index;
 
-    // A request that the search did not find.
-    package static struct Missed {
-        private uint hash;
-    }
-
+    @disable this(this);
     // Such an object would have no table.
     @disable this();
 
     // `numExpected` is an estimate of the number of instances.
     package this(in size_t numExpected) {
-        import std.math.algebraic: nextPow2;
+        enum slotsPerInstance = 4;
+        enum argumentsPerRequest = 2;
 
-        items = Column!Instance(numExpected);
-        slots = Column!Meaning(4 * numExpected);
-        _requests = Column!Request(numExpected);
-        _arguments = Column!Meaning(2 * numExpected);
-        _table = new uint[nextPow2(2 * numExpected)];
+        _items = typeof(_items)(numExpected);
+        _slots = Column!Meaning(slotsPerInstance * numExpected);
+        _requests = typeof(_requests)(numExpected);
+        _arguments = Column!Meaning(argumentsPerRequest * numExpected);
+        _index = HashIndex!RequestIndex(numExpected);
     }
 
-    // The instance of `symbol` with `arguments`, or `none`; `missed` is then
-    // what `add` needs.
-    package uint find(
-        in Meaning symbol, in Meaning[] arguments, out Missed missed,
-    ) const @nogc {
-        uint hash = symbol.number;
-        foreach (argument; arguments)
-            hash = mixed(hash, argument.number);
-        const mask = _table.length - 1;
-        size_t slot = hash & mask;
-        while (_table[slot] != 0) {
-            const request = _requests[_table[slot] - 1];
-            if (request.hash == hash && request.symbol == symbol
-                    && argumentsOf(request) == arguments)
-                return request.instance;
-            slot = (slot + 1) & mask;
+    package Instance instance(in InstanceIndex index) const @nogc {
+        return _items[index];
+    }
+
+    // The instance that is `depth` instances out of `index`.
+    package InstanceIndex outerOf(in InstanceIndex index, in uint depth) const
+        @nogc
+    {
+        // Not `auto`, which is `const` here: it goes out.
+        InstanceIndex instance = index;
+        foreach (_; 0 .. depth)
+            instance = _items[instance].outer;
+        return instance;
+    }
+
+    // Adds `instance` with `numSlots` slots, which have no meaning.
+    package InstanceIndex addInstance(Instance instance, in uint numSlots) {
+        instance._firstSlot = _slots.length;
+        const index = _items.put(instance);
+        addSlots(numSlots);
+        return index;
+    }
+
+    private void addSlots(in uint numSlots) {
+        foreach (_; 0 .. numSlots)
+            _slots.put(Meaning.unset);
+    }
+
+    // Gives `index`, which has `numOld` slots, `numSlots` of them.
+    package void extend(
+        in InstanceIndex index,
+        in uint numOld,
+        in uint numSlots,
+    ) {
+        if (numOld == numSlots)
+            return;
+        const first = _items[index]._firstSlot;
+        if (first + numOld != _slots.length) {
+            // Another instance has the storage after the slots.
+            _items[index]._firstSlot = _slots.length;
+            foreach (offset; 0 .. numOld)
+                _slots.put(_slots[first + offset]);
         }
-        missed = Missed(hash);
-        return none;
+        addSlots(numSlots - numOld);
     }
 
-    // Adds the request that `missed` is for. Returns its number.
-    package uint add(
-        in Missed missed, in Meaning symbol, in Meaning[] arguments,
-        in uint instance,
+    package Meaning meaningOf(in InstanceIndex index, in MemberSlot slot)
+        const @nogc
+    {
+        return _slots[_items[index]._firstSlot + slot.value];
+    }
+
+    package void bind(
+        in InstanceIndex index,
+        in MemberSlot slot,
+        in Meaning meaning,
+    ) @nogc {
+        _slots[_items[index]._firstSlot + slot.value] = meaning;
+    }
+
+    // Says what the instance stands for.
+    package void finish(in InstanceIndex index, in Meaning result) @nogc {
+        _items[index].result = result;
+    }
+
+    package static uint hashOf(in Meaning symbol, in Meaning[] arguments)
+        @nogc
+    {
+        import snakebite.frontends.rules.hashindex: hashOf;
+        import snakebite.frontends.syntax.numbertable: mixed;
+
+        uint hash = hashOf(symbol);
+        foreach (argument; arguments)
+            hash = mixed(hash, hashOf(argument));
+        return hash;
+    }
+
+    // The request for `symbol` with `arguments`, or none. `hash` is the one
+    // that `hashOf` gives.
+    package RequestIndex find(
+        in uint hash,
+        in Meaning symbol,
+        in Meaning[] arguments,
+    ) const @nogc {
+        return _index.find(
+            hash,
+            (in RequestIndex index) => _requests[index].symbol == symbol
+                && argumentsOf(index) == arguments,
+        );
+    }
+
+    // Adds a request that `find` does not find.
+    package RequestIndex addRequest(
+        in uint hash,
+        in Meaning symbol,
+        in Meaning[] arguments,
+        in InstanceIndex instance = InstanceIndex.init,
     ) {
         const first = _arguments.length;
         foreach (argument; arguments)
             _arguments.put(argument);
-        const number = _requests.put(Request(symbol, missed.hash, first,
-            cast(uint) arguments.length, instance));
-        if (2 * _requests.length > _table.length)
-            _table = new uint[2 * _table.length];
-        else {
-            put(number);
-            return number;
-        }
-        foreach (index; 0 .. _requests.length)
-            put(index);
-        return number;
+        const index = _requests.put(
+            Request(symbol, first, cast(uint) arguments.length, instance),
+        );
+        _index.add(hash, index);
+        return index;
     }
 
-    private void put(in uint request) @nogc {
-        const mask = _table.length - 1;
-        size_t slot = _requests[request].hash & mask;
-        while (_table[slot] != 0)
-            slot = (slot + 1) & mask;
-        _table[slot] = request + 1;
+    // Says which instance the request is for.
+    package void answer(in RequestIndex index, in InstanceIndex instance)
+        @nogc
+    {
+        _requests[index].instance = instance;
     }
 
-    // Says which instance the request with the number `request` is for.
-    package void answer(in uint request, in uint instance) @nogc {
-        _requests[request].instance = instance;
+    // The instance that the request is for, or none when the template is not
+    // chosen yet.
+    package InstanceIndex instanceOf(in RequestIndex index) const @nogc {
+        return _requests[index].instance;
     }
 
-    package const(Meaning)[] argumentsOf(in uint request) const @nogc {
-        return argumentsOf(_requests[request]);
-    }
-
-    private const(Meaning)[] argumentsOf(in Request request) const @nogc {
+    // The arguments stay where they are only until a new request comes.
+    package const(Meaning)[] argumentsOf(in RequestIndex index) const @nogc
+        return
+    {
+        const request = _requests[index];
         return _arguments.items[request.firstArgument
             .. request.firstArgument + request.numArguments];
-    }
-
-    // Gives `instance` the slots from its slot `numKept` to `numSlots`, with
-    // no meaning.
-    package void extend(
-        in uint instance, in uint numKept, in uint numSlots,
-    ) {
-        if (numKept == numSlots)
-            return;
-        auto item = &items[instance];
-        if (item.firstSlot + numKept != slots.length) {
-            // Another instance has the storage after the slots.
-            const first = slots.length;
-            foreach (slot; 0 .. numKept)
-                slots.put(slots[item.firstSlot + slot]);
-            item.firstSlot = first;
-        }
-        foreach (_; numKept .. numSlots)
-            slots.put(Meaning.unset);
     }
 }

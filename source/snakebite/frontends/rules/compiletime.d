@@ -7,9 +7,10 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Node, Operator, Qualifiers, SlotUse;
-import std.typecons: Nullable;
+    BasicType, IndexParts, IsParts, Node, OperandParts, SliceParts;
+import std.typecons: nullable, Nullable;
 
 
 // Whether D reads both operands of `&&` and `||`. In a condition, such as the
@@ -22,14 +23,16 @@ package enum Reads : bool {
 
 
 // What the type or the expression at `node` means at compile time.
-package(snakebite.frontends) Meaning meaningOf(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+package(snakebite.frontends) Meaning meaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Reads reads = Reads.all,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
-    import snakebite.frontends.rules.lookup: moduleMeaning, slotMeaning;
+    import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.properties: memberMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
@@ -39,10 +42,12 @@ package(snakebite.frontends) Meaning meaningOf(Host)(
         case slot:
             return slotMeaning(elaboration, scope_, node);
         case name:
-            return moduleMeaning(elaboration, scope_, item.operand, node);
-        case moduleScope:
-            return moduleMeaning(elaboration, scope_,
-                scope_.node(node + 1).operand, node);
+            return moduleMeaning(elaboration, scope_, item.name, node);
+        case moduleScope: {
+            const nameNode = scope_.firstChild(node);
+            const name = scope_.node(nameNode).name;
+            return moduleMeaning(elaboration, scope_, name, nameNode);
+        }
         case instance:
             return instanceMeaning(elaboration, scope_, node);
         case is_:
@@ -57,15 +62,16 @@ package(snakebite.frontends) Meaning meaningOf(Host)(
         case basicType:
             return Meaning(Type(item.type));
         case qualified: {
-            const type = typeAt(elaboration, scope_, node + 1);
-            return type.isNull ? Meaning.invalid
-                : Meaning(elaboration.meanings.types.qualified(
-                    type.get, cast(Qualifiers) item.small));
+            const type = childType(elaboration, scope_, node);
+            return type.isNull
+                ? Meaning.invalid
+                : Meaning(elaboration.qualified(type.get, item.qualifiers));
         }
         case pointer: {
-            const next = typeAt(elaboration, scope_, node + 1);
-            return next.isNull ? Meaning.invalid
-                : Meaning(elaboration.meanings.types.pointerTo(next.get));
+            const next = childType(elaboration, scope_, node);
+            return next.isNull
+                ? Meaning.invalid
+                : Meaning(elaboration.pointerTo(next.get));
         }
         case typeof_:
             return typeOf(elaboration, scope_, node);
@@ -76,335 +82,371 @@ package(snakebite.frontends) Meaning meaningOf(Host)(
         case dollar:
             return length(elaboration, scope_, node);
         case vector:
-            return scope_.syntax.notImplemented(node, "a vector type");
+            scope_.notImplemented(node, "a vector type");
 
         case boolean:
-            return Meaning.ofBool(item.operand != 0);
+            return Meaning.ofBool(item.truth);
         case integer:
-            return elaboration.meanings.ofValue(TypedValue(
-                Type(item.type), scope_.syntax.literals[item.operand]));
+            return elaboration.ofValue(
+                TypedValue(Type(item.type), scope_.valueOf(item)),
+            );
         case null_:
-            return elaboration.meanings.ofValue(
-                TypedValue(Type(BasicType.null_)));
+            return elaboration.ofValue(TypedValue(Type(BasicType.null_)));
         case text:
-            return scope_.syntax.notImplemented(node,
-                "a string, character or floating point value at compile time");
+            scope_.notImplemented(
+                node,
+                "a string, character or floating point value at compile time",
+            );
         case not: {
-            const truth = truthOf(elaboration, scope_, node + 1, reads);
+            const operand = scope_.firstChild(node);
+            const truth = truthOf(elaboration, scope_, operand, reads);
             return truth.isNull
-                ? Meaning.invalid : Meaning.ofBool(!truth.get);
+                ? Meaning.invalid
+                : Meaning.ofBool(!truth.get);
         }
         case andAnd, orOr:
             return logical(elaboration, scope_, node, reads);
         case binary, unary, conditional, cast_:
             return checkedMeaning(elaboration, scope_, node);
-        case addressOf: {
-            const operand = meaningOf(elaboration, scope_, node + 1);
-            // A function has an address, but this frontend has no meaning
-            // for a function. Nothing else that is known at compile time has
-            // one.
-            if (operand.isSequence)
-                scope_.syntax.notImplemented(node, "`&` before a sequence");
-            return Meaning.invalid;
-        }
+        case addressOf:
+            return addressMeaning(elaboration, scope_, node);
         case dereference:
             return dereferenced(elaboration, scope_, node);
         case functionLiteral:
             return literalMeaning(elaboration, scope_, node);
         case call: {
             // A callee that is not valid makes the call not valid.
-            const callee = meaningOf(elaboration, scope_, node + 1);
+            const callee =
+                meaningOf(elaboration, scope_, scope_.firstChild(node));
             if (callee == Meaning.invalid)
                 return callee;
-            return scope_.syntax.notImplemented(node,
-                "a call at compile time");
+            scope_.notImplemented(node, "a call at compile time");
         }
         case arrayLiteral:
-            return scope_.syntax.notImplemented(node,
-                "an array literal at compile time");
+            scope_.notImplemented(node, "an array literal at compile time");
         case local:
-            return scope_.syntax.notImplemented(node,
-                "a variable in a compile-time expression");
+            scope_.notImplemented(
+                node,
+                "a variable in a compile-time expression",
+            );
         case assign, prefixStep, postfixStep, comma:
-            return scope_.syntax.notImplemented(node,
-                "an assignment at compile time");
+            scope_.notImplemented(node, "an assignment at compile time");
         case missing:
-            return stopAt(elaboration, scope_, node);
+            elaboration.stopAt(scope_, node);
 
-        case parameter, block, absent, break_, continue_, typeKeyword,
-            templateRecord, importedName, foreachForm, function_, variable,
-            uninitialized, compound, expression, if_, while_, do_, for_,
-            return_, alias_, enumConstant, enumType, enumMember, aggregate,
-            field, template_, templateParameter, aliasAssign, staticIf,
-            staticForeach, staticAssert:
+        case parameter, plainName, block, absent, break_, continue_,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                function_, variable, uninitialized, compound, expression,
+                if_, while_, do_, for_, return_, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert:
             internalFailure("this node is not a type or an expression");
     }
 }
 
 
-// Stops at the construct that the node `node` says this frontend does not
-// have.
-package noreturn stopAt(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+// What the node at `node` means where D needs one thing: see `ofOne`.
+package Meaning oneMeaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    scope_.syntax.notImplemented(
-        node, elaboration.host.spellingOf(scope_.identifierAt(node)));
+    return elaboration.ofOne(meaningOf(elaboration, scope_, node));
 }
 
 
 // The type at `node`, or null when it is not a valid type.
-package Nullable!Type typeAt(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+package Nullable!Type typeAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    const meaning = meaningOf(elaboration, scope_, node).ofOne(elaboration);
-    return meaning.isType ? Nullable!Type(meaning.type) : Nullable!Type.init;
+    const meaning = oneMeaningOf(elaboration, scope_, node);
+    return meaning.isType ? meaning.type.nullable : Nullable!Type.init;
 }
 
 
-// A sequence of one item means that item where D needs one thing.
-package Meaning ofOne(Host)(
-    in Meaning meaning, ref Elaboration!Host elaboration,
+// The type that the first child of the node at `parent` is.
+private Nullable!Type childType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex parent,
 ) {
-    if (!meaning.isSequence)
-        return meaning;
-    const items = elaboration.meanings.itemsOf(meaning);
-    return items.length == 1 ? items[0] : Meaning.invalid;
+    return typeAt(elaboration, scope_, scope_.firstChild(parent));
 }
 
 
 // Whether the condition at `node` is true, or null when it is not valid.
-package Nullable!bool truthOf(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+package Nullable!bool truthOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Reads reads = Reads.whatDecides,
 ) {
-    return truthOf(
-        elaboration, scope_, meaningOf(elaboration, scope_, node, reads),
-        node);
-}
-
-
-private Nullable!bool truthOf(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in Meaning condition,
-    in uint node,
-) {
-    const meaning = condition.ofOne(elaboration);
+    const meaning =
+        elaboration.ofOne(meaningOf(elaboration, scope_, node, reads));
     if (!meaning.isValue)
         return Nullable!bool.init;
-    const value = elaboration.meanings.valueOf(meaning);
+    const value = elaboration.valueOf(meaning);
     if (!value.type.isBasic || value.type.basic > BasicType.dchar_)
-        scope_.syntax.notImplemented(
-            node, "a condition that is not an integer");
-    return Nullable!bool(value.bits != 0);
+        scope_.notImplemented(node, "a condition that is not an integer");
+    return nullable(value.bits != 0);
 }
 
 
-private Meaning logical(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+// The value of `&&` or `||`. The operands of a chain, as in `a && b && c`, are
+// read in a loop, as `branchOnLeft` does.
+private Meaning logical(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Reads reads,
 ) {
-    const deciding = scope_.node(node).kind == Node.Kind.orOr;
-    const right = scope_.after(node + 1);
-    const leftTruth = truthOf(elaboration, scope_, node + 1, reads);
-    if (leftTruth.isNull)
+    import snakebite.frontends.rules.conditions: decidingValueOf;
+
+    const deciding = decidingValueOf(scope_.node(node).kind);
+    // `auto`: a loop goes over it.
+    auto chain = scope_.leftChain(node);
+    const first = truthOf(elaboration, scope_, chain.operand, reads);
+    if (first.isNull)
         return Meaning.invalid;
-    if (leftTruth.get == deciding
-            && (reads == Reads.whatDecides || cannotFail(scope_, right)))
-        return Meaning.ofBool(deciding);
-    const rightTruth = truthOf(elaboration, scope_, right, reads);
-    if (rightTruth.isNull)
-        return Meaning.invalid;
-    return Meaning.ofBool(
-        leftTruth.get == deciding ? deciding : rightTruth.get);
+    bool truth = first.get;
+    foreach (each; chain) {
+        const right = scope_.parts!OperandParts(each).right;
+        if (truth == deciding
+                && (reads == Reads.whatDecides || cannotFail(scope_, right)))
+            continue;
+        const rightTruth = truthOf(elaboration, scope_, right, reads);
+        if (rightTruth.isNull)
+            return Meaning.invalid;
+        if (truth != deciding)
+            truth = rightTruth.get;
+    }
+    return Meaning.ofBool(truth);
 }
 
 
 // Whether the expression at `node` is made only of parts that cannot have an
 // error, because an error in them is an answer.
-private bool cannotFail(in Scope scope_, in uint node)
+private bool cannotFail(in Scope scope_, in NodeIndex node)
     @safe @nogc nothrow pure
 {
-    switch (scope_.node(node).kind) with (Node.Kind) {
-        case boolean:
-            return true;
-        case is_: {
-            // An error in the type that the tested one is compared with is an
-            // error of the program.
-            const nameNode = scope_.after(node + 1);
-            const wanted = nameNode + 1;
-            return scope_.isAbsent(wanted)
-                || scope_.node(wanted).kind == typeKeyword;
-        }
-        case not:
-            return cannotFail(scope_, node + 1);
-        case andAnd, orOr:
-            return cannotFail(scope_, node + 1)
-                && cannotFail(scope_, scope_.after(node + 1));
-        default:
-            return false;
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.boolean)
+        return true;
+    if (kind == Node.Kind.not)
+        return cannotFail(scope_, scope_.firstChild(node));
+    if (kind == Node.Kind.is_) {
+        // An error in the type that the tested one is compared with is an
+        // error of the program.
+        const pattern = scope_.parts!IsParts(node).pattern;
+        return scope_.isAbsent(pattern)
+            || scope_.node(pattern).kind == Node.Kind.typeKeyword;
     }
+    if (kind != Node.Kind.andAnd && kind != Node.Kind.orOr)
+        return false;
+    // `auto`: a loop goes over it.
+    auto chain = scope_.leftChain(node);
+    if (!cannotFail(scope_, chain.operand))
+        return false;
+    foreach (each; chain)
+        if (!cannotFail(scope_, scope_.parts!OperandParts(each).right))
+            return false;
+    return true;
 }
 
 
-private Meaning typeOf(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning typeOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    const meaning = meaningOf(elaboration, scope_, node + 1);
+    const meaning = meaningOf(elaboration, scope_, scope_.firstChild(node));
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type:
             return Meaning.invalid;
         case value:
-            return Meaning(elaboration.meanings.valueOf(meaning).type);
+            return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
         case sequence:
-            return scope_.syntax.notImplemented(
-                node, "the types of a sequence");
+            scope_.notImplemented(node, "the types of a sequence");
     }
 }
 
 
 // `a[b]`: an item of a sequence, or the type of an array.
-private Meaning indexed(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning indexed(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    const indexNode = scope_.after(node + 1);
-    const base = meaningOf(elaboration, scope_, node + 1);
+    const parts = scope_.parts!IndexParts(node);
+    const base = meaningOf(elaboration, scope_, parts.base);
     if (!base.isValid)
         return base;
     if (base.isSequence) {
-        const index = indexIn(elaboration, scope_, indexNode, base);
-        if (index.isNull)
+        const place = indexIn(elaboration, scope_, parts.index, base);
+        if (place.isNull)
             return Meaning.invalid;
-        const items = elaboration.meanings.itemsOf(base);
-        return index.get < items.length ? items[index.get] : Meaning.invalid;
+        const items = elaboration.itemsOf(base);
+        return place.get < items.length ? items[place.get] : Meaning.invalid;
     }
     if (base.isValue)
-        scope_.syntax.notImplemented(node, "an index at compile time");
+        scope_.notImplemented(node, "an index at compile time");
     if (!base.isType)
         return Meaning.invalid;
-    const index =
-        meaningOf(elaboration, scope_, indexNode).ofOne(elaboration);
+
+    const index = oneMeaningOf(elaboration, scope_, parts.index);
     if (index.isType) {
-        const void_ = Type(BasicType.void_);
         // Neither the keys nor the values of a table can be `void`.
-        if (base.type.unqualified == void_ || index.type.unqualified == void_)
-            return Meaning.invalid;
-        return Meaning(elaboration.meanings.types.associativeArrayOf(
-            base.type, index.type));
+        const isTable = !base.type.isAny(BasicType.void_)
+            && !index.type.isAny(BasicType.void_);
+        return isTable
+            ? Meaning(elaboration.associativeArrayOf(base.type, index.type))
+            : Meaning.invalid;
     }
-    const length = sizeOf(elaboration, scope_, index, indexNode);
-    return length.isNull ? Meaning.invalid
-        : Meaning(elaboration.meanings.types.staticArrayOf(
-            base.type, length.get));
+    const length = sizeOf(elaboration, scope_, index, parts.index);
+    return length.isNull
+        ? Meaning.invalid
+        : Meaning(elaboration.staticArrayOf(base.type, length.get));
 }
 
 
 // `a[]` or `a[b .. c]`: a part of a sequence, or the type of an array.
-private Meaning sliced(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning sliced(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    const firstNode = scope_.after(node + 1);
-    const base = meaningOf(elaboration, scope_, node + 1);
-    if (!base.isValid)
+    const parts = scope_.parts!SliceParts(node);
+    const isWhole = scope_.isAbsent(parts.first);
+    const base = meaningOf(elaboration, scope_, parts.base);
+    if (!base.isValid || (base.isSequence && isWhole))
         return base;
     if (base.isSequence) {
-        if (scope_.isAbsent(firstNode))
-            return base;
-        const first = indexIn(elaboration, scope_, firstNode, base);
-        const end = indexIn(
-            elaboration, scope_, scope_.after(firstNode), base);
+        const first = indexIn(elaboration, scope_, parts.first, base);
+        const end = indexIn(elaboration, scope_, parts.end, base);
         if (first.isNull || end.isNull)
             return Meaning.invalid;
-        const items = elaboration.meanings.itemsOf(base);
+        const items = elaboration.itemsOf(base);
         return first.get <= end.get && end.get <= items.length
-            ? elaboration.meanings.ofSequence(items[first.get .. end.get])
+            ? elaboration.ofSequence(items[first.get .. end.get])
             : Meaning.invalid;
     }
     if (base.isValue)
-        scope_.syntax.notImplemented(node, "a slice at compile time");
-    if (!base.isType || !scope_.isAbsent(firstNode))
-        return Meaning.invalid;
-    return Meaning(elaboration.meanings.types.arrayOf(base.type));
+        scope_.notImplemented(node, "a slice at compile time");
+    return base.isType && isWhole
+        ? Meaning(elaboration.arrayOf(base.type))
+        : Meaning.invalid;
 }
 
 
 // The number at `node`, where `$` is the length of `sequence`.
-private Nullable!ulong indexIn(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Nullable!ulong indexIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Meaning sequence,
 ) {
     const outer = elaboration.indexedSequence;
     elaboration.indexedSequence = sequence;
     scope(exit) elaboration.indexedSequence = outer;
-    return sizeOf(elaboration, scope_,
-        meaningOf(elaboration, scope_, node).ofOne(elaboration), node);
+    const index = oneMeaningOf(elaboration, scope_, node);
+    return sizeOf(elaboration, scope_, index, node);
 }
 
 
-private Meaning length(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning length(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    if (!elaboration.indexedSequence.isSequence)
-        scope_.syntax.notImplemented(
-            node, "the length of something that is not a sequence");
-    return ofSize(elaboration,
-        elaboration.meanings.itemsOf(elaboration.indexedSequence).length);
+    const sequence = elaboration.indexedSequence;
+    if (!sequence.isSequence)
+        scope_.notImplemented(
+            node,
+            "the length of something that is not a sequence",
+        );
+    return ofSize(elaboration, elaboration.itemsOf(sequence).length);
 }
 
 
 // `size` as a value of the type of `.length` and `.sizeof`.
-package Meaning ofSize(Host)(ref Elaboration!Host elaboration, in ulong size) {
-    return elaboration.meanings.ofValue(
-        TypedValue(Type(BasicType.ulong_), size));
+package Meaning ofSize(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ulong size,
+) {
+    return elaboration.ofValue(TypedValue(Type(BasicType.ulong_), size));
 }
 
 
 // The value of `meaning`, which is what `node` means, as a size, or null when
 // it is not one.
-package Nullable!ulong sizeOf(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in Meaning meaning,
-    in uint node,
+package Nullable!ulong sizeOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
 
-    if (!meaning.isValue)
-        return Nullable!ulong.init;
-    const size = convertedMeaning(
-        elaboration, scope_, meaning, Type(BasicType.ulong_), node);
+    const type = Type(BasicType.ulong_);
+    const size = convertedMeaning(elaboration, scope_, meaning, type, node);
     return size.isValue
-        ? Nullable!ulong(elaboration.meanings.valueOf(size).bits)
+        ? elaboration.valueOf(size).bits.nullable
         : Nullable!ulong.init;
 }
 
 
-private Meaning dereferenced(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning addressMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const operand = meaningOf(elaboration, scope_, scope_.firstChild(node));
+    // A function has an address, but this frontend has no meaning for a
+    // function. Nothing else that is known at compile time has one.
+    if (operand.isSequence)
+        scope_.notImplemented(node, "`&` before a sequence");
+    return Meaning.invalid;
+}
+
+
+private Meaning dereferenced(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
     const operand =
-        meaningOf(elaboration, scope_, node + 1).ofOne(elaboration);
+        oneMeaningOf(elaboration, scope_, scope_.firstChild(node));
     if (!operand.isValue)
         return Meaning.invalid;
-    const type = elaboration.meanings.valueOf(operand).type;
+    const type = elaboration.valueOf(operand).type;
     // The value itself cannot be read at compile time: only its type is.
-    if (type.unqualified == Type(BasicType.null_))
-        return elaboration.meanings.ofValue(
-            TypedValue(Type(BasicType.noreturn_)));
-    if (elaboration.meanings.types.kindOf(type) == TypeTable.Kind.pointer)
-        scope_.syntax.notImplemented(node, "`*` at compile time");
+    if (type.isAny(BasicType.null_))
+        return elaboration.ofValue(TypedValue(Type(BasicType.noreturn_)));
+    if (elaboration.kindOf(type) == TypeTable.Kind.pointer)
+        scope_.notImplemented(node, "`*` at compile time");
     return Meaning.invalid;
 }
 
 
 // The value of the function literal at `node`, whose body is checked.
-private Meaning literalMeaning(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning literalMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.requests: isValidLiteral;
 
-    if (!isValidLiteral(elaboration, scope_, scope_.node(node).operand))
+    if (!isValidLiteral(elaboration, scope_, scope_.node(node).template_))
         return Meaning.invalid;
-    const type = elaboration.meanings.types.declared(
-        TypeTable.Kind.functionLiteral, scope_.node(node).operand);
-    return elaboration.meanings.ofValue(TypedValue(type));
+    const type = elaboration.declared(
+        TypeTable.Kind.functionLiteral,
+        elaboration.addDeclaredType(scope_, node),
+    );
+    return elaboration.ofValue(TypedValue(type));
 }

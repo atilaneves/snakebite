@@ -4,70 +4,98 @@ module snakebite.frontends.rules.aggregates;
 private:
 
 
-import snakebite.frontends.rules.elaboration:
-    DeclaredType, Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Node, TypeKeyword;
+    AggregateParts, Children, FieldParts, Node, TypeKeyword;
 
 
 // The type that the declaration of a struct or a union at `node` makes.
-package Meaning aggregateType(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+package Meaning aggregateType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    // The keyword is after the name.
-    const isUnion = scope_.node(node + 2).small == TypeKeyword.union_;
-    const number = elaboration.declaredTypes.put(
-        DeclaredType(scope_.module_, node));
-    return Meaning(elaboration.meanings.types.declared(
-        isUnion ? TypeTable.Kind.union_ : TypeTable.Kind.struct_, number));
+    const keyword = scope_.parts!AggregateParts(node).keyword;
+    const kind = scope_.node(keyword).typeKeyword == TypeKeyword.union_
+        ? TypeTable.Kind.union_
+        : TypeTable.Kind.struct_;
+    const declaration = elaboration.addDeclaredType(scope_, node);
+    return Meaning(elaboration.declared(kind, declaration));
+}
+
+
+// The members of the struct or the union `aggregate`, whose names mean what
+// they mean in the scope `scope_`.
+private struct Members {
+    private Scope scope_;
+    private Children nodes;
+}
+
+
+private Members membersOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type aggregate,
+) {
+    const declaration = elaboration.declaredType(aggregate);
+    const scope_ = elaboration.scopeOf(declaration.module_);
+    const parts = scope_.parts!AggregateParts(declaration.node);
+    return Members(
+        scope_,
+        scope_.childrenAfter(declaration.node, parts.keyword),
+    );
+}
+
+
+// Stops at a member of `aggregate` that this frontend does not have: each
+// member but a field.
+package void checkFields(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type aggregate,
+) {
+    fieldTypes(elaboration, aggregate);
 }
 
 
 // The types of the fields of `aggregate`.
-package Type[] fieldTypes(Host)(
-    ref Elaboration!Host elaboration, in Type aggregate,
+package Type[] fieldTypes(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type aggregate,
 ) {
-    import snakebite.frontends.rules.compiletime: stopAt, typeAt;
+    import snakebite.frontends.rules.compiletime: typeAt;
 
-    const declaration = elaboration.declaredTypes[
-        elaboration.meanings.types.symbolOf(aggregate)];
-    const scope_ = Scope(elaboration.host.syntaxOf(declaration.module_),
-        declaration.module_);
-    Type[] result;
-    const end = scope_.after(declaration.node);
-    for (uint member = declaration.node + 3; member != end;
-            member = scope_.after(member)) {
+    // `auto`: a loop goes over the nodes.
+    auto members = membersOf(elaboration, aggregate);
+    const scope_ = members.scope_;
+    Type[] types;
+    foreach (member; members.nodes) {
         if (scope_.node(member).kind != Node.Kind.field)
-            stopAt(elaboration, scope_, member);
-        const type = typeAt(elaboration, scope_, member + 1);
+            elaboration.stopAt(scope_, member);
+        const typeNode = scope_.parts!FieldParts(member).type;
+        const type = typeAt(elaboration, scope_, typeNode);
         if (type.isNull)
-            scope_.syntax.notImplemented(member, "the type of this field");
-        result ~= type.get;
+            scope_.notImplemented(member, "the type of this field");
+        types ~= type.get;
     }
-    return result;
+    return types;
 }
 
 
-// Whether `aggregate` has a member with the name whose number is
-// `identifier`.
-package bool hasMember(Host)(
-    ref Elaboration!Host elaboration, in Type aggregate, in uint identifier,
+package bool hasMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type aggregate,
+    in IdentifierNumber identifier,
 ) {
-    import snakebite.frontends.rules.compiletime: stopAt;
-
-    const declaration = elaboration.declaredTypes[
-        elaboration.meanings.types.symbolOf(aggregate)];
-    const scope_ = Scope(elaboration.host.syntaxOf(declaration.module_),
-        declaration.module_);
-    const end = scope_.after(declaration.node);
-    for (uint member = declaration.node + 3; member != end;
-            member = scope_.after(member)) {
+    // `auto`: a loop goes over the nodes.
+    auto members = membersOf(elaboration, aggregate);
+    const scope_ = members.scope_;
+    foreach (member; members.nodes) {
         if (scope_.node(member).kind != Node.Kind.field)
-            stopAt(elaboration, scope_, member);
-        // The name of a field is after its type.
-        if (scope_.identifierAt(scope_.after(member + 1)) == identifier)
+            elaboration.stopAt(scope_, member);
+        const name = scope_.parts!FieldParts(member).name;
+        if (scope_.identifierAt(name) == identifier)
             return true;
     }
     return false;

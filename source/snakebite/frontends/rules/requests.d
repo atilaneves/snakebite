@@ -4,118 +4,124 @@ module snakebite.frontends.rules.requests;
 private:
 
 
+import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.instances: Instance, Instances;
-import snakebite.frontends.rules.meanings: Meaning, Symbol;
+import snakebite.frontends.rules.instances: Instance, RequestIndex;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.typeconversions: Match;
+import snakebite.frontends.syntax.numbers:
+    MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Node, ParameterUse, SlotUse, Template;
+    Node, ParameterUse, Template, TemplateParameterParts;
 
 
 // What the template with arguments at `node` means. The search for an instance
 // comes before the choice of a template: the same arguments choose the same
 // one each time.
-package Meaning instanceMeaning(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+package Meaning instanceMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, ofOne;
+    import snakebite.frontends.rules.compiletime: meaningOf;
 
+    const templateNode = scope_.firstChild(node);
     const symbol =
-        templateAt(elaboration, scope_, node + 1).ofOne(elaboration);
+        elaboration.ofOne(templateAt(elaboration, scope_, templateNode));
     if (!symbol.isSymbol)
         return Meaning.invalid;
 
-    const first = elaboration.arguments.length;
-    scope(exit) elaboration.arguments.truncate(first);
-    const end = scope_.after(node);
-    for (uint argument = scope_.after(node + 1); argument != end;
-            argument = scope_.after(argument)) {
+    const first = elaboration.numHeld;
+    scope(exit) elaboration.releaseFrom(first);
+    foreach (argument; scope_.childrenAfter(node, templateNode)) {
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
-        if (meaning.isSequence)
-            foreach (item; elaboration.meanings.itemsOf(meaning))
-                elaboration.arguments.put(item);
-        else
-            elaboration.arguments.put(meaning);
+        elaboration.holdEach(meaning);
     }
 
-    Instances.Missed missed;
-    const known = elaboration.instances.find(
-        symbol, elaboration.arguments.items[first .. $], missed);
-    if (known == Instances.none)
-        return newInstance(elaboration, symbol, first, missed);
-    const result = elaboration.instances.items[known].result;
+    uint hash;
+    const known = elaboration.findRequest(symbol, first, hash);
+    if (known.isNone) {
+        const request = elaboration.addRequest(hash, symbol, first);
+        return newMeaning(elaboration, symbol, request);
+    }
+    const instance = elaboration.instanceOf(known);
+    if (instance.isNone)
+        scope_.notImplemented(node, "a constraint that asks for itself");
+    const result = elaboration.instance(instance).result;
     return result == Meaning.inProgress
-        ? unfinished(elaboration, scope_, known, node) : result;
+        ? unfinished(elaboration, scope_, instance, node)
+        : result;
 }
 
 
 // The template that the arguments at the use at `node` are for. In a
 // template, its own name with arguments is the template, not the member with
 // that name.
-private Meaning templateAt(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning templateAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
-    if (scope_.node(node).kind != Node.Kind.slot)
+    const item = scope_.node(node);
+    if (item.kind != Node.Kind.slot)
         return meaningOf(elaboration, scope_, node);
-    const use = SlotUse(scope_.node(node));
-    const owner = elaboration.instances.items[
-        elaboration.instanceAt(scope_, use.depth)];
-    const template_ =
-        elaboration.host.syntaxOf(owner.module_).templates[owner.template_];
-    return template_.eponymousSlot == use.slot
-        ? owner.symbol : meaningOf(elaboration, scope_, node);
+    const use = item.slotUse;
+    const owner = elaboration.ownerOf(scope_, use);
+    const own = elaboration.templateOf(owner);
+    return own.eponymousSlot == use.slot
+        ? elaboration.instance(owner).symbol
+        : meaningOf(elaboration, scope_, node);
 }
 
 
 // The meaning of an instance that needs itself: it is known only when the
 // member with its name has one.
-private Meaning unfinished(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint instance,
-    in uint node,
+private Meaning unfinished(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in InstanceIndex instance,
+    in NodeIndex node,
 ) {
-    const made = elaboration.scopeOf(instance);
-    const template_ = made.syntax.templates[
-        elaboration.instances.items[instance].template_];
-    if (template_.eponymousSlot != Template.none) {
-        const member = elaboration.meaningIn(made, template_.eponymousSlot);
-        if (member.isValid)
-            return member;
-    }
-    scope_.syntax.notImplemented(node,
-        "a compile-time test that depends on the order of analysis");
+    const slot = elaboration.templateOf(instance).eponymousSlot;
+    const member = slot.isNone
+        ? Meaning.unset
+        : elaboration.meaningIn(elaboration.scopeOf(instance), slot);
+    if (!member.isValid)
+        scope_.notImplemented(
+            node,
+            "a compile-time test that depends on the order of analysis",
+        );
+    return member;
 }
 
 
-// Makes the instance of `symbol` with the arguments of `elaboration` from
-// `first` on.
-private Meaning newInstance(Host)(
-    ref Elaboration!Host elaboration, in Meaning symbol, in uint first,
-    in Instances.Missed missed,
+// Makes the instance for `request`, which is the first one for its template,
+// `symbol`, with its arguments.
+private Meaning newMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning symbol,
+    in RequestIndex request,
 ) {
     // D has this limit too.
     enum maxDepth = 500;
 
-    const request = elaboration.instances.add(missed, symbol,
-        elaboration.arguments.items[first .. $], Instances.none);
-    // An answer for a request that asks for itself, before the choice.
     const chosen = choose(elaboration, symbol, request);
-    if (chosen == Instances.none || elaboration.depth == maxDepth) {
-        // The instance has no slots: it only keeps the answer.
-        const failed = elaboration.instances.items.put(Instance(
-            /*module_*/ 0, /*template_*/ 0, Instances.none, /*firstSlot*/ 0,
-            symbol, Meaning.invalid));
-        elaboration.instances.answer(request, failed);
+    if (chosen.isNone || elaboration.depth == maxDepth) {
+        // The instance only keeps the answer.
+        const Instance failed = { symbol: symbol, result: Meaning.invalid };
+        const index = elaboration.addInstance(failed, /*numSlots*/ 0);
+        elaboration.answer(request, index);
         return Meaning.invalid;
     }
 
     const same = sameInstance(elaboration, symbol, request, chosen);
-    elaboration.instances.answer(request, same);
+    elaboration.answer(request, same);
     if (same != chosen)
-        return elaboration.instances.items[same].result;
+        return elaboration.instance(same).result;
 
     ++elaboration.depth;
     scope(exit) --elaboration.depth;
@@ -123,42 +129,48 @@ private Meaning newInstance(Host)(
     elaboration.indexedSequence = Meaning.unset;
     scope(exit) elaboration.indexedSequence = outerSequence;
     const result = resultOf(elaboration, chosen);
-    elaboration.instances.items[chosen].result = result;
+    elaboration.finish(chosen, result);
     return result;
 }
 
 
 // An instance of the template of `symbol` that is the best match for the
-// arguments of `request`, or `Instances.none`. Its parameters have their
-// meaning.
-private uint choose(Host)(
-    ref Elaboration!Host elaboration, in Meaning symbol, in uint request,
+// arguments of `request`, or none. Its parameters have their meaning.
+private InstanceIndex choose(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning symbol,
+    in RequestIndex request,
 ) {
-    const set = elaboration.meanings.symbolOf(symbol);
-    const syntax = elaboration.host.syntaxOf(set.module_);
-    uint best = Instances.none;
+    const set = elaboration.symbolOf(symbol);
+    const module_ = elaboration.scopeOf(set.module_);
+    InstanceIndex best;
+    // `auto`: a better match replaces it.
     auto bestMatch = Match.none;
-    for (uint template_ = set.template_; template_ != Template.none;
-            template_ = syntax.templates[template_].nextOverload) {
-        const instance = elaboration.instances.items.put(Instance(
-            set.module_, template_, set.instance,
-            elaboration.instances.slots.length, symbol));
-        elaboration.instances.extend(
-            instance, /*numKept*/ 0, syntax.templates[template_].numSlots);
+    // Not `auto`, which is `const` here: it goes over the overloads.
+    TemplateIndex template_ = set.template_;
+    for (; !template_.isNone;
+            template_ = module_.template_(template_).nextOverload) {
+        const Instance made = {
+            module_: set.module_,
+            template_: template_,
+            outer: set.instance,
+            symbol: symbol,
+        };
+        const numSlots = module_.template_(template_).numSlots;
+        const instance = elaboration.addInstance(made, numSlots);
         const match = matched(elaboration, instance, request);
-        if (match == Match.none)
+        if (match == Match.none || match < bestMatch)
             continue;
-        if (best != Instances.none && match == bestMatch) {
-            const old = elaboration.instances.items[best].template_;
-            const isNew = isAsSpecial(*syntax, template_, old);
-            const isOld = isAsSpecial(*syntax, old, template_);
+        if (match == bestMatch) {
+            const old = elaboration.instance(best).template_;
+            const isNew = isAsSpecial(module_, template_, old);
+            const isOld = isAsSpecial(module_, old, template_);
             // Neither is better: D calls it ambiguous.
             if (isNew == isOld)
-                return Instances.none;
+                return InstanceIndex.init;
             if (isOld)
                 continue;
-        } else if (match < bestMatch)
-            continue;
+        }
         best = instance;
         bestMatch = match;
     }
@@ -167,46 +179,47 @@ private uint choose(Host)(
 
 
 // How well the arguments of `request` match the template of `instance`.
-private Match matched(Host)(
-    ref Elaboration!Host elaboration, in uint instance, in uint request,
+private Match matched(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+    in RequestIndex request,
 ) {
     import snakebite.frontends.rules.compiletime: truthOf;
-    import snakebite.frontends.rules.deduction: Parameters;
     import std.algorithm.comparison: min;
 
     const scope_ = elaboration.scopeOf(instance);
-    const template_ = scope_.syntax.templates[
-        elaboration.instances.items[instance].template_];
-    const numArguments = elaboration.instances.argumentsOf(request).length;
+    const index = elaboration.instance(instance).template_;
+    const template_ = scope_.template_(index);
+    const numArguments = elaboration.argumentsOf(request).length;
     if (numArguments > template_.numParameters && !template_.isVariadic)
         return Match.none;
 
     // The first slots are those of the parameters.
     foreach (slot; 0 .. template_.numParameters)
-        elaboration.bind(scope_, slot, Meaning.open);
-    const parameters = Parameters(
-        scope_, template_.parameters, template_.constraint);
+        elaboration.bind(scope_, MemberSlot(slot), Meaning.open);
+    const parameters = Parameters(scope_, scope_.parametersOf(index));
+    // `auto`: each parameter can make it worse.
     auto result = Match.exact;
-    uint node = template_.parameters;
-    foreach (index; 0 .. template_.numParameters) {
-        const use = ParameterUse(scope_.node(node));
-        Match match;
+    size_t numDone;
+    foreach (node; scope_.parametersOf(index)) {
+        const use = scope_.node(node).parameterUse;
+        const numBefore = min(numDone++, numArguments);
+        const arguments = elaboration.argumentsOf(request)[numBefore .. $];
         if (use.kind == ParameterUse.Kind.sequence) {
-            const rest =
-                elaboration.instances.argumentsOf(request)[
-                    min(index, numArguments) .. $];
-            elaboration.bind(scope_, use.slot,
-                elaboration.meanings.ofSequence(rest));
-            match = Match.converts;
-        } else if (index < numArguments)
-            match = argumentMatch(elaboration, parameters, scope_, node,
-                elaboration.instances.argumentsOf(request)[index]);
-        else
-            match = defaultMatch(elaboration, scope_, node);
+            elaboration.bind(
+                scope_,
+                use.slot,
+                elaboration.ofSequence(arguments),
+            );
+            result = min(result, Match.converts);
+            continue;
+        }
+        const match = arguments.length == 0
+            ? defaultMatch(elaboration, scope_, node)
+            : argumentMatch(elaboration, parameters, node, arguments[0]);
         if (match == Match.none)
             return match;
         result = min(result, match);
-        node = scope_.after(node);
     }
 
     if (scope_.isAbsent(template_.constraint))
@@ -218,19 +231,20 @@ private Match matched(Host)(
 
 // A parameter with no argument: an argument before it can have given it a
 // meaning, and it can have a default.
-private Match defaultMatch(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Match defaultMatch(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, ofOne;
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
 
-    const slot = ParameterUse(scope_.node(node)).slot;
+    const slot = scope_.node(node).parameterUse.slot;
     if (elaboration.meaningIn(scope_, slot) != Meaning.open)
         return Match.exact;
-    const defaultNode = scope_.after(scope_.after(node + 1));
+    const defaultNode = scope_.parts!TemplateParameterParts(node).default_;
     if (scope_.isAbsent(defaultNode))
         return Match.none;
-    const meaning =
-        meaningOf(elaboration, scope_, defaultNode).ofOne(elaboration);
+    const meaning = oneMeaningOf(elaboration, scope_, defaultNode);
     if (!meaning.isValid)
         return Match.none;
     elaboration.bind(scope_, slot, meaning);
@@ -238,128 +252,180 @@ private Match defaultMatch(Host)(
 }
 
 
-private Match argumentMatch(Parameters, Host)(
-    ref Elaboration!Host elaboration, in Parameters parameters,
-    in Scope scope_, in uint node, in Meaning argument,
+private Match argumentMatch(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Meaning argument,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.deduction: deduced, hasOpen;
-
-    const use = ParameterUse(scope_.node(node));
-    const special = scope_.after(node + 1);
-    const isPlain = scope_.isAbsent(special);
-    auto match = Match.converts;
-    // The type is explicit: the parameter for a value changes a copy of
-    // `argument`.
-    Meaning bound = argument;
-
-    final switch (use.kind) with (ParameterUse.Kind) {
+    const scope_ = parameters.scope_;
+    final switch (scope_.node(node).parameterUse.kind)
+            with (ParameterUse.Kind) {
+        case type:
+            return typeMatch(elaboration, parameters, node, argument);
+        case value:
+            return valueMatch(elaboration, scope_, node, argument);
+        case alias_:
+            return aliasMatch(elaboration, parameters, node, argument);
         case sequence:
             return Match.none;
-        case type:
-            if (!argument.isType)
-                return Match.none;
-            if (!isPlain) {
-                match = deduced(
-                    elaboration, parameters, special, argument.type);
-                if (match == Match.none)
-                    return match;
-                // `T : T*` gives `T` the type that the pointer points to.
-                if (elaboration.meaningIn(scope_, use.slot) != Meaning.open)
-                    return match;
-            }
-            break;
-        case value: {
-            match = valueMatch(elaboration, scope_, node, argument, bound);
-            if (match == Match.none)
-                return match;
-            break;
-        }
-        case alias_:
-            if (argument.isSymbol || argument.isValue)
-                match = Match.exact;
-            if (isPlain)
-                break;
-            if (!hasOpen(elaboration, scope_, special)) {
-                if (meaningOf(elaboration, scope_, special) != argument)
-                    return Match.none;
-                break;
-            }
-            if (!argument.isType)
-                scope_.syntax.notImplemented(special,
-                    "a specialisation of an `alias` parameter");
-            match = deduced(elaboration, parameters, special, argument.type);
-            if (match == Match.none)
-                return match;
-            break;
     }
-    const known = elaboration.meaningIn(scope_, use.slot);
+}
+
+
+// Gives the parameter at `node` the meaning `meaning`, unless it has another
+// one. Returns `match`, or that there is none.
+private Match boundTo(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+    in Match match,
+) {
+    const slot = scope_.node(node).parameterUse.slot;
+    const known = elaboration.meaningIn(scope_, slot);
     if (known != Meaning.open)
-        return known == bound ? match : Match.none;
-    elaboration.bind(scope_, use.slot, bound);
+        return known == meaning ? match : Match.none;
+    elaboration.bind(scope_, slot, meaning);
     return match;
 }
 
 
-private Match valueMatch(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
-    in Meaning argument, ref Meaning bound,
+private Match typeMatch(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Meaning argument,
+) {
+    import snakebite.frontends.rules.deduction: deduced;
+
+    if (!argument.isType)
+        return Match.none;
+    const scope_ = parameters.scope_;
+    const special =
+        scope_.parts!TemplateParameterParts(node).specialisation;
+    if (scope_.isAbsent(special))
+        return boundTo(
+            elaboration,
+            scope_,
+            node,
+            argument,
+            Match.converts,
+        );
+    const match = deduced(elaboration, parameters, special, argument.type);
+    const slot = scope_.node(node).parameterUse.slot;
+    // `T : T*` gives `T` the type that the pointer points to.
+    if (match == Match.none
+            || elaboration.meaningIn(scope_, slot) != Meaning.open)
+        return match;
+    elaboration.bind(scope_, slot, argument);
+    return match;
+}
+
+
+private Match valueMatch(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning argument,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
 
     if (!argument.isValue)
         return Match.none;
-    const type = typeAt(elaboration, scope_, node + 1);
+    const parts = scope_.parts!TemplateParameterParts(node);
+    const type = typeAt(elaboration, scope_, parts.type);
     if (type.isNull)
         return Match.none;
-    bound = convertedMeaning(elaboration, scope_, argument, type.get, node);
-    if (!bound.isValue)
+    const value =
+        convertedMeaning(elaboration, scope_, argument, type.get, node);
+    if (!value.isValue)
         return Match.none;
-    const special = scope_.after(node + 1);
-    if (!scope_.isAbsent(special)) {
-        const wanted = convertedMeaning(elaboration, scope_,
-            meaningOf(elaboration, scope_, special), type.get, special);
-        return wanted == bound ? Match.exact : Match.none;
+    if (scope_.isAbsent(parts.specialisation)) {
+        const match = value == argument ? Match.exact : Match.converts;
+        return boundTo(elaboration, scope_, node, value, match);
     }
-    return bound == argument ? Match.exact : Match.converts;
+    const wanted = convertedMeaning(
+        elaboration,
+        scope_,
+        meaningOf(elaboration, scope_, parts.specialisation),
+        type.get,
+        parts.specialisation,
+    );
+    return wanted == value
+        ? boundTo(elaboration, scope_, node, value, Match.exact)
+        : Match.none;
+}
+
+
+private Match aliasMatch(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Meaning argument,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.deduction: deduced, hasOpen;
+
+    const scope_ = parameters.scope_;
+    const special =
+        scope_.parts!TemplateParameterParts(node).specialisation;
+    // `auto`: the specialisation changes it.
+    auto match = argument.isType ? Match.converts : Match.exact;
+    if (scope_.isAbsent(special))
+        return boundTo(elaboration, scope_, node, argument, match);
+    if (hasOpen(elaboration, scope_, special)) {
+        if (!argument.isType)
+            scope_.notImplemented(
+                special,
+                "a specialisation of an `alias` parameter",
+            );
+        match = deduced(elaboration, parameters, special, argument.type);
+    } else if (meaningOf(elaboration, scope_, special) != argument)
+        match = Match.none;
+    return match == Match.none
+        ? match
+        : boundTo(elaboration, scope_, node, argument, match);
 }
 
 
 // Whether each argument that `template_` can have is one that `other` can
 // have: this makes it at least as special.
-private bool isAsSpecial(Syntax)(
-    ref const Syntax syntax, in uint template_, in uint other,
-) {
-    const own = syntax.templates[template_];
-    const wider = syntax.templates[other];
+private bool isAsSpecial(
+    in Scope module_,
+    in TemplateIndex template_,
+    in TemplateIndex other,
+) @safe {
+    const own = module_.template_(template_);
+    const wider = module_.template_(other);
     if (own.isVariadic && !wider.isVariadic)
         return false;
     if (own.numParameters > wider.numParameters && !wider.isVariadic)
         return false;
-    uint node = own.parameters;
-    uint otherNode = wider.parameters;
-    foreach (index; 0 .. wider.numParameters) {
-        const otherUse = ParameterUse(syntax.nodes[otherNode]);
-        if (otherUse.kind == ParameterUse.Kind.sequence)
+    // `auto`: the loop goes over it.
+    auto ownNodes = module_.parametersOf(template_);
+    foreach (otherNode; module_.parametersOf(other)) {
+        const otherKind = module_.node(otherNode).parameterUse.kind;
+        if (otherKind == ParameterUse.Kind.sequence)
             return true;
-        const special = syntax.after(otherNode + 1);
-        if (index >= own.numParameters)
-            return syntax.nodes[syntax.after(special)].kind
-                != Node.Kind.absent;
-        const use = ParameterUse(syntax.nodes[node]);
-        if (use.kind != otherUse.kind
-                && otherUse.kind != ParameterUse.Kind.alias_)
+        const otherParts = module_.parts!TemplateParameterParts(otherNode);
+        if (ownNodes.empty)
+            return !module_.isAbsent(otherParts.default_);
+        const node = ownNodes.front;
+        ownNodes.popFront;
+        if (module_.node(node).parameterUse.kind != otherKind
+                && otherKind != ParameterUse.Kind.alias_)
             return false;
-        const ownSpecial = syntax.after(node + 1);
-        if (syntax.nodes[special].kind != Node.Kind.absent) {
-            if (syntax.nodes[ownSpecial].kind == Node.Kind.absent)
-                return false;
-            syntax.notImplemented(node,
-                "the order of two templates with a specialisation");
-        }
-        node = syntax.after(node);
-        otherNode = syntax.after(otherNode);
+        if (module_.isAbsent(otherParts.specialisation))
+            continue;
+        const parts = module_.parts!TemplateParameterParts(node);
+        if (module_.isAbsent(parts.specialisation))
+            return false;
+        module_.notImplemented(
+            node,
+            "the order of two templates with a specialisation",
+        );
     }
     return true;
 }
@@ -367,109 +433,142 @@ private bool isAsSpecial(Syntax)(
 
 // The instance that `chosen` is the same as: a default argument, a conversion
 // or a deduced parameter can make one that another request made.
-private uint sameInstance(Host)(
-    ref Elaboration!Host elaboration, in Meaning symbol, in uint request,
-    in uint chosen,
+private InstanceIndex sameInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning symbol,
+    in RequestIndex request,
+    in InstanceIndex chosen,
 ) {
     const scope_ = elaboration.scopeOf(chosen);
-    const index = elaboration.instances.items[chosen].template_;
-    const template_ = scope_.syntax.templates[index];
-
-    const first = elaboration.arguments.length;
-    scope(exit) elaboration.arguments.truncate(first);
-    foreach (slot; 0 .. template_.numParameters) {
-        const meaning = elaboration.meaningIn(scope_, slot);
-        if (meaning.isSequence)
-            foreach (item; elaboration.meanings.itemsOf(meaning))
-                elaboration.arguments.put(item);
-        else
-            elaboration.arguments.put(meaning);
-    }
-    const set = elaboration.meanings.symbolOf(symbol);
-    const isOnly = set.template_ == index
-        && template_.nextOverload == Template.none;
-    if (isOnly && elaboration.arguments.items[first .. $]
-            == elaboration.instances.argumentsOf(request))
+    const template_ = elaboration.templateOf(chosen);
+    const first = elaboration.numHeld;
+    scope(exit) elaboration.releaseFrom(first);
+    foreach (slot; 0 .. template_.numParameters)
+        elaboration.holdEach(
+            elaboration.meaningIn(scope_, MemberSlot(slot)),
+        );
+    const set = elaboration.symbolOf(symbol);
+    const index = elaboration.instance(chosen).template_;
+    const isOnly = set.template_ == index && template_.nextOverload.isNone;
+    if (isOnly
+            && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
 
     // The arguments that the template has are not those of the request, so
     // the key says that the choice was made.
-    const own = elaboration.meanings.ofSymbol(
-        Symbol(set.module_, index, set.instance, /*isAlone*/ true));
-    foreach (key; [own, symbol]) {
-        // With one template, the request with all arguments is the same too.
-        if (key == symbol && !isOnly)
-            continue;
-        Instances.Missed missed;
-        const known = elaboration.instances.find(
-            key, elaboration.arguments.items[first .. $], missed);
-        if (known != Instances.none)
-            return known;
-        elaboration.instances.add(missed, key,
-            elaboration.arguments.items[first .. $], chosen);
-    }
+    const alone = elaboration.ofSymbol(
+        Symbol(set.module_, index, set.instance, /*isAlone*/ true),
+    );
+    const own = requestedBefore(elaboration, alone, first, chosen);
+    // With one template, the request with all arguments is the same too.
+    return own == chosen && isOnly
+        ? requestedBefore(elaboration, symbol, first, chosen)
+        : own;
+}
+
+
+// The instance of `symbol` with the arguments that are held from `first` on.
+// It is `chosen` when no request asked for it.
+private InstanceIndex requestedBefore(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning symbol,
+    in uint first,
+    in InstanceIndex chosen,
+) {
+    uint hash;
+    const known = elaboration.findRequest(symbol, first, hash);
+    if (!known.isNone && !elaboration.instanceOf(known).isNone)
+        return elaboration.instanceOf(known);
+    if (known.isNone)
+        elaboration.addRequest(hash, symbol, first, chosen);
     return chosen;
 }
 
 
 // Reads the body of the template for `instance`.
-private Meaning resultOf(Host)(
-    ref Elaboration!Host elaboration, in uint instance,
+private Meaning resultOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.declarations: constantMeaning, declare;
+    import snakebite.frontends.rules.declarations: constantMeaning;
 
     const scope_ = elaboration.scopeOf(instance);
-    const index = elaboration.instances.items[instance].template_;
-    // The type is explicit: the parse of the body gives it more slots.
-    Template template_ = scope_.syntax.templates[index];
+    const template_ = elaboration.templateOf(instance);
     final switch (template_.form) with (Template.Form) {
         case constant:
             return constantMeaning(
-                elaboration, scope_, template_.type, template_.value);
+                elaboration,
+                scope_,
+                template_.type,
+                template_.value,
+            );
         case alias_:
             return meaningOf(elaboration, scope_, template_.value);
-        case block: {
-            const numKept = template_.numSlots;
-            elaboration.host.demandBody(scope_.module_, index);
-            template_ = scope_.syntax.templates[index];
-            elaboration.instances.extend(
-                instance, numKept, template_.numSlots);
-            if (!declare(elaboration, scope_, bodyOf(scope_, template_)))
-                return Meaning.invalid;
-            const member = template_.eponymousSlot == Template.none
-                ? Meaning.unset
-                : elaboration.meaningIn(scope_, template_.eponymousSlot);
-            if (member == Meaning.unset)
-                scope_.syntax.notImplemented(template_.parameters,
-                    "a template with no member that has its name");
-            return member;
-        }
+        case block:
+            return memberOfBlock(elaboration, scope_, template_.numSlots);
     }
 }
 
 
-package uint bodyOf(in Scope scope_, in Template template_)
-    @safe @nogc nothrow pure
-{
-    return scope_.syntax.blocks[template_.block].firstNode;
+// Reads the block of the template for the instance of `scope_`, which has
+// `numSlots` slots. Returns what the member with the name of the template
+// means.
+private Meaning memberOfBlock(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in uint numSlots,
+) {
+    if (!declaresBlock(elaboration, scope_, numSlots))
+        return Meaning.invalid;
+    const template_ = elaboration.templateOf(scope_.instance);
+    const slot = template_.eponymousSlot;
+    const member = slot.isNone
+        ? Meaning.unset
+        : elaboration.meaningIn(scope_, slot);
+    if (member == Meaning.unset)
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.parameters),
+            "a template with no member that has its name",
+        );
+    return member;
+}
+
+
+// Reads the declarations in the block of the template for the instance of
+// `scope_`, which has `numSlots` slots. Returns whether they are valid.
+private bool declaresBlock(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in uint numSlots,
+) {
+    import snakebite.frontends.rules.declarations: declare;
+
+    const index = elaboration.instance(scope_.instance).template_;
+    elaboration.demandBody(scope_.module_, index);
+    // The parse of the block gives the template more slots.
+    const newNumSlots = scope_.template_(index).numSlots;
+    elaboration.extend(scope_.instance, numSlots, newNumSlots);
+    return declare(elaboration, scope_, scope_.bodyOf(index));
 }
 
 
 // Whether the declarations in the function literal `literal` are valid. Each
 // use of the literal reads them again: the names around it can have changed.
-package bool isValidLiteral(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint literal,
+package bool isValidLiteral(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex literal,
 ) {
-    import snakebite.frontends.rules.declarations: declare;
-
-    elaboration.host.demandBody(scope_.module_, literal);
-    const template_ = scope_.syntax.templates[literal];
-    const instance = elaboration.instances.items.put(Instance(
-        scope_.module_, literal, scope_.instance,
-        elaboration.instances.slots.length));
-    elaboration.instances.extend(
-        instance, /*numKept*/ 0, template_.numSlots);
-    const inside = elaboration.scopeOf(instance);
-    return declare(elaboration, inside, bodyOf(inside, template_));
+    const Instance made = {
+        module_: scope_.module_,
+        template_: literal,
+        outer: scope_.instance,
+    };
+    const index = elaboration.addInstance(made, /*numSlots*/ 0);
+    return declaresBlock(
+        elaboration,
+        elaboration.scopeOf(index),
+        /*numSlots*/ 0,
+    );
 }

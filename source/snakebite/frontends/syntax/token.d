@@ -4,12 +4,15 @@ module snakebite.frontends.syntax.token;
 private:
 
 
+import snakebite.frontends.syntax.numbers: IdentifierNumber;
+
+
 // The reserved words of D, in the order of their numbers in `Identifiers`.
 package enum string[] keywords = [
-    "abstract", "alias", "align", "asm", "assert", "auto", "body", "bool",
+    "abstract", "alias", "align", "asm", "assert", "auto", "bool",
     "break", "byte", "case", "cast", "catch", "cdouble", "cent", "cfloat",
     "char", "class", "const", "continue", "creal", "dchar", "debug",
-    "default", "delegate", "delete", "deprecated", "do", "double", "else",
+    "default", "delegate", "deprecated", "do", "double", "else",
     "enum", "export", "extern", "false", "final", "finally", "float", "for",
     "foreach", "foreach_reverse", "function", "goto", "idouble", "if",
     "ifloat", "immutable", "import", "in", "inout", "int", "interface",
@@ -21,13 +24,12 @@ package enum string[] keywords = [
     "typeof", "ubyte", "ucent", "uint", "ulong", "union", "unittest",
     "ushort", "version", "void", "wchar", "while", "with",
     "__FILE__", "__FILE_FULL_PATH__", "__FUNCTION__", "__LINE__",
-    "__MODULE__", "__PRETTY_FUNCTION__", "__gshared", "__parameters",
-    "__rvalue", "__traits", "__vector",
+    "__MODULE__", "__PRETTY_FUNCTION__", "__argTypes", "__gshared",
+    "__parameters", "__rvalue", "__traits", "__vector",
+    // The lexer of D gives a literal for each of these.
+    "__DATE__", "__TIME__", "__TIMESTAMP__", "__VENDOR__", "__VERSION__",
 ];
 
-// `body` is an identifier again in D, so no rule tests for it here; it has a
-// number like each other word.
-//
 // The number of each keyword, with a `_` after its spelling.
 package(snakebite.frontends) mixin(() {
     string text = "enum Keyword : uint { ";
@@ -41,7 +43,8 @@ package(snakebite.frontends) struct Token {
     package(snakebite.frontends) enum Kind : ubyte {
         // The end of the text, and each token after a syntax error.
         end,
-        // A character or a literal that is no token of D.
+        // A character or a literal that is no token of D, or one that the
+        // lexer does not have: see `Lexer.missing`.
         malformed,
         // A keyword is an identifier too: its number is less than the number
         // of keywords.
@@ -56,7 +59,7 @@ package(snakebite.frontends) struct Token {
 
         braceOpen, braceClose, parenOpen, parenClose, bracketOpen,
         bracketClose, semicolon, comma, colon, dot, range, ellipsis,
-        question, dollar, at_, hash, arrow,
+        question, dollar, at_, arrow,
 
         assign, addAssign, subtractAssign, multiplyAssign, divideAssign,
         moduloAssign, bitAndAssign, bitOrAssign, bitXorAssign,
@@ -75,7 +78,7 @@ package(snakebite.frontends) struct Token {
     package(snakebite.frontends) uint start;
     package(snakebite.frontends) uint end;
     // The number of an identifier in `Identifiers`.
-    package(snakebite.frontends) uint identifier;
+    package(snakebite.frontends) IdentifierNumber identifier;
     // The type and the value of an integer literal.
     package(snakebite.frontends)
         imported!"snakebite.frontends.syntax.representation".BasicType type;
@@ -84,13 +87,22 @@ package(snakebite.frontends) struct Token {
     package(snakebite.frontends) bool isKeyword() const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.identifier && identifier < keywords.length;
+        return kind == Kind.identifier
+            && identifier.value < keywords.length;
+    }
+
+    // Which keyword this is, for a token that is one.
+    package(snakebite.frontends) Keyword keyword() const
+        @safe @nogc nothrow pure
+    in (isKeyword)
+    {
+        return cast(Keyword) identifier.value;
     }
 
     package(snakebite.frontends) bool opEquals(in Keyword keyword) const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.identifier && identifier == keyword;
+        return isKeyword && this.keyword == keyword;
     }
 
     package(snakebite.frontends) bool opEquals(in Kind kind) const

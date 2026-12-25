@@ -4,13 +4,16 @@ module snakebite.frontends.rules.statements;
 private:
 
 
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, Truth;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted;
-import snakebite.frontends.rules.reading: Reading;
+import snakebite.frontends.rules.reading: Local, Loop, Reading;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.representation: BasicType, Node;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, DoParts, ForParts, IfParts, Node, VariableParts, WhileParts;
 
 
 // Where control can go after a statement. A `return` adds nothing: control
@@ -32,24 +35,29 @@ private enum Flow fallsThrough = { falls: true };
 
 
 // Reads the statement at `node` and writes its code.
-package Flow statement(Host)(ref Reading!Host reading, in uint node) {
+package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
 
-    const item = reading.node(node);
-    switch (item.kind) with (Node.Kind) {
+    if (reading.isInvalid)
+        return Flow.init;
+    const kind = reading.node(node).kind;
+    final switch (kind) with (Node.Kind) {
         case compound:
             return compoundStatement(reading, node);
         case variable:
             declareVariable(reading, node);
             return fallsThrough;
-        case uninitialized:
-            if (reading.node(node + 1).type == BasicType.void_)
+        case uninitialized: {
+            const type = reading.node(reading.firstChild(node)).type;
+            if (type == BasicType.void_)
                 reading.invalid;
             else
-                addVariable(reading, reading.node(node + 1).type);
+                addVariable(reading, type);
             return fallsThrough;
+        }
         case Node.Kind.expression:
-            if (discarded(reading, node + 1).use == Use.useless)
+            if (discarded(reading, reading.firstChild(node)).use
+                    == Use.useless)
                 reading.invalid;
             return fallsThrough;
         case if_:
@@ -63,43 +71,50 @@ package Flow statement(Host)(ref Reading!Host reading, in uint node) {
         case return_:
             returnStatement(reading, node);
             return Flow.init;
-        case break_: {
-            if (reading.loop is null)
+        case break_, continue_: {
+            if (reading.loop.isNull)
                 reading.invalid;
+            else if (kind == break_)
+                reading.addPending(reading.loop.get.breaks, reading.jump);
             else
-                reading.code.addPending(
-                    reading.loop.breaks, reading.code.jump);
-            enum Flow flow = { breaks: true };
+                reading.addPending(reading.loop.get.continues, reading.jump);
+            const Flow flow = {
+                breaks: kind == break_,
+                continues: kind == continue_,
+            };
             return flow;
         }
-        case continue_: {
-            if (reading.loop is null)
-                reading.invalid;
-            else
-                reading.code.addPending(
-                    reading.loop.continues, reading.code.jump);
-            enum Flow flow = { continues: true };
-            return flow;
-        }
-        default:
+        case basicType, name, parameter, block, integer, boolean, local,
+                absent, function_, comma, assign, conditional, andAnd, orOr,
+                binary, unary, not, prefixStep, postfixStep, cast_, call,
+                slot, plainName, null_, text, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, missing, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified,
+                pointer, typeof_, vector, is_, traits, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert:
             internalFailure("this node is not a statement");
     }
 }
 
 
-private Flow compoundStatement(Host)(ref Reading!Host reading, in uint node) {
-    const end = reading.syntax.after(node);
+private Flow compoundStatement(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    // `auto`: the statements change it.
     auto result = fallsThrough;
-    uint child = node + 1;
-    while (child != end && result.falls && !reading.isInvalid) {
-        const flow = statement(reading, child);
+    // `auto`: the loop takes the children from it.
+    auto children = reading.children(node);
+    for (; !children.empty && result.falls; children.popFront) {
         result.falls = false;
-        result.add(flow);
-        child = reading.syntax.after(child);
+        result.add(statement(reading, children.front));
     }
-    if (child != end && !reading.isInvalid)
+    if (!children.empty)
         reading.readUnreachable({
-            for (; child != end; child = reading.syntax.after(child))
+            foreach (child; children)
                 statement(reading, child);
         });
     return result;
@@ -107,185 +122,199 @@ private Flow compoundStatement(Host)(ref Reading!Host reading, in uint node) {
 
 
 // Storage for the next variable of the function; returns its offset.
-private size_t addVariable(Host)(ref Reading!Host reading, in BasicType type) {
-    const offset = reading.code.reserveVariable(type.factsOf);
-    reading.locals.put(Reading!Host.Local(type, offset));
+private size_t addVariable(Lookup)(
+    ref Reading!Lookup reading,
+    in BasicType type,
+) {
+    const offset = reading.reserveVariable(type.factsOf);
+    reading.locals.put(Local(type, offset));
     return offset;
 }
 
 
-private void declareVariable(Host)(ref Reading!Host reading, in uint node) {
-    const type = reading.node(node + 1).type;
+private void declareVariable(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!VariableParts(node);
+    const type = reading.node(parts.type).type;
     if (type == BasicType.void_) {
         reading.invalid;
         return;
     }
-    const initializer = node + 2;
-    const value = reading.node(initializer).kind == Node.Kind.absent
-        ? Value.ofConstant(0, type)
-        : converted(reading, initializer, type);
+    const value = reading.isAbsent(parts.initializer)
+        ? Value.ofConstant(/*constant*/ 0, type)
+        : converted(reading, parts.initializer, type);
     if (!reading.isInvalid)
         reading.store(value, addVariable(reading, type));
 }
 
 
-private Flow ifStatement(Host)(ref Reading!Host reading, in uint node) {
-    const condition = node + 1;
-    const body_ = reading.syntax.after(condition);
-    const else_ = reading.syntax.after(body_);
-    const hasElse = reading.node(else_).kind != Node.Kind.absent;
+private Flow ifStatement(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!IfParts(node);
+    const hasElse = !reading.isAbsent(parts.else_);
 
-    Host.Code.PendingJumps toElse;
-    const truth = branchOn(reading, condition, false, toElse);
-    if (reading.isInvalid)
-        return Flow.init;
+    CodeWriter.PendingJumps toElse;
+    const truth =
+        branchOn(reading, parts.condition, /*jumpWhen*/ false, toElse);
 
     Flow result;
     if (truth == Truth.alwaysFalse)
-        reading.readUnreachable({ statement(reading, body_); });
+        reading.readUnreachable({ statement(reading, parts.body_); });
     else
-        result = statement(reading, body_);
-    if (reading.isInvalid)
-        return Flow.init;
+        result = statement(reading, parts.body_);
 
-    Host.Code.PendingJumps toEnd;
+    CodeWriter.PendingJumps toEnd;
     if (hasElse && result.falls && truth == Truth.unknown)
-        reading.code.addPending(toEnd, reading.code.jump);
-    reading.code.resolve(toElse, reading.code.numInstructions);
-    if (truth == Truth.alwaysTrue) {
-        if (hasElse)
-            reading.readUnreachable({ statement(reading, else_); });
-    } else
-        result.add(hasElse ? statement(reading, else_) : fallsThrough);
-    reading.code.resolve(toEnd, reading.code.numInstructions);
+        reading.addPending(toEnd, reading.jump);
+    reading.resolveHere(toElse);
+    if (truth != Truth.alwaysTrue)
+        result.add(hasElse ? statement(reading, parts.else_) : fallsThrough);
+    else if (hasElse)
+        reading.readUnreachable({ statement(reading, parts.else_); });
+    reading.resolveHere(toEnd);
     return result;
 }
 
 
-// Reads the body of a loop at `node`; `loop` gets the jumps out of it.
-private Flow loopBody(Host)(
-    ref Reading!Host reading, in uint node, ref Reading!Host.Loop loop,
+// Reads the statement at `node`, the body of `loop`, which gets the jumps out
+// of it.
+private Flow loopBody(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+    ref Loop loop,
 ) {
+    // `auto`: it goes back into the reading.
     auto outer = reading.loop;
-    // `loop` is a variable of the caller, and `reading` forgets it here.
-    reading.loop = (() @trusted => &loop)();
-    scope(exit) reading.loop = outer;
-    return statement(reading, node);
+    reading.loop = loop;
+    const flow = statement(reading, node);
+    loop = reading.loop.get;
+    reading.loop = outer;
+    return flow;
 }
 
 
-private Flow whileStatement(Host)(ref Reading!Host reading, in uint node) {
-    const condition = node + 1;
+private Flow whileStatement(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!WhileParts(node);
     return loopWithTest(
-        reading, condition, /*increment*/ Node.noName,
-        reading.syntax.after(condition));
+        reading,
+        parts.condition,
+        /*increment*/ NodeIndex.init,
+        parts.body_,
+    );
 }
 
 
-private Flow forStatement(Host)(ref Reading!Host reading, in uint node) {
-    const initializer = node + 1;
-    const condition = reading.syntax.after(initializer);
-    const increment = reading.syntax.after(condition);
-    if (reading.node(initializer).kind != Node.Kind.absent) {
-        const flow = statement(reading, initializer);
-        if (reading.isInvalid)
-            return Flow.init;
-        if (!flow.falls)
-            reading.syntax.notImplemented(
-                initializer, "a `for` whose first statement does not end");
+private Flow forStatement(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!ForParts(node);
+    if (!reading.isAbsent(parts.initializer)) {
+        const flow = statement(reading, parts.initializer);
+        if (!reading.isInvalid && !flow.falls)
+            reading.notImplemented(
+                parts.initializer,
+                "a `for` whose first statement does not end",
+            );
     }
-    return loopWithTest(
-        reading, condition, increment, reading.syntax.after(increment));
+    const increment = reading.isAbsent(parts.increment)
+        ? NodeIndex.init
+        : parts.increment;
+    return loopWithTest(reading, parts.condition, increment, parts.body_);
 }
 
 
 // A loop that tests its condition before each iteration. The condition can be
-// absent. `increment` is what runs after each iteration: an expression, an
-// absent one, or `Node.noName`.
-private Flow loopWithTest(Host)(
-    ref Reading!Host reading, in uint condition, in uint increment,
-    in uint body_,
+// absent. `increment` is the expression that runs after each iteration, or
+// none.
+private Flow loopWithTest(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex condition,
+    in NodeIndex increment,
+    in NodeIndex body_,
 ) {
-    Reading!Host.Loop loop;
-    const start = reading.code.numInstructions;
-    const truth = reading.node(condition).kind == Node.Kind.absent
+    Loop loop;
+    const start = reading.numInstructions;
+    const truth = reading.isAbsent(condition)
         ? Truth.alwaysTrue
-        : branchOn(reading, condition, false, loop.breaks);
-    if (reading.isInvalid)
-        return Flow.init;
+        : branchOn(reading, condition, /*jumpWhen*/ false, loop.breaks);
 
-    const hasIncrement = increment != Node.noName
-        && reading.node(increment).kind != Node.Kind.absent;
     bool breaks;
     void iterate() {
         const flow = loopBody(reading, body_, loop);
-        if (reading.isInvalid)
-            return;
-        reading.code.resolve(loop.continues, reading.code.numInstructions);
-        if (!hasIncrement) {
-            if (flow.falls || flow.continues)
-                reading.code.jump(start);
-        } else if (flow.falls || flow.continues) {
-            // D permits one that does nothing.
-            discarded(reading, increment);
-            reading.code.jump(start);
-        } else
-            reading.readUnreachable({ discarded(reading, increment); });
+        const isRepeated = flow.falls || flow.continues;
         breaks = flow.breaks;
+        reading.resolveHere(loop.continues);
+        // D permits an increment that does nothing.
+        if (!increment.isNone && isRepeated)
+            discarded(reading, increment);
+        else if (!increment.isNone)
+            reading.readUnreachable({ discarded(reading, increment); });
+        if (isRepeated)
+            reading.jump(start);
     }
     if (truth == Truth.alwaysFalse)
         reading.readUnreachable(&iterate);
     else
         iterate;
-    reading.code.resolve(loop.breaks, reading.code.numInstructions);
+    reading.resolveHere(loop.breaks);
     const Flow result = { falls: truth != Truth.alwaysTrue || breaks };
     return result;
 }
 
 
-private Flow doStatement(Host)(ref Reading!Host reading, in uint node) {
-    const body_ = node + 1;
-    const condition = reading.syntax.after(body_);
+private Flow doStatement(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!DoParts(node);
 
-    Reading!Host.Loop loop;
-    const start = reading.code.numInstructions;
-    const flow = loopBody(reading, body_, loop);
-    if (reading.isInvalid)
-        return Flow.init;
-    reading.code.resolve(loop.continues, reading.code.numInstructions);
+    Loop loop;
+    const start = reading.numInstructions;
+    const flow = loopBody(reading, parts.body_, loop);
+    reading.resolveHere(loop.continues);
 
-    Host.Code.PendingJumps again;
     if (!flow.falls && !flow.continues) {
         reading.readUnreachable({
-            branchOn(reading, condition, true, again);
+            CodeWriter.PendingJumps unused;
+            branchOn(reading, parts.condition, /*jumpWhen*/ true, unused);
         });
-        again = Host.Code.PendingJumps.init;
-        reading.code.resolve(loop.breaks, reading.code.numInstructions);
+        reading.resolveHere(loop.breaks);
         const Flow left = { falls: flow.breaks };
         return left;
     }
-    const truth = branchOn(reading, condition, true, again);
-    if (reading.isInvalid)
-        return Flow.init;
+    CodeWriter.PendingJumps again;
+    const truth =
+        branchOn(reading, parts.condition, /*jumpWhen*/ true, again);
     if (truth == Truth.alwaysTrue)
-        reading.code.jump(start);
-    reading.code.resolve(again, start);
-    reading.code.resolve(loop.breaks, reading.code.numInstructions);
+        reading.jump(start);
+    reading.resolve(again, start);
+    reading.resolveHere(loop.breaks);
     const Flow result = { falls: truth != Truth.alwaysTrue || flow.breaks };
     return result;
 }
 
 
-private void returnStatement(Host)(ref Reading!Host reading, in uint node) {
-    const operand = node + 1;
-    const isAbsent = reading.node(operand).kind == Node.Kind.absent;
+private void returnStatement(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const operand = reading.firstChild(node);
+    const isAbsent = reading.isAbsent(operand);
     if (reading.returnType == BasicType.void_) {
         // A function that returns nothing can return a call that gives
         // nothing.
         if (!isAbsent
                 && discarded(reading, operand).type != BasicType.void_)
             reading.invalid;
-        reading.code.returnVoid;
+        reading.returnVoid;
         return;
     }
     if (isAbsent) {
@@ -295,6 +324,6 @@ private void returnStatement(Host)(ref Reading!Host reading, in uint node) {
     const value = converted(reading, operand, reading.returnType);
     if (reading.isInvalid)
         return;
-    reading.code.returnValue(
-        reading.placeOf(value), reading.returnType.factsOf.size);
+    const width = reading.returnType.factsOf.size;
+    reading.returnValue(reading.placeOf(value), width);
 }

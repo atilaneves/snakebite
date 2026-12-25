@@ -5,128 +5,162 @@ private:
 
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.numbers:
+    BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
+    ImportIndex, ModuleIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
-import snakebite.frontends.syntax.parser: Validity;
+import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation: Representation;
+import snakebite.frontends.syntax.versions: Versions;
 
 
 // The modules of a compile: the one of the program, and those that something
-// in it asked for. It is the host of the rules for declarations. It reads a
-// module when a name is looked up in it, and a declaration of it when the
-// rules demand that declaration.
+// in it asked for. It is the `Lookup` of the rules for declarations: see
+// `Elaboration`. It reads a module when a name is looked up in it, and a
+// declaration of it when the rules demand that declaration.
 package struct Modules {
-    // The number of the module of the program.
-    package enum uint root = 0;
+    import snakebite.frontends.syntax.column: Column;
+
+    // The module of the program.
+    package enum root = ModuleIndex(0);
 
     @disable this(this);
 
     private static struct Loaded {
         private Representation* syntax;
-        // The numbers of the parts of its name. The program is in no package.
-        private const(uint)[] path;
-        // From the index of an import to the number of the module.
-        private NumberTable imported;
+        private Parser parser;
+        // The parts of its name. The program is in no package, so it has
+        // none.
+        private const(IdentifierNumber)[] path;
+        // The module of each import that something asked for.
+        private NumberTable!(ImportIndex, ModuleIndex) imported;
     }
 
     private Identifiers* _identifiers;
     private const(string)[] _importPaths;
-    private NumberTable _versions;
-    private Loaded*[] _modules;
-    // The number of the module `object`, when something asked for it.
-    private uint _object = NumberTable.none;
+    private const(Versions.Set)* _versions;
+    private Column!(Loaded*, ModuleIndex) _modules;
+    // The module `object`, or none when nothing asked for it yet.
+    private ModuleIndex _object;
 
+    // The program is in the file `fileName`. The compile has the version
+    // identifiers `versionIdentifiers`.
     package this(
-        Identifiers* identifiers, in string fileName,
-        in string[] importPaths, in string[] versionIdentifiers,
+        Identifiers* identifiers,
+        in string fileName,
+        in string[] importPaths,
+        in string[] versionIdentifiers,
     ) {
         _identifiers = identifiers;
         _importPaths = importPaths;
+        // `auto`: it gets the version identifiers.
+        auto versions = new Versions.Set;
         foreach (spelling; versionIdentifiers) {
-            const number = identifiers.numberOf(spelling);
-            if (_versions.find(number) == NumberTable.none)
-                _versions.add(number, number);
+            const identifier = identifiers.numberOf(spelling);
+            if (versions.find(identifier).isNone)
+                versions.add(identifier, identifier);
         }
-        add(fileName, null);
+        _versions = versions;
+        add(fileName, /*path*/ null);
     }
 
-    private uint add(in string fileName, const(uint)[] path) {
-        import snakebite.frontends.syntax.versions: Versions;
+    private ModuleIndex add(
+        in string fileName,
+        const(IdentifierNumber)[] path,
+    ) {
+        // `auto`: the parser adds to it.
+        auto syntax =
+            new Representation(sourceOf(fileName), Versions(_versions));
+        return _modules.put(
+            new Loaded(syntax, Parser(syntax, _identifiers), path),
+        );
+    }
 
-        // The object that has `_versions` does not move after the compile
-        // starts.
-        auto versions = (() @trusted => Versions(&_versions))();
-        auto syntax = new Representation(sourceOf(fileName), versions);
-        _modules ~= new Loaded(syntax, path);
-        return cast(uint) _modules.length - 1;
+    // Reads the declarations of the module of the program.
+    package Validity parseProgram() {
+        return _modules[root].parser.parseModule;
+    }
+
+    // Reads the function body `block` of the program.
+    package Validity parseBody(in BlockIndex block) {
+        return _modules[root].parser.parseBody(block);
     }
 
     // What the rules ask: see `Elaboration`.
 
-    package(snakebite.frontends) Representation* syntaxOf(in uint module_) {
+    package(snakebite.frontends) Representation* syntaxOf(
+        in ModuleIndex module_,
+    ) @safe @nogc nothrow pure {
         return _modules[module_].syntax;
     }
 
-    package(snakebite.frontends) uint objectModule() {
-        if (_object == NumberTable.none) {
-            const uint[1] path = [_identifiers.numberOf("object")];
+    package(snakebite.frontends) ModuleIndex objectModule() {
+        if (_object.isNone) {
+            const IdentifierNumber[1] path = [Identifiers.WellKnown.object_];
             _object = moduleWithName(path);
-            if (_object == NumberTable.none)
+            if (_object.isNone)
                 throw new Exception("the import paths have no `object.d`");
         }
         return _object;
     }
 
-    package(snakebite.frontends) uint importedModule(
-        in uint module_, in uint import_,
+    package(snakebite.frontends) ModuleIndex importedModule(
+        in ModuleIndex module_,
+        in ImportIndex import_,
     ) {
-        const known = _modules[module_].imported.find(import_);
-        if (known != NumberTable.none)
+        // `auto`: it gets the module.
+        auto importer = _modules[module_];
+        const known = importer.imported.find(import_);
+        if (!known.isNone)
             return known;
-        const syntax = syntaxOf(module_);
-        const number = moduleWithName(syntax.pathOf(import_));
-        if (number == NumberTable.none)
-            syntax.source.notImplemented(syntax.imports[import_].start,
-                "an import of a module that the import paths do not have");
-        _modules[module_].imported.add(import_, number);
-        return number;
+        const imported = moduleWithName(importer.syntax.pathOf(import_));
+        if (imported.isNone)
+            importer.syntax.notImplementedAt(
+                importer.syntax.import_(import_).start,
+                "an import of a module that the import paths do not have",
+            );
+        importer.imported.add(import_, imported);
+        return imported;
     }
 
     package(snakebite.frontends) bool hasImported(
-        in uint module_, in uint import_,
+        in ModuleIndex module_,
+        in ImportIndex import_,
     ) {
-        return fileOf(syntaxOf(module_).pathOf(import_)) !is null;
+        return fileNameOf(syntaxOf(module_).pathOf(import_)) !is null;
     }
 
-    // The number of the module whose name has the parts `path`, or
-    // `NumberTable.none` when no file has it. An import finds its module only
-    // one time, and a program has few modules, so this looks at each of them.
-    private uint moduleWithName(in uint[] path) {
-        import snakebite.frontends.syntax.parser: Validity;
+    // The module whose name has the parts `path`, or none when no file has it.
+    // An import finds its module only one time, and a program has few modules,
+    // so this looks at each of them.
+    private ModuleIndex moduleWithName(in IdentifierNumber[] path) {
         import snakebite.frontends.syntax.skimmer: skim;
 
-        foreach (number, loaded; _modules)
-            if (loaded.path == path)
-                return cast(uint) number;
-        const fileName = fileOf(path);
+        foreach (index; _modules.indices)
+            if (_modules[index].path == path)
+                return index;
+        const fileName = fileNameOf(path);
         if (fileName is null)
-            return NumberTable.none;
-        const number = add(fileName, path.dup);
-        auto syntax = syntaxOf(number);
-        if (skim(syntax, _identifiers) == Validity.invalid)
-            syntax.source.notImplemented(
-                0, "the syntax of this imported module");
-        return number;
+            return ModuleIndex.init;
+        const index = add(fileName, path.dup);
+        if (skim(syntaxOf(index), _identifiers) == Validity.invalid)
+            syntaxOf(index).notImplementedAt(
+                /*position*/ 0,
+                "the syntax of this imported module",
+            );
+        return index;
     }
 
     // The name of the file of a module, or null.
-    private string fileOf(in uint[] path) {
+    private string fileNameOf(in IdentifierNumber[] path) const {
         import std.algorithm.iteration: map;
         import std.array: join;
         import std.file: exists;
         import std.path: buildPath;
 
-        const name = path.map!(part => _identifiers.spellingOf(part))
-            .join("/").idup;
+        const name = path
+            .map!(part => _identifiers.spellingOf(part))
+            .join("/");
         foreach (importPath; _importPaths)
             foreach (end; [".di", ".d", "/package.di", "/package.d"]) {
                 const fileName = importPath.buildPath(name ~ end);
@@ -137,79 +171,101 @@ package struct Modules {
     }
 
     package(snakebite.frontends) bool areInOnePackage(
-        in uint first, in uint second,
-    ) const {
+        in ModuleIndex first,
+        in ModuleIndex second,
+    ) const @safe @nogc nothrow pure {
         const a = _modules[first].path;
         const b = _modules[second].path;
+        // A module with one part in its name is in no package.
         return a.length > 1 && b.length > 1 && a[0 .. $ - 1] == b[0 .. $ - 1];
     }
 
     package(snakebite.frontends) const(char)[] spellingOf(
-        in uint identifier,
-    ) const {
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
         return _identifiers.spellingOf(identifier);
     }
 
+    package(snakebite.frontends) bool isReserved(
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return _identifiers.isReserved(identifier);
+    }
+
     package(snakebite.frontends) void demandDeclaration(
-        in uint module_, in uint declaration,
+        in ModuleIndex module_,
+        in DeclarationIndex index,
     ) {
         import snakebite.frontends.syntax.declarations: parseDeclaration;
-        import snakebite.frontends.syntax.representation: Declaration;
 
-        auto syntax = syntaxOf(module_);
-        const item = syntax.declarations[declaration];
-        if (item.node == Declaration.none)
-            mustBeValid(syntax, item.start,
-                parseDeclaration(syntax, _identifiers, declaration));
+        // `auto`: the parser changes.
+        auto loaded = _modules[module_];
+        const declaration = loaded.syntax.declaration(index);
+        if (declaration.node.isNone)
+            mustBeValid(
+                *loaded.syntax,
+                declaration.start,
+                parseDeclaration(loaded.parser, index),
+            );
     }
 
     package(snakebite.frontends) void demandCondition(
-        in uint module_, in uint condition,
+        in ModuleIndex module_,
+        in ConditionIndex index,
     ) {
         import snakebite.frontends.syntax.declarations: parseCondition;
-        import snakebite.frontends.syntax.representation: Declaration;
 
-        auto syntax = syntaxOf(module_);
-        const item = syntax.conditions[condition];
-        if (item.node == Declaration.none)
-            mustBeValid(syntax, item.start,
-                parseCondition(syntax, _identifiers, condition));
+        // `auto`: the parser changes.
+        auto loaded = _modules[module_];
+        const condition = loaded.syntax.condition(index);
+        if (condition.node.isNone)
+            mustBeValid(
+                *loaded.syntax,
+                condition.start,
+                parseCondition(loaded.parser, index),
+            );
     }
 
     package(snakebite.frontends) void demandBody(
-        in uint module_, in uint template_,
+        in ModuleIndex module_,
+        in TemplateIndex index,
     ) {
-        import snakebite.frontends.syntax.representation: Block;
-
-        auto syntax = syntaxOf(module_);
-        const block = syntax.blocks[syntax.templates[template_].block];
-        if (block.firstNode == Block.noNode)
-            mustBeValid(syntax, block.textStart,
-                readBody(module_, template_));
+        const syntax = syntaxOf(module_);
+        if (syntax.bodyOf(index).isNone)
+            mustBeValid(
+                *syntax,
+                syntax.bodyStart(index),
+                readBody(module_, index),
+            );
     }
 
-    // Reads the body of a template if nothing did before.
     package(snakebite.frontends) Validity readBody(
-        in uint module_, in uint template_,
+        in ModuleIndex module_,
+        in TemplateIndex index,
     ) {
-        import snakebite.frontends.syntax.representation: Block;
         import snakebite.frontends.syntax.templates: parseTemplateBody;
 
-        auto syntax = syntaxOf(module_);
-        const block = syntax.blocks[syntax.templates[template_].block];
-        return block.firstNode == Block.noNode
-            ? parseTemplateBody(syntax, _identifiers, template_)
-            : Validity.valid;
+        // `auto`: the parser changes.
+        auto loaded = _modules[module_];
+        const isRead = loaded.syntax.template_(index).block.isNone
+            || !loaded.syntax.bodyOf(index).isNone;
+        return isRead
+            ? Validity.valid
+            : parseTemplateBody(loaded.parser, index);
     }
 
     // The files of the compiler have no error, so this frontend does not know
     // the syntax of what is at `position`.
     private static void mustBeValid(
-        in Representation* syntax, in uint position, in Validity validity,
+        ref const Representation syntax,
+        in uint position,
+        in Validity validity,
     ) {
         if (validity == Validity.invalid)
-            syntax.source.notImplemented(
-                position, "the syntax of this declaration");
+            syntax.notImplementedAt(
+                position,
+                "the syntax of this declaration",
+            );
     }
 }
 
@@ -220,10 +276,12 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
     import snakebite.frontends.syntax.source: notImplemented, Source;
     import std.stdio: File;
 
+    // `auto`: a read changes it.
     auto file = File(fileName, "rb");
     // An index of the representation has 32 bits.
     if (file.size >= uint.max)
         notImplemented("a source file of 4 GiB", fileName);
+    // `auto`: it gets the bytes of the file.
     auto text = new char[cast(size_t) file.size + 1];
     const read = file.rawRead(text[0 .. $ - 1]);
     text[read.length .. $] = Source.end;

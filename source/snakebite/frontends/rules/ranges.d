@@ -4,62 +4,126 @@ module snakebite.frontends.rules.ranges;
 private:
 
 
+import snakebite.frontends.rules.bound: Bound;
 import snakebite.frontends.syntax.representation: BasicType, Operator;
-import std.array: staticArray;
-import std.int128: Int128;
 
 
-// The values that an integer expression can have. D converts an expression to
-// a narrower type without a cast when each of them fits.
+// The values that an integer expression can have, as dmd finds them. D
+// converts an expression to a narrower type without a cast when each of them
+// fits, so the bounds are a part of the language: a bound that is better than
+// the one of dmd is as wrong as one that is worse. So each function here
+// follows the steps of dmd.
 package struct Range {
-    package Int128 min;
-    package Int128 max;
-    // Whether these are the bounds that dmd finds. If not, they are wider: a
-    // range that fits is an answer, and one that does not fit is none.
+    package Bound least;
+    package Bound greatest;
+    // Whether these are the bounds that dmd finds. If not, no conversion can
+    // depend on them.
     package bool isExact = true;
 
     package static Range of(in BasicType type) @safe @nogc nothrow pure {
-        if (type == BasicType.bool_)
-            return Range(wide(0), wide(1));
-        const width = bitsOf(type);
+        const mask = maskOf(type);
         if (isUnsigned(type))
-            return Range(wide(0), (wide(1) << width) - wide(1));
-        const half = wide(1) << (width - 1);
-        return Range(-half, half - wide(1));
+            return Range(Bound.zero, Bound(mask, false));
+        const greatest = mask >> 1;
+        return Range(Bound(~greatest, true), Bound(greatest, false));
     }
 
     package static Range ofConstant(in ulong value, in BasicType type)
         @safe @nogc nothrow pure
     {
-        const number = isUnsigned(type)
-            ? Int128(value) : Int128(cast(long) value);
-        return Range(number, number);
+        const isNegative = !isUnsigned(type) && cast(long) value < 0;
+        const bound = Bound(value, isNegative);
+        return Range(bound, bound);
     }
 
     package bool fits(in BasicType type) const @safe @nogc nothrow pure {
         const all = of(type);
-        return min >= all.min && max <= all.max;
+        return least >= all.least && greatest <= all.greatest;
     }
 
-    private bool isAllOf(in BasicType type) const @safe @nogc nothrow pure {
-        const all = of(type);
-        return min == all.min && max == all.max;
-    }
-
-    // The range after a cast to `type`. The cast keeps the order of the values
-    // when all of them have the same bits above `type`.
+    // The range after a cast to `type`.
     package Range castTo(in BasicType type) const @safe @nogc nothrow pure {
-        const all = of(type);
-        if (fits(type) || type == BasicType.bool_)
-            return type == BasicType.bool_ ? all : this;
-        const width = bitsOf(type);
-        // For a signed type a chunk of values starts at its minimum.
-        const offset = all.min;
-        const chunk = (min - offset) >> width;
-        if (chunk != (max - offset) >> width)
-            return Range(all.min, all.max, isExact);
-        const base = chunk << width;
-        return Range(min - base, max - base, isExact);
+        // `auto`: it gets the bounds.
+        auto result = isUnsigned(type)
+            ? castToUnsigned(maskOf(type))
+            : castToSigned(maskOf(type));
+        result.isExact = isExact;
+        return result;
+    }
+
+    // The type has the bits of `mask`. The cast keeps the order of the values
+    // when all of them have the same bits above `mask`.
+    private Range castToUnsigned(in ulong mask) const
+        @safe @nogc nothrow pure
+    {
+        const isOneChunk = (least.low & ~mask) == (greatest.low & ~mask)
+            && least.isNegative == greatest.isNegative;
+        return isOneChunk
+            ? Range(
+                Bound(least.low & mask, false),
+                Bound(greatest.low & mask, false),
+            )
+            : Range(Bound.zero, Bound(mask, false));
+    }
+
+    // As above. For a signed type, the values from one minimum to the next one
+    // belong together.
+    private Range castToSigned(in ulong mask) const @safe @nogc nothrow pure {
+        const halfMask = mask >> 1;
+        const half = Bound(halfMask + 1, false);
+
+        // The number of the group that `bound` is in.
+        Bound chunkOf(in Bound bound) {
+            const moved = bound + half;
+            return Bound(moved.low & ~mask, moved.isNegative);
+        }
+        // The value of the low bits of `bound`.
+        Bound valueOf(in Bound bound) {
+            const bits = bound.low & mask;
+            const isNegative = (bits & ~halfMask) != 0;
+            return Bound(isNegative ? bits | ~mask : bits, isNegative);
+        }
+
+        // Next to the greatest number, the sum above is not in 65 bits.
+        const isLeastPast = !least.isNegative && least.low > ~half.low;
+        const isGreatestPast =
+            !greatest.isNegative && greatest.low > ~half.low;
+        const isOneChunk = isLeastPast == isGreatestPast
+            && (isLeastPast || chunkOf(least) == chunkOf(greatest));
+        return isOneChunk
+            ? Range(valueOf(least), valueOf(greatest))
+            : Range(Bound(~halfMask, true), Bound(halfMask, false));
+    }
+
+    private Range opUnary(string op : "~")() const @safe @nogc nothrow pure {
+        return Range(~greatest, ~least);
+    }
+
+    private bool hasNegative() const @safe @nogc nothrow pure {
+        return least.isNegative;
+    }
+
+    // Whether the values are on the two sides of zero. The operator `~` of
+    // `Bound` can also give two bounds in the wrong order, and dmd treats them
+    // as this case.
+    private bool isSplit() const @safe @nogc nothrow pure {
+        return least.isNegative != greatest.isNegative;
+    }
+
+    // The part below zero of a split range.
+    private Range negativePart() const @safe @nogc nothrow pure {
+        return Range(least, Bound.minusOne);
+    }
+
+    // What dmd takes for the part below zero when only one operand of `&` or
+    // `|` is split: its upper bound has the bits of -1 and no sign.
+    private Range partFromLeast() const @safe @nogc nothrow pure {
+        return Range(least, Bound.greatest);
+    }
+
+    // The part of a split range that is not below zero.
+    private Range positivePart() const @safe @nogc nothrow pure {
+        return Range(Bound.zero, greatest);
     }
 }
 
@@ -67,9 +131,11 @@ package struct Range {
 package Range unionOf(in Range left, in Range right)
     @safe @nogc nothrow pure
 {
+    import std.algorithm.comparison: max, min;
+
     return Range(
-        least(left.min, right.min),
-        greatest(left.max, right.max),
+        min(left.least, right.least),
+        max(left.greatest, right.greatest),
         left.isExact && right.isExact,
     );
 }
@@ -77,214 +143,345 @@ package Range unionOf(in Range left, in Range right)
 
 // The range of an operator with one operand, whose promoted type is `type`.
 package Range rangeOf(
-    in Operator operator, in Range operand, in BasicType type,
+    in Operator operator,
+    in Range operand,
+    in BasicType type,
 ) @safe @nogc nothrow pure {
-    const minusOne = wide(-1);
-    const result = operator == Operator.negate
-        ? Range(-operand.max, -operand.min, operand.isExact)
-        : operator == Operator.complement
-        ? Range(minusOne - operand.max, minusOne - operand.min,
-            operand.isExact)
-        : operand;
+    import snakebite.failure.report: internalFailure;
+
+    // `auto`: it gets `isExact`.
+    auto result = () {
+        final switch (operator) with (Operator) {
+            case plus:
+                return Range(operand.least, operand.greatest);
+            case negate:
+                return Range(-operand.greatest, -operand.least);
+            case complement:
+                return Range(
+                    Bound.minusOne - operand.greatest,
+                    Bound.minusOne - operand.least,
+                );
+            case none, add, subtract, multiply, divide, modulo, bitAnd,
+                    bitOr, bitXor, shiftLeft, shiftRight, unsignedShiftRight,
+                    lessThan, lessOrEqual, greaterThan, greaterOrEqual,
+                    equal, notEqual, concatenate:
+                internalFailure("this operator does not have one operand");
+        }
+    }();
+    result.isExact = operand.isExact;
     return result.castTo(type);
 }
 
 
-// The range of an operator that is not a comparison, with two operands that
-// were converted to `type`.
+// The range of an operator that is not a comparison, with a left operand that
+// was converted to `type`. So was the right one, unless it is the count of a
+// shift.
 package Range rangeOf(
-    in Operator operator, in Range left, in Range right, in BasicType type,
+    in Operator operator,
+    in Range left,
+    in Range right,
+    in BasicType type,
 ) @safe @nogc nothrow pure {
-    auto result = Range.of(type);
-    result.isExact = false;
-    switch (operator) with (Operator) {
-        case add:
-            result = Range(left.min + right.min, left.max + right.max);
-            break;
-        case subtract:
-            result = Range(left.min - right.max, left.max - right.min);
-            break;
-        case multiply:
-            result = ofCorners!product(left, right);
-            break;
-        case divide:
-            result = quotient(left, right, type);
-            break;
-        case modulo:
-            result = remainder(left, right, type);
-            break;
-        case bitAnd:
-            result = intersection(left, right, type);
-            break;
-        case bitOr, bitXor:
-            result = combination(operator, left, right, type);
-            break;
-        case shiftLeft, shiftRight, unsignedShiftRight:
-            result = shifted(operator, left, right, type);
-            break;
-        default:
-    }
-    result.isExact = result.isExact && left.isExact && right.isExact;
+    import snakebite.failure.report: internalFailure;
+
+    // `auto`: it gets `isExact`.
+    auto result = () {
+        final switch (operator) with (Operator) {
+            case add:
+                return Range(
+                    left.least + right.least,
+                    left.greatest + right.greatest,
+                );
+            case subtract:
+                return Range(
+                    left.least - right.greatest,
+                    left.greatest - right.least,
+                );
+            case multiply:
+                return ofCorners!"*"(left, right);
+            case divide:
+                return quotient(left, right);
+            case modulo:
+                return remainder(left, right, type);
+            case bitAnd:
+                return intersection(left, right);
+            case bitOr:
+                return combination(left, right);
+            case bitXor:
+                return combination(
+                    intersection(left, ~right),
+                    intersection(~left, right),
+                );
+            case shiftLeft:
+                return shiftedLeft(left, right);
+            case shiftRight:
+                return shiftedRight(left, right);
+            case unsignedShiftRight:
+                return shiftedRight(left.castToUnsigned(maskOf(type)), right);
+            case none, negate, plus, complement, lessThan, lessOrEqual,
+                    greaterThan, greaterOrEqual, equal, notEqual,
+                    concatenate:
+                internalFailure("this operator does not have such a range");
+        }
+    }();
+    result.isExact = left.isExact && right.isExact;
     return result.castTo(type);
 }
 
 
 // The bounds of an operation that is monotonic in each operand.
-private Range ofCorners(alias operation)(in Range left, in Range right) {
-    const first = operation(left.min, right.min);
-    auto result = Range(first, first);
-    foreach (corner; [
-        operation(left.min, right.max),
-        operation(left.max, right.min),
-        operation(left.max, right.max),
-    ].staticArray) {
-        result.min = least(result.min, corner);
-        result.max = greatest(result.max, corner);
-    }
-    return result;
-}
-
-
-// The product, or the nearest bound when it does not fit in 65 bits: a cast of
-// a range that wide to a type of 64 bits gives all of the type.
-private Int128 product(in Int128 left, in Int128 right)
+private Range ofCorners(string op)(in Range left, in Range right)
     @safe @nogc nothrow pure
 {
-    const zero = wide(0);
-    if (left == zero || right == zero)
-        return zero;
-    const limit = wide(1) << 65;
-    const isNegative = (left < zero) != (right < zero);
-    const size = magnitude(left) > limit / magnitude(right)
-        ? limit : magnitude(left) * magnitude(right);
-    return isNegative ? -size : size;
-}
-
-
-private Range quotient(in Range left, in Range right, in BasicType type)
-    @safe @nogc nothrow pure
-{
-    const zero = wide(0);
-    const one = wide(1);
-    if (right.min == zero && right.max == zero)
-        return Range.of(type);
-
-    static Int128 divided(in Int128 a, in Int128 b) {
-        return a / b;
-    }
-    // Zero is no divisor, so the ones nearest to it are -1 and 1.
-    if (right.min >= zero || right.max <= zero) {
-        const divisors = Range(
-            right.min == zero ? one : right.min,
-            right.max == zero ? -one : right.max,
-        );
-        return ofCorners!divided(left, divisors);
-    }
-    return unionOf(
-        ofCorners!divided(left, Range(right.min, -one)),
-        ofCorners!divided(left, Range(one, right.max)),
+    return rangeAround(
+        left.least.opBinary!op(right.least),
+        left.least.opBinary!op(right.greatest),
+        left.greatest.opBinary!op(right.least),
+        left.greatest.opBinary!op(right.greatest),
     );
 }
 
 
-private Range remainder(in Range left, in Range right, in BasicType type)
-    @safe @nogc nothrow pure
-{
-    const zero = wide(0);
-    if (right.min == zero && right.max == zero)
-        return Range.of(type);
-    // The remainder has the sign of the left operand.
-    const largest =
-        greatest(magnitude(right.min), magnitude(right.max)) - wide(1);
+private Range rangeAround(in Bound[4] bounds...) @safe @nogc nothrow pure {
+    import std.algorithm.comparison: max, min;
+
     return Range(
-        left.min < zero ? greatest(left.min, -largest) : zero,
-        left.max > zero ? least(left.max, largest) : zero,
+        min(bounds[0], bounds[1], bounds[2], bounds[3]),
+        max(bounds[0], bounds[1], bounds[2], bounds[3]),
     );
+}
+
+
+private Range quotient(in Range dividend, in Range divisor)
+    @safe @nogc nothrow pure
+{
+    if (divisor.least.low == 0 && divisor.greatest.low == 0)
+        return Range(Bound.least, Bound.greatest);
+
+    // A bound of the divisor that is zero moves by one, away from zero for the
+    // lower one. dmd changes the low bits alone.
+    Range usable = divisor;
+    if (usable.greatest.low == 0)
+        --usable.greatest.low;
+    else if (usable.least.low == 0)
+        ++usable.least.low;
+
+    if (usable.isSplit)
+        // The divisors nearest to zero give the greatest quotients.
+        return rangeAround(
+            -dividend.least,
+            dividend.least,
+            -dividend.greatest,
+            dividend.greatest,
+        );
+    if (!dividend.least.isNegative && !dividend.greatest.isNegative
+            && !usable.least.isNegative && !usable.greatest.isNegative)
+        return Range(
+            dividend.least / usable.greatest,
+            dividend.greatest / usable.least,
+        );
+    return ofCorners!"/"(dividend, usable);
+}
+
+
+private Range remainder(
+    in Range dividend,
+    in Range divisor,
+    in BasicType type,
+) @safe @nogc nothrow pure {
+    import std.algorithm.comparison: max, min;
+
+    // The divisor with the greatest magnitude, as a negative number.
+    const farthest = divisor.greatest.isNegative
+        ? divisor.least
+        : min(-divisor.greatest, divisor.least);
+    // Only a divisor that is always zero is not less than zero here.
+    if (!farthest.isNegative)
+        return Range.of(type);
+
+    // A remainder has the sign of the dividend, and is nearer to zero than
+    // the divisor and not farther than the dividend.
+    const least = farthest + Bound(1, false);
+    const greatest = -least;
+    return Range(
+        dividend.least.isNegative ? max(dividend.least, least) : Bound.zero,
+        dividend.greatest.isNegative
+            ? Bound.zero
+            : min(dividend.greatest, greatest),
+    );
+}
+
+
+private Range shiftedLeft(in Range value, in Range count)
+    @safe @nogc nothrow pure
+{
+    const counts = countsOf(count);
+    const forLeast =
+        value.least.isNegative ? counts.greatest : counts.least;
+    const forGreatest =
+        value.greatest.isNegative ? counts.least : counts.greatest;
+    return Range(value.least << forLeast, value.greatest << forGreatest);
+}
+
+
+private Range shiftedRight(in Range value, in Range count)
+    @safe @nogc nothrow pure
+{
+    const counts = countsOf(count);
+    const forLeast =
+        value.least.isNegative ? counts.least : counts.greatest;
+    const forGreatest =
+        value.greatest.isNegative ? counts.greatest : counts.least;
+    return Range(value.least >> forLeast, value.greatest >> forGreatest);
+}
+
+
+// The counts of a shift: each one when `count` can be negative.
+private Range countsOf(in Range count) @safe @nogc nothrow pure {
+    enum numBits = 8 * ulong.sizeof;
+    return count.hasNegative ? Range(Bound.zero, Bound(numBits, false)) : count;
 }
 
 
 // The range of `&`.
-private Range intersection(in Range left, in Range right, in BasicType type)
+private Range intersection(in Range left, in Range right)
     @safe @nogc nothrow pure
 {
-    const zero = wide(0);
-    if (left.min < zero && right.min < zero) {
-        auto result = bitsOfBoth(left, right);
-        // With -1 on the other side, the result is each value of the type.
-        const minusOne = wide(-1);
-        result.isExact = (left.isAllOf(type) && right.max >= minusOne)
-            || (right.isAllOf(type) && left.max >= minusOne);
-        return result;
-    }
-    const max = left.min < zero ? right.max
-        : right.min < zero ? left.max
-        : least(left.max, right.max);
-    return Range(zero, max, left.isAllOf(type) || right.isAllOf(type));
+    if (!left.isSplit && !right.isSplit)
+        return Range(leastOfAnd(left, right), greatestOfAnd(left, right));
+    if (left.isSplit && right.isSplit)
+        // The least result is of two negative numbers. The greatest is a
+        // positive number and -1.
+        return Range(
+            leastOfAnd(left.negativePart, right.negativePart),
+            left.greatest.low > right.greatest.low
+                ? left.greatest
+                : right.greatest,
+        );
+    if (left.isSplit)
+        return intersection(right, left);
+    const negative = right.partFromLeast;
+    const positive = right.positivePart;
+    return unionOf(
+        Range(leastOfAnd(left, negative), greatestOfAnd(left, negative)),
+        Range(leastOfAnd(left, positive), greatestOfAnd(left, positive)),
+    );
 }
 
 
-// The range of `|` and `^`.
-private Range combination(
-    in Operator operator, in Range left, in Range right, in BasicType type,
-) @safe @nogc nothrow pure {
-    const zero = wide(0);
-    auto result = bitsOfBoth(left, right);
-    // With an operand that can be each value of the type, the result can be
-    // almost each one, so it fits in no narrower type. A `|` with an operand
-    // that is always negative is the exception.
-    result.isExact = (left.isAllOf(type) || right.isAllOf(type))
-        && (operator == Operator.bitXor
-            || (left.max >= zero && right.max >= zero));
-    return result;
-}
-
-
-// The values that have no more significant bits than those of both ranges.
-private Range bitsOfBoth(in Range left, in Range right)
+// The range of `|`.
+private Range combination(in Range left, in Range right)
     @safe @nogc nothrow pure
 {
-    const zero = wide(0);
-    const min = least(left.min, right.min);
-    const max = greatest(left.max, right.max);
-    auto limit = wide(1);
-    while (limit <= max || -limit > min)
-        limit = limit << 1;
-    return Range(min < zero ? -limit : zero, limit - wide(1));
+    if (!left.isSplit && !right.isSplit)
+        return Range(leastOfOr(left, right), greatestOfOr(left, right));
+    if (left.isSplit && right.isSplit)
+        // The greatest result is of two positive numbers. The least is a
+        // negative number and 0.
+        return Range(
+            left.least.low < right.least.low ? left.least : right.least,
+            greatestOfOr(left.positivePart, right.positivePart),
+        );
+    if (left.isSplit)
+        return combination(right, left);
+    const negative = right.partFromLeast;
+    const positive = right.positivePart;
+    return unionOf(
+        Range(leastOfOr(left, negative), greatestOfOr(left, negative)),
+        Range(leastOfOr(left, positive), greatestOfOr(left, positive)),
+    );
 }
 
 
-private Range shifted(
-    in Operator operator, in Range left, in Range count, in BasicType type,
-) @safe @nogc nothrow pure {
-    const last = wide(bitsOf(type) - 1);
-    const isInRange = count.min >= wide(0) && count.max <= last;
-    const counts = isInRange ? count : Range(wide(0), last);
+private Bound leastOfOr(in Range left, in Range right)
+    @safe @nogc nothrow pure
+{
+    return ~greatestOfAnd(~left, ~right);
+}
 
-    static Int128 up(in Int128 value, in Int128 count) {
-        return product(value, wide(1) << cast(uint) count.data.lo);
+
+private Bound leastOfAnd(in Range left, in Range right)
+    @safe @nogc nothrow pure
+{
+    return ~greatestOfOr(~left, ~right);
+}
+
+
+// The bit that the two functions below start at. They go over the bits from
+// there, and set each one that a value of each range can give. When a bit of a
+// result does not need the bits after it in one operand, that operand can have
+// all of them.
+private enum ulong highestBit = 1UL << 63;
+
+
+private Bound greatestOfOr(in Range left, in Range right)
+    @safe @nogc nothrow pure
+{
+    const differing = left.greatest.low ^ right.greatest.low;
+    const common = left.greatest.low & right.greatest.low;
+    ulong leftLeast = left.least.low;
+    ulong rightLeast = right.least.low;
+    bool isNegative;
+    // The operator `~` of `Bound` can give a range whose bounds are in the
+    // wrong order, so each combination of signs can be here.
+    if (left.greatest.isNegative != right.greatest.isNegative) {
+        isNegative = true;
+        if (left.greatest.isNegative) {
+            if (!left.least.isNegative)
+                leftLeast = 0;
+            if (!right.least.isNegative)
+                rightLeast = 0;
+        }
+    } else if (left.least.isNegative && right.least.isNegative)
+        isNegative = true;
+    else if (left.greatest.isNegative)
+        return Bound.greatest;
+
+    ulong result;
+    for (ulong bit = highestBit; bit != 0; bit >>= 1) {
+        if (differing & bit) {
+            result |= bit;
+            if (left.greatest.low & bit) {
+                if ((leftLeast & bit) == 0)
+                    leftLeast = 0;
+            } else if ((rightLeast & bit) == 0)
+                rightLeast = 0;
+        } else if (leftLeast & rightLeast & bit)
+            result |= bit;
+        else if (common & bit) {
+            // One operand can have the bit, and the other one all bits after
+            // it.
+            result |= bit | (bit - 1);
+            break;
+        }
     }
-    static Int128 down(in Int128 value, in Int128 count) {
-        return value >> cast(uint) count.data.lo;
+    return Bound(result, isNegative);
+}
+
+
+private Bound greatestOfAnd(in Range left, in Range right)
+    @safe @nogc nothrow pure
+{
+    ulong leftLeast = left.least.low;
+    ulong rightLeast = right.least.low;
+    ulong leftGreatest = left.greatest.low;
+    ulong rightGreatest = right.greatest.low;
+    ulong result;
+    for (ulong bit = highestBit; bit != 0; bit >>= 1) {
+        if (leftGreatest & rightGreatest & bit) {
+            result |= bit;
+            if ((leftLeast & bit) == 0)
+                leftLeast = 0;
+            if ((rightLeast & bit) == 0)
+                rightLeast = 0;
+        } else if ((leftLeast & bit) == 0 && (leftGreatest & bit) != 0)
+            leftGreatest |= bit - 1;
+        else if ((rightLeast & bit) == 0 && (rightGreatest & bit) != 0)
+            rightGreatest |= bit - 1;
     }
-    if (operator == Operator.shiftLeft)
-        return ofCorners!up(left, counts);
-    const value = operator == Operator.unsignedShiftRight
-        ? left.castTo(unsignedOf(type)) : left;
-    return ofCorners!down(value, counts);
-}
-
-
-private BasicType unsignedOf(in BasicType type) @safe @nogc nothrow pure {
-    return type == BasicType.int_ ? BasicType.uint_
-        : type == BasicType.long_ ? BasicType.ulong_ : type;
-}
-
-
-private uint bitsOf(in BasicType type) @safe @nogc nothrow pure {
-    import snakebite.frontends.rules.types: factsOf;
-
-    enum bitsPerByte = 8;
-    return cast(uint) type.factsOf.size * bitsPerByte;
+    const isNegative =
+        left.greatest.isNegative && right.greatest.isNegative;
+    return Bound(result, isNegative);
 }
 
 
@@ -295,22 +492,14 @@ private bool isUnsigned(in BasicType type) @safe @nogc nothrow pure {
 }
 
 
-private Int128 least(in Int128 a, in Int128 b) @safe @nogc nothrow pure {
-    return b < a ? b : a;
-}
+// The bits that a value of `type` can have.
+private ulong maskOf(in BasicType type) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.types: factsOf;
 
-
-private Int128 greatest(in Int128 a, in Int128 b) @safe @nogc nothrow pure {
-    return a < b ? b : a;
-}
-
-
-private Int128 magnitude(in Int128 value) @safe @nogc nothrow pure {
-    return value < wide(0) ? -value : value;
-}
-
-
-// A bound of 128 bits: `long` and `ulong` values and their sums fit.
-private Int128 wide(in long value) @safe @nogc nothrow pure {
-    return Int128(value);
+    if (type == BasicType.bool_)
+        return 1;
+    enum bitsPerByte = 8;
+    const numUnusedBits =
+        bitsPerByte * (ulong.sizeof - type.factsOf.size);
+    return ulong.max >> numUnusedBits;
 }

@@ -23,6 +23,14 @@ The snakebite process and the compiled code linked into it, druntime
 included.
 _Avoid_: native side, runtime
 
+**Fused frontend**:
+The frontend that reads D source text and writes bytecode as it goes: it
+builds no tree of the program, and no dmd code runs. An option selects it. It
+stops at compile time at a construct that it does not implement, and the
+dmd frontend, the default, prints the errors of a program that is not
+valid D (ADR-0022).
+_Avoid_: new frontend, fast frontend, fused compiler
+
 **Barrier**:
 The boundary between guest and host code. A call that crosses the
 barrier in either direction is an FFI call.

@@ -35,9 +35,9 @@ package static struct CompileBuffer(T) {
         data = _storage[0 .. count + 1];
     }
 
-    // Takes back the elements after the first `count`.
-    void truncate(in size_t count) {
-        data = _storage[0 .. count];
+    // Takes back the elements after the first `numElements`.
+    void truncate(in size_t numElements) {
+        data = _storage[0 .. numElements];
     }
 }
 

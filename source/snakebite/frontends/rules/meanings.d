@@ -4,18 +4,23 @@ module snakebite.frontends.rules.meanings;
 private:
 
 
+import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
-import snakebite.frontends.syntax.numbertable: mixed;
+import snakebite.frontends.syntax.numbers:
+    ModuleIndex, Number, TemplateIndex;
 import snakebite.frontends.syntax.representation: BasicType;
 
 
+// The place of an instance in `Instances`.
+package(snakebite.frontends) alias InstanceIndex = Number!"instance";
+
+
 // What a name or an expression stands for at compile time: a type, a value, a
-// symbol, or a sequence of them. Two meanings are the same if their numbers
-// are equal.
+// symbol, or a sequence of them. Two meanings are the same if they are equal.
 package(snakebite.frontends) struct Meaning {
     package enum Kind : ubyte {
-        // There is no meaning; the index says why.
+        // There is no meaning: `Absence` says why.
         none,
         type,
         value,
@@ -23,22 +28,35 @@ package(snakebite.frontends) struct Meaning {
         sequence,
     }
 
+    private enum Absence : uint {
+        unset,
+        invalid,
+        open,
+        inProgress,
+    }
+
     private enum uint numIndexBits = 29;
+    // The kind, and then the `Absence`, the number of the type, or the place
+    // of the item in `Meanings`.
     private uint _bits;
 
-    private this(in Kind kind, in uint index) @safe @nogc nothrow pure {
+    private this(in Kind kind, in uint index) @safe @nogc nothrow pure
+    in (index < 1 << numIndexBits)
+    {
         _bits = kind << numIndexBits | index;
     }
 
     // The declaration of the name was not read, or it is not in this
     // instance.
-    package enum Meaning unset = Meaning(Kind.none, 0);
+    package enum Meaning unset = Meaning(Kind.none, Absence.unset);
     // The source has an error.
-    package(snakebite.frontends) enum Meaning invalid = Meaning(Kind.none, 1);
+    package(snakebite.frontends) enum Meaning invalid =
+        Meaning(Kind.none, Absence.invalid);
     // A parameter of a template that no argument is bound to yet.
-    package enum Meaning open = Meaning(Kind.none, 2);
+    package enum Meaning open = Meaning(Kind.none, Absence.open);
     // The meaning is not known before something that asks for it ends.
-    package enum Meaning inProgress = Meaning(Kind.none, 3);
+    package enum Meaning inProgress =
+        Meaning(Kind.none, Absence.inProgress);
 
     package this(in Type type) @safe @nogc nothrow pure {
         this(Kind.type, type.number);
@@ -48,12 +66,8 @@ package(snakebite.frontends) struct Meaning {
         return cast(Kind) (_bits >> numIndexBits);
     }
 
-    package uint index() const @safe @nogc nothrow pure {
+    private uint index() const @safe @nogc nothrow pure {
         return _bits & ((1 << numIndexBits) - 1);
-    }
-
-    package uint number() const @safe @nogc nothrow pure {
-        return _bits;
     }
 
     package bool isType() const @safe @nogc nothrow pure {
@@ -100,12 +114,11 @@ package struct TypedValue {
 
 // Templates that one name declares in one scope.
 package struct Symbol {
-    // The number of the module.
-    package uint module_;
-    // The index in `Representation.templates` of the first one.
-    package uint template_;
-    // The instance that has the scope, or `Instances.none`.
-    package uint instance;
+    package ModuleIndex module_;
+    // The first one: see `Template.nextOverload`.
+    package TemplateIndex template_;
+    // The instance that has the scope, or none for a module.
+    package InstanceIndex instance;
     // Whether it stands for `template_` alone.
     package bool isAlone;
 }
@@ -117,6 +130,7 @@ package struct Meanings {
     @safe nothrow pure:
 
     package TypeTable types;
+    alias types this;
     private Table!TypedValue _values;
     private Table!Symbol _symbols;
     private Sequences _sequences;
@@ -126,7 +140,13 @@ package struct Meanings {
 
     // `numExpected` is an estimate of the number of types.
     package this(in size_t numExpected) {
+        // A module of traits has few values, symbols and sequences.
+        enum numExpectedOthers = 64;
+
         types = TypeTable(numExpected);
+        _values = Table!TypedValue(numExpectedOthers);
+        _symbols = Table!Symbol(numExpectedOthers);
+        _sequences = Sequences(numExpectedOthers);
         foreach (value; [false, true])
             ofValue(TypedValue(Type(BasicType.bool_), value));
     }
@@ -138,7 +158,7 @@ package struct Meanings {
     package TypedValue valueOf(in Meaning meaning) const @nogc
     in (meaning.isValue)
     {
-        return _values.items[meaning.index];
+        return _values[meaning.index];
     }
 
     package Meaning ofSymbol(in Symbol symbol) {
@@ -148,7 +168,7 @@ package struct Meanings {
     package Symbol symbolOf(in Meaning meaning) const @nogc
     in (meaning.isSymbol)
     {
-        return _symbols.items[meaning.index];
+        return _symbols[meaning.index];
     }
 
     // The sequence of `items`, none of which is a sequence.
@@ -156,10 +176,20 @@ package struct Meanings {
         return Meaning(Meaning.Kind.sequence, _sequences.intern(items));
     }
 
-    package const(Meaning)[] itemsOf(in Meaning meaning) const @nogc
+    // The items of the sequence `meaning`. They stay where they are only
+    // until a new sequence is made.
+    package const(Meaning)[] itemsOf(in Meaning meaning) const @nogc return
     in (meaning.isSequence)
     {
-        return _sequences.itemsOf(meaning.index);
+        return _sequences[meaning.index];
+    }
+
+    // A sequence of one item means that item where D needs one thing.
+    package Meaning ofOne(in Meaning meaning) const @nogc {
+        if (!meaning.isSequence)
+            return meaning;
+        const items = itemsOf(meaning);
+        return items.length == 1 ? items[0] : Meaning.invalid;
     }
 }
 
@@ -168,110 +198,81 @@ package struct Meanings {
 private struct Table(T) {
     @safe nothrow pure:
 
-    @disable this(this);
+    private alias Index = Number!"item";
+    private Column!(T, Index) _items;
+    private HashIndex!Index _index;
 
-    package Column!T items;
-    // The index in `items` plus one, or 0 for a free slot.
-    private uint[] _slots;
+    @disable this(this);
+    @disable this();
+
+    private this(in size_t numExpected) {
+        _items = typeof(_items)(numExpected);
+        _index = HashIndex!Index(numExpected);
+    }
+
+    private T opIndex(in uint index) const @nogc {
+        return _items[Index(index)];
+    }
 
     private uint intern(in T item) {
-        if (2 * (items.length + 1) > _slots.length)
-            grow;
-        const slot = slotOf(item);
-        if (_slots[slot] == 0)
-            _slots[slot] = items.put(item) + 1;
-        return _slots[slot] - 1;
-    }
+        import snakebite.frontends.rules.hashindex: hashOf;
 
-    private size_t slotOf(in T item) const @nogc {
-        const mask = _slots.length - 1;
-        size_t slot = hashOf(item) & mask;
-        while (_slots[slot] != 0 && items[_slots[slot] - 1] != item)
-            slot = (slot + 1) & mask;
-        return slot;
-    }
-
-    private static uint hashOf(in T item) @nogc {
-        uint hash;
-        foreach (field; item.tupleof) {
-            static if (is(typeof(field) : const Type))
-                hash = mixed(hash, field.number);
-            else {
-                hash = mixed(hash, cast(uint) field);
-                static if (field.sizeof > uint.sizeof)
-                    hash = mixed(hash, cast(uint) (field >> 32));
-            }
-        }
-        return hash;
-    }
-
-    private void grow() {
-        enum firstCapacity = 64;
-
-        _slots = new uint[
-            _slots.length == 0 ? firstCapacity : 2 * _slots.length];
-        foreach (index, item; items.items)
-            _slots[slotOf(item)] = cast(uint) index + 1;
+        const hash = hashOf(item);
+        const known =
+            _index.find(hash, (in Index index) => _items[index] == item);
+        if (!known.isNone)
+            return known.value;
+        const index = _items.put(item);
+        _index.add(hash, index);
+        return index.value;
     }
 }
 
 
+// Sequences of meanings, each of them one time.
 private struct Sequences {
     @safe nothrow pure:
 
-    @disable this(this);
-
-    private static struct Entry {
+    private static struct Extent {
         private uint start;
         private uint length;
-        private uint hash;
     }
 
-    private Column!Entry _entries;
+    private alias Index = Number!"sequence";
+    private Column!(Extent, Index) _extents;
     private Column!Meaning _items;
-    // The index in `_entries` plus one, or 0 for a free slot.
-    private uint[] _slots;
+    private HashIndex!Index _index;
 
-    private const(Meaning)[] itemsOf(in uint index) const @nogc {
-        const entry = _entries[index];
-        return _items.items[entry.start .. entry.start + entry.length];
+    @disable this(this);
+    @disable this();
+
+    private this(in size_t numExpected) {
+        _extents = typeof(_extents)(numExpected);
+        _index = HashIndex!Index(numExpected);
+    }
+
+    private const(Meaning)[] opIndex(in uint index) const @nogc return {
+        const extent = _extents[Index(index)];
+        return _items.items[extent.start .. extent.start + extent.length];
     }
 
     private uint intern(in Meaning[] items) {
-        if (2 * (_entries.length + 1) > _slots.length)
-            grow;
-        uint hash = cast(uint) items.length;
-        foreach (item; items)
-            hash = mixed(hash, item.number);
+        import snakebite.frontends.rules.hashindex: hashOf;
+        import snakebite.frontends.syntax.numbertable: mixed;
 
-        const mask = _slots.length - 1;
-        size_t slot = hash & mask;
-        while (_slots[slot] != 0) {
-            const index = _slots[slot] - 1;
-            if (_entries[index].hash == hash && itemsOf(index) == items)
-                return index;
-            slot = (slot + 1) & mask;
-        }
+        uint hash;
+        foreach (item; items)
+            hash = mixed(hash, hashOf(item));
+        const known =
+            _index.find(hash, (in Index index) => this[index.value] == items);
+        if (!known.isNone)
+            return known.value;
         const start = _items.length;
         foreach (item; items)
             _items.put(item);
         const index =
-            _entries.put(Entry(start, cast(uint) items.length, hash));
-        _slots[slot] = index + 1;
-        return index;
-    }
-
-    private void grow() {
-        enum firstCapacity = 64;
-
-        _slots = new uint[
-            _slots.length == 0 ? firstCapacity : 2 * _slots.length];
-        const mask = _slots.length - 1;
-        foreach (index, entry; _entries.items) {
-            size_t slot = entry.hash & mask;
-            while (_slots[slot] != 0)
-                slot = (slot + 1) & mask;
-            _slots[slot] = cast(uint) index + 1;
-        }
+            _extents.put(Extent(start, cast(uint) items.length));
+        _index.add(hash, index);
+        return index.value;
     }
 }

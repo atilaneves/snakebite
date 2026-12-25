@@ -4,9 +4,11 @@ module snakebite.frontends.syntax.skimmer;
 private:
 
 
-import snakebite.frontends.syntax.lexer: Lexer;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.parser: addModuleBlock, Validity;
+import snakebite.frontends.syntax.lexer: Lexer;
+import snakebite.frontends.syntax.numbers:
+    ConditionIndex, IdentifierNumber, ImportIndex;
+import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation:
     Condition, Declaration, Import, Representation, Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -16,10 +18,17 @@ import snakebite.frontends.syntax.token: Keyword, Token;
 // gets the name and the place of each declaration, and the imports. Nothing
 // else of the declarations is read: a block that makes a scope of its own,
 // such as the body of a template, is only passed over.
+//
+// The files of the compiler are the only modules that a program can import, so
+// nothing looks here for the characters that the parser stops at.
 package(snakebite.frontends) Validity skim(
-    Representation* syntax, Identifiers* identifiers,
-) @safe nothrow {
+    Representation* syntax,
+    Identifiers* identifiers,
+) @safe {
+    import snakebite.frontends.syntax.parser: addModuleBlock;
+
     addModuleBlock(*syntax);
+    // `auto`: it goes over the text.
     auto skimmer = Skimmer(syntax, Lexer(syntax.source, identifiers));
     skimmer.advance;
     skimmer.declarations(Skimmer.Context.init, Token.Kind.end);
@@ -29,53 +38,38 @@ package(snakebite.frontends) Validity skim(
 
 // Moves `lexer` from the start of a declaration to the byte after it.
 package Validity skipDeclaration(Representation* syntax, ref Lexer lexer)
-    @safe nothrow
+    @safe
 {
+    // `auto`: it goes over the text.
     auto skimmer = Skimmer(syntax, lexer);
-    skimmer._discards = true;
-    skimmer.advance;
-    // `auto`: an attribute can change it.
-    auto context = Skimmer.Context.init;
-    skimmer.declaration(context);
-    lexer.moveTo(skimmer._previousEnd);
-    return skimmer._validity;
+    skimmer._isDiscarded = true;
+    return skimmer.readOne(lexer);
 }
 
 
 // Reads the import declaration at the start of the text of `lexer`, and moves
 // `lexer` after it. The names that it binds are declared in the module.
-package Validity readImport(Representation* syntax, ref Lexer lexer)
-    @safe nothrow
-{
-    return readImport(syntax, lexer, /*isLocal*/ false);
+package Validity readImport(Representation* syntax, ref Lexer lexer) @safe {
+    // `auto`: it goes over the text.
+    auto skimmer = Skimmer(syntax, lexer);
+    return skimmer.readOne(lexer);
 }
 
 
 // As `readImport`, for an import in a template. The names that it binds are
 // the last ones of `Representation.declarations`, but not names of the module.
 package Validity readLocalImport(Representation* syntax, ref Lexer lexer)
-    @safe nothrow
+    @safe
 {
-    return readImport(syntax, lexer, /*isLocal*/ true);
-}
-
-
-private Validity readImport(
-    Representation* syntax, ref Lexer lexer, in bool isLocal,
-) @safe nothrow {
+    // `auto`: it goes over the text.
     auto skimmer = Skimmer(syntax, lexer);
-    skimmer._isLocal = isLocal;
-    skimmer.advance;
-    // `auto`: an attribute can change it.
-    auto context = Skimmer.Context.init;
-    skimmer.declaration(context);
-    lexer.moveTo(skimmer._previousEnd);
-    return skimmer._validity;
+    skimmer._isLocal = true;
+    return skimmer.readOne(lexer);
 }
 
 
 private struct Skimmer {
-    @safe nothrow:
+    @safe:
 
     private Representation* _syntax;
     private Lexer _lexer;
@@ -84,14 +78,14 @@ private struct Skimmer {
     private uint _previousEnd;
     private Validity _validity = Validity.valid;
     // Whether the text is in a branch of a `version` that is not taken.
-    private bool _discards;
+    private bool _isDiscarded;
     // Whether the text is in a template: its names are not of the module.
     private bool _isLocal;
 
     // What the text around a declaration says of it.
     private static struct Context {
         private Visibility visibility;
-        private uint condition = Declaration.none;
+        private ConditionIndex condition;
         // An import is private unless the source says `public`.
         private bool isPublicImport;
     }
@@ -101,13 +95,31 @@ private struct Skimmer {
         _lexer = lexer;
     }
 
+    // Reads the declaration at the start of the text, and moves `lexer` after
+    // it.
+    private Validity readOne(ref Lexer lexer) {
+        advance;
+        Context context;
+        declaration(context);
+        lexer.moveTo(_previousEnd);
+        return _validity;
+    }
+
     private void advance() {
         _previousEnd = _token.end;
         if (_validity == Validity.invalid)
             return;
         _token = _lexer.next;
         if (_token == Token.Kind.malformed)
-            fail;
+            failInLexer;
+    }
+
+    // As in the parser: the lexer found an error, or something that it does
+    // not have.
+    private void failInLexer() {
+        if (_lexer.missing !is null)
+            _syntax.notImplementedAt(_token.start, _lexer.missing);
+        fail;
     }
 
     // As in the parser, each token after an error is the end of the text.
@@ -116,8 +128,8 @@ private struct Skimmer {
         _token = Token(Token.Kind.end, _token.start, _token.start);
     }
 
-    private bool accept(T)(in T token) {
-        if (_token != token)
+    private bool accept(Wanted)(in Wanted wanted) {
+        if (_token != wanted)
             return false;
         advance;
         return true;
@@ -134,7 +146,7 @@ private struct Skimmer {
             _token.end = _lexer.position;
             advance;
         } else
-            fail;
+            failInLexer;
     }
 
     // Moves after the parentheses that the token opens.
@@ -170,6 +182,7 @@ private struct Skimmer {
 
     // One declaration. An attribute with `:` after it changes `context`.
     private void declaration(ref Context context) {
+        // `auto`: the attributes of the declaration change it.
         auto own = context;
         while (true) {
             const attribute = _token;
@@ -186,7 +199,7 @@ private struct Skimmer {
                 return staticIf(own);
             if (attribute == Keyword.static_ && (_token == Keyword.foreach_
                     || _token == Keyword.foreach_reverse_)) {
-                _syntax.hasHiddenNames = _syntax.hasHiddenNames || !_discards;
+                hideNames;
                 advance;
                 skipParentheses;
                 return skipped(own);
@@ -200,7 +213,7 @@ private struct Skimmer {
             return functionOrVariables(own, _token.start);
 
         const start = _token.start;
-        with (Keyword) switch (_token.identifier) {
+        with (Keyword) switch (_token.keyword) {
             case import_:
                 return importDeclaration(own);
             case version_:
@@ -219,7 +232,7 @@ private struct Skimmer {
                 advance;
                 if (_token == template_)
                     return named(own, start);
-                _syntax.hasHiddenNames = _syntax.hasHiddenNames || !_discards;
+                hideNames;
                 return skipTo(Token.Kind.semicolon);
             case template_, struct_, class_, union_, interface_:
                 return named(own, start);
@@ -229,6 +242,12 @@ private struct Skimmer {
             default:
                 return functionOrVariables(own, start);
         }
+    }
+
+    // The declaration can declare names that nothing knows.
+    private void hideNames() {
+        if (!_isDiscarded)
+            _syntax.hasHiddenNames = true;
     }
 
     // Accepts an attribute, which is not the start of a type.
@@ -247,7 +266,7 @@ private struct Skimmer {
         }
         if (!_token.isKeyword)
             return false;
-        with (Keyword) switch (_token.identifier) {
+        with (Keyword) switch (_token.keyword) {
             case public_, export_:
                 context.visibility = Visibility.public_;
                 context.isPublicImport = true;
@@ -261,7 +280,8 @@ private struct Skimmer {
             case package_:
                 advance;
                 context.visibility = _token == Token.Kind.parenOpen
-                    ? Visibility.namedPackage : Visibility.package_;
+                    ? Visibility.namedPackage
+                    : Visibility.package_;
                 context.isPublicImport = false;
                 skipOptionalParentheses;
                 return true;
@@ -308,16 +328,16 @@ private struct Skimmer {
     private void skipped(Context context) {
         if (_token == Token.Kind.braceOpen)
             return skipBlock;
-        const outer = _discards;
-        _discards = true;
+        const outer = _isDiscarded;
+        _isDiscarded = true;
         declaration(context);
-        _discards = outer;
+        _isDiscarded = outer;
     }
 
     private void versionDeclaration(Context context) {
         advance;
         if (accept(Token.Kind.assign)) {
-            if (!_discards && _token.isName)
+            if (!_isDiscarded && _token.isName)
                 _syntax.versions.define(_token.identifier);
             advance;
             return expect(Token.Kind.semicolon);
@@ -348,71 +368,76 @@ private struct Skimmer {
         const start = _token.start;
         skipParentheses;
         const outer = context.condition;
-        const condition =
+        context.condition =
             _syntax.conditions.put(Condition(start, /*isElse*/ false, outer));
-        auto branch = context;
-        branch.condition = condition;
-        blockOrDeclaration(branch);
+        blockOrDeclaration(context);
         if (!accept(Keyword.else_))
             return;
-        const otherwise =
+        context.condition =
             _syntax.conditions.put(Condition(start, /*isElse*/ true, outer));
-        branch.condition = otherwise;
-        blockOrDeclaration(branch);
+        blockOrDeclaration(context);
     }
 
     private void importDeclaration(in Context context) {
         // `import a.b, c = d, e: x, y = z;`
         do {
             advance;
-            Import import_ = {
-                start: _token.start,
-                firstPart: _syntax.paths.length,
-                isPublic: context.isPublicImport,
-                isOpen: true,
-                condition: context.condition,
-            };
-            do {
-                const part = _token;
-                advance;
-                if (accept(Token.Kind.assign)) {
-                    // The name before it is one for the module.
-                    declare(context, part.identifier, import_.start);
-                    import_.isOpen = false;
-                    _syntax.paths.put(_token.identifier);
-                    advance;
-                } else
-                    _syntax.paths.put(part.identifier);
-            } while (accept(Token.Kind.dot));
-            import_.numParts = _syntax.paths.length - import_.firstPart;
-            const isSelective = _token == Token.Kind.colon;
-            import_.isOpen = import_.isOpen && !isSelective;
-            uint index = Declaration.none;
-            if (!_discards)
-                index = _syntax.imports.put(import_);
-            if (isSelective)
+            const import_ = importedModule(context);
+            const index = _isDiscarded
+                ? ImportIndex.init
+                : _syntax.imports.put(import_);
+            if (_token == Token.Kind.colon)
                 return bindings(context, index, import_.isPublic);
         } while (_token == Token.Kind.comma);
         expect(Token.Kind.semicolon);
     }
 
+    // `a.b` or `c = a.b`, and whether a `:` follows it.
+    private Import importedModule(in Context context) {
+        Import import_ = {
+            start: _token.start,
+            isPublic: context.isPublicImport,
+            isOpen: true,
+            condition: context.condition,
+            firstPart: _syntax.paths.length,
+        };
+        do {
+            const part = _token;
+            advance;
+            if (accept(Token.Kind.assign)) {
+                // The name before it is one for the module.
+                declare(context, part.identifier, import_.start);
+                import_.isOpen = false;
+                _syntax.paths.put(_token.identifier);
+                advance;
+            } else
+                _syntax.paths.put(part.identifier);
+        } while (accept(Token.Kind.dot));
+        import_.numParts = _syntax.paths.length - import_.firstPart;
+        import_.isOpen = import_.isOpen && _token != Token.Kind.colon;
+        return import_;
+    }
+
     private void bindings(
-        in Context context, in uint import_, in bool isPublic,
+        in Context context,
+        in ImportIndex import_,
+        in bool isPublic,
     ) {
         do {
             advance;
             const name = _token;
             advance;
-            uint importedName = name.identifier;
-            if (accept(Token.Kind.assign)) {
-                importedName = _token.identifier;
+            const isRenamed = accept(Token.Kind.assign);
+            const importedName =
+                isRenamed ? _token.identifier : name.identifier;
+            if (isRenamed)
                 advance;
-            }
-            if (_discards)
+            if (_isDiscarded || _validity == Validity.invalid)
                 continue;
-            Declaration declaration = {
+            const Declaration declaration = {
                 visibility: isPublic
-                    ? Visibility.public_ : Visibility.private_,
+                    ? Visibility.public_
+                    : Visibility.private_,
                 name: _syntax.nameOf(name.identifier),
                 start: name.start,
                 condition: context.condition,
@@ -428,11 +453,13 @@ private struct Skimmer {
     }
 
     private void declare(
-        in Context context, in uint identifier, in uint start,
+        in Context context,
+        in IdentifierNumber identifier,
+        in uint start,
     ) {
-        if (_discards)
+        if (_isDiscarded)
             return;
-        Declaration declaration = {
+        const Declaration declaration = {
             visibility: context.visibility,
             name: _syntax.nameOf(identifier),
             start: start,
@@ -602,8 +629,7 @@ private struct Skimmer {
                 case braceOpen:
                     skipBlock;
                     if (isOutside && !isValue && _token != Keyword.do_
-                            && _token != Keyword.in_ && _token != Keyword.out_
-                            && _token != Keyword.body_)
+                            && _token != Keyword.in_ && _token != Keyword.out_)
                         return;
                     continue;
                 default:

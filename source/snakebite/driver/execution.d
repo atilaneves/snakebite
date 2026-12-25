@@ -359,26 +359,38 @@ public FusedPreparation prepareFused(
     import core.memory: GC;
     import std.datetime.stopwatch: AutoStart, StopWatch;
 
-    auto stopWatch = StopWatch(AutoStart.yes);
+    const stopWatch = StopWatch(AutoStart.yes);
     if (isDubProject(directory))
         notImplemented("a dub project", directory);
     if (sources.files.length != 1)
         notImplemented(
-            "a program that does not have one source file", directory);
+            "a program that does not have one source file",
+            directory,
+        );
 
-    // A compile starts no GC collection: it keeps almost all of its memory
-    // until its end, so a collection would give back almost nothing.
+    // The compile keeps almost all that it allocates until its end, so a
+    // collection would cost time and give almost no memory back. The program
+    // runs with the GC on.
     GC.disable;
     scope(exit) GC.enable;
     const host = hostCompiler;
+    // `auto`: the compile and the run change the program.
     auto made = newProgram(/*image*/ null, jit);
     // The unit tests of the program are on, as with the dmd frontend.
-    const validity = compile(sources.files[0], host.hostImportPaths,
-        host.versionIdentifiers ~ "unittest", *made.program, *made.runner);
+    const validity = compile(
+        sources.files[0],
+        host.hostImportPaths,
+        host.versionIdentifiers ~ "unittest",
+        *made.program,
+        *made.runner,
+    );
 
     FusedPreparation result;
     result.report = PreparationReport(
-        Project(directory, sources), discovery, stopWatch.peek);
+        Project(directory, sources),
+        discovery,
+        stopWatch.peek,
+    );
     if (validity == Validity.valid)
         result.program = made;
     else
@@ -390,10 +402,12 @@ public FusedPreparation prepareFused(
 // Runs the program that `prepareFused` made, as `executeLoaded` runs one from
 // a file.
 public ExecutionReport executeFused(
-    LoadedProgram program, in string[] arguments,
+    LoadedProgram program,
+    in string[] arguments,
 ) {
     import std.datetime.stopwatch: AutoStart, StopWatch;
 
+    // `auto`: the run reads it as a `ref`.
     auto stopWatch = StopWatch(AutoStart.yes);
     return runOnce(program, arguments, stopWatch);
 }

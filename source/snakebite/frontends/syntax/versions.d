@@ -4,28 +4,34 @@ module snakebite.frontends.syntax.versions;
 private:
 
 
+import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 
 
 // The version identifiers that a module sees: those of the compile, which all
 // modules share, and those that the module defines.
 package(snakebite.frontends) struct Versions {
-    private const(NumberTable)* _common;
-    private NumberTable _own;
+    // A set: the value of each key is the key.
+    package(snakebite.frontends) alias Set =
+        NumberTable!(IdentifierNumber, IdentifierNumber);
 
-    package(snakebite.frontends) this(const(NumberTable)* common)
+    private const(Set)* _common;
+    private Set _own;
+
+    package(snakebite.frontends) this(const(Set)* common)
         @safe @nogc nothrow pure
     {
         _common = common;
     }
 
-    // `identifier` is a number of `Identifiers`.
-    package bool has(in uint identifier) const @safe @nogc nothrow pure {
-        return _common.find(identifier) != NumberTable.none
-            || _own.find(identifier) != NumberTable.none;
+    package bool has(in IdentifierNumber identifier) const
+        @safe @nogc nothrow pure
+    {
+        return !_common.find(identifier).isNone
+            || !_own.find(identifier).isNone;
     }
 
-    package void define(in uint identifier) @safe nothrow pure {
+    package void define(in IdentifierNumber identifier) @safe nothrow pure {
         if (!has(identifier))
             _own.add(identifier, identifier);
     }

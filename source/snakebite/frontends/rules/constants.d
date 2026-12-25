@@ -13,49 +13,63 @@ import snakebite.frontends.syntax.representation: BasicType, Operator;
 package Value folded(in Operator operator, in Value operand)
     @safe @nogc nothrow pure
 {
+    import snakebite.failure.report: internalFailure;
+
     const value = operand.constant;
-    const result = operator == Operator.negate ? -value
-        : operator == Operator.complement ? ~value : value;
-    return Value.ofConstant(result, operand.type);
+    final switch (operator) with (Operator) {
+        case negate: return Value.ofConstant(-value, operand.type);
+        case complement: return Value.ofConstant(~value, operand.type);
+        case plus: return operand;
+        case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
+                bitXor, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                concatenate:
+            internalFailure("this operator does not have one operand");
+    }
 }
 
 
-// The value of an operator with two constant operands of one type. It is
-// invalid where dmd refuses the operation: a division by zero and a quotient
-// that does not fit.
-package Value folded(in Operator operator, in Value left, in Value right)
-    @safe @nogc nothrow pure
+// The value of an operator with two constant operands of one type. It is null
+// where dmd refuses the operation: a division by zero and a quotient that does
+// not fit.
+package imported!"std.typecons".Nullable!Value folded(
+    in Operator operator,
+    in Value left,
+    in Value right,
+) @safe @nogc nothrow pure
 in (left.type == right.type)
 {
+    import snakebite.failure.report: internalFailure;
+    import std.typecons: nullable, Nullable;
+
     const type = left.type;
     const isUnsigned = type.factsOf.isUnsigned;
     const a = left.constant;
     const b = right.constant;
 
-    Value of(in ulong result) {
-        return Value.ofConstant(result, type);
+    Nullable!Value of(in ulong result) {
+        return Value.ofConstant(result, type).nullable;
     }
-    Value truth(in bool result) {
-        return Value.ofConstant(result, BasicType.bool_);
+    Nullable!Value truth(in bool result) {
+        return Value.ofConstant(result, BasicType.bool_).nullable;
     }
 
     final switch (operator) with (Operator) {
-        // D has no `~` for two integers.
         case none, negate, plus, complement, concatenate:
-            return Value.init;
+            internalFailure("this operator does not have two operands");
         case add: return of(a + b);
         case subtract: return of(a - b);
         case multiply: return of(a * b);
         case divide, modulo: {
             const isRemainder = operator == modulo;
             if (b == 0)
-                return Value.init;
+                return Nullable!Value.init;
             if (isUnsigned)
                 return of(isRemainder ? a % b : a / b);
-            if (b == ulong.max) {
+            if (cast(long) b == -1) {
                 // The least value has no negation in its type.
                 if (a != 0 && (-a).normalised(type) == a)
-                    return Value.init;
+                    return Nullable!Value.init;
                 return of(isRemainder ? 0 : -a);
             }
             const dividend = cast(long) a;

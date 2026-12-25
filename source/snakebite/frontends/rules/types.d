@@ -9,7 +9,9 @@ import snakebite.native.value: TypeFacts;
 
 
 // The layout of a value of `type`, which is not `void`.
-package(snakebite.frontends) TypeFacts factsOf(in BasicType type) @safe @nogc nothrow pure {
+package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
+    @safe @nogc nothrow pure
+{
     TypeFacts integral(T)() {
         TypeFacts facts = {
             size: T.sizeof,

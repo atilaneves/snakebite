@@ -4,43 +4,55 @@ module snakebite.frontends.rules.typetable;
 private:
 
 
-import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers: Number;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
-// A type. Two types are the same type if their numbers are equal: the number
-// is the index of the type without its qualifiers in the `TypeTable`, and
-// then the qualifiers.
+// The place of a type, without its qualifiers, in the `TypeTable`. The basic
+// types are the first ones, in the order of `BasicType`.
+private alias TypeIndex = Number!"type";
+
+// The declaration of a type in `Elaboration`.
+package alias DeclaredIndex = Number!"declared type";
+
+
+// A type. Two types are the same type if they are equal.
 package struct Type {
     private enum uint numQualifierBits = 4;
     private enum uint qualifierMask = (1 << numQualifierBits) - 1;
 
-    package uint number;
+    // The `TypeIndex`, and then the qualifiers.
+    private uint _bits;
 
     package this(in BasicType basic, in Qualifiers qualifiers = Qualifiers.none)
         @safe @nogc nothrow pure
     {
-        this(cast(uint) basic, qualifiers);
+        this(TypeIndex(basic), qualifiers);
     }
 
-    private this(in uint index, in Qualifiers qualifiers)
+    private this(in TypeIndex index, in Qualifiers qualifiers)
         @safe @nogc nothrow pure
     {
-        number = index << numQualifierBits | qualifiers;
+        _bits = index.value << numQualifierBits | qualifiers;
+    }
+
+    // The type as a number, which `ofNumber` makes a type again.
+    package uint number() const @safe @nogc nothrow pure {
+        return _bits;
     }
 
     package static Type ofNumber(in uint number) @safe @nogc nothrow pure {
         Type type;
-        type.number = number;
+        type._bits = number;
         return type;
     }
 
-    private uint index() const @safe @nogc nothrow pure {
-        return number >> numQualifierBits;
+    private TypeIndex index() const @safe @nogc nothrow pure {
+        return TypeIndex(_bits >> numQualifierBits);
     }
 
     package Qualifiers qualifiers() const @safe @nogc nothrow pure {
-        return cast(Qualifiers) (number & qualifierMask);
+        return cast(Qualifiers) (_bits & qualifierMask);
     }
 
     // The type without its own qualifiers. What it is made of keeps those
@@ -49,15 +61,20 @@ package struct Type {
         return Type(index, Qualifiers.none);
     }
 
+    // Whether this is `type` with any qualifiers.
+    package bool isAny(in BasicType type) const @safe @nogc nothrow pure {
+        return index.value == type;
+    }
+
     // Whether the type is a basic one, with any qualifiers.
     package bool isBasic() const @safe @nogc nothrow pure {
-        return index <= BasicType.max;
+        return index.value <= BasicType.max;
     }
 
     package BasicType basic() const @safe @nogc nothrow pure
     in (isBasic)
     {
-        return cast(BasicType) index;
+        return cast(BasicType) index.value;
     }
 }
 
@@ -66,9 +83,8 @@ package struct Type {
 package Qualifiers combined(in Qualifiers outer, in Qualifiers inner)
     @safe @nogc nothrow pure
 {
-    const all = outer | inner;
-    return cast(Qualifiers) (all & Qualifiers.immutable_
-        ? Qualifiers.immutable_ : all);
+    const all = cast(Qualifiers) (outer | inner);
+    return all & Qualifiers.immutable_ ? Qualifiers.immutable_ : all;
 }
 
 
@@ -76,12 +92,17 @@ package Qualifiers combined(in Qualifiers outer, in Qualifiers inner)
 package struct TypeTable {
     @safe nothrow pure:
 
+    import snakebite.frontends.rules.hashindex: HashIndex;
+    import snakebite.frontends.syntax.column: Column;
+
     package enum Kind : ubyte {
         basic,
         pointer,
         dynamicArray,
         staticArray,
         associativeArray,
+
+        // A source declares each of these.
         enum_,
         struct_,
         union_,
@@ -95,29 +116,30 @@ package struct TypeTable {
         // The type of the elements, of what a pointer points to, or of the
         // values of an enum.
         private Type next;
-        // The length of a static array, the number of the type of the keys,
-        // or the number of the symbol that declares the type.
-        private ulong detail;
-        private uint hash;
+        // Of an associative array.
+        private Type key;
+        // Of a type that a source declares.
+        private DeclaredIndex declaration;
+        // Of a static array.
+        private ulong length;
     }
 
     @disable this(this);
 
-    private Column!Entry _entries;
-    // The index in `_entries` plus one, or 0 for a free slot. The basic types
-    // are in none.
-    private uint[] _slots;
+    private Column!(Entry, TypeIndex) _entries;
+    // It does not have the basic types.
+    private HashIndex!TypeIndex _index;
 
     // A table made with no argument would have no basic types.
     @disable this();
 
     // `numExpected` is an estimate of the number of types.
     package this(in size_t numExpected) {
-        import std.math.algebraic: nextPow2;
+        import std.traits: EnumMembers;
 
-        _entries = Column!Entry(numExpected);
-        _slots = new uint[nextPow2(2 * numExpected)];
-        foreach (_; 0 .. BasicType.max + 1)
+        _entries = typeof(_entries)(numExpected);
+        _index = HashIndex!TypeIndex(numExpected);
+        foreach (_; EnumMembers!BasicType)
             _entries.put(Entry(Kind.basic));
     }
 
@@ -126,120 +148,113 @@ package struct TypeTable {
     }
 
     // The type of the elements, or of what a pointer points to: a qualifier
-    // of a type is one of each type in it.
+    // of a type is one of each type in it. For an enum, the type of its
+    // values.
     package Type nextOf(in Type type) {
         const entry = _entries[type.index];
         return entry.kind == Kind.enum_
-            ? entry.next : qualified(entry.next, type.qualifiers);
+            ? entry.next
+            : qualified(entry.next, type.qualifiers);
     }
 
     package ulong lengthOf(in Type type) const @nogc
     in (kindOf(type) == Kind.staticArray)
     {
-        return _entries[type.index].detail;
+        return _entries[type.index].length;
     }
 
     package Type keyOf(in Type type) const @nogc
     in (kindOf(type) == Kind.associativeArray)
     {
-        return Type.ofNumber(cast(uint) _entries[type.index].detail);
+        return _entries[type.index].key;
     }
 
-    // The number of the symbol that declares the type.
-    package uint symbolOf(in Type type) const @nogc
+    package DeclaredIndex declarationOf(in Type type) const @nogc
     in (kindOf(type) >= Kind.enum_)
     {
-        return cast(uint) _entries[type.index].detail;
+        return _entries[type.index].declaration;
     }
 
+    // `type` with `qualifiers` and those that it has.
     package Type qualified(in Type type, in Qualifiers qualifiers) {
         const all = combined(qualifiers, type.qualifiers);
         if (all == type.qualifiers)
             return type;
-        const entry = _entries[type.index];
+        // `auto`: what is in it gets the qualifiers.
+        auto entry = _entries[type.index];
         final switch (entry.kind) with (Kind) {
             case basic, enum_, struct_, union_, functionLiteral:
                 return Type(type.index, all);
-            case pointer, dynamicArray, associativeArray: {
-                const next = qualified(entry.next, all);
-                return Type(
-                    intern(entry.kind, next, entry.detail), all);
-            }
+            case pointer, dynamicArray, associativeArray:
+                entry.next = qualified(entry.next, all);
+                return Type(intern(entry), all);
             case staticArray:
                 return staticArrayOf(
-                    qualified(nextOf(type), all), entry.detail);
+                    qualified(nextOf(type), all),
+                    entry.length,
+                );
         }
     }
 
     package Type pointerTo(in Type next) {
-        return Type(intern(Kind.pointer, next, 0), Qualifiers.none);
+        const Entry entry = { kind: Kind.pointer, next: next };
+        return Type(intern(entry), Qualifiers.none);
     }
 
     package Type arrayOf(in Type next) {
-        return Type(intern(Kind.dynamicArray, next, 0), Qualifiers.none);
+        const Entry entry = { kind: Kind.dynamicArray, next: next };
+        return Type(intern(entry), Qualifiers.none);
     }
 
     // The qualifiers of the elements are those of the array.
     package Type staticArrayOf(in Type next, in ulong length) {
-        return Type(
-            intern(Kind.staticArray, next.unqualified, length),
-            next.qualifiers,
-        );
+        const Entry entry = {
+            kind: Kind.staticArray,
+            next: next.unqualified,
+            length: length,
+        };
+        return Type(intern(entry), next.qualifiers);
     }
 
     package Type associativeArrayOf(in Type value, in Type key) {
-        return Type(intern(Kind.associativeArray, value, key.number),
-            Qualifiers.none);
+        const Entry entry = {
+            kind: Kind.associativeArray,
+            next: value,
+            key: key,
+        };
+        return Type(intern(entry), Qualifiers.none);
     }
 
-    // The type that the symbol with the number `symbol` declares. `base` is
-    // the type of the values of an enum.
+    // The type that `declaration` declares. `base` is the type of the values
+    // of an enum.
     package Type declared(
-        in Kind kind, in uint symbol, in Type base = Type.init,
+        in Kind kind,
+        in DeclaredIndex declaration,
+        in Type base = Type.init,
     )
     in (kind >= Kind.enum_)
     {
-        return Type(intern(kind, base, symbol), Qualifiers.none);
+        const Entry entry = {
+            kind: kind,
+            next: base,
+            declaration: declaration,
+        };
+        return Type(intern(entry), Qualifiers.none);
     }
 
-    private uint intern(in Kind kind, in Type next, in ulong detail) {
-        const hash = hashOf(kind, next, detail);
-        const mask = _slots.length - 1;
-        size_t slot = hash & mask;
-        while (_slots[slot] != 0) {
-            const index = _slots[slot] - 1;
-            const entry = _entries[index];
-            if (entry.hash == hash && entry.kind == kind && entry.next == next
-                    && entry.detail == detail)
-                return index;
-            slot = (slot + 1) & mask;
-        }
-        const index = _entries.put(Entry(kind, next, detail, hash));
-        _slots[slot] = index + 1;
-        if (2 * _entries.length > _slots.length)
-            grow;
+    // The place of `entry`, which the table gets when it is new.
+    private TypeIndex intern(in Entry entry) {
+        import snakebite.frontends.rules.hashindex: hashOf;
+
+        const hash = hashOf(entry);
+        const known = _index.find(
+            hash,
+            (in TypeIndex index) => _entries[index] == entry,
+        );
+        if (!known.isNone)
+            return known;
+        const index = _entries.put(entry);
+        _index.add(hash, index);
         return index;
-    }
-
-    private static uint hashOf(in Kind kind, in Type next, in ulong detail)
-        @nogc
-    {
-        import snakebite.frontends.syntax.numbertable: mixed;
-
-        return mixed(mixed(mixed(kind, next.number), cast(uint) detail),
-            cast(uint) (detail >> 32));
-    }
-
-    private void grow() {
-        _slots = new uint[2 * _slots.length];
-        const mask = _slots.length - 1;
-        foreach (index, entry; _entries.items) {
-            if (entry.kind == Kind.basic)
-                continue;
-            size_t slot = entry.hash & mask;
-            while (_slots[slot] != 0)
-                slot = (slot + 1) & mask;
-            _slots[slot] = cast(uint) index + 1;
-        }
     }
 }

@@ -6,40 +6,39 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.syntax.numbers: ModuleIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
-import snakebite.frontends.syntax.representation:
-    Declaration, Node, Template;
+import snakebite.frontends.syntax.representation: Declaration, Node;
 
 
-// Checks the module of `scope_`, a module of the program: D checks each
-// declaration of one, also when nothing uses it, and the syntax of each
-// template.
-package(snakebite.frontends) Validity checkModule(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_,
+// Checks a module of the program: D checks each declaration of one, also when
+// nothing uses it, and the syntax of each template.
+package(snakebite.frontends) Validity checkModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex module_,
 ) {
-    import snakebite.frontends.rules.compiletime: stopAt, truthOf;
+    import snakebite.frontends.rules.compiletime: truthOf;
 
+    const scope_ = elaboration.scopeOf(module_);
     // The body of a template can have templates, which are added at the end.
-    for (uint index = 0; index != scope_.syntax.templates.length; ++index)
-        if (scope_.syntax.templates[index].block != Template.none
-                && elaboration.host.readBody(scope_.module_, index)
-                    == Validity.invalid)
+    for (uint i = 0; i != scope_.numTemplates; ++i)
+        if (elaboration.readBody(module_, TemplateIndex(i))
+                == Validity.invalid)
             return Validity.invalid;
-    foreach (node; 0 .. scope_.syntax.nodes.length)
+    foreach (node; scope_.nodeIndices)
         if (scope_.node(node).kind == Node.Kind.missing)
-            stopAt(elaboration, scope_, node);
+            elaboration.stopAt(scope_, node);
 
-    foreach (index; 0 .. scope_.syntax.imports.length)
-        if (!elaboration.host.hasImported(scope_.module_, index))
+    foreach (index; scope_.importIndices)
+        if (!elaboration.hasImported(module_, index))
             return Validity.invalid;
-    foreach (index; 0 .. scope_.syntax.declarations.length)
-        if (!isValid(elaboration, scope_, index))
+    foreach (index; scope_.declarationIndices)
+        if (!isValid(elaboration, scope_, scope_.declaration(index)))
             return Validity.invalid;
-    const end = scope_.syntax.nodes.length;
-    for (uint node = 0; node < end; node = scope_.after(node)) {
+    foreach (node; scope_.topLevelNodes) {
         if (scope_.node(node).kind != Node.Kind.staticAssert)
             continue;
-        const truth = truthOf(elaboration, scope_, node + 1);
+        const truth = truthOf(elaboration, scope_, scope_.firstChild(node));
         if (truth.isNull || !truth.get)
             return Validity.invalid;
     }
@@ -47,35 +46,37 @@ package(snakebite.frontends) Validity checkModule(Host)(
 }
 
 
-private bool isValid(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint index,
+private bool isValid(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Declaration declaration,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldTypes;
-    import snakebite.frontends.rules.lookup: moduleMeaning;
-    import snakebite.frontends.rules.typetable: TypeTable;
+    import snakebite.frontends.rules.aggregates: checkFields;
+    import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.names: moduleMeaningAt;
 
-    const declaration = scope_.syntax.declarations[index];
-    if (declaration.node == Declaration.none) {
-        // A name that a selective import binds.
-        return declaration.import_ == Declaration.none
-            || moduleMeaning(elaboration, scope_, declaration.name, /*node*/ 0)
-                != Meaning.invalid;
-    }
-    if (scope_.node(declaration.node).kind == Node.Kind.function_)
+    const isBinding = !declaration.import_.isNone;
+    // The rest is a name before a `=` in an import, which nothing reads until
+    // a use of it.
+    if (declaration.node.isNone && !isBinding)
         return true;
-    const meaning = moduleMeaning(
-        elaboration, scope_, declaration.name, declaration.node);
+    const kind = isBinding
+        ? Node.Kind.importedName
+        : scope_.node(declaration.node).kind;
+    // The reading of its body checks a function.
+    if (kind == Node.Kind.function_)
+        return true;
+    const meaning = moduleMeaningAt(
+        elaboration,
+        scope_,
+        declaration.name,
+        declaration.start,
+    );
     if (!meaning.isValid)
         return false;
-    with (Node.Kind) switch (scope_.node(declaration.node).kind) {
-        case enumType:
-            import snakebite.frontends.rules.enums: hasValidMembers;
-
-            return hasValidMembers(elaboration, meaning.type);
-        case aggregate:
-            fieldTypes(elaboration, meaning.type);
-            return true;
-        default:
-            return true;
-    }
+    if (kind == Node.Kind.enumType)
+        return hasValidMembers(elaboration, meaning.type);
+    if (kind == Node.Kind.aggregate)
+        checkFields(elaboration, meaning.type);
+    return true;
 }

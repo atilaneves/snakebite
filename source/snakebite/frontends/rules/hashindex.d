@@ -1,0 +1,96 @@
+module snakebite.frontends.rules.hashindex;
+
+
+private:
+
+
+// Finds the items of a list by their hash. The list has the items; this has
+// only the place of each one, an `Index`.
+package struct HashIndex(Index) {
+    @safe nothrow pure:
+
+    @disable this(this);
+
+    private static struct Slot {
+        private uint hash;
+        // None for a free slot.
+        private Index index;
+    }
+
+    // At most half of the slots are in use, so that a search is short.
+    private enum minSlotsPerItem = 2;
+
+    private Slot[] _slots;
+    private size_t _numItems;
+
+    // A table made with no argument would have no slots.
+    @disable this();
+
+    // `numExpected` is an estimate of the number of items.
+    package this(in size_t numExpected) {
+        import std.math.algebraic: nextPow2;
+
+        _slots = new Slot[nextPow2(minSlotsPerItem * numExpected)];
+    }
+
+    // The item with the hash `hash` that `isWanted` says yes to, or none.
+    package Index find(IsWanted)(
+        in uint hash,
+        scope IsWanted isWanted,
+    ) const {
+        const mask = _slots.length - 1;
+        size_t place = hash & mask;
+        while (!_slots[place].index.isNone) {
+            const slot = _slots[place];
+            if (slot.hash == hash && isWanted(slot.index))
+                return slot.index;
+            place = (place + 1) & mask;
+        }
+        return Index.init;
+    }
+
+    // Adds an item that `find` does not find.
+    package void add(in uint hash, in Index index) {
+        if (minSlotsPerItem * (_numItems + 1) > _slots.length)
+            grow;
+        put(Slot(hash, index));
+        ++_numItems;
+    }
+
+    private void put(in Slot slot) @nogc {
+        const mask = _slots.length - 1;
+        size_t place = slot.hash & mask;
+        while (!_slots[place].index.isNone)
+            place = (place + 1) & mask;
+        _slots[place] = slot;
+    }
+
+    private void grow() {
+        enum growthFactor = 2;
+
+        const old = _slots;
+        _slots = new Slot[growthFactor * old.length];
+        foreach (slot; old)
+            if (!slot.index.isNone)
+                put(slot);
+    }
+}
+
+
+// The hash of the fields of `item`. Each is an integer, an enum, or a struct
+// with one integer.
+package uint hashOf(T)(in T item) @safe @nogc nothrow pure {
+    import snakebite.frontends.syntax.numbertable: mixed;
+
+    uint hash;
+    foreach (field; item.tupleof) {
+        static if (is(typeof(field) == struct))
+            hash = mixed(hash, hashOf(field));
+        else {
+            hash = mixed(hash, cast(uint) field);
+            static if (field.sizeof > uint.sizeof)
+                hash = mixed(hash, cast(uint) (field >> (8 * uint.sizeof)));
+        }
+    }
+    return hash;
+}

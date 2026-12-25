@@ -3,7 +3,9 @@ module snakebite.frontends.syntax.identifiers;
 
 private:
 
+
 import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.token: keywords;
 
 
@@ -11,7 +13,8 @@ import snakebite.frontends.syntax.token: keywords;
 // the lexer compares numbers and no text. The keywords have the first ones.
 package(snakebite) struct Identifiers {
     // Spellings that the rules of D name and that are not keywords: the entry
-    // point, the properties of each type, and the traits.
+    // point, the properties of each type, the traits, and the module that each
+    // module imports.
     private enum string[] wellKnown = [
         "main",
         "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
@@ -22,13 +25,22 @@ package(snakebite) struct Identifiers {
         "compiles", "getAliasThis", "getMember", "isArithmetic",
         "isAssociativeArray", "isFloating", "isIntegral", "isSame",
         "isScalar", "isStaticArray", "isTemplate", "isUnsigned", "isZeroInit",
+        "object",
     ];
-    // The number of each, after the keywords, with a `_` after its spelling.
+    // The number of each, after the keywords, with a `_` after its spelling:
+    // `sizeof` and others cannot be the name of a member.
     package(snakebite.frontends) mixin(() {
-        string text = "enum WellKnown : uint { ";
+        import std.conv: text;
+
+        string code = "enum WellKnown : IdentifierNumber { ";
         foreach (i, spelling; wellKnown)
-            text ~= spelling ~ (i == 0 ? "_ = keywords.length, " : "_, ");
-        return text ~ "}";
+            code ~= text(
+                spelling,
+                "_ = IdentifierNumber(",
+                keywords.length + i,
+                "), ",
+            );
+        return code ~ "}";
     }());
 
     @disable this(this);
@@ -39,10 +51,13 @@ package(snakebite) struct Identifiers {
         uint hash;
     }
 
-    private Column!Entry _entries;
+    private Column!(Entry, IdentifierNumber) _entries;
     private Column!char _spellings;
-    // The index in `_entries` plus one, or 0 for a free slot.
-    private uint[] _slots;
+    // A free slot has the number of no identifier.
+    private IdentifierNumber[] _slots;
+
+    // At most half of the slots are in use, so that a search is short.
+    private enum minSlotsPerEntry = 2;
 
     // A table made with no argument would have no keywords.
     @disable this();
@@ -51,10 +66,13 @@ package(snakebite) struct Identifiers {
     package(snakebite) this(in size_t numExpected) @safe nothrow pure {
         import std.math.algebraic: nextPow2;
 
+        // An estimate of the length of a name.
+        enum meanLength = 8;
+
         const expected = keywords.length + numExpected;
-        _entries = Column!Entry(expected);
-        _spellings = Column!char(8 * expected);
-        _slots = new uint[nextPow2(2 * expected)];
+        _entries = Column!(Entry, IdentifierNumber)(expected);
+        _spellings = Column!char(meanLength * expected);
+        _slots = new IdentifierNumber[nextPow2(minSlotsPerEntry * expected)];
         foreach (keyword; keywords)
             numberOf(keyword);
         foreach (name; wellKnown)
@@ -83,20 +101,21 @@ package(snakebite) struct Identifiers {
         return hash;
     }
 
-    package(snakebite.frontends) uint numberOf(in char[] spelling)
-        @safe nothrow pure
-    {
+    package(snakebite.frontends) IdentifierNumber numberOf(
+        in char[] spelling,
+    ) @safe nothrow pure {
         return numberOf(spelling, hashOf(spelling));
     }
 
     // The number of `spelling`, whose hash is `hash`.
-    package(snakebite.frontends) uint numberOf(
-        in char[] spelling, in Hash hash,
+    package(snakebite.frontends) IdentifierNumber numberOf(
+        in char[] spelling,
+        in Hash hash,
     ) @safe nothrow pure {
         const mask = _slots.length - 1;
         size_t index = hash._value & mask;
-        while (_slots[index] != 0) {
-            const number = _slots[index] - 1;
+        while (!_slots[index].isNone) {
+            const number = _slots[index];
             if (_entries[number].hash == hash._value
                     && spellingOf(number) == spelling)
                 return number;
@@ -107,28 +126,42 @@ package(snakebite) struct Identifiers {
         foreach (i; 0 .. spelling.length)
             _spellings.put(spelling[i]);
         const number = _entries.put(
-            Entry(start, cast(uint) spelling.length, hash._value));
-        _slots[index] = number + 1;
-        if (2 * _entries.length > _slots.length)
+            Entry(start, cast(uint) spelling.length, hash._value),
+        );
+        _slots[index] = number;
+        if (minSlotsPerEntry * _entries.length > _slots.length)
             grow;
         return number;
     }
 
-    package(snakebite.frontends) const(char)[] spellingOf(in uint number) const
-        @safe @nogc nothrow pure
-    {
+    package(snakebite.frontends) const(char)[] spellingOf(
+        in IdentifierNumber number,
+    ) const @safe @nogc nothrow pure {
         const entry = _entries[number];
         return _spellings.items[entry.start .. entry.start + entry.length];
     }
 
+    // Whether D keeps the identifier for the compiler: it can declare such a
+    // name with no declaration in the source, such as `__ctfe`.
+    package(snakebite.frontends) bool isReserved(
+        in IdentifierNumber number,
+    ) const @safe @nogc nothrow pure {
+        import std.algorithm.searching: startsWith;
+        import std.utf: byCodeUnit;
+
+        return spellingOf(number).byCodeUnit.startsWith("__".byCodeUnit);
+    }
+
     private void grow() @safe nothrow pure {
-        _slots = new uint[2 * _slots.length];
+        enum growthFactor = 2;
+
+        _slots = new IdentifierNumber[growthFactor * _slots.length];
         const mask = _slots.length - 1;
         foreach (number, entry; _entries.items) {
             size_t index = entry.hash & mask;
-            while (_slots[index] != 0)
+            while (!_slots[index].isNone)
                 index = (index + 1) & mask;
-            _slots[index] = cast(uint) number + 1;
+            _slots[index] = IdentifierNumber(cast(uint) number);
         }
     }
 }

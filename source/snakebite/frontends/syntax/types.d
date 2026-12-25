@@ -4,16 +4,16 @@ module snakebite.frontends.syntax.types;
 private:
 
 
-import snakebite.frontends.syntax.parser: Parser, Validity;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     BasicType, Node, Qualifiers;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
-// Whether the token `token` starts a type and no expression.
+// Whether `token` starts a type and no expression.
 package bool startsType(in Token token) @safe @nogc nothrow pure {
-    BasicType basic;
-    return basicTypeOf(token, basic) || qualifierOf(token) != Qualifiers.none
+    return !basicTypeOf(token).isNull || qualifierOf(token) != Qualifiers.none
         || token == Keyword.typeof_ || token == Keyword.__vector_
         || isObsolete(token);
 }
@@ -24,38 +24,40 @@ private bool isObsolete(in Token token) @safe @nogc nothrow pure {
 }
 
 
-private bool basicTypeOf(in Token token, out BasicType type)
-    @safe @nogc nothrow pure
-{
+// The `BasicType` that `token` names, when it is the keyword of one.
+package imported!"std.typecons".Nullable!BasicType basicTypeOf(
+    in Token token,
+) @safe @nogc nothrow pure {
+    import std.typecons: nullable, Nullable;
+
     if (!token.isKeyword)
-        return false;
-    with (Keyword) with (BasicType) switch (token.identifier) {
-        case Keyword.void_: type = BasicType.void_; break;
-        case Keyword.bool_: type = BasicType.bool_; break;
-        case Keyword.byte_: type = BasicType.byte_; break;
-        case Keyword.ubyte_: type = BasicType.ubyte_; break;
-        case Keyword.short_: type = BasicType.short_; break;
-        case Keyword.ushort_: type = BasicType.ushort_; break;
-        case Keyword.int_: type = BasicType.int_; break;
-        case Keyword.uint_: type = BasicType.uint_; break;
-        case Keyword.long_: type = BasicType.long_; break;
-        case Keyword.ulong_: type = BasicType.ulong_; break;
-        case Keyword.char_: type = BasicType.char_; break;
-        case Keyword.wchar_: type = BasicType.wchar_; break;
-        case Keyword.dchar_: type = BasicType.dchar_; break;
-        case Keyword.float_: type = BasicType.float_; break;
-        case Keyword.double_: type = BasicType.double_; break;
-        case Keyword.real_: type = BasicType.real_; break;
-        default: return false;
+        return Nullable!BasicType.init;
+    with (Keyword) switch (token.keyword) {
+        case void_: return BasicType.void_.nullable;
+        case bool_: return BasicType.bool_.nullable;
+        case byte_: return BasicType.byte_.nullable;
+        case ubyte_: return BasicType.ubyte_.nullable;
+        case short_: return BasicType.short_.nullable;
+        case ushort_: return BasicType.ushort_.nullable;
+        case int_: return BasicType.int_.nullable;
+        case uint_: return BasicType.uint_.nullable;
+        case long_: return BasicType.long_.nullable;
+        case ulong_: return BasicType.ulong_.nullable;
+        case char_: return BasicType.char_.nullable;
+        case wchar_: return BasicType.wchar_.nullable;
+        case dchar_: return BasicType.dchar_.nullable;
+        case float_: return BasicType.float_.nullable;
+        case double_: return BasicType.double_.nullable;
+        case real_: return BasicType.real_.nullable;
+        default: return Nullable!BasicType.init;
     }
-    return true;
 }
 
 
 private Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
     if (!token.isKeyword)
         return Qualifiers.none;
-    with (Keyword) switch (token.identifier) {
+    with (Keyword) switch (token.keyword) {
         case const_: return Qualifiers.const_;
         case immutable_: return Qualifiers.immutable_;
         case shared_: return Qualifiers.shared_;
@@ -65,20 +67,20 @@ private Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
 }
 
 
-// A type, with each suffix.
+// A type, with each suffix. `Parser.wholeType` calls it.
 package void type(ref Parser parser) @safe {
     const first = parser.nextNode;
     const qualifier = qualifierOf(parser.token);
     if (qualifier != Qualifiers.none
             && parser.peek != Token.Kind.parenOpen) {
-        const qualified = parser.open(Node.Kind.qualified, qualifier);
+        const qualified = parser.open(Node.ofQualified(qualifier));
         parser.advance;
-        type(parser);
+        parser.wholeType;
         return parser.close(qualified);
     }
 
     if (parser.token.isName || parser.token == Token.Kind.dot)
-        nameOfType(parser);
+        parser.singleArgument;
     else if (startsType(parser.token))
         basicPart(parser);
     else if (parser.token.isKeyword
@@ -90,7 +92,7 @@ package void type(ref Parser parser) @safe {
 }
 
 
-private void suffixes(ref Parser parser, in uint first) @safe {
+private void suffixes(ref Parser parser, in NodeIndex first) @safe {
     while (true) {
         with (Token.Kind) switch (parser.token.kind) {
             case star:
@@ -115,119 +117,102 @@ private void suffixes(ref Parser parser, in uint first) @safe {
 }
 
 
-private void nameOfType(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.templates: addName;
-
-    const position = parser.token.start;
-    if (parser.token.isName)
-        return addName(parser, parser.name, position);
-    const scope_ = parser.open(Node.Kind.moduleScope);
-    parser.advance;
-    addPlainName(parser);
-    parser.close(scope_);
-}
-
-
-// A name that is looked up in what is before it.
-private void addPlainName(ref Parser parser) @safe {
-    const position = parser.token.start;
-    const name = parser.syntax.nameOf(parser.name);
-    parser.add(Node.Kind.name, /*small*/ 1, name, position);
-}
-
-
 // The part of a type that a keyword starts, with no suffix.
 package void basicPart(ref Parser parser) @safe {
     const token = parser.token;
-    BasicType basic;
-    if (basicTypeOf(token, basic)) {
-        parser.add(Node.Kind.basicType, basic, 0, token.start);
+    const basic = basicTypeOf(token);
+    if (!basic.isNull || isObsolete(token)) {
+        const node = basic.isNull
+            ? Node.ofKind(Node.Kind.obsoleteType)
+            : Node.ofType(basic.get);
+        parser.add(node, token.start);
         return parser.advance;
     }
-    if (isObsolete(token)) {
-        parser.add(Node.Kind.obsoleteType, 0, 0, token.start);
-        return parser.advance;
-    }
+    if (token == Keyword.typeof_)
+        return typeofPart(parser);
 
-    const isTypeof = token == Keyword.typeof_;
-    const kind = isTypeof ? Node.Kind.typeof_
-        : token == Keyword.__vector_ ? Node.Kind.vector : Node.Kind.qualified;
-    const parent = parser.open(kind, qualifierOf(token));
+    const qualifier = qualifierOf(token);
+    const isVector = qualifier == Qualifiers.none;
+    const parent = isVector
+        ? parser.open(Node.Kind.vector)
+        : parser.open(Node.ofQualified(qualifier));
     parser.advance;
-    if (kind == Node.Kind.qualified && parser.token != Token.Kind.parenOpen) {
-        // `const T`, where an expression can be too.
-        type(parser);
-        return parser.close(parent);
-    }
-    parser.expect(Token.Kind.parenOpen);
-    if (!isTypeof)
-        type(parser);
-    else if (parser.token == Keyword.return_)
-        parser.missing("`typeof(return)`");
-    else
-        parser.expression;
-    parser.expect(Token.Kind.parenClose);
+    // `const T`, where an expression can be too.
+    const hasParentheses = isVector || parser.token == Token.Kind.parenOpen;
+    if (hasParentheses)
+        parser.expect(Token.Kind.parenOpen);
+    parser.wholeType;
+    if (hasParentheses)
+        parser.expect(Token.Kind.parenClose);
     parser.close(parent);
+}
+
+
+private void typeofPart(ref Parser parser) @safe {
+    const typeof_ = parser.open(Node.Kind.typeof_);
+    parser.advance;
+    parser.expect(Token.Kind.parenOpen);
+    if (parser.token == Keyword.return_)
+        parser.missing("`typeof(return)`");
+    parser.wholeExpression;
+    parser.expect(Token.Kind.parenClose);
+    parser.close(typeof_);
 }
 
 
 // The suffixes. The nodes of what is before one start at `first`.
 
-package void pointerSuffix(ref Parser parser, in uint first) @safe {
-    parser.wrap(first, Node.Kind.pointer);
+package void pointerSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
-    parser.close(first);
+    parser.wrap(first, Node.Kind.pointer);
     if (parser.token == Token.Kind.bracketOpen)
         parser.postfixes(first);
 }
 
 
 // `[]`, `[a .. b]` or `[a]`.
-package void bracketSuffix(ref Parser parser, in uint first) @safe {
-    parser.wrap(first, Node.Kind.index);
+package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
+    // `auto`: a `..` changes it.
+    auto kind = Node.Kind.index;
     if (parser.token == Token.Kind.bracketClose) {
-        parser.syntax.nodes[first].kind = Node.Kind.slice;
+        kind = Node.Kind.slice;
         parser.absent;
         parser.absent;
     } else {
-        parser.assignmentOrType;
+        parser.typeOrAssignment;
         if (parser.accept(Token.Kind.range)) {
-            parser.syntax.nodes[first].kind = Node.Kind.slice;
-            parser.assignmentOrType;
+            kind = Node.Kind.slice;
+            parser.typeOrAssignment;
         }
         if (parser.token == Token.Kind.comma)
             parser.missing("an index with more than one part");
     }
     parser.expect(Token.Kind.bracketClose);
-    parser.close(first);
+    parser.wrap(first, kind);
 }
 
 
-package void dotSuffix(ref Parser parser, in uint first) @safe {
-    parser.wrap(first, Node.Kind.dot);
+package void dotSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     if (parser.token.isKeyword)
         parser.missingAtToken;
-    addPlainName(parser);
-    parser.close(first);
+    parser.plainName;
+    parser.wrap(first, Node.Kind.dot);
 }
 
 
 // `!argument` or `!(argument, ...)`.
-package void instanceSuffix(ref Parser parser, in uint first) @safe {
-    parser.wrap(first, Node.Kind.instance);
+package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     if (parser.accept(Token.Kind.parenOpen)) {
-        while (parser.token != Token.Kind.parenClose) {
-            parser.assignmentOrType;
+        while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
+            parser.typeOrAssignment;
             if (parser.token != Token.Kind.parenClose)
                 parser.expect(Token.Kind.comma);
-            if (parser.validity == Validity.invalid)
-                return;
         }
-        parser.advance;
+        parser.expect(Token.Kind.parenClose);
     } else
         parser.singleArgument;
-    parser.close(first);
+    parser.wrap(first, Node.Kind.instance);
 }

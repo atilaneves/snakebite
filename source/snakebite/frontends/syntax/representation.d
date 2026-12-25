@@ -8,6 +8,10 @@ private:
 
 
 import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers:
+    BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
+    ImportIndex, LiteralIndex, MemberSlot, NameIndex, NodeIndex, Slot,
+    TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.source: Source;
 import snakebite.frontends.syntax.versions: Versions;
@@ -34,6 +38,15 @@ package(snakebite.frontends) enum BasicType : ubyte {
     real_,
     null_,
     noreturn_,
+}
+
+
+// Whether the type is `void`, `bool` or an integer type: the types that the
+// rules for functions have.
+package(snakebite.frontends) bool isOfFunctions(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type <= BasicType.ulong_;
 }
 
 
@@ -102,109 +115,205 @@ package(snakebite.frontends) enum Operator : ubyte {
 // it, and can go to the end of a parent in one step.
 package(snakebite.frontends) struct Node {
     package(snakebite.frontends) enum Kind : ubyte {
-        // Leaves. The comment gives `small` and `operand`.
-        basicType,       // the `BasicType`
-        name,            // the index in `names`; at the level of the module,
-                         // a part of the name of the module. `small` is 1
-                         // for a name that is looked up in what is before it
-        parameter,       // the `BasicType`, the index in `names` or `noName`
-        block,           // the index in `blocks`
-        integer,         // the `BasicType`, the index in `literals`
-        boolean,         // 0 or 1
-        local,           // the slot of a parameter or a variable
+        // Leaves. The comment names the functions of `Node` that say more.
+        basicType,       // `type`
+        name,            // `name`; at the level of the module, a part of the
+                         // name of the module
+        parameter,       // `type`, and `name` or none
+        block,           // `block`
+        integer,         // `type`, `literal`
+        boolean,         // `truth`
+        local,           // `slot`: a parameter or a variable
         absent,          // a part that the source leaves out
         break_,
         continue_,
-        slot,            // a `SlotUse`, the index in `names`
+        slot,            // `slotUse`, `name`: a name that a template declares
+        plainName,       // `name`: no scope is searched for it, as after a
+                         // `.` and in a declaration
         null_,
         text,            // a string, character or floating point literal
         dollar,
         obsoleteType,    // `cent` or `ucent`: a keyword that names no type
-        typeKeyword,     // the `TypeKeyword`
-        templateRecord,  // the index in `templates`
-        importedName,    // the slot, the index in `declarations`
-        functionLiteral, // the index in `templates`
-        foreachForm,     // a `ForeachUse`
-        missing,         // the index in `names` of the construct that this
-                         // frontend does not have
+        typeKeyword,     // `typeKeyword`
+        templateRecord,  // `template_`
+        importedName,    // `memberSlot`, `importedDeclaration`
+        functionLiteral, // `template_`
+        foreachForm,     // `foreachUse`
+        missing,         // `name`: that of the construct that this frontend
+                         // does not have
 
-        // Parents: `operand` is the index after the last descendant. The
-        // comment gives the children, and `small`.
+        // Parents. The comment gives the children, or the type below that
+        // names them (`Representation.parts`).
         function_,       // basicType, name, parameter..., block
-        variable,        // basicType, initializer or absent; the slot
-        uninitialized,   // basicType; the slot of a `= void` variable
-        compound,        // statement... or declaration...
+        variable,        // `VariableParts`
+        uninitialized,   // basicType: a `= void` variable
+        compound,        // statement...
         expression,      // expression
-        if_,             // condition, statement, statement or absent
-        while_,          // condition, statement
-        do_,             // statement, condition
-        for_,            // statement or absent, condition or absent,
-                         // expression or absent, statement
+        if_,             // `IfParts`
+        while_,          // `WhileParts`
+        do_,             // `DoParts`
+        for_,            // `ForParts`
         return_,         // expression or absent
-        comma,           // expression, expression
-        assign,          // target, value; the `Operator`
-        conditional,     // condition, expression, expression
-        andAnd,          // expression, expression
-        orOr,            // expression, expression
-        binary,          // expression, expression; the `Operator`
-        unary,           // expression; the `Operator`
+        comma,           // `OperandParts`
+        assign,          // `AssignParts`; `operator`
+        conditional,     // `ConditionalParts`
+        andAnd,          // `OperandParts`
+        orOr,            // `OperandParts`
+        binary,          // `OperandParts`; `operator`
+        unary,           // expression; `operator`
         not,             // expression
-        prefixStep,      // target; the `Operator`, `add` or `subtract`
-        postfixStep,     // target; the `Operator`, `add` or `subtract`
-        cast_,           // basicType, expression
+        prefixStep,      // target; `operator`, `add` or `subtract`
+        postfixStep,     // target; `operator`, `add` or `subtract`
+        cast_,           // `CastParts`
         call,            // callee, argument...
         addressOf,       // expression
         dereference,     // expression
         // A name with `.` before it, which is looked up in the module.
-        moduleScope,     // name
-        dot,             // type or expression, name
+        moduleScope,     // plainName
+        dot,             // `DotParts`
         instance,        // template, argument...
-        index,           // type or expression, type or expression
-        slice,           // type or expression, first or absent, end or absent
+        index,           // `IndexParts`
+        slice,           // `SliceParts`
         arrayLiteral,    // expression...
-        qualified,       // type; the `Qualifiers`
+        qualified,       // type; `qualifiers`
         pointer,         // type
         typeof_,         // expression
         vector,          // type
-        is_,             // type, slot or absent, type or typeKeyword or
-                         // absent, templateParameter...; the `Operator`,
-                         // `equal` or `none` for an implicit conversion
-        traits,          // name, argument...
+        is_,             // `IsParts`, templateParameter...; `operator`,
+                         // `equal`, or `none` for an implicit conversion
+        traits,          // plainName, argument...
 
-        // Declarations. In a template, `small` is the slot of the name.
-        alias_,          // name, value
-        enumConstant,    // type or absent, name, value
-        enumType,        // name, type or absent, enumMember...
-        enumMember,      // name, value or absent
-        aggregate,       // name, typeKeyword, field or missing...
-        field,           // type, name
-        template_,       // name, templateRecord, templateParameter...,
-                         // constraint or absent, type or absent, then the
-                         // value or nothing
-        templateParameter, // the type of the value or absent, specialisation
-                         // or absent, default or absent; a `ParameterUse`
-        aliasAssign,     // value; the slot
-        staticIf,        // condition, compound, compound or absent
+        // Declarations. In a template, `memberSlot` is that of the name.
+        alias_,          // `AliasParts`
+        enumConstant,    // `EnumConstantParts`
+        enumType,        // `EnumTypeParts`, enumMember...
+        enumMember,      // `EnumMemberParts`
+        aggregate,       // `AggregateParts`, field or missing...
+        field,           // `FieldParts`
+        template_,       // `TemplateParts`, templateParameter..., and what
+                         // `Template` says
+        templateParameter, // `TemplateParameterParts`; `parameterUse`
+        aliasAssign,     // value; `memberSlot`
+        staticIf,        // `StaticIfParts`
         // The slot is that of the element; the index, if there is one, has
         // the next slot.
-        staticForeach,   // foreachForm, sequence, the end of a range or
-                         // absent, compound; the slot
+        staticForeach,   // `StaticForeachParts`; `memberSlot`
         staticAssert,    // condition
     }
 
-    package(snakebite.frontends) enum uint noName = uint.max;
-
     package(snakebite.frontends) Kind kind;
-    private ubyte _flags;
-    package(snakebite.frontends) ushort small;
-    package(snakebite.frontends) uint operand;
+    // Whether the node or a descendant of it assigns to something. The parser
+    // knows this when it has read the node, so that no rule reads a node
+    // again to find it.
+    package(snakebite.frontends) bool assigns;
+    // The second value of a node that has two, or the one of a parent.
+    private ushort _small;
+    // The number that a leaf has. A parent has the index after its last
+    // descendant.
+    private uint _operand;
 
-    package(snakebite.frontends) this(
-        in Kind kind, in uint small, in uint operand,
-    ) @safe @nogc nothrow pure {
+    private this(in Kind kind, in uint small, in uint operand)
+        @safe @nogc nothrow pure
+    {
         this.kind = kind;
-        this.small = cast(ushort) small;
-        this.operand = operand;
+        _small = cast(ushort) small;
+        _operand = operand;
+    }
+
+    package static Node ofType(in BasicType type) @safe @nogc nothrow pure {
+        return Node(Kind.basicType, type, /*operand*/ 0);
+    }
+
+    package static Node ofName(in NameIndex name) @safe @nogc nothrow pure {
+        return Node(Kind.name, /*small*/ 0, name.value);
+    }
+
+    // `name` is none for a parameter with no name.
+    package static Node ofParameter(in BasicType type, in NameIndex name)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.parameter, type, name.value);
+    }
+
+    package static Node ofBlock(in BlockIndex block) @safe @nogc nothrow pure {
+        return Node(Kind.block, /*small*/ 0, block.value);
+    }
+
+    package static Node ofInteger(in BasicType type, in LiteralIndex literal)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.integer, type, literal.value);
+    }
+
+    package static Node ofBoolean(in bool truth) @safe @nogc nothrow pure {
+        return Node(Kind.boolean, /*small*/ 0, truth);
+    }
+
+    package static Node ofLocal(in Slot slot) @safe @nogc nothrow pure {
+        return Node(Kind.local, /*small*/ 0, slot.value);
+    }
+
+    package static Node ofSlot(in SlotUse use, in NameIndex name)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.slot, use.packed, name.value);
+    }
+
+    package static Node ofPlainName(in NameIndex name)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.plainName, /*small*/ 0, name.value);
+    }
+
+    package static Node ofTypeKeyword(in TypeKeyword keyword)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.typeKeyword, keyword, /*operand*/ 0);
+    }
+
+    package static Node ofRecord(in TemplateIndex template_)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.templateRecord, /*small*/ 0, template_.value);
+    }
+
+    package static Node ofLiteral(in TemplateIndex template_)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.functionLiteral, /*small*/ 0, template_.value);
+    }
+
+    package static Node ofImportedName(
+        in MemberSlot slot,
+        in DeclarationIndex declaration,
+    ) @safe @nogc nothrow pure {
+        return Node(Kind.importedName, slot.value, declaration.value);
+    }
+
+    package static Node ofForeach(in ForeachUse use) @safe @nogc nothrow pure {
+        return Node(Kind.foreachForm, use.packed, /*operand*/ 0);
+    }
+
+    package static Node ofMissing(in NameIndex construct)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.missing, /*small*/ 0, construct.value);
+    }
+
+    // A parent whose end is not known yet.
+    package static Node ofQualified(in Qualifiers qualifiers)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.qualified, qualifiers, /*operand*/ 0);
+    }
+
+    // A leaf that its kind says all of, or a parent whose end is not known yet
+    // (`endAt`).
+    package static Node ofKind(
+        in Kind kind,
+        in Operator operator = Operator.none,
+    ) @safe @nogc nothrow pure {
+        return Node(kind, operator, /*operand*/ 0);
     }
 
     package(snakebite.frontends) bool isParent() const
@@ -213,80 +322,378 @@ package(snakebite.frontends) struct Node {
         return kind >= Kind.function_;
     }
 
+    // Whether the node itself assigns to its first child.
+    package bool isAssignment() const @safe @nogc nothrow pure {
+        return kind == Kind.assign || kind == Kind.prefixStep
+            || kind == Kind.postfixStep;
+    }
+
     package(snakebite.frontends) BasicType type() const
         @safe @nogc nothrow pure
+    in (kind == Kind.basicType || kind == Kind.parameter
+        || kind == Kind.integer)
     {
-        return cast(BasicType) small;
+        return cast(BasicType) _small;
     }
 
     package(snakebite.frontends) Operator operator() const
         @safe @nogc nothrow pure
+    in (isParent)
     {
-        return cast(Operator) small;
+        return cast(Operator) _small;
+    }
+
+    // The operator of an `is()` is after the type in the text.
+    package void compareWith(in Operator operator) @safe @nogc nothrow pure
+    in (kind == Kind.is_)
+    {
+        _small = operator;
+    }
+
+    package(snakebite.frontends) NameIndex name() const @safe @nogc nothrow pure
+    in (kind == Kind.name || kind == Kind.parameter || kind == Kind.slot
+        || kind == Kind.plainName || kind == Kind.missing)
+    {
+        return NameIndex(_operand);
+    }
+
+    package(snakebite.frontends) SlotUse slotUse() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.slot)
+    {
+        return SlotUse.unpacked(_small);
+    }
+
+    package(snakebite.frontends) TypeKeyword typeKeyword() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.typeKeyword)
+    {
+        return cast(TypeKeyword) _small;
+    }
+
+    package(snakebite.frontends) Qualifiers qualifiers() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.qualified)
+    {
+        return cast(Qualifiers) _small;
+    }
+
+    package(snakebite.frontends) TemplateIndex template_() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.templateRecord || kind == Kind.functionLiteral)
+    {
+        return TemplateIndex(_operand);
+    }
+
+    package(snakebite.frontends) DeclarationIndex importedDeclaration() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.importedName)
+    {
+        return DeclarationIndex(_operand);
+    }
+
+    package(snakebite.frontends) ForeachUse foreachUse() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.foreachForm)
+    {
+        return ForeachUse.unpacked(_small);
+    }
+
+    package(snakebite.frontends) ParameterUse parameterUse() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.templateParameter)
+    {
+        return ParameterUse.unpacked(_small);
+    }
+
+    // The kind and the slot of a parameter are after its type in the text.
+    package void parameterUse(in ParameterUse use) @safe @nogc nothrow pure
+    in (kind == Kind.templateParameter)
+    {
+        _small = use.packed;
+    }
+
+    // Whether the node gives a meaning to a slot of the template that it is
+    // in.
+    package(snakebite.frontends) bool hasMemberSlot() const
+        @safe @nogc nothrow pure
+    {
+        return declaresMember || kind == Kind.aliasAssign
+            || kind == Kind.staticForeach;
+    }
+
+    // Whether the node declares a name of the template that it is in. An
+    // instance has the name one time.
+    package(snakebite.frontends) bool declaresMember() const
+        @safe @nogc nothrow pure
+    {
+        return kind == Kind.alias_ || kind == Kind.enumConstant
+            || kind == Kind.template_ || kind == Kind.importedName;
+    }
+
+    package(snakebite.frontends) MemberSlot memberSlot() const
+        @safe @nogc nothrow pure
+    in (hasMemberSlot)
+    {
+        return MemberSlot(_small);
+    }
+
+    // The slot of a name is known when the text of the declaration is read.
+    package void memberSlot(in MemberSlot slot) @safe @nogc nothrow pure
+    in (hasMemberSlot)
+    {
+        _small = cast(ushort) slot.value;
+    }
+
+    // Makes the parent, which was read as a constant, a template.
+    package void becomeTemplate() @safe @nogc nothrow pure
+    in (kind == Kind.alias_ || kind == Kind.enumConstant
+        || kind == Kind.template_)
+    {
+        kind = Kind.template_;
+    }
+
+    package(snakebite.frontends) Slot slot() const @safe @nogc nothrow pure
+    in (kind == Kind.local)
+    {
+        return Slot(_operand);
+    }
+
+    private LiteralIndex literal() const @safe @nogc nothrow pure
+    in (kind == Kind.integer)
+    {
+        return LiteralIndex(_operand);
+    }
+
+    package(snakebite.frontends) bool truth() const @safe @nogc nothrow pure
+    in (kind == Kind.boolean)
+    {
+        return _operand != 0;
+    }
+
+    package NodeIndex end() const @safe @nogc nothrow pure
+    in (isParent)
+    {
+        return NodeIndex(_operand);
+    }
+
+    package void endAt(in NodeIndex end) @safe @nogc nothrow pure
+    in (isParent)
+    {
+        _operand = end.value;
     }
 }
 
 static assert(Node.sizeof == 8);
 
 
-// The use of a slot of a template: how many templates are between the use and
-// the one that has the slot, and the number of the slot.
+// The children of the parents that have a fixed number of them, in the order
+// of the nodes. A child that the source can leave out is then `absent`.
+
+package(snakebite.frontends) struct VariableParts {
+    package(snakebite.frontends) NodeIndex type;
+    package(snakebite.frontends) NodeIndex initializer; // can be absent
+}
+
+
+package(snakebite.frontends) struct IfParts {
+    package(snakebite.frontends) NodeIndex condition;
+    package(snakebite.frontends) NodeIndex body_;
+    package(snakebite.frontends) NodeIndex else_; // can be absent
+}
+
+
+package(snakebite.frontends) struct WhileParts {
+    package(snakebite.frontends) NodeIndex condition;
+    package(snakebite.frontends) NodeIndex body_;
+}
+
+
+package(snakebite.frontends) struct DoParts {
+    package(snakebite.frontends) NodeIndex body_;
+    package(snakebite.frontends) NodeIndex condition;
+}
+
+
+package(snakebite.frontends) struct ForParts {
+    package(snakebite.frontends) NodeIndex initializer; // can be absent
+    package(snakebite.frontends) NodeIndex condition; // can be absent
+    package(snakebite.frontends) NodeIndex increment; // can be absent
+    package(snakebite.frontends) NodeIndex body_;
+}
+
+
+package(snakebite.frontends) struct OperandParts {
+    package(snakebite.frontends) NodeIndex left;
+    package(snakebite.frontends) NodeIndex right;
+}
+
+
+package(snakebite.frontends) struct AssignParts {
+    package(snakebite.frontends) NodeIndex target;
+    package(snakebite.frontends) NodeIndex value;
+}
+
+
+package(snakebite.frontends) struct ConditionalParts {
+    package(snakebite.frontends) NodeIndex condition;
+    package(snakebite.frontends) NodeIndex first;
+    package(snakebite.frontends) NodeIndex second;
+}
+
+
+package(snakebite.frontends) struct CastParts {
+    package(snakebite.frontends) NodeIndex type;
+    package(snakebite.frontends) NodeIndex operand;
+}
+
+
+package(snakebite.frontends) struct DotParts {
+    package(snakebite.frontends) NodeIndex base;
+    package(snakebite.frontends) NodeIndex name;
+}
+
+
+package(snakebite.frontends) struct IndexParts {
+    package(snakebite.frontends) NodeIndex base;
+    package(snakebite.frontends) NodeIndex index;
+}
+
+
+package(snakebite.frontends) struct SliceParts {
+    package(snakebite.frontends) NodeIndex base;
+    package(snakebite.frontends) NodeIndex first; // can be absent
+    package(snakebite.frontends) NodeIndex end; // can be absent
+}
+
+
+// The pattern is a type, or a `typeKeyword`. The parameters follow it.
+package(snakebite.frontends) struct IsParts {
+    package(snakebite.frontends) NodeIndex type;
+    package(snakebite.frontends) NodeIndex name; // can be absent
+    package(snakebite.frontends) NodeIndex pattern; // can be absent
+}
+
+
+package(snakebite.frontends) struct AliasParts {
+    package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex value;
+}
+
+
+package(snakebite.frontends) struct EnumConstantParts {
+    package(snakebite.frontends) NodeIndex type; // can be absent
+    package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex value;
+}
+
+
+// The members follow the type.
+package(snakebite.frontends) struct EnumTypeParts {
+    package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex type; // can be absent
+}
+
+
+package(snakebite.frontends) struct EnumMemberParts {
+    package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex value; // can be absent
+}
+
+
+// The keyword is a `typeKeyword`. The members follow it.
+package(snakebite.frontends) struct AggregateParts {
+    package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex keyword;
+}
+
+
+package(snakebite.frontends) struct FieldParts {
+    package(snakebite.frontends) NodeIndex type;
+    package(snakebite.frontends) NodeIndex name;
+}
+
+
+package(snakebite.frontends) struct TemplateParts {
+    package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex record;
+}
+
+
+// Only a parameter for a value has a type.
+package(snakebite.frontends) struct TemplateParameterParts {
+    package(snakebite.frontends) NodeIndex type; // can be absent
+    package(snakebite.frontends) NodeIndex specialisation; // can be absent
+    package(snakebite.frontends) NodeIndex default_; // can be absent
+}
+
+
+package(snakebite.frontends) struct StaticIfParts {
+    package(snakebite.frontends) NodeIndex condition;
+    package(snakebite.frontends) NodeIndex body_;
+    package(snakebite.frontends) NodeIndex else_; // can be absent
+}
+
+
+// The end is that of a range of numbers.
+package(snakebite.frontends) struct StaticForeachParts {
+    package(snakebite.frontends) NodeIndex form;
+    package(snakebite.frontends) NodeIndex sequence;
+    package(snakebite.frontends) NodeIndex end; // can be absent
+    package(snakebite.frontends) NodeIndex body_;
+}
+
+
+// The use of a slot of a template.
 package(snakebite.frontends) struct SlotUse {
     private enum numSlotBits = 12;
-    package(snakebite.frontends) enum maxSlots = 1 << numSlotBits;
-    package(snakebite.frontends) enum maxDepth =
-        1 << (8 * ushort.sizeof - numSlotBits);
+    package enum numSlots = 1 << numSlotBits;
+    package enum maxDepth = (1 << (8 * ushort.sizeof - numSlotBits)) - 1;
 
+    // How many templates are between the use and the one that has the slot.
     package(snakebite.frontends) uint depth;
-    package(snakebite.frontends) uint slot;
+    package(snakebite.frontends) MemberSlot slot;
 
-    package(snakebite.frontends) this(in uint depth, in uint slot)
-        @safe @nogc nothrow pure
-    {
-        this.depth = depth;
-        this.slot = slot;
+    private static SlotUse unpacked(in ushort bits) @safe @nogc nothrow pure {
+        return SlotUse(
+            bits >> numSlotBits,
+            MemberSlot(bits & (numSlots - 1)),
+        );
     }
 
-    package(snakebite.frontends) this(in Node node) @safe @nogc nothrow pure
-    in (node.kind == Node.Kind.slot)
+    private uint packed() const @safe @nogc nothrow pure
+    in (depth <= maxDepth && slot.value < numSlots)
     {
-        this(node.small >> numSlotBits, node.small & (maxSlots - 1));
-    }
-
-    package(snakebite.frontends) uint packed() const @safe @nogc nothrow pure {
-        return depth << numSlotBits | slot;
+        return depth << numSlotBits | slot.value;
     }
 }
 
 
-// A parameter of a template or of an `is()`.
+// What a parameter of a template or of an `is()` takes, and the slot that gets
+// it.
 package(snakebite.frontends) struct ParameterUse {
     package(snakebite.frontends) enum Kind : ubyte {
         type,
         value,
         alias_,
+        // `T...`: the rest of the arguments.
         sequence,
     }
 
     package(snakebite.frontends) Kind kind;
-    package(snakebite.frontends) uint slot;
+    package(snakebite.frontends) MemberSlot slot;
 
-    package(snakebite.frontends) this(in Kind kind, in uint slot)
+    private static ParameterUse unpacked(in ushort bits)
         @safe @nogc nothrow pure
     {
-        this.kind = kind;
-        this.slot = slot;
+        return ParameterUse(
+            cast(Kind) (bits / SlotUse.numSlots),
+            MemberSlot(bits % SlotUse.numSlots),
+        );
     }
 
-    package(snakebite.frontends) this(in Node node) @safe @nogc nothrow pure
-    in (node.kind == Node.Kind.templateParameter)
-    {
-        const use = node.small;
-        this(cast(Kind) (use / SlotUse.maxSlots), use % SlotUse.maxSlots);
-    }
-
-    package(snakebite.frontends) uint packed() const @safe @nogc nothrow pure {
-        return kind * SlotUse.maxSlots + slot;
+    private ushort packed() const @safe @nogc nothrow pure {
+        return cast(ushort) (kind * SlotUse.numSlots + slot.value);
     }
 }
 
@@ -301,31 +708,21 @@ package(snakebite.frontends) struct ForeachUse {
     // Whether it goes from the last element to the first one.
     package(snakebite.frontends) bool isReverse;
 
-    package(snakebite.frontends) this(in bool hasIndex, in bool isReverse)
+    private static ForeachUse unpacked(in ushort bits)
         @safe @nogc nothrow pure
     {
-        this.hasIndex = hasIndex;
-        this.isReverse = isReverse;
+        return ForeachUse((bits & indexBit) != 0, (bits & reverseBit) != 0);
     }
 
-    package(snakebite.frontends) this(in Node node) @safe @nogc nothrow pure
-    in (node.kind == Node.Kind.foreachForm)
-    {
-        this((node.small & indexBit) != 0, (node.small & reverseBit) != 0);
-    }
-
-    package(snakebite.frontends) uint packed() const @safe @nogc nothrow pure {
+    private uint packed() const @safe @nogc nothrow pure {
         return (hasIndex ? indexBit : 0) | (isReverse ? reverseBit : 0);
     }
 }
 
 
 // A template declaration, or a function literal, which has a body with
-// declarations in the same manner and no parameters. Each name that it
-// declares has a slot; the first slots are those of the parameters.
+// declarations in the same manner and no parameters.
 package(snakebite.frontends) struct Template {
-    package(snakebite.frontends) enum uint none = uint.max;
-
     package(snakebite.frontends) enum Form : ubyte {
         // The body is a block.
         block,
@@ -337,36 +734,40 @@ package(snakebite.frontends) struct Template {
 
     package(snakebite.frontends) Form form;
     package(snakebite.frontends) bool isVariadic;
-    // The index in `names`, or `none` for a function literal.
-    package uint name;
+    // None for a function literal.
+    package NameIndex name;
     // How many templates it is in, and itself.
-    package(snakebite.frontends) uint level;
-    // The template around it, or `none`.
-    package(snakebite.frontends) uint outer = none;
-    // The next template with the same name in the same scope, or `none`.
-    package(snakebite.frontends) uint nextOverload = none;
-    // The first node of the parameters, each of which follows the one before
-    // it, and of what follows them.
-    package(snakebite.frontends) uint parameters;
+    package uint level;
+    // The template around it, or none.
+    package TemplateIndex outer;
+    // The next template with the same name in the same scope, or none.
+    package(snakebite.frontends) TemplateIndex nextOverload;
+    // The node of the first parameter. The others follow it, and then what is
+    // below.
+    package(snakebite.frontends) NodeIndex parameters;
     package(snakebite.frontends) uint numParameters;
-    package(snakebite.frontends) uint constraint;
-    package(snakebite.frontends) uint type;
-    package(snakebite.frontends) uint value;
-    // The body, of the form `block`.
-    package(snakebite.frontends) uint block;
+    package(snakebite.frontends) NodeIndex constraint; // can be absent
+    // Of the form `constant` only, and can be absent.
+    package(snakebite.frontends) NodeIndex type;
+    // Of the forms `constant` and `alias_`.
+    package(snakebite.frontends) NodeIndex value;
+    // Of the form `block`.
+    package(snakebite.frontends) BlockIndex block;
     package(snakebite.frontends) uint numSlots;
-    // The slot of the member that has the name of the template, or `none`.
-    package(snakebite.frontends) uint eponymousSlot = none;
-    // Its names in `templateNames`.
-    package uint firstName;
-    package uint numNames;
+    // The slot of the member that has the name of the template, or none.
+    package(snakebite.frontends) MemberSlot eponymousSlot;
+    // Its names in `Representation`.
+    private uint _firstName;
+    private uint _numNames;
 }
 
 
 // A name that a template declares, and the slot of it.
 package struct TemplateName {
-    package uint identifier;
-    package uint slot;
+    // None for a name that the text can no longer use.
+    package IdentifierNumber identifier;
+    package MemberSlot slot;
+    // The level of the template.
     package uint level;
 }
 
@@ -382,23 +783,20 @@ package(snakebite.frontends) enum Visibility : ubyte {
 
 // A declaration of a module that is found by its name.
 package(snakebite.frontends) struct Declaration {
-    package(snakebite.frontends) enum uint none = uint.max;
-
     package(snakebite.frontends) Visibility visibility;
-    // The index in `names`.
-    package(snakebite.frontends) uint name;
+    package(snakebite.frontends) NameIndex name;
     // Where the text of the declaration starts, after its attributes.
     package(snakebite.frontends) uint start;
-    // The node, or `none` until something demands the declaration.
-    package(snakebite.frontends) uint node = none;
-    // The index in `conditions` of the innermost condition, or `none`.
-    package(snakebite.frontends) uint condition = none;
-    // The next declaration with the same name, or `none`.
-    package(snakebite.frontends) uint next = none;
-    // For a name that a selective import binds: the index in `imports`, and
-    // the index in `names` of the name in the imported module.
-    package(snakebite.frontends) uint import_ = none;
-    package(snakebite.frontends) uint importedName;
+    // None until something demands the declaration.
+    package(snakebite.frontends) NodeIndex node;
+    // The innermost condition around it, or none.
+    package(snakebite.frontends) ConditionIndex condition;
+    // The next declaration with the same name, or none.
+    package(snakebite.frontends) DeclarationIndex next;
+    // For a name that a selective import binds: the import, and the name in
+    // the imported module. None for another declaration.
+    package(snakebite.frontends) ImportIndex import_;
+    package(snakebite.frontends) NameIndex importedName;
 }
 
 
@@ -406,22 +804,24 @@ package(snakebite.frontends) struct Declaration {
 package(snakebite.frontends) struct Condition {
     package(snakebite.frontends) uint start;
     package(snakebite.frontends) bool isElse;
-    // The condition around it, or `Declaration.none`.
-    package(snakebite.frontends) uint outer = Declaration.none;
-    package(snakebite.frontends) uint node = Declaration.none;
+    // The condition around it, or none.
+    package(snakebite.frontends) ConditionIndex outer;
+    // None until something demands the condition.
+    package(snakebite.frontends) NodeIndex node;
 }
 
 
 package(snakebite.frontends) struct Import {
     package(snakebite.frontends) uint start;
-    // The parts of the name of the module, in `paths`.
-    package(snakebite.frontends) uint firstPart;
-    package(snakebite.frontends) uint numParts;
     package(snakebite.frontends) bool isPublic;
     // Whether each public name of the module is visible with no name of the
     // module before it.
     package(snakebite.frontends) bool isOpen;
-    package(snakebite.frontends) uint condition = Declaration.none;
+    // The innermost condition around it, or none.
+    package(snakebite.frontends) ConditionIndex condition;
+    // The parts of the name of the module, in `Representation`.
+    package uint firstPart;
+    package uint numParts;
 }
 
 
@@ -436,48 +836,43 @@ package(snakebite.frontends) struct Block {
         unread,
     }
 
-    package(snakebite.frontends) enum uint noNode = uint.max;
-
     package(snakebite.frontends) Kind kind;
-    // The index of the block around it; a module is its own parent.
-    package(snakebite.frontends) uint parent;
+    // The block around it; a module is its own parent.
+    package(snakebite.frontends) BlockIndex parent;
     // The text, without the braces.
     package(snakebite.frontends) uint textStart;
     package(snakebite.frontends) uint textEnd;
-    // The node of the function, or the index in `templates` of the template,
-    // that has the block as its body, or `noNode`.
-    package(snakebite.frontends) uint declaration = noNode;
-    // `noNode` until the block is parsed.
-    package(snakebite.frontends) uint firstNode = noNode;
+    // The node of the function that has the block as its body, or none.
+    package(snakebite.frontends) NodeIndex declaration;
+    // None until the block is parsed.
+    package(snakebite.frontends) NodeIndex firstNode;
 }
 
 
 package(snakebite.frontends) struct Representation {
     package(snakebite.frontends) Source source;
-    package(snakebite.frontends) Column!Node nodes;
+    package Column!(Node, NodeIndex) nodes;
     // The byte offset of the first token of each node. Only a message reads
     // it, so it is not in `Node`.
-    package(snakebite.frontends) Column!uint positions;
-    // The number in `Identifiers` of each name of the module.
-    package(snakebite.frontends) Column!uint names;
-    package(snakebite.frontends) Column!ulong literals;
-    package(snakebite.frontends) Column!Block blocks;
-    package(snakebite.frontends) Column!Declaration declarations;
-    // From the index of a name to its first declaration in the module.
-    package(snakebite.frontends) NumberTable members;
-    package(snakebite.frontends) Column!Condition conditions;
-    package(snakebite.frontends) Column!Import imports;
-    // The numbers in `Identifiers` of the parts of the names of the modules
-    // that `imports` has.
-    package(snakebite.frontends) Column!uint paths;
-    package(snakebite.frontends) Column!Template templates;
-    package Column!TemplateName templateNames;
-    package(snakebite.frontends) Versions versions;
+    package Column!(uint, NodeIndex) positions;
+    private Column!(IdentifierNumber, NameIndex) _names;
+    private Column!(ulong, LiteralIndex) _literals;
+    package(snakebite.frontends) Column!(Block, BlockIndex) blocks;
+    package Column!(Declaration, DeclarationIndex) declarations;
+    // The first declaration of the module with each name.
+    private NumberTable!(NameIndex, DeclarationIndex) _members;
+    private NumberTable!(IdentifierNumber, NameIndex) _nameOf;
+    package Column!(Condition, ConditionIndex) conditions;
+    package Column!(Import, ImportIndex) imports;
+    // The parts of the names of the modules that `imports` has.
+    package Column!IdentifierNumber paths;
+    package Column!(Template, TemplateIndex) templates;
+    // The names that the templates declare.
+    private Column!TemplateName _templateNames;
+    package Versions versions;
     // Whether the module has a mixin, or a declaration that is repeated: it
-    // can declare names that are not in `members`.
+    // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
-    // From the number of an identifier to its index in `names`.
-    private NumberTable _nameOf;
 
     // The representation of `source`, with nothing read. `versions` are the
     // version identifiers of the compile.
@@ -488,7 +883,7 @@ package(snakebite.frontends) struct Representation {
         this.versions = versions;
     }
 
-    // Takes the storage for a parse of the full module.
+    // Takes the storage for a parse of the module.
     package void reserve() @safe nothrow pure {
         // D code has more than this number of bytes for each node and for
         // each name, so the columns do not grow in the usual case.
@@ -496,80 +891,366 @@ package(snakebite.frontends) struct Representation {
         enum bytesPerName = 32;
 
         const numBytes = source.text.length;
-        nodes = Column!Node(numBytes / bytesPerNode);
-        positions = Column!uint(numBytes / bytesPerNode);
-        names = Column!uint(numBytes / bytesPerName);
-        literals = Column!ulong(numBytes / bytesPerName);
+        nodes = typeof(nodes)(numBytes / bytesPerNode);
+        positions = typeof(positions)(numBytes / bytesPerNode);
+        _names = typeof(_names)(numBytes / bytesPerName);
+        _literals = typeof(_literals)(numBytes / bytesPerName);
     }
 
-    // The index of the name whose number is `identifier`.
-    package(snakebite.frontends) uint nameOf(in uint identifier)
-        @safe nothrow pure
-    {
+    // The name `identifier` of the module, which gets it when it is new.
+    package(snakebite.frontends) NameIndex nameOf(
+        in IdentifierNumber identifier,
+    ) @safe nothrow pure {
         const known = _nameOf.find(identifier);
-        if (known != NumberTable.none)
+        if (!known.isNone)
             return known;
-        const name = names.put(identifier);
+        const name = _names.put(identifier);
         _nameOf.add(identifier, name);
         return name;
     }
 
+    package(snakebite.frontends) IdentifierNumber identifierOf(
+        in NameIndex name,
+    ) const @safe @nogc nothrow pure {
+        return _names[name];
+    }
+
     // Adds a declaration of the module, after the ones with the same name.
-    package uint declare(Declaration declaration) @safe nothrow pure {
+    package void declare(in Declaration declaration) @safe nothrow pure {
         const index = declarations.put(declaration);
-        const first = members.find(declaration.name);
-        if (first == NumberTable.none) {
-            members.add(declaration.name, index);
-            return index;
-        }
-        uint last = first;
-        while (declarations[last].next != Declaration.none)
+        const first = _members.find(declaration.name);
+        if (first.isNone)
+            return _members.add(declaration.name, index);
+        // Not `auto`, which is `const` here: it goes to the last one.
+        DeclarationIndex last = first;
+        while (!declarations[last].next.isNone)
             last = declarations[last].next;
         declarations[last].next = index;
-        return index;
     }
 
-    // The first declaration of the module with the name whose number is
-    // `identifier`, or `Declaration.none`.
-    package(snakebite.frontends) uint declarationOf(in uint identifier) const
-        @safe @nogc nothrow pure
-    {
+    // The first declaration of `name` in the module, or none.
+    package(snakebite.frontends) DeclarationIndex declarationOf(
+        in NameIndex name,
+    ) const @safe @nogc nothrow pure {
+        return _members.find(name);
+    }
+
+    package(snakebite.frontends) DeclarationIndex declarationOf(
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
         const name = _nameOf.find(identifier);
-        return name == NumberTable.none ? Declaration.none : members.find(name);
+        return name.isNone ? DeclarationIndex.init : declarationOf(name);
     }
 
-    // The numbers of the parts of the name in the import with the index
-    // `import_`.
-    package(snakebite.frontends) const(uint)[] pathOf(in uint import_) const
+    package(snakebite.frontends) Declaration declaration(
+        in DeclarationIndex index,
+    ) const @safe @nogc nothrow pure {
+        return declarations[index];
+    }
+
+    package(snakebite.frontends) Condition condition(in ConditionIndex index)
+        const @safe @nogc nothrow pure
+    {
+        return conditions[index];
+    }
+
+    package(snakebite.frontends) Import import_(in ImportIndex index) const
         @safe @nogc nothrow pure
     {
-        const item = imports[import_];
+        return imports[index];
+    }
+
+    package(snakebite.frontends) auto importIndices() const @safe {
+        return imports.indices;
+    }
+
+    package(snakebite.frontends) auto declarationIndices() const @safe {
+        return declarations.indices;
+    }
+
+    package(snakebite.frontends) auto nodeIndices() const @safe {
+        return nodes.indices;
+    }
+
+    // The parts of the name of the module that the import `index` names.
+    package(snakebite.frontends) const(IdentifierNumber)[] pathOf(
+        in ImportIndex index,
+    ) const @safe @nogc nothrow pure {
+        const item = imports[index];
         return paths.items[item.firstPart .. item.firstPart + item.numParts];
     }
 
-    // The slot that `template_` has for the name whose number is
-    // `identifier`, or `Template.none`.
-    package(snakebite.frontends) uint slotOf(
-        in uint template_, in uint identifier,
+    package(snakebite.frontends) Template template_(in TemplateIndex index)
+        const @safe @nogc nothrow pure
+    {
+        return templates[index];
+    }
+
+    package(snakebite.frontends) uint numTemplates() const
+        @safe @nogc nothrow pure
+    {
+        return templates.length;
+    }
+
+    // Makes `next` the overload after `index`, a template with the same name.
+    package(snakebite.frontends) void chainOverload(
+        in TemplateIndex index,
+        in TemplateIndex next,
+    ) @safe @nogc nothrow pure {
+        templates[index].nextOverload = next;
+    }
+
+    // The names that the template declares.
+    package const(TemplateName)[] namesOf(in TemplateIndex index) const
+        @safe @nogc nothrow pure
+    {
+        const item = templates[index];
+        return _templateNames
+            .items[item._firstName .. item._firstName + item._numNames];
+    }
+
+    // Records the names that the template declares.
+    package void setNames(in TemplateIndex index, in TemplateName[] names)
+        @safe nothrow pure
+    {
+        templates[index]._firstName = _templateNames.length;
+        templates[index]._numNames = cast(uint) names.length;
+        foreach (name; names)
+            _templateNames.put(name);
+    }
+
+    // The slot that the template has for `identifier`, or none.
+    package(snakebite.frontends) MemberSlot slotOf(
+        in TemplateIndex index,
+        in IdentifierNumber identifier,
     ) const @safe @nogc nothrow pure {
-        const record = templates[template_];
-        foreach (index; record.firstName .. record.firstName + record.numNames)
-            if (templateNames[index].identifier == identifier)
-                return templateNames[index].slot;
-        return Template.none;
+        foreach (name; namesOf(index))
+            if (name.identifier == identifier)
+                return name.slot;
+        return MemberSlot.init;
+    }
+
+    // The node of the declarations in the block of the template, or none when
+    // the template has no block, or when nothing demanded it.
+    package(snakebite.frontends) NodeIndex bodyOf(in TemplateIndex index) const
+        @safe @nogc nothrow pure
+    {
+        const block = templates[index].block;
+        return block.isNone ? NodeIndex.init : blocks[block].firstNode;
+    }
+
+    // The byte that the text of the block of the template starts at.
+    package(snakebite.frontends) uint bodyStart(in TemplateIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return blocks[templates[index].block].textStart;
+    }
+
+    package(snakebite.frontends) Node node(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return nodes[index];
+    }
+
+    package LiteralIndex addLiteral(in ulong value) @safe nothrow pure {
+        return _literals.put(value);
+    }
+
+    // The value of the integer literal `node`.
+    package(snakebite.frontends) ulong valueOf(in Node node) const
+        @safe @nogc nothrow pure
+    {
+        return _literals[node.literal];
+    }
+
+    // The first child of the node at `parent`, which has one.
+    package(snakebite.frontends) static NodeIndex firstChild(
+        in NodeIndex parent,
+    ) @safe @nogc nothrow pure {
+        return NodeIndex(parent.value + 1);
     }
 
     // The index after the node at `index` and its descendants.
-    package(snakebite.frontends) uint after(in uint index) const
+    package NodeIndex after(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
         const node = nodes[index];
-        return node.isParent ? node.operand : index + 1;
+        return node.isParent ? node.end : NodeIndex(index.value + 1);
+    }
+
+    // The children of the node at `parent`, by name. `Parts` is the type for
+    // the kind of the node: its fields are the children in their order.
+    package(snakebite.frontends) Parts parts(Parts)(in NodeIndex parent) const
+        @safe @nogc nothrow pure
+    {
+        Parts result;
+        // `auto`: it goes from one child to the next.
+        auto child = firstChild(parent);
+        foreach (i, ref part; result.tupleof) {
+            part = child;
+            // The end of the last child is of no use.
+            static if (i + 1 < result.tupleof.length)
+                child = after(child);
+        }
+        return result;
+    }
+
+    // The node at `last` and each first child of it that has the same kind, as
+    // the text `a + b + c` gives: a rule goes over them with no call of
+    // itself, so a long text does not use up the stack.
+    package(snakebite.frontends) LeftChain leftChain(in NodeIndex last) const
+        @safe @nogc nothrow pure
+    {
+        const kind = nodes[last].kind;
+        // Not `auto`, which is `const` here: it goes from each node to its
+        // first child.
+        NodeIndex child = last;
+        while (nodes[child].kind == kind)
+            child = firstChild(child);
+        return LeftChain(child, last);
+    }
+
+    // The nodes of the parts of the name that the module declares: the first
+    // nodes that are names.
+    package(snakebite.frontends) auto moduleName() const
+        return @safe nothrow pure
+    {
+        import std.algorithm.iteration: map;
+        import std.algorithm.searching: until;
+        import std.range: iota;
+
+        return iota(0U, nodes.length)
+            .map!(index => NodeIndex(index))
+            .until!(index => nodes[index].kind != Node.Kind.name);
+    }
+
+    // The children of the node at `parent`, in their order.
+    package(snakebite.frontends) Children children(in NodeIndex parent) const
+        return @safe @nogc nothrow pure
+    {
+        return Children(&this, firstChild(parent), after(parent));
+    }
+
+    // The nodes that are in no other node.
+    package(snakebite.frontends) Children topLevelNodes() const return
+        @safe @nogc nothrow pure
+    {
+        return Children(&this, NodeIndex(0), nodes.next);
+    }
+
+    // Whether the source leaves out the part at `index`.
+    package(snakebite.frontends) bool isAbsent(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return nodes[index].kind == Node.Kind.absent;
+    }
+
+    // The children of the node at `parent` that come after its child `child`.
+    package(snakebite.frontends) Children childrenAfter(
+        in NodeIndex parent,
+        in NodeIndex child,
+    ) const return @safe @nogc nothrow pure {
+        return Children(&this, after(child), after(parent));
+    }
+
+    // The parameters of the template, which has the nodes of all of them.
+    package(snakebite.frontends) Children parametersOf(in TemplateIndex index)
+        const return @safe @nogc nothrow pure
+    {
+        const item = templates[index];
+        return Children(&this, item.parameters, item.constraint);
+    }
+
+    // The node at `index` and its descendants.
+    package(snakebite.frontends) const(Node)[] tree(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return nodes.items[index.value .. after(index).value];
+    }
+
+    // The parameters of the function that is declared at `declaration`.
+    package(snakebite.frontends) auto parameters(in NodeIndex declaration)
+        const return @safe nothrow pure
+    {
+        import std.algorithm.iteration: filter, map;
+
+        return children(declaration)
+            .map!(child => nodes[child])
+            .filter!(child => child.kind == Node.Kind.parameter);
     }
 
     package(snakebite.frontends) noreturn notImplemented(
-        in uint nodeIndex, in char[] construct,
+        in NodeIndex node,
+        in char[] construct,
     ) const @safe {
-        source.notImplemented(positions[nodeIndex], construct);
+        notImplementedAt(positions[node], construct);
+    }
+
+    // The byte of the text that `node` starts at.
+    package(snakebite.frontends) uint positionOf(in NodeIndex node) const
+        @safe @nogc nothrow pure
+    {
+        return positions[node];
+    }
+
+    // As above, for the construct at the byte `position` of the text.
+    package(snakebite.frontends) noreturn notImplementedAt(
+        in uint position,
+        in char[] construct,
+    ) const @safe {
+        source.notImplemented(position, construct);
+    }
+}
+
+
+// A range of the children of a node. Phobos uses its functions, so they are
+// `public`.
+package(snakebite.frontends) struct Children {
+    private const(Representation)* _syntax;
+    private NodeIndex _child;
+    private NodeIndex _end;
+
+    public bool empty() const @safe @nogc nothrow pure {
+        return _child == _end;
+    }
+
+    // `public`: as `empty`.
+    public Children save() const @safe @nogc nothrow pure {
+        return Children(_syntax, _child, _end);
+    }
+
+    public NodeIndex front() const
+        @safe @nogc nothrow pure
+    {
+        return _child;
+    }
+
+    public void popFront() @safe @nogc nothrow pure {
+        _child = _syntax.after(_child);
+    }
+}
+
+
+// The nodes of `Representation.leftChain`, as a range that starts at the
+// innermost one. The text has them in this order.
+package(snakebite.frontends) struct LeftChain {
+    // The first child of the innermost node.
+    package(snakebite.frontends) NodeIndex operand;
+    private NodeIndex _last;
+    // How many nodes the range has left out at its front.
+    private uint _numDone;
+
+    public bool empty() const @safe @nogc nothrow pure {
+        return operand.value - _numDone == _last.value;
+    }
+
+    public NodeIndex front() const
+        @safe @nogc nothrow pure
+    {
+        return NodeIndex(operand.value - _numDone - 1);
+    }
+
+    public void popFront() @safe @nogc nothrow pure {
+        ++_numDone;
     }
 }

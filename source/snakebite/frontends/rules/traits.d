@@ -9,208 +9,263 @@ import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.representation: BasicType, Node;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType, Children;
 
 
 // The answer of the `__traits` at `node`.
-package Meaning traitsMeaning(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+package Meaning traitsMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
+    import std.conv: text;
 
-    const first = node + 2; // after its name
-    const end = scope_.after(node);
-    switch (scope_.identifierAt(node + 1)) with (Identifiers.WellKnown) {
-        case compiles_: {
-            for (uint argument = first; argument != end;
-                    argument = scope_.after(argument))
-                if (!meaningOf(elaboration, scope_, argument).isValid)
-                    return Meaning.ofBool(false);
-            return Meaning.ofBool(first != end);
-        }
-        case isSame_:
-            return areSame(elaboration, scope_, node);
-        case isTemplate_: {
-            const meaning = argumentAt(elaboration, scope_, node);
+    const nameNode = scope_.firstChild(node);
+    const name = scope_.identifierAt(nameNode);
+    const arguments = scope_.childrenAfter(node, nameNode);
+    // The names of the source are not a closed set.
+    switch (name.value) with (Identifiers.WellKnown) {
+        case compiles_.value:
+            return compiles(elaboration, scope_, arguments);
+        case isSame_.value:
+            return areSame(elaboration, scope_, arguments);
+        case isTemplate_.value: {
+            const meaning = firstOf(elaboration, scope_, arguments);
             return Meaning.ofBool(meaning.isSymbol);
         }
-        case getAliasThis_:
-            return aliasThis(elaboration, scope_, node);
-        case getMember_: {
-            const base = argumentAt(elaboration, scope_, node);
-            const name = scope_.after(first);
-            if (!base.isValid || name == end
-                    || !meaningOf(elaboration, scope_, name).isValid)
+        case getAliasThis_.value:
+            return aliasThis(elaboration, scope_, arguments);
+        case getMember_.value:
+            return namedMember(elaboration, scope_, node, arguments);
+        case isArithmetic_.value:
+            return each!isArithmeticType(elaboration, scope_, arguments);
+        case isFloating_.value:
+            return each!isFloatingType(elaboration, scope_, arguments);
+        case isIntegral_.value:
+            return each!isIntegralType(elaboration, scope_, arguments);
+        case isUnsigned_.value:
+            return each!isUnsignedType(elaboration, scope_, arguments);
+        case isScalar_.value:
+            return each!isScalarType(elaboration, scope_, arguments);
+        case isStaticArray_.value:
+            return each!isStaticArray(elaboration, scope_, arguments);
+        case isAssociativeArray_.value:
+            return each!isAssociativeArray(elaboration, scope_, arguments);
+        case isZeroInit_.value: {
+            const meaning = firstOf(elaboration, scope_, arguments);
+            if (!meaning.isType)
                 return Meaning.invalid;
-            return scope_.syntax.notImplemented(node,
-                "a member whose name is a value at compile time");
-        }
-        case isArithmetic_:
-            return each(elaboration, scope_, node, (in Type type) =>
-                type.isBasic && type.basic.isArithmetic);
-        case isFloating_:
-            return each(elaboration, scope_, node, (in Type type) =>
-                type.isBasic && type.basic.isFloating);
-        case isIntegral_:
-            return each(elaboration, scope_, node, (in Type type) =>
-                type.isBasic && type.basic.isArithmetic
-                    && !type.basic.isFloating);
-        case isUnsigned_:
-            return each(elaboration, scope_, node, (in Type type) =>
-                type.isBasic && type.basic.isArithmetic
-                    && !type.basic.isFloating
-                    && type.basic.hasNoSign);
-        case isScalar_:
-            return each(elaboration, scope_, node, (in Type type) =>
-                (type.isBasic && type.basic.isArithmetic)
-                    || elaboration.meanings.types.kindOf(type)
-                        == TypeTable.Kind.pointer);
-        case isStaticArray_:
-            return each(elaboration, scope_, node, (in Type type) =>
-                elaboration.meanings.types.kindOf(type)
-                    == TypeTable.Kind.staticArray);
-        case isAssociativeArray_:
-            return each(elaboration, scope_, node, (in Type type) =>
-                elaboration.meanings.types.kindOf(type)
-                    == TypeTable.Kind.associativeArray);
-        case isZeroInit_: {
-            const meaning = argumentAt(elaboration, scope_, node);
-            return meaning.isType
-                ? Meaning.ofBool(startsAsZero(
-                    elaboration, scope_, node, meaning.type))
-                : Meaning.invalid;
+            return Meaning.ofBool(
+                startsAsZero(elaboration, scope_, node, meaning.type),
+            );
         }
         default:
-            import std.conv: text;
-
-            return scope_.syntax.notImplemented(node, text("`__traits(",
-                elaboration.host.spellingOf(scope_.identifierAt(node + 1)),
-                ")`"));
+            scope_.notImplemented(
+                node,
+                text("`__traits(", elaboration.spellingOf(name), ")`"),
+            );
     }
 }
 
 
-// What the first argument means.
-private Meaning argumentAt(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning compiles(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, ofOne;
+    import snakebite.frontends.rules.compiletime: meaningOf;
 
-    const first = node + 2;
-    return first == scope_.after(node) ? Meaning.invalid
-        : meaningOf(elaboration, scope_, first).ofOne(elaboration);
+    foreach (argument; arguments.save)
+        if (!meaningOf(elaboration, scope_, argument).isValid)
+            return Meaning.ofBool(false);
+    return Meaning.ofBool(!arguments.empty);
+}
+
+
+// What the first argument means.
+private Meaning firstOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+
+    return arguments.empty
+        ? Meaning.invalid
+        : oneMeaningOf(elaboration, scope_, arguments.front);
+}
+
+
+private Meaning namedMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Children arguments,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    if (!firstOf(elaboration, scope_, arguments).isValid)
+        return Meaning.invalid;
+    const names = scope_.childrenAfter(node, arguments.front);
+    if (names.empty || !meaningOf(elaboration, scope_, names.front).isValid)
+        return Meaning.invalid;
+    scope_.notImplemented(
+        node,
+        "a member whose name is a value at compile time",
+    );
+}
+
+
+private bool isArithmeticType(ref const TypeTable types, in Type type)
+    @safe @nogc nothrow pure
+{
+    return type.isBasic && type.basic.isArithmetic;
+}
+
+
+private bool isFloatingType(ref const TypeTable types, in Type type)
+    @safe @nogc nothrow pure
+{
+    return type.isBasic && type.basic.isFloating;
+}
+
+
+private bool isIntegralType(ref const TypeTable types, in Type type)
+    @safe @nogc nothrow pure
+{
+    return isArithmeticType(types, type) && !type.basic.isFloating;
+}
+
+
+private bool isUnsignedType(ref const TypeTable types, in Type type)
+    @safe @nogc nothrow pure
+{
+    import snakebite.frontends.rules.types: factsOf;
+
+    return isIntegralType(types, type) && type.basic.factsOf.isUnsigned;
+}
+
+
+private bool isScalarType(ref const TypeTable types, in Type type)
+    @safe @nogc nothrow pure
+{
+    return isArithmeticType(types, type)
+        || types.kindOf(type) == TypeTable.Kind.pointer;
+}
+
+
+private bool isStaticArray(ref const TypeTable types, in Type type)
+    @safe @nogc nothrow pure
+{
+    return types.kindOf(type) == TypeTable.Kind.staticArray;
+}
+
+
+private bool isAssociativeArray(ref const TypeTable types, in Type type)
+    @safe @nogc nothrow pure
+{
+    return types.kindOf(type) == TypeTable.Kind.associativeArray;
 }
 
 
 // Whether `isOne` says yes to the type of each argument. An enum is asked
 // about as the type of its values. With no arguments the answer is no.
-private Meaning each(Host, IsOne)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
-    scope IsOne isOne,
+private Meaning each(alias isOne, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-
-    const end = scope_.after(node);
-    bool hasArgument;
-    bool isEach = true;
-
-    // False for an argument that has no type.
-    bool ask(in Meaning meaning) {
-        hasArgument = true;
+    const first = elaboration.numHeld;
+    scope(exit) elaboration.releaseFrom(first);
+    if (!holdArguments(elaboration, scope_, arguments))
+        return Meaning.invalid;
+    const numArguments = elaboration.heldFrom(first).length;
+    foreach (i; 0 .. numArguments) {
+        const meaning = elaboration.heldFrom(first)[i];
         if (!meaning.isType && !meaning.isValue)
-            return false;
-        // `auto`: an enum becomes the type of its values.
-        auto type = meaning.isType
-            ? meaning.type : elaboration.meanings.valueOf(meaning).type;
-        while (elaboration.meanings.types.kindOf(type)
-                == TypeTable.Kind.enum_)
-            type = elaboration.meanings.types.nextOf(type);
-        isEach = isEach && isOne(type);
-        return true;
-    }
-
-    for (uint argument = node + 2; argument != end;
-            argument = scope_.after(argument)) {
-        const meaning = meaningOf(elaboration, scope_, argument);
-        if (!meaning.isValid)
-            return Meaning.invalid;
-        if (meaning.isSequence) {
-            foreach (index; 0 .. elaboration.meanings.itemsOf(meaning).length)
-                if (!ask(elaboration.meanings.itemsOf(meaning)[index]))
-                    return Meaning.ofBool(false);
-        } else if (!ask(meaning))
+            return Meaning.ofBool(false);
+        // Not `auto`, which is `const` here: an enum becomes the type of its
+        // values.
+        Type type = meaning.isType
+            ? meaning.type
+            : elaboration.valueOf(meaning).type;
+        while (elaboration.kindOf(type) == TypeTable.Kind.enum_)
+            type = elaboration.nextOf(type);
+        if (!isOne(elaboration, type))
             return Meaning.ofBool(false);
     }
-    return Meaning.ofBool(hasArgument && isEach);
+    return Meaning.ofBool(numArguments != 0);
 }
 
 
-private bool hasNoSign(in BasicType type) @safe @nogc nothrow pure {
-    import snakebite.frontends.rules.types: factsOf;
-
-    return type.factsOf.isUnsigned;
-}
-
-
-private Meaning areSame(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+// Holds what the arguments mean, with each sequence as its items. The result
+// says whether they are valid.
+private bool holdArguments(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
-    // The arguments, with each sequence as its items.
-    const first = elaboration.arguments.length;
-    scope(exit) elaboration.arguments.truncate(first);
-    const end = scope_.after(node);
-    for (uint argument = node + 2; argument != end;
-            argument = scope_.after(argument)) {
+    foreach (argument; arguments.save) {
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
-            return meaning;
-        if (meaning.isSequence)
-            foreach (item; elaboration.meanings.itemsOf(meaning))
-                elaboration.arguments.put(item);
-        else
-            elaboration.arguments.put(meaning);
+            return false;
+        elaboration.holdEach(meaning);
     }
-    enum numCompared = 2;
-    if (elaboration.arguments.length - first != numCompared)
-        return Meaning.invalid;
-    return Meaning.ofBool(elaboration.arguments[first]
-        == elaboration.arguments[first + 1]);
+    return true;
 }
 
 
-private Meaning aliasThis(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private Meaning areSame(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldTypes;
+    enum numCompared = 2;
 
-    const meaning = argumentAt(elaboration, scope_, node);
+    const first = elaboration.numHeld;
+    scope(exit) elaboration.releaseFrom(first);
+    if (!holdArguments(elaboration, scope_, arguments))
+        return Meaning.invalid;
+    const compared = elaboration.heldFrom(first);
+    return compared.length == numCompared
+        ? Meaning.ofBool(compared[0] == compared[1])
+        : Meaning.invalid;
+}
+
+
+private Meaning aliasThis(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    import snakebite.frontends.rules.aggregates: checkFields;
+
+    const meaning = firstOf(elaboration, scope_, arguments);
     if (!meaning.isValid)
         return meaning;
-    if (meaning.isType)
-        with (TypeTable.Kind)
-            switch (elaboration.meanings.types.kindOf(meaning.type)) {
-                case struct_, union_:
-                    // The walk stops at a member that is not a field, such as
-                    // an `alias this`.
-                    fieldTypes(elaboration, meaning.type);
-                    break;
-                default:
-            }
-    return elaboration.meanings.ofSequence(null);
+    if (meaning.isType) {
+        const kind = elaboration.kindOf(meaning.type);
+        // An `alias this` is a member that is not a field.
+        if (kind == TypeTable.Kind.struct_ || kind == TypeTable.Kind.union_)
+            checkFields(elaboration, meaning.type);
+    }
+    return elaboration.ofSequence(/*items*/ null);
 }
 
 
 // Whether each byte of the initial value of `type` is zero.
-private bool startsAsZero(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+private bool startsAsZero(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Type type,
 ) {
     import snakebite.frontends.rules.enums: firstValueOf;
 
-    auto types = &elaboration.meanings.types;
-    final switch (types.kindOf(type)) with (TypeTable.Kind) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             // dmd says no for the type of `null` too.
             return !type.basic.isFloating && type.basic != BasicType.char_
@@ -222,23 +277,22 @@ private bool startsAsZero(Host)(
         case staticArray: {
             // dmd reads an enum in an array as the type of its values, also
             // when the first member of the enum is not zero.
-            // `auto`: the loop goes to the innermost element.
-            auto element = types.nextOf(type);
-            while (types.kindOf(element) == staticArray
-                    || types.kindOf(element) == enum_)
-                element = types.nextOf(element);
+            // Not `auto`, which is `const` here: the loop goes to the
+            // innermost element.
+            Type element = elaboration.nextOf(type);
+            while (elaboration.kindOf(element) == staticArray
+                    || elaboration.kindOf(element) == enum_)
+                element = elaboration.nextOf(element);
             return startsAsZero(elaboration, scope_, node, element);
         }
         case enum_: {
             const first = firstValueOf(elaboration, type);
-            const base = types.nextOf(type);
+            const base = elaboration.nextOf(type);
             if (!first.isValue || !base.isBasic || base.basic.isFloating)
-                scope_.syntax.notImplemented(
-                    node, "the initial value of this enum");
-            return elaboration.meanings.valueOf(first).bits == 0;
+                scope_.notImplemented(node, "the initial value of this enum");
+            return elaboration.valueOf(first).bits == 0;
         }
         case struct_, union_, functionLiteral:
-            scope_.syntax.notImplemented(
-                node, "the initial value of this type");
+            scope_.notImplemented(node, "the initial value of this type");
     }
 }

@@ -5,122 +5,130 @@ private:
 
 
 import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, MemberSlot, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Representation, SlotUse, Template, TemplateName;
-import std.typecons: Nullable;
+    Representation, SlotUse, TemplateName;
 
 
-// The names of the templates that the text of a parse is in, and the uses of
-// names that are not one of them.
+// The names of the templates that the text of a parse is in.
 package struct TemplateScope {
     @safe nothrow pure:
 
-    // The template that the text is in, or `Template.none`.
-    package uint current = Template.none;
-    // How many templates the text is in.
-    package uint level;
-    package uint numSlots;
-    // The names, the innermost last.
+    // Which template the text is in.
+    package static struct Position {
+        // None when the text is in no template.
+        package TemplateIndex template_;
+        // How many templates the text is in.
+        package uint level;
+        // How many slots the template has.
+        package uint numSlots;
+    }
+    private Position _position;
+    // The innermost last.
     private Column!TemplateName _names;
 
-    // A name that no declaration before it has. One after it can.
-    package static struct Use {
-        package uint node;
-        package uint level;
-    }
-    private Column!Use _uses;
-
-    // The number of an identifier that no name has.
-    private enum uint noIdentifier = uint.max;
-
-    // Goes into the template `template_`, whose names `syntax` has.
-    package void enter(in Representation* syntax, in uint template_) {
-        const record = syntax.templates[template_];
-        foreach (index; record.firstName .. record.firstName + record.numNames)
-            _names.put(syntax.templateNames[index]);
-        current = template_;
-        level = record.level;
-        numSlots = record.numSlots;
+    package Position position() const @nogc {
+        return _position;
     }
 
-    // Where the names and the uses of a template start.
-    package static struct Mark {
-        private uint firstName;
-        private uint firstUse;
+    package bool isInTemplate() const @nogc {
+        return !_position.template_.isNone;
     }
 
-    package Mark mark() const {
-        return Mark(_names.length, _uses.length);
-    }
-
-    // Leaves the template whose names start at `mark`: `syntax` gets them.
-    package void leave(
-        in Mark mark, Representation* syntax, in uint template_,
+    // Goes out of each template, and then into `template_`, whose names
+    // `syntax` has, and into the templates around it.
+    package void moveInto(
+        in Representation* syntax,
+        in TemplateIndex template_,
     ) {
-        auto record = &syntax.templates[template_];
-        record.firstName = syntax.templateNames.length;
-        record.numNames = _names.length - mark.firstName;
-        record.numSlots = numSlots;
-        foreach (index; mark.firstName .. _names.length)
-            syntax.templateNames.put(_names[index]);
-        _names.truncate(mark.firstName);
+        _names.truncate(0);
+        _position = Position.init;
+        enter(syntax, template_);
     }
 
-    // The innermost name with the number `identifier`, or null.
-    package Nullable!TemplateName find(in uint identifier) const @nogc {
+    private void enter(
+        in Representation* syntax,
+        in TemplateIndex template_,
+    ) {
+        if (template_.isNone)
+            return;
+        const record = syntax.template_(template_);
+        enter(syntax, record.outer);
+        foreach (name; syntax.namesOf(template_))
+            _names.put(name);
+        _position = Position(template_, record.level, record.numSlots);
+    }
+
+    // Goes into `template_`, a template in the one that the text is in, which
+    // has no names yet. Returns what `leave` needs.
+    package Position start(in TemplateIndex template_) @nogc {
+        const outer = _position;
+        _position = Position(template_, outer.level + 1, /*numSlots*/ 0);
+        return outer;
+    }
+
+    // Goes out of the template that `start` went into.
+    package void leave(in Position outer) @nogc {
+        _names.truncate(_names.length - ownNames.length);
+        _position = outer;
+    }
+
+    // The names of the template that the text is in.
+    package const(TemplateName)[] ownNames() const @nogc {
+        size_t start = _names.length;
+        while (start != 0 && _names.items[start - 1].level == _position.level)
+            --start;
+        return _names.items[start .. $];
+    }
+
+    // The innermost name that `identifier` is, or null.
+    package imported!"std.typecons".Nullable!TemplateName find(
+        in IdentifierNumber identifier,
+    ) const @nogc {
+        import std.typecons: nullable, Nullable;
+
         foreach_reverse (name; _names.items)
             if (name.identifier == identifier)
-                return Nullable!TemplateName(name);
+                return nullable(cast() name);
         return Nullable!TemplateName.init;
     }
 
-    // The number of the identifier that has `slot` in the innermost template.
-    package uint identifierOf(in uint slot) const @nogc {
-        foreach_reverse (name; _names.items)
-            if (name.level == level && name.slot == slot)
+    // The slot that `identifier` has in the template that the text is in, or
+    // none.
+    package MemberSlot ownSlotOf(in IdentifierNumber identifier) const @nogc {
+        const name = find(identifier);
+        return !name.isNull && name.get.level == _position.level
+            ? name.get.slot
+            : MemberSlot.init;
+    }
+
+    // The identifier that has `slot` in the template that the text is in.
+    package IdentifierNumber identifierOf(in MemberSlot slot) const @nogc {
+        foreach (name; ownNames)
+            if (name.slot == slot)
                 return name.identifier;
-        return noIdentifier;
+        return IdentifierNumber.init;
+    }
+
+    // Whether the template that the text is in can have no more slots.
+    package bool isFull() const @nogc {
+        return _position.numSlots == SlotUse.numSlots;
     }
 
     // Gives a new slot to `identifier`.
-    package uint add(in uint identifier) {
-        _names.put(TemplateName(identifier, numSlots, level));
-        return numSlots++;
+    package MemberSlot add(in IdentifierNumber identifier) {
+        const slot = MemberSlot(_position.numSlots++);
+        _names.put(TemplateName(identifier, slot, _position.level));
+        return slot;
     }
 
-    // Makes the name with `slot` invisible for the text that follows.
-    package void hide(in uint slot) @nogc {
+    // The text that follows cannot use the name with `slot`.
+    package void hide(in MemberSlot slot) @nogc {
         foreach_reverse (ref name; _names.items)
-            if (name.level == level && name.slot == slot) {
-                name.identifier = noIdentifier;
+            if (name.level == _position.level && name.slot == slot) {
+                name.identifier = IdentifierNumber.init;
                 return;
             }
-    }
-
-    package void addUse(in uint node) {
-        _uses.put(Use(node, level));
-    }
-
-    // Forgets the uses since `mark`, whose nodes are taken back.
-    package void discardUses(in Mark mark) @nogc {
-        _uses.truncate(mark.firstUse);
-    }
-
-    // The nodes from `first` on move by one.
-    package void shiftUses(in uint first) @nogc {
-        foreach_reverse (ref use; _uses.items) {
-            if (use.node < first)
-                return;
-            ++use.node;
-        }
-    }
-
-    // Keeps the uses since `mark` that `keep` says yes to.
-    package void filterUses(Keep)(in Mark mark, scope Keep keep) {
-        uint end = mark.firstUse;
-        foreach (index; mark.firstUse .. _uses.length)
-            if (keep(_uses[index]))
-                _uses[end++] = _uses[index];
-        _uses.truncate(end);
     }
 }

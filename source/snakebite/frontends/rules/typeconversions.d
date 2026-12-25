@@ -23,32 +23,36 @@ package enum Match : ubyte {
 
 // How well D converts a value of the type `from` to `to` with no cast, when
 // nothing is known of the value.
-package Match conversionOf(Host)(
-    ref Elaboration!Host elaboration, in Type from, in Type to,
+package Match conversionOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
 ) {
     if (from == to)
         return Match.exact;
-    auto types = &elaboration.meanings.types;
-    final switch (types.kindOf(from)) with (TypeTable.Kind) {
+    final switch (elaboration.kindOf(from)) with (TypeTable.Kind) {
         case basic:
-            return ofBasic(*types, from, to);
-        case enum_:
+            return ofBasic(elaboration, from, to);
+        case enum_: {
             if (from.unqualified == to.unqualified)
                 return Match.qualifies;
-            return conversionOf(elaboration, types.nextOf(from), to)
-                    == Match.none
-                ? Match.none : Match.converts;
+            const base = elaboration.nextOf(from);
+            return conversionOf(elaboration, base, to) == Match.none
+                ? Match.none
+                : Match.converts;
+        }
         case pointer, dynamicArray:
-            return ofSlice(*types, from, to);
+            return ofSlice(elaboration, from, to);
         case staticArray:
             return ofStaticArray(elaboration, from, to);
         case associativeArray:
-            return constantConversion(*types, from, to);
+            return constantConversion(elaboration, from, to);
         case struct_, union_:
             return ofAggregate(elaboration, from, to);
         case functionLiteral:
             return from.unqualified == to.unqualified
-                ? Match.qualifies : Match.none;
+                ? Match.qualifies
+                : Match.none;
     }
 }
 
@@ -62,7 +66,8 @@ private Match ofBasic(ref TypeTable types, in Type from, in Type to)
         const isSharedChanged =
             (from.qualifiers ^ to.qualifiers) & Qualifiers.shared_;
         return isSharedChanged && !canQualify(from.qualifiers, to.qualifiers)
-            ? Match.converts : Match.qualifies;
+            ? Match.converts
+            : Match.qualifies;
     }
     if (from.basic == BasicType.noreturn_)
         return Match.converts;
@@ -75,20 +80,21 @@ private Match ofBasic(ref TypeTable types, in Type from, in Type to)
         return Match.converts;
     if (from.basic.isFloating)
         return Match.none;
-    return from.basic.factsOf.size <= to.basic.factsOf.size
-        ? Match.converts : Match.none;
+    const fits = from.basic.factsOf.size <= to.basic.factsOf.size;
+    return fits ? Match.converts : Match.none;
 }
 
 
 private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
-    with (TypeTable.Kind) switch (types.kindOf(to)) {
+    final switch (types.kindOf(to)) with (TypeTable.Kind) {
         case pointer, dynamicArray, associativeArray:
             return Match.qualifies;
         case enum_:
             return ofNull(types, types.nextOf(to));
-        default:
-            return to.unqualified == Type(BasicType.null_)
-                ? Match.qualifies : Match.none;
+        case basic:
+            return to.isAny(BasicType.null_) ? Match.qualifies : Match.none;
+        case staticArray, struct_, union_, functionLiteral:
+            return Match.none;
     }
 }
 
@@ -114,45 +120,46 @@ private Match ofSlice(ref TypeTable types, in Type from, in Type to)
     const target = types.nextOf(to);
     if (!canQualify(next.qualifiers, target.qualifiers))
         return Match.none;
-    if (target.isVoid)
-        return next.isVoid ? Match.qualifies : Match.converts;
+    if (target.isAny(BasicType.void_))
+        return next.isAny(BasicType.void_) ? Match.qualifies : Match.converts;
     return constantConversion(types, next, target) == Match.none
-        ? Match.none : Match.qualifies;
+        ? Match.none
+        : Match.qualifies;
 }
 
 
-private bool isVoid(in Type type) @safe @nogc nothrow pure {
-    return type.unqualified == Type(BasicType.void_);
-}
-
-
-private Match ofStaticArray(Host)(
-    ref Elaboration!Host elaboration, in Type from, in Type to,
+private Match ofStaticArray(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
 ) {
-    auto types = &elaboration.meanings.types;
-    const next = types.nextOf(from);
-    if (types.kindOf(to) == TypeTable.Kind.staticArray) {
-        const isSameLength = types.lengthOf(from) == types.lengthOf(to);
-        return isSameLength
-                && conversionOf(elaboration, next, types.nextOf(to))
-                    >= Match.qualifies
-            ? Match.qualifies : Match.none;
+    const next = elaboration.nextOf(from);
+    const kind = elaboration.kindOf(to);
+    if (kind == TypeTable.Kind.staticArray) {
+        if (elaboration.lengthOf(from) != elaboration.lengthOf(to))
+            return Match.none;
+        const target = elaboration.nextOf(to);
+        return conversionOf(elaboration, next, target) >= Match.qualifies
+            ? Match.qualifies
+            : Match.none;
     }
-    if (types.kindOf(to) != TypeTable.Kind.dynamicArray)
+    if (kind != TypeTable.Kind.dynamicArray)
         return Match.none;
-    const target = types.nextOf(to);
+    const target = elaboration.nextOf(to);
     if (!canQualify(next.qualifiers, target.qualifiers))
         return Match.none;
-    return target.isVoid
-            || constantConversion(*types, next, target) != Match.none
-        ? Match.converts : Match.none;
+    const converts = target.isAny(BasicType.void_)
+        || constantConversion(elaboration, next, target) != Match.none;
+    return converts ? Match.converts : Match.none;
 }
 
 
 // A struct with other qualifiers is a copy, so each of its fields has to
 // convert.
-private Match ofAggregate(Host)(
-    ref Elaboration!Host elaboration, in Type from, in Type to,
+private Match ofAggregate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
 ) {
     import snakebite.frontends.rules.aggregates: fieldTypes;
 
@@ -161,10 +168,8 @@ private Match ofAggregate(Host)(
     if (canQualify(from.qualifiers, to.qualifiers))
         return Match.qualifies;
     foreach (field; fieldTypes(elaboration, from)) {
-        const source =
-            elaboration.meanings.types.qualified(field, from.qualifiers);
-        const target =
-            elaboration.meanings.types.qualified(field, to.qualifiers);
+        const source = elaboration.qualified(field, from.qualifiers);
+        const target = elaboration.qualified(field, to.qualifiers);
         if (conversionOf(elaboration, source, target) == Match.none)
             return Match.none;
     }
@@ -175,7 +180,9 @@ private Match ofAggregate(Host)(
 // The conversion of what is behind a pointer: only qualifiers can change, and
 // they can change at one more level only when the level above is `const`.
 private Match constantConversion(
-    ref TypeTable types, in Type from, in Type to,
+    ref TypeTable types,
+    in Type from,
+    in Type to,
 ) @safe nothrow pure {
     if (from == to)
         return Match.exact;
@@ -185,14 +192,19 @@ private Match constantConversion(
     final switch (types.kindOf(from)) with (TypeTable.Kind) {
         case basic, enum_, struct_, union_, functionLiteral:
             return from.unqualified == to.unqualified
-                ? Match.qualifies : Match.none;
+                ? Match.qualifies
+                : Match.none;
         case associativeArray: {
             const values = constantConversion(
-                types, types.nextOf(from), types.nextOf(to));
-            const keys = constantConversion(
-                types, types.keyOf(from), types.keyOf(to));
+                types,
+                types.nextOf(from),
+                types.nextOf(to),
+            );
+            const keys =
+                constantConversion(types, types.keyOf(from), types.keyOf(to));
             return values == Match.none || keys == Match.none
-                ? Match.none : Match.qualifies;
+                ? Match.none
+                : Match.qualifies;
         }
         case staticArray:
             if (types.lengthOf(from) != types.lengthOf(to))

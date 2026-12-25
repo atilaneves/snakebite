@@ -4,122 +4,173 @@ module snakebite.frontends.rules.enums;
 private:
 
 
-import snakebite.frontends.rules.elaboration:
-    DeclaredType, Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.syntax.representation: BasicType, Node;
+import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, Children, EnumMemberParts, EnumTypeParts;
+import std.typecons: nullable, Nullable;
 
 
 // The type that the declaration of an enum at `node` makes.
-package Meaning enumType(Host)(
-    ref Elaboration!Host elaboration, in Scope scope_, in uint node,
+package Meaning enumType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const base = baseOf(elaboration, scope_, node);
+    if (base.isNull)
+        return Meaning.invalid;
+    const declaration = elaboration.addDeclaredType(scope_, node);
+    return Meaning(
+        elaboration.declared(TypeTable.Kind.enum_, declaration, base.get),
+    );
+}
+
+
+// The type of the values of the enum that is declared at `node`, or null when
+// it is not valid.
+private Nullable!Type baseOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
 
-    const typeNode = node + 2;
-    const first = scope_.after(typeNode);
-    if (first == scope_.after(node))
-        scope_.syntax.notImplemented(node, "an enum with no members");
-    auto base = Type(BasicType.int_);
-    if (!scope_.isAbsent(typeNode)) {
-        const type = typeAt(elaboration, scope_, typeNode);
-        if (type.isNull)
-            return Meaning.invalid;
-        base = type.get;
-    } else if (!scope_.isAbsent(first + 2)) {
-        // The first member gives the type of all of them.
-        const value = meaningOf(elaboration, scope_, first + 2);
-        if (!value.isValue)
-            return Meaning.invalid;
-        base = elaboration.meanings.valueOf(value).type;
+    const typeNode = scope_.parts!EnumTypeParts(node).type;
+    const members = scope_.childrenAfter(node, typeNode);
+    if (members.empty)
+        scope_.notImplemented(node, "an enum with no members");
+    if (!scope_.isAbsent(typeNode))
+        return typeAt(elaboration, scope_, typeNode);
+    // The first member gives the type of all of them.
+    const first = scope_.parts!EnumMemberParts(members.front);
+    if (scope_.isAbsent(first.value))
+        return Type(BasicType.int_).nullable;
+    const value = meaningOf(elaboration, scope_, first.value);
+    return value.isValue
+        ? elaboration.valueOf(value).type.nullable
+        : Nullable!Type.init;
+}
+
+
+// The members of an enum, whose names mean what they mean in the scope
+// `scope_`.
+private struct Members {
+    private Scope scope_;
+    private Children nodes;
+
+    private IdentifierNumber identifierOf(in NodeIndex member) const
+        @safe @nogc nothrow pure
+    {
+        return scope_.identifierAt(scope_.parts!EnumMemberParts(member).name);
     }
-    const number = elaboration.declaredTypes.put(
-        DeclaredType(scope_.module_, node));
-    return Meaning(elaboration.meanings.types.declared(
-        TypeTable.Kind.enum_, number, base));
 }
 
 
-// The value of the member of `enum_` with the name whose number is
-// `identifier`, or `Meaning.unset` when there is none.
-package Meaning memberOf(Host)(
-    ref Elaboration!Host elaboration, in Type enum_, in uint identifier,
+private Members membersOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
 ) {
-    return valueWhere(elaboration, enum_, (in uint name) {
-        return name == identifier;
-    });
+    const declaration = elaboration.declaredType(enum_);
+    const scope_ = elaboration.scopeOf(declaration.module_);
+    const typeNode = scope_.parts!EnumTypeParts(declaration.node).type;
+    return Members(
+        scope_,
+        scope_.childrenAfter(declaration.node, typeNode),
+    );
 }
 
 
-package Meaning firstValueOf(Host)(
-    ref Elaboration!Host elaboration, in Type enum_,
+// The value of the member `identifier` of `enum_`, or `Meaning.unset` when
+// there is none.
+package Meaning memberOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+    in IdentifierNumber identifier,
 ) {
-    return valueWhere(elaboration, enum_, (in uint name) => true);
+    return valueWhere(
+        elaboration,
+        enum_,
+        (in IdentifierNumber name) => name == identifier,
+    );
+}
+
+
+package Meaning firstValueOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+) {
+    return valueWhere(elaboration, enum_, (in IdentifierNumber name) => true);
 }
 
 
 // Whether the members of `enum_` have names of their own and valid values.
-package bool hasValidMembers(Host)(
-    ref Elaboration!Host elaboration, in Type enum_,
+package bool hasValidMembers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
 ) {
     import snakebite.frontends.syntax.numbertable: NumberTable;
 
-    const declaration = elaboration.declaredTypes[
-        elaboration.meanings.types.symbolOf(enum_)];
-    const scope_ = Scope(elaboration.host.syntaxOf(declaration.module_),
-        declaration.module_);
-    const end = scope_.after(declaration.node);
-    NumberTable names;
-    for (uint member = scope_.after(declaration.node + 2); member != end;
-            member = scope_.after(member)) {
-        const name = scope_.identifierAt(member + 1);
-        if (names.find(name) != NumberTable.none)
+    // `auto`: a loop goes over the nodes.
+    auto members = membersOf(elaboration, enum_);
+    NumberTable!(IdentifierNumber, NodeIndex) memberOfName;
+    foreach (member; members.nodes) {
+        const name = members.identifierOf(member);
+        if (!memberOfName.find(name).isNone)
             return false;
-        names.add(name, member);
+        memberOfName.add(name, member);
     }
     // The walk reads each member before it says that none is wanted.
-    return valueWhere(elaboration, enum_, (in uint name) => false)
-        != Meaning.invalid;
+    const none = valueWhere(
+        elaboration,
+        enum_,
+        (in IdentifierNumber name) => false,
+    );
+    return none != Meaning.invalid;
 }
 
 
 // The value of the first member whose name `isWanted` says yes to.
-private Meaning valueWhere(Host, IsWanted)(
-    ref Elaboration!Host elaboration, in Type enum_,
+private Meaning valueWhere(Lookup, IsWanted)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
     scope IsWanted isWanted,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
 
-    const declaration = elaboration.declaredTypes[
-        elaboration.meanings.types.symbolOf(enum_)];
-    const scope_ = Scope(elaboration.host.syntaxOf(declaration.module_),
-        declaration.module_);
-    const base = elaboration.meanings.types.nextOf(enum_);
+    // `auto`: a loop goes over the nodes.
+    auto members = membersOf(elaboration, enum_);
+    const scope_ = members.scope_;
+    const base = elaboration.nextOf(enum_);
 
-    // A member with no value has the one after the member before it.
-    ulong bits;
-    const end = scope_.after(declaration.node);
-    for (uint member = scope_.after(declaration.node + 2); member != end;
-            member = scope_.after(member)) {
-        const valueNode = member + 2;
+    // The value of a member that the source gives none: the one after the
+    // member before it. Null when the type has no such value.
+    // `auto`: each member changes it.
+    auto next = nullable(0UL);
+    foreach (member; members.nodes) {
+        const valueNode = scope_.parts!EnumMemberParts(member).value;
         if (!scope_.isAbsent(valueNode)) {
-            const value = convertedMeaning(elaboration, scope_,
-                meaningOf(elaboration, scope_, valueNode), base, valueNode);
+            const value = convertedMeaning(
+                elaboration,
+                scope_,
+                meaningOf(elaboration, scope_, valueNode),
+                base,
+                valueNode,
+            );
             if (!value.isValue)
                 return Meaning.invalid;
-            bits = elaboration.meanings.valueOf(value).bits;
-        }
-        if (isWanted(scope_.identifierAt(member + 1)))
-            return elaboration.meanings.ofValue(TypedValue(enum_, bits));
-        const next = following(base, bits);
-        if (next.isNull) {
-            if (scope_.after(member) != end)
-                scope_.syntax.notImplemented(member,
-                    "an enum member after the greatest value of its type");
-        } else
-            bits = next.get;
+            next = elaboration.valueOf(value).bits;
+        } else if (next.isNull)
+            scope_.notImplemented(
+                member,
+                "an enum member after the greatest value of its type",
+            );
+        if (isWanted(members.identifierOf(member)))
+            return elaboration.ofValue(TypedValue(enum_, next.get));
+        next = following(base, next.get);
     }
     return Meaning.unset;
 }
@@ -127,13 +178,13 @@ private Meaning valueWhere(Host, IsWanted)(
 
 // The bits of the value after the one with `bits`, or null when `type` has
 // none.
-private imported!"std.typecons".Nullable!ulong following(
-    in Type type, in ulong bits,
-) @safe @nogc nothrow pure {
+private Nullable!ulong following(in Type type, in ulong bits)
+    @safe @nogc nothrow pure
+{
     import snakebite.frontends.rules.types: normalised;
-    import std.typecons: Nullable;
+    import snakebite.frontends.syntax.representation: isOfFunctions;
 
-    if (!type.isBasic || type.basic > BasicType.ulong_)
+    if (!type.isBasic || !type.basic.isOfFunctions)
         return Nullable!ulong.init;
     const next = (bits + 1).normalised(type.basic);
     return next == bits + 1 ? Nullable!ulong(next) : Nullable!ulong.init;

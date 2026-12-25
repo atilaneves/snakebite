@@ -4,9 +4,10 @@ module snakebite.frontends.syntax.compiletime;
 private:
 
 
-import snakebite.frontends.syntax.parser: Parser, Validity;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Node, Operator, TypeKeyword;
+    Node, Operator, SlotUse, TypeKeyword;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
@@ -14,13 +15,11 @@ package void traitsExpression(ref Parser parser) @safe {
     const traits = parser.open(Node.Kind.traits);
     parser.advance;
     parser.expect(Token.Kind.parenOpen);
-    const position = parser.token.start;
-    const name = parser.syntax.nameOf(parser.name);
-    parser.add(Node.Kind.name, /*small*/ 1, name, position);
+    parser.plainName;
     while (parser.accept(Token.Kind.comma)) {
         if (parser.token == Token.Kind.parenClose)
             break;
-        parser.assignmentOrType;
+        parser.typeOrAssignment;
     }
     parser.expect(Token.Kind.parenClose);
     parser.close(traits);
@@ -30,21 +29,22 @@ package void traitsExpression(ref Parser parser) @safe {
 // `is(T)`, `is(T name == U, parameters...)` and the forms between them.
 package void isExpression(ref Parser parser) @safe {
     import snakebite.frontends.syntax.templates: bindUses, matchedSlot;
-    import snakebite.frontends.syntax.types: type;
 
-    const is_ = parser.open(Node.Kind.is_, Operator.none);
+    const is_ = parser.open(Node.Kind.is_);
     parser.advance;
     parser.expect(Token.Kind.parenOpen);
-    type(parser);
+    parser.wholeType;
 
     if (parser.token.isName) {
         const position = parser.token.start;
-        const nameIndex = parser.syntax.nameOf(parser.name);
-        const slot = matchedSlot(parser, parser.syntax.names[nameIndex]);
+        const identifier = parser.identifier;
+        const use = SlotUse(/*depth*/ 0, matchedSlot(parser, identifier));
+        const name = parser.syntax.nameOf(identifier);
+        parser.add(Node.ofSlot(use, name), position);
         const pattern = parser.nextNode;
-        parser.add(Node.Kind.slot, slot, nameIndex, position);
         specification(parser, is_);
-        bindUses(parser, pattern, parser.syntax.names[nameIndex], slot);
+        if (!parser.isInvalid)
+            bindUses(parser, pattern, identifier, use.slot);
     } else {
         parser.absent;
         specification(parser, is_);
@@ -56,73 +56,83 @@ package void isExpression(ref Parser parser) @safe {
 
 // What the type is compared with, and the parameters. The operator goes to the
 // node `is_`.
-private void specification(ref Parser parser, in uint is_) @safe {
+private void specification(ref Parser parser, in NodeIndex is_) @safe {
     import snakebite.frontends.syntax.templates: matchedSlot, parameters;
-    import snakebite.frontends.syntax.types: type;
 
     const isEqual = parser.accept(Token.Kind.equal);
     if (!isEqual && !parser.accept(Token.Kind.colon))
         return parser.absent;
     if (isEqual)
-        parser.syntax.nodes[is_].small = Operator.equal;
+        parser.syntax.nodes[is_].compareWith(Operator.equal);
 
     const pattern = parser.nextNode;
-    TypeKeyword keyword;
-    if (isEqual && typeKeywordOf(parser, keyword)) {
-        parser.add(
-            Node.Kind.typeKeyword, keyword, 0, parser.token.start);
+    const keyword = typeKeywordOf(parser.token);
+    if (isEqual && !keyword.isNull && isAlone(parser)) {
+        parser.add(Node.ofTypeKeyword(keyword.get), parser.token.start);
         parser.advance;
     } else
-        type(parser);
+        parser.wholeType;
     if (!parser.accept(Token.Kind.comma))
         return;
 
+    const first = parser.nextNode;
     parameters!matchedSlot(parser);
     // A use in the pattern comes before the declaration of the name.
-    for (uint node = parser.syntax.after(pattern);
-            node < parser.nextNode && parser.validity == Validity.valid;
-            node = parser.syntax.after(node))
-        bindParameter(parser, pattern, node);
+    // Not `auto`, which is `const` here: it goes over the parameters.
+    NodeIndex parameter = first;
+    while (!parser.isInvalid && parameter != parser.nextNode) {
+        bindParameter(parser, pattern, parameter);
+        parameter = parser.syntax.after(parameter);
+    }
 }
 
 
 private void bindParameter(
-    ref Parser parser, in uint pattern, in uint parameter,
+    ref Parser parser,
+    in NodeIndex pattern,
+    in NodeIndex parameter,
 ) @safe {
-    import snakebite.frontends.syntax.representation:
-        ParameterUse;
     import snakebite.frontends.syntax.templates: bindUses;
 
-    const slot = ParameterUse(parser.syntax.nodes[parameter]).slot;
+    const slot = parser.syntax.node(parameter).parameterUse.slot;
     bindUses(parser, pattern, parser.templates.identifierOf(slot), slot);
 }
 
 
-// Whether the token is a keyword that `is()` compares a type with. A
-// qualifier is one only when no type follows it.
-private bool typeKeywordOf(ref Parser parser, out TypeKeyword keyword) @safe {
-    if (!parser.token.isKeyword)
-        return false;
-    with (Keyword) switch (parser.token.identifier) {
-        case struct_: keyword = TypeKeyword.struct_; return true;
-        case union_: keyword = TypeKeyword.union_; return true;
-        case class_: keyword = TypeKeyword.class_; return true;
-        case interface_: keyword = TypeKeyword.interface_; return true;
-        case enum_: keyword = TypeKeyword.enum_; return true;
-        case function_: keyword = TypeKeyword.function_; return true;
-        case delegate_: keyword = TypeKeyword.delegate_; return true;
-        case return_: keyword = TypeKeyword.return_; return true;
-        case super_: keyword = TypeKeyword.super_; return true;
-        case module_: keyword = TypeKeyword.module_; return true;
-        case package_: keyword = TypeKeyword.package_; return true;
-        case __parameters_: keyword = TypeKeyword.parameters; return true;
-        case const_: keyword = TypeKeyword.const_; break;
-        case immutable_: keyword = TypeKeyword.immutable_; break;
-        case shared_: keyword = TypeKeyword.shared_; break;
-        case inout_: keyword = TypeKeyword.inout_; break;
-        case __vector_: keyword = TypeKeyword.vector; break;
-        default: return false;
-    }
+// Whether the keyword at the position, a qualifier or `__vector`, is what
+// `is()` compares with: then no type follows it.
+private bool isAlone(ref Parser parser) @safe {
     const next = parser.peek;
     return next == Token.Kind.parenClose || next == Token.Kind.comma;
+}
+
+
+// What `is()` compares a type with when the keyword `token` is alone.
+private imported!"std.typecons".Nullable!TypeKeyword typeKeywordOf(
+    in Token token,
+) @safe @nogc nothrow pure {
+    import std.typecons: nullable, Nullable;
+
+    if (!token.isKeyword)
+        return Nullable!TypeKeyword.init;
+    with (Keyword) switch (token.keyword) {
+        case struct_: return TypeKeyword.struct_.nullable;
+        case union_: return TypeKeyword.union_.nullable;
+        case class_: return TypeKeyword.class_.nullable;
+        case interface_: return TypeKeyword.interface_.nullable;
+        case enum_: return TypeKeyword.enum_.nullable;
+        case function_: return TypeKeyword.function_.nullable;
+        case delegate_: return TypeKeyword.delegate_.nullable;
+        case return_: return TypeKeyword.return_.nullable;
+        case super_: return TypeKeyword.super_.nullable;
+        case module_: return TypeKeyword.module_.nullable;
+        case package_: return TypeKeyword.package_.nullable;
+        case __parameters_: return TypeKeyword.parameters.nullable;
+        case const_: return TypeKeyword.const_.nullable;
+        case immutable_: return TypeKeyword.immutable_.nullable;
+        case shared_: return TypeKeyword.shared_.nullable;
+        case inout_: return TypeKeyword.inout_.nullable;
+        case __vector_: return TypeKeyword.vector.nullable;
+        default: return Nullable!TypeKeyword.init;
+    }
 }
