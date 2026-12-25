@@ -5,12 +5,13 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, Children;
+import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, Children, Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -33,7 +34,9 @@ package Meaning traitsMeaning(Lookup)(
             return areSame(elaboration, scope_, arguments);
         case isTemplate_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
-            return meaning.isValid ? Meaning.ofBool(meaning.isSymbol) : meaning;
+            return meaning.isValid
+                ? Meaning.ofBool(hasTemplate(elaboration, meaning))
+                : meaning;
         }
         case getAliasThis_.value:
             return aliasThis(elaboration, scope_, arguments);
@@ -53,6 +56,67 @@ package Meaning traitsMeaning(Lookup)(
             return each!isStaticArray(elaboration, scope_, arguments);
         case isAssociativeArray_.value:
             return each!isAssociativeArray(elaboration, scope_, arguments);
+        case isAbstractClass_.value, isFinalClass_.value:
+            // No type that the rules have is a class.
+            return each!((ref const types, in type) => false)(
+                elaboration,
+                scope_,
+                arguments,
+            );
+        case isAbstractFunction_.value, isFinalFunction_.value,
+                isOverrideFunction_.value, isVirtualFunction_.value,
+                isVirtualMethod_.value: {
+            // No function that the rules have is a member of a class.
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            return meaning.isValid ? Meaning.ofBool(false) : meaning;
+        }
+        case isDisabled_.value: {
+            // The parser stops at `@disable`.
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            return meaning.isValid ? Meaning.ofBool(false) : meaning;
+        }
+        case isLazy_.value, isOut_.value, isRef_.value: {
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            if (meaning.isLocal)
+                scope_.notImplemented(node, "this trait of a variable");
+            return meaning.isValid ? Meaning.ofBool(false) : meaning;
+        }
+        case isStaticFunction_.value: {
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            if (!meaning.isValid)
+                return meaning;
+            return Meaning.ofBool(
+                isFunction(elaboration, meaning)
+                    && !isNested(elaboration, scope_, node, meaning),
+            );
+        }
+        case isNested_.value: {
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            const canBeNested = isFunction(elaboration, meaning)
+                || isAggregate(elaboration, meaning);
+            if (!canBeNested)
+                return Meaning.invalid;
+            return Meaning.ofBool(
+                isNested(elaboration, scope_, node, meaning),
+            );
+        }
+        case isCopyable_.value, isPOD_.value: {
+            const type = onlyTypeOf(elaboration, scope_, arguments);
+            if (type.isNull)
+                return Meaning.invalid;
+            demandMembers(elaboration, type.get);
+            return Meaning.ofBool(true);
+        }
+        case hasCopyConstructor_.value, hasPostblit_.value,
+                needsDestruction_.value: {
+            const type = onlyTypeOf(elaboration, scope_, arguments);
+            if (type.isNull)
+                return Meaning.invalid;
+            demandMembers(elaboration, type.get);
+            return Meaning.ofBool(false);
+        }
+        case getAttributes_.value:
+            return attributes(elaboration, scope_, node, arguments);
         case isZeroInit_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)
@@ -100,6 +164,126 @@ private Meaning onlyOf(Lookup)(
         return Meaning.invalid;
     const items = elaboration.heldFrom(first);
     return items.length == 1 ? items[0] : Meaning.invalid;
+}
+
+
+// The type that is the one argument of a trait, or null.
+private Nullable!Type onlyTypeOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    const meaning = onlyOf(elaboration, scope_, arguments);
+    return meaning.isType ? meaning.type.nullable : Nullable!Type.init;
+}
+
+
+// Stops when a value of `type` has a struct or a union in it with a member
+// that is not a field: such a member can say how to copy or to destroy it.
+private void demandMembers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.layouts: innermost;
+
+    // `auto`: a loop changes it.
+    auto inner = innermost(elaboration.types, type);
+    while (elaboration.kindOf(inner) == TypeTable.Kind.enum_)
+        inner = innermost(elaboration.types, elaboration.nextOf(inner));
+    if (!elaboration.kindOf(inner).isAggregate)
+        return;
+    foreach (index; demandFields(elaboration, inner).indices)
+        demandMembers(elaboration, elaboration.field(index).type);
+}
+
+
+// Whether one of the declarations that `meaning` stands for is a template.
+private bool hasTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    if (!meaning.isSymbol)
+        return false;
+    const symbol = elaboration.symbolOf(meaning);
+    const scope_ = elaboration.scopeOf(symbol.module_);
+    // Not `auto`, which is `const` here: the loop goes to the next overload.
+    TemplateIndex each = symbol.template_;
+    do {
+        const template_ = scope_.template_(each);
+        if (template_.form != Template.Form.function_)
+            return true;
+        each = template_.nextOverload;
+    } while (!symbol.isAlone && !each.isNone);
+    return false;
+}
+
+
+// Whether `meaning` is a function. For a name with overloads D asks about the
+// first one.
+private bool isFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    if (!meaning.isSymbol)
+        return meaning.isFunction;
+    const symbol = elaboration.symbolOf(meaning);
+    return elaboration.scopeOf(symbol.module_).template_(symbol.template_)
+        .form == Template.Form.function_;
+}
+
+
+private bool isAggregate(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    return meaning.isType && elaboration.kindOf(meaning.type).isAggregate;
+}
+
+
+// Whether the function or the aggregate `meaning` can use the variables of a
+// function around it. None is in a function, but an argument of an instance
+// around it can be from one.
+private bool isNested(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
+    const instance = meaning.isType
+        ? elaboration.declaredType(meaning.type).instance
+        : meaning.isSymbol
+            ? elaboration.symbolOf(meaning).instance
+            : InstanceIndex.init;
+    if (!instance.isNone || meaning.isFunction)
+        scope_.notImplemented(node, "this trait of what is in a template");
+    return false;
+}
+
+
+private Meaning attributes(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Children arguments,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import std.range: walkLength;
+
+    if (arguments.save.walkLength != 1)
+        return Meaning.invalid;
+    const meaning = meaningOf(elaboration, scope_, arguments.front);
+    final switch (meaning.kind) with (Meaning.Kind) {
+        case type, symbol, function_, local:
+            // The parser stops at each attribute of the program.
+            return elaboration.ofSequence(/*items*/ null);
+        case value, runtime:
+            scope_.notImplemented(node, "the attributes of a value");
+        case sequence:
+            scope_.notImplemented(node, "the attributes of a sequence");
+        case none:
+            return Meaning.invalid;
+    }
 }
 
 
