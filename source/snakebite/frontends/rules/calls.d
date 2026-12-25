@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration:
     CallArgument, Elaboration, Scope;
-import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.functions: DeclaredFunction, Finding;
 import snakebite.frontends.rules.lifetimes:
     addUnowned, argumentOf, hasLifetime, kept;
 import snakebite.frontends.rules.meanings:
@@ -788,13 +788,15 @@ private Value invoked(Reading)(
     if (reading.isInvalid)
         return Value.init;
     const canBePure = isInferred(*elaboration, index)
-        || (function_.findings.isPure && function_.findings.isNothrow);
+        || (function_.findings.pure_ == Finding.kept
+            && function_.findings.nothrow_ == Finding.kept);
     if (canBePure)
         reading.addPureCall(node);
     else
         reading.addEffect;
     // dmd takes a call of a function in its own body as one that cannot throw.
-    if (!function_.findings.isNothrow && index != reading.function_)
+    if (function_.findings.nothrow_ != Finding.kept
+            && index != reading.function_)
         reading.addThrow;
 
     const type = withActual(*elaboration, function_.returnType, actual);
@@ -1142,13 +1144,21 @@ private bool isReady(Reading)(
     if (saysAttributes || hasNoType) {
         if (!readNow(*elaboration, index))
             return false;
-        const isInProgress = elaboration.functionAt(index).state
-            == DeclaredFunction.State.inProgress;
-        if (isInProgress && (hasNoType || reading.promises.hasPromise))
-            reading.notImplemented(
-                node,
-                "a call of a function in itself that needs its body",
-            );
+        if (elaboration.functionAt(index).state
+                == DeclaredFunction.State.inProgress) {
+            if (hasNoType)
+                reading.notImplemented(
+                    node,
+                    "a call of a function in itself that needs its type",
+                );
+            // The attributes of a function do not depend on its calls of
+            // itself.
+            if (index == reading.function_)
+                return true;
+            elaboration.functionAt(index).isAskedInProgress = true;
+            reading.findings.addIncompleteCall;
+            return true;
+        }
     }
     reading.findings.addCall(elaboration.functionAt(index).findings);
     return true;
@@ -1292,10 +1302,14 @@ package Nullable!Match matchOf(Lookup)(
             ? Match.none.nullable
             : Nullable!Match.init;
     }
-    // A value can fit in a narrower type, and a new value can become
-    // `immutable`, also when it is an array that converts to a slice.
-    const kind = elaboration.kindOf(from);
+    // A value can fit in a narrower type, also one of an enum, and a new value
+    // can become `immutable`, also when it is an array that converts to a
+    // slice.
     const wanted = elaboration.kindOf(to);
+    const given = wanted == TypeTable.Kind.basic
+        ? elaboration.valuesOf(from)
+        : from;
+    const kind = elaboration.kindOf(given);
     const isSliced = kind == TypeTable.Kind.staticArray
         && wanted == TypeTable.Kind.dynamicArray;
     // A string literal has the type that its use needs.
@@ -1352,7 +1366,7 @@ private Value callOfLiteral(Reading)(
     const called = result.get;
     reading.findings.addCall(called.findings);
     reading.addPureCall(node);
-    if (!called.findings.isNothrow)
+    if (called.findings.nothrow_ != Finding.kept)
         reading.addThrow;
     if (called.type.isAny(BasicType.void_))
         return Value.init;

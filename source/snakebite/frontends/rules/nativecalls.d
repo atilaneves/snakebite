@@ -304,6 +304,11 @@ private const(CallPlan)* planOf(Lookup)(
     in FunctionIndex index,
     in GivenArguments given,
 ) {
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+
+    // The symbol has the attributes. One of a body with an error stops there.
+    if (isInferred(elaboration, index))
+        readNow(elaboration, index);
     const function_ = elaboration.functionAt(index);
     if (function_.plan !is null)
         return function_.plan;

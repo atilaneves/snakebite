@@ -382,8 +382,33 @@ package void leave(Reading)(ref Reading reading, in uint first) {
 
 // The function has the parameter or the variable `value` from here on.
 package void begin(Reading)(ref Reading reading, in StoredValue value) {
-    if (!reading.isInvalid && isDestroyed(reading, value.type))
-        reading.addLive(Live(value));
+    if (reading.isInvalid || !isDestroyed(reading, value.type))
+        return;
+    reading.addLive(Live(value));
+    // D gives the function the attributes of the destructor here, also when
+    // nothing gets to the end of the scope.
+    if (reading.needsAttributes)
+        reading.readUnreachable({ destroy(reading, value); });
+}
+
+
+// D gives the function the attributes of the destructor of `value`, the
+// variable that is its result, but the caller destroys it. dmd counts what the
+// destructor throws when control leaves the scope of the variable. The rules
+// know that at a `return`; another exit makes the answer uncertain.
+package void addEndOfResult(Reading)(
+    ref Reading reading,
+    in StoredValue value,
+) {
+    if (reading.isInvalid || !reading.needsAttributes
+            || !isDestroyed(reading, value.type))
+        return;
+    const start = reading.mark;
+    destroy(reading, value);
+    const canThrow = reading.canThrowSince(start);
+    reading.discardSince(start);
+    if (canThrow)
+        reading.addThrow;
 }
 
 

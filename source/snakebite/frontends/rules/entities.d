@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.properties: isOfType;
@@ -416,7 +417,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         reading.notImplemented(node, "the address of a constant variable");
     // dmd permits the address of a field and of an element in `@safe` code.
     if (isVariable(reading, operandNode))
-        reading.findings.isSafe = false;
+        reading.findings.safe = Finding.broken;
     return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
 }
 
@@ -848,7 +849,7 @@ private Entity property(Reading)(
     // Nothing is at the address when the array is empty.
     if (isPointer
             && (isSlice || elaboration.lengthOf(value.type) == 0))
-        reading.findings.isSafe = false;
+        reading.findings.safe = Finding.broken;
     if (isPointer && !isSlice) {
         if (!value.hasAddress || value.isConstant)
             reading.notImplemented(node, "`.ptr` of this static array");

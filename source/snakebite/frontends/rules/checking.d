@@ -264,8 +264,6 @@ package Value knownValue(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.meanings: textOfBits;
-
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
@@ -280,5 +278,5 @@ package Value knownValue(Lookup)(
         result.type = value.type;
         return result;
     }
-    return Value.ofText(textOfBits(value.bits), value.type);
+    return Value.ofBits(value.bits, value.type);
 }
