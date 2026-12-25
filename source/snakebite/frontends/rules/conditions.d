@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
 import snakebite.frontends.rules.expressions:
@@ -12,12 +13,13 @@ import snakebite.frontends.rules.expressions:
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, operandsOf;
 import snakebite.frontends.rules.ranges: unionOf;
-import snakebite.frontends.rules.types: commonType, factsOf;
+import snakebite.frontends.rules.types: commonType, factsOf, promoted;
+import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value:
     Assignment, Conversions, Owner, Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, Node, OperandParts;
+    BasicType, ConditionalParts, Node, OperandParts, Qualifiers;
 
 
 // What D knows of a condition after it folded the constants.
@@ -362,7 +364,10 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
                 "an operand of `&&` or `||` that is not an integer",
             );
         checkCondition(reading, value);
-        return castTo(reading, value, BasicType.bool_);
+        // `auto`: D gives the result no qualifiers.
+        auto result = castTo(reading, value, BasicType.bool_);
+        result.type = Type(BasicType.bool_);
+        return result;
     }
     Value right;
     if (left.truth == truthOf(deciding))
@@ -450,7 +455,8 @@ package Value conditionalValue(Reading)(
         return value;
     }
 
-    const type = armType(first, second);
+    const resultType = choiceType(reading, first, second, node);
+    const type = resultType.basic;
     const isFirstInPlace = type.factsOf.size == first.basic.factsOf.size;
     // The type of the first arm is known only after the second one, so the
     // conversion of the first one comes after both.
@@ -458,8 +464,7 @@ package Value conditionalValue(Reading)(
     // `auto`: it gets what D knows of the arms.
     auto result = Value.ofPlace(resultPlace, type);
     result.isChoice = true;
-    if (first.type == second.type)
-        result.type = first.type;
+    result.type = resultType;
     result.isAddressUnknown = first.hasAddress && second.hasAddress;
     result.assignment = assignmentOf(first, second, type);
     result.range = unionOf(castRange(first, type), castRange(second, type));
@@ -550,8 +555,9 @@ private Value chosenArm(Reading)(
             value.points = Owner.unknown;
         return value;
     }
+    const type = choiceType(reading, chosen, other, parts.first);
     // `auto`: it gets what D knows of the arms.
-    auto result = castTo(reading, chosen, armType(chosen, other));
+    auto result = castTo(reading, chosen, type.basic);
     const chosenConversions = conversionsOf(result);
     const otherConversions = armConversions(other, result.basic).asWritten;
     // D converts the expression as the chosen arm, and also to the types that
@@ -562,8 +568,7 @@ private Value chosenArm(Reading)(
     result.isChoice = true;
     result.isAddressUnknown = chosen.hasAddress;
     result.hasAddress = false;
-    if (chosen.type == other.type)
-        result.type = chosen.type;
+    result.type = type;
     result.assignment = assignmentOfChosen(chosen, other, result.basic);
     result.conversions =
         Conversions(targets, targets, chosenConversions.folded);
@@ -587,10 +592,37 @@ private Conversions armConversions(in Value arm, in BasicType type)
 }
 
 
-private BasicType armType(in Value first, in Value second)
-    @safe @nogc nothrow pure
-{
-    return first.basic == second.basic
-        ? first.basic
-        : commonType(first.basic, second.basic);
+// The type of a `?:` at `node` with the arms `first` and `second`, which are
+// integers.
+private Type choiceType(Reading)(
+    ref Reading reading,
+    in Value first,
+    in Value second,
+    in NodeIndex node,
+) {
+    if (first.type == second.type)
+        return first.type;
+    if (first.basic != second.basic)
+        return Type(commonType(first.basic, second.basic));
+    final switch (first.basic) with (BasicType) {
+        case bool_:
+            return Type(bool_);
+        // D promotes two small integers with different qualifiers.
+        case byte_, ubyte_, short_, ushort_, int_, uint_, long_, ulong_:
+            return Type(first.basic.promoted);
+        case char_, wchar_, dchar_: {
+            enum uncertain = Qualifiers.shared_ | Qualifiers.inout_;
+            const all = first.type.qualifiers | second.type.qualifiers;
+            if (all & uncertain)
+                reading.notImplemented(
+                    node,
+                    "a `?:` of characters with these qualifiers",
+                );
+            return reading.elaboration
+                .qualified(first.type.unqualified, Qualifiers.const_);
+        }
+        case void_, float_, double_, real_, null_, noreturn_:
+            internalFailure("an arm of this type is no integer");
+            return Type.init;
+    }
 }

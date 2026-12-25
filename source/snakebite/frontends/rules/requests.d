@@ -25,7 +25,7 @@ package Meaning instanceMeaning(Lookup)(
     import snakebite.frontends.rules.functions: demandBody;
 
     const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    const released = elaboration.releasedAtEnd;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return symbol;
@@ -58,11 +58,16 @@ package Meaning calledMeaning(Lookup)(
 ) {
     const numExplicit = elaboration.numHeld - first;
     const numCalled = elaboration.callArguments.length - firstCalled;
-    scope(exit) elaboration.releaseFrom(first + numExplicit);
+    const released = elaboration.releasedAtEnd;
     // It comes after the arguments of the template.
     elaboration.hold(Meaning.open);
     foreach (i; 0 .. numCalled) {
-        const value = elaboration.callArguments[firstCalled + i].value;
+        const argument = elaboration.callArguments[firstCalled + i];
+        const kind = scope_.node(argument.node).kind;
+        // dmd replaces `true ? a : b` with one of its arms.
+        if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
+            checkSlice(elaboration, scope_, argument.node, symbol);
+        const value = argument.value;
         elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
     }
     const Arguments arguments = {
@@ -72,6 +77,33 @@ package Meaning calledMeaning(Lookup)(
         numCalled: numCalled,
     };
     return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// Stops when a function that `symbol` means can take the slice at `node` as a
+// static array: D does so when it knows the length of the slice, and the
+// answer to a request depends only on the types of the arguments.
+private void checkSlice(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    import snakebite.frontends.rules.deduction: withoutQualifiers;
+    import snakebite.frontends.syntax.numbers: TemplateIndex;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const set = elaboration.symbolOf(symbol);
+    const module_ = elaboration.scopeOf(set.module_);
+    // Not `auto`, which is `const` here: it goes over the overloads.
+    TemplateIndex each = set.template_;
+    for (; !each.isNone; each = module_.template_(each).nextOverload)
+        foreach (parameter; module_.calledWith(each)) {
+            const type = module_.parts!ParameterParts(parameter).type;
+            if (module_.node(withoutQualifiers(module_, type).node).kind
+                    == Node.Kind.index)
+                scope_.notImplemented(node, "a slice as a static array");
+        }
 }
 
 
@@ -164,7 +196,7 @@ package InstanceIndex knownInstance(Lookup)(
     in NodeIndex node,
 ) {
     const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    const released = elaboration.releasedAtEnd;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return InstanceIndex.init;
@@ -232,10 +264,15 @@ private Meaning newMeaning(Lookup)(
     in Arguments arguments,
 ) {
     import snakebite.frontends.rules.overloads: choose, refsOf;
+    import snakebite.frontends.syntax.representation: FunctionAttributes;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D stops the compile at this number of instances that are in each other.
     enum maxNested = 500;
 
+    // An instance is not in the function that asks for it.
+    const outerPromises =
+        elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const chosen = choose(elaboration, symbol, arguments);
     const isTooDeep = elaboration.numInProgress == maxNested;
     if (isTooDeep)
@@ -254,11 +291,10 @@ private Meaning newMeaning(Lookup)(
     if (same != chosen)
         return elaboration.instance(same).result;
 
-    ++elaboration.numInProgress;
-    scope(exit) --elaboration.numInProgress;
-    const outerSequence = elaboration.indexedSequence;
-    elaboration.indexedSequence = Meaning.unset;
-    scope(exit) elaboration.indexedSequence = outerSequence;
+    const numOutside =
+        elaboration.numInProgress.setUntilEnd(elaboration.numInProgress + 1);
+    const outerSequence =
+        elaboration.indexedSequence.setUntilEnd(Meaning.unset);
     const result = resultOf(elaboration, chosen, refs);
     elaboration.finish(chosen, result);
     return result;
@@ -279,7 +315,7 @@ private InstanceIndex sameInstance(Lookup)(
     const scope_ = elaboration.scopeOf(chosen);
     const template_ = elaboration.templateOf(chosen);
     const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    const released = elaboration.releasedAtEnd;
     foreach (slot; 0 .. template_.numParameters)
         elaboration.holdEach(
             elaboration.meaningIn(scope_, MemberSlot(slot)),

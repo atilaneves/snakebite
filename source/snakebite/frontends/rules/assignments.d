@@ -13,7 +13,7 @@ import snakebite.frontends.rules.operators:
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: placeAt, unplaced;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -66,7 +66,11 @@ private Value targetOf(Reading)(
             const target = anyOperand(reading, node);
             if (reading.isInvalid)
                 return Value.init;
-            if (kindIsMember(item) && !target.hasAddress)
+            // D permits one to each element of an array that has no address.
+            const canBeOther = canCallOrChangeMore(item)
+                || reading.elaboration.kindOf(target.type)
+                    == TypeTable.Kind.staticArray;
+            if (canBeOther && !target.hasAddress)
                 reading.notImplemented(
                     node,
                     "an assignment to a member or to elements",
@@ -92,7 +96,7 @@ private Value targetOf(Reading)(
 
 // Whether an assignment to the expression can be one that calls a function or
 // that changes more than one element.
-private bool kindIsMember(in Node item) @safe @nogc nothrow pure {
+private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
     return item.kind == Node.Kind.dot || item.kind == Node.Kind.slice
         || item.kind == Node.Kind.name || item.kind == Node.Kind.slot;
 }

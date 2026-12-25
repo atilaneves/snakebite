@@ -15,7 +15,7 @@ import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Representation, SlotUse, Template;
+    FunctionAttributes, Representation, SlotUse, Template;
 
 
 // What is missing for a use of a meaning that is not known yet because it needs
@@ -98,6 +98,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // What an expression that only a test reads has to keep: the attributes of
+    // the function or the function literal around it, but nothing in a
+    // `typeof`.
+    package FunctionAttributes promises;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
@@ -383,8 +387,19 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _held.items[first .. $];
     }
 
-    package void releaseFrom(in uint first) @safe @nogc nothrow pure {
-        _held.truncate(first);
+    // Holds only what it holds now when the result goes.
+    package auto releasedAtEnd() @safe @nogc nothrow pure {
+        return _held.truncatedAtEnd;
+    }
+
+    // The functions that the rules are reading.
+
+    package LocalIndex addLocal(Local local) @safe nothrow pure {
+        return locals.put(local);
+    }
+
+    package void addCallArgument(CallArgument argument) @safe nothrow pure {
+        callArguments.put(argument);
     }
 
     // The names of modules.

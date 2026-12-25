@@ -185,8 +185,7 @@ private Nullable!Match matched(Lookup)(
         result = min(result, match.get);
     }
 
-    const numOuter = elaboration.locals.length;
-    scope(exit) elaboration.locals.truncate(numOuter);
+    const truncated = elaboration.locals.truncatedAtEnd;
     if (template_.isFunction) {
         const match = matchedCall(elaboration, parameters, index, arguments);
         if (match.isNull || match.get == Match.none)
@@ -223,6 +222,8 @@ private Nullable!Match matchedCall(Lookup)(
     const template_ = scope_.template_(index);
     // `auto`: each argument can make it worse.
     auto result = Match.exact;
+    // Whether a parameter of the function gets its default argument.
+    bool hasDefault;
     if (arguments.isCall) {
         uint numDone;
         foreach (node; scope_.calledWith(index)) {
@@ -236,6 +237,7 @@ private Nullable!Match matchedCall(Lookup)(
             if (number >= arguments.numCalled) {
                 if (scope_.isAbsent(parts.default_))
                     return Match.none.nullable;
+                hasDefault = true;
                 continue;
             }
             const argument = arguments.calledAt(elaboration, number);
@@ -286,9 +288,20 @@ private Nullable!Match matchedCall(Lookup)(
                 );
             continue;
         }
+        const default_ = scope_.parts!TemplateParameterParts(node).default_;
+        // A default argument of the function can give it a meaning.
+        if (hasDefault && scope_.isAbsent(default_))
+            continue;
         const match = defaultMatch(elaboration, parameters, node);
         if (match.isNull || match.get == Match.none)
             return match;
+    }
+    if (hasDefault) {
+        const match =
+            matchedDefaults(elaboration, parameters, index, arguments);
+        if (match == Match.none)
+            return Nullable!Match(match);
+        result = min(result, match);
     }
 
     uint numDone;
@@ -321,7 +334,7 @@ private Nullable!Match matchedCall(Lookup)(
             result = min(result, match.get);
         }
         const local =
-            elaboration.locals.put(Local(type.get, /*place*/ 0, isRef));
+            elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
         elaboration.bind(
             scope_,
             scope_.node(node).memberSlot,
@@ -329,6 +342,64 @@ private Nullable!Match matchedCall(Lookup)(
         );
     }
     return result.nullable;
+}
+
+
+// How well the default arguments of the function template `index` match the
+// parameters that the call gives no argument. They give a meaning to each
+// parameter of the template that has none yet.
+private Match matchedDefaults(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in TemplateIndex index,
+    in Arguments arguments,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.deduction: deducedArgument;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const scope_ = parameters.scope_;
+    // `auto`: each argument can make it worse.
+    auto result = Match.exact;
+    uint numDone;
+    foreach (node; scope_.calledWith(index)) {
+        if (numDone++ < arguments.numCalled)
+            continue;
+        const parts = scope_.parts!ParameterParts(node);
+        if (!parameters.areOpenIn(elaboration, parts.type))
+            continue;
+        if (parameters.areKnownIn(elaboration, parts.type))
+            scope_.notImplemented(
+                parts.type,
+                "a type that a default argument gives a part of",
+            );
+        // `auto`: the rules change it.
+        auto reading = checkingOf(elaboration, scope_);
+        const value = anyOperand(reading, parts.default_);
+        if (reading.isInvalid)
+            scope_.notImplemented(
+                parts.default_,
+                "a default argument that is not valid",
+            );
+        const match = deducedArgument(
+            elaboration,
+            parameters,
+            parts.type,
+            value.type,
+            /*isRef*/ false,
+        );
+        result = min(result, match);
+        if (match == Match.none)
+            return match;
+    }
+    foreach (node; parameters.nodes.save)
+        if (elaboration.meaningIn(
+            scope_,
+            scope_.node(node).parameterUse.slot,
+        ) == Meaning.open)
+            return Match.none;
+    return result;
 }
 
 
@@ -371,7 +442,7 @@ private Match asSpecial(Lookup)(
 ) {
     const set = elaboration.symbolOf(symbol);
     const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    const released = elaboration.releasedAtEnd;
     const own = newInstance(elaboration, symbol, set, scope_, template_);
     const any = holdAny(elaboration, elaboration.scopeOf(own), template_);
     const Arguments arguments = {

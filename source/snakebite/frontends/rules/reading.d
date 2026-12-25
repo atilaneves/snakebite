@@ -97,12 +97,8 @@ package struct Reading(Lookup, Writer) {
         this.writer = writer;
     }
 
-    package Elaboration!Lookup* elaborationPointer() {
+    package Elaboration!Lookup* elaboration() {
         return _elaboration;
-    }
-
-    package ref Elaboration!Lookup elaboration() {
-        return *_elaboration;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,

@@ -68,6 +68,14 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         _length += numItems;
     }
 
+    // Keeps only the items of now when the result goes.
+    package(snakebite.frontends) auto truncatedAtEnd() @safe @nogc nothrow pure
+    {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return setUntilEnd(_length, _length);
+    }
+
     // Keeps the first `numItems` items.
     package(snakebite.frontends) void truncate(in size_t numItems)
         @safe @nogc nothrow pure

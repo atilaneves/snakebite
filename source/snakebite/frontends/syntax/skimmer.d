@@ -343,6 +343,8 @@ private struct Skimmer {
         do {
             advance;
             const import_ = importedModule(context);
+            if (isInvalid)
+                return;
             const index = _isDiscarded ? ImportIndex.init : addImport(import_);
             if (token == Token.Kind.colon)
                 return bindings(context, index, import_.isPublic);
@@ -361,26 +363,41 @@ private struct Skimmer {
             condition: context.condition,
         );
         void addPart(in IdentifierNumber part) {
+            if (isInvalid)
+                return;
             const numBefore = addPathPart(part);
             if (import_.numParts++ == 0)
                 import_.firstPart = numBefore;
         }
         do {
             const part = token;
-            advance;
+            expectName;
             if (accept(Token.Kind.assign)) {
                 // The name before it is one for the module.
-                if (!_isLocal)
+                if (!_isLocal && !isInvalid)
                     declareName(context, part.identifier, import_.start);
                 import_.isOpen = false;
                 import_.isRenamed = true;
-                addPart(token.identifier);
-                advance;
+                const first = token;
+                expectName;
+                addPart(first.identifier);
             } else
                 addPart(part.identifier);
         } while (accept(Token.Kind.dot));
         import_.isOpen = import_.isOpen && token != Token.Kind.colon;
         return import_;
+    }
+
+    // Goes past a name of a module or of a declaration.
+    private void expectName() {
+        if (token == Token.Kind.foreignIdentifier)
+            notImplementedAt(
+                token.start,
+                "an identifier with a character that is not ASCII",
+            );
+        if (!token.isName)
+            return fail;
+        advance;
     }
 
     private void bindings(
@@ -391,11 +408,11 @@ private struct Skimmer {
         do {
             advance;
             const name = token;
-            advance;
+            expectName;
             const isRenamed = accept(Token.Kind.assign);
-            const importedName = isRenamed ? token.identifier : name.identifier;
+            const imported = isRenamed ? token : name;
             if (isRenamed)
-                advance;
+                expectName;
             if (_isDiscarded || isInvalid)
                 continue;
             const declaration = Declaration(
@@ -404,7 +421,7 @@ private struct Skimmer {
                 start: name.start,
                 condition: context.condition,
                 import_: import_,
-                importedName: nameOf(importedName),
+                importedName: nameOf(imported.identifier),
                 isLocal: _isLocal,
             );
             if (_isLocal)

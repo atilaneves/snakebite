@@ -70,6 +70,19 @@ package struct Parameters {
         return false;
     }
 
+    // Whether the source at `node` has the name of a parameter that has no
+    // meaning yet.
+    package bool areOpenIn(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+        in NodeIndex node,
+    ) const {
+        foreach (item; scope_.tree(node))
+            if (has(item) && elaboration
+                    .meaningIn(scope_, item.slotUse.slot) == Meaning.open)
+                return true;
+        return false;
+    }
+
     // Whether the source at `node` has the parameter with `slot`.
     package bool isIn(in MemberSlot slot, in NodeIndex node) const
         @safe @nogc nothrow pure
@@ -139,8 +152,12 @@ package Match deducedArgument(Lookup)(
             elaboration.without(own, cast(Qualifiers) replaced),
         );
     }
-    if (own.isAny(BasicType.null_) && item.kind == Node.Kind.slice)
+    const unqualified = withoutQualifiers(scope_, node);
+    if (own.isAny(BasicType.null_)
+            && scope_.node(unqualified.node).kind == Node.Kind.slice)
         scope_.notImplemented(node, "`null` for a parameter that is a slice");
+    if (!isRef && parameters.has(scope_.node(unqualified.node)))
+        return ofCopied(elaboration, parameters, node, unqualified, type);
     const kind = elaboration.kindOf(own);
     const isOfNext = (item.kind == Node.Kind.pointer
             && kind == TypeTable.Kind.pointer)
@@ -159,6 +176,100 @@ package Match deducedArgument(Lookup)(
     return kind == TypeTable.Kind.staticArray
         ? min(match, Match.converts)
         : match;
+}
+
+
+// The part of a type in the source that has no qualifiers of its own, and the
+// qualifiers around it.
+package struct Unqualified {
+    package NodeIndex node;
+    private Qualifiers qualifiers;
+}
+
+
+package Unqualified withoutQualifiers(in Scope scope_, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    // `auto`: the loop goes to the inner types.
+    auto result = Unqualified(node);
+    while (scope_.node(result.node).kind == Node.Kind.qualified) {
+        const item = scope_.node(result.node);
+        result = Unqualified(
+            scope_.firstChild(result.node),
+            combined(result.qualifiers, item.qualifiers),
+        );
+    }
+    return result;
+}
+
+
+// How well a copy of an argument of the type `type` matches the type at `node`
+// of a parameter, which is only a parameter of the template with qualifiers:
+// `unqualified`.
+private Match ofCopied(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Unqualified unqualified,
+    in Type type,
+) {
+    const scope_ = parameters.scope_;
+    const kind = elaboration.kindOf(type);
+    const isReference = kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray;
+    // The copy can have the qualifiers of what it refers to.
+    const wanted = isReference && unqualified.qualifiers != Qualifiers.none
+        ? elaboration.nextOf(type).qualifiers
+        : Qualifiers.none;
+    const own = isReference
+        ? elaboration.qualified(type.unqualified, wanted)
+        : type;
+    const slot = scope_.node(unqualified.node).slotUse.slot;
+    const wasOpen = elaboration.meaningIn(scope_, slot) == Meaning.open;
+    const match = deduced(elaboration, parameters, node, own);
+    if (match != Match.none || !wasOpen
+            || !isType(parameters, slot)
+            || !canLoseQualifiers(elaboration, scope_, node, own))
+        return match;
+    // The value itself can get other qualifiers: `int` goes to `immutable T`.
+    const rest = cast(Qualifiers) (own.qualifiers & Qualifiers.shared_);
+    const found = elaboration.qualified(own.unqualified, rest);
+    elaboration.bind(scope_, slot, Meaning(found));
+    return Match.converts;
+}
+
+
+// Whether the parameter with `slot` takes a type.
+private bool isType(in Parameters parameters, in MemberSlot slot)
+    @safe @nogc nothrow pure
+{
+    const parameter = parameters.at(slot);
+    return parameter.isNone || parameters.scope_.node(parameter)
+        .parameterUse.kind == ParameterUse.Kind.type;
+}
+
+
+// Whether D gives a copy of a value of `type` other qualifiers when it deduces
+// the type at `node`: not when the value has references in it. It does so for
+// a pointer and a slice, and refuses the call later.
+private bool canLoseQualifiers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, pointer, dynamicArray, enum_:
+            return true;
+        case staticArray: {
+            const element = elaboration.nextOf(type);
+            return canLoseQualifiers(elaboration, scope_, node, element);
+        }
+        case associativeArray:
+            return false;
+        case struct_, union_, functionLiteral, placeholder:
+            scope_.notImplemented(node, "a copy of this argument");
+    }
 }
 
 

@@ -69,6 +69,7 @@ private Nullable!Checked checkedValue(Lookup)(
     Checked checked;
     checked.lacksValue =
         reading.readDropped(() { checked.value = expression(reading, node); });
+    checkPromises(reading, node);
     return reading.isInvalid ? Nullable!Checked.init : checked.nullable;
 }
 
@@ -84,6 +85,16 @@ package Meaning convertedMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.expressions: implicitlyConverted;
 
+    if (meaning.isLocal)
+        return convertedMeaning(
+            elaboration,
+            scope_,
+            ofLocal(elaboration, scope_, meaning, node),
+            type,
+            node,
+        );
+    if (meaning.isRuntime || meaning.isFunction)
+        stopAtRuntime(scope_, node);
     if (!meaning.isValue)
         return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)
@@ -110,12 +121,54 @@ package Meaning convertedMeaning(Lookup)(
 }
 
 
+// The value at compile time of the variable that `meaning` is, which `node`
+// names. D has one for a variable that cannot change.
+package Meaning ofLocal(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    const local = elaboration.locals[meaning.local];
+    if (local.constant.isNull)
+        stopAtRuntime(scope_, node);
+    return elaboration.ofValue(TypedValue(local.type, local.constant.get));
+}
+
+
+private noreturn stopAtRuntime(in Scope scope_, in NodeIndex node) @safe {
+    scope_.notImplemented(
+        node,
+        "a value that is known only when the program runs",
+    );
+}
+
+
 // A reading of an expression that nothing runs.
 package auto checkingOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
-    return Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    // `auto`: the rules change it.
+    auto reading =
+        Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    reading.promises = elaboration.promises;
+    reading.needsAttributes = elaboration.promises.hasPromise;
+    return reading;
+}
+
+
+// Stops when the expression at `node`, which `reading` read, can call a
+// function that the attributes of the function around it do not permit.
+private void checkPromises(Reading)(
+    ref const Reading reading,
+    in NodeIndex node,
+) {
+    if (!reading.isInvalid && !reading.findings.keeps(reading.promises))
+        reading.notImplemented(
+            node,
+            "a test of a call that can break an attribute",
+        );
 }
 
 
@@ -142,6 +195,7 @@ package Meaning readMeaning(Lookup)(
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const entity = entityOf(reading, node);
+    checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
     return entity.isValue
@@ -161,10 +215,7 @@ package Value knownValue(Lookup)(
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
-        scope_.notImplemented(
-            node,
-            "a value that is known only when the program runs",
-        );
+        stopAtRuntime(scope_, node);
     if (!meaning.isValue)
         return Value.init;
     const value = elaboration.valueOf(meaning);

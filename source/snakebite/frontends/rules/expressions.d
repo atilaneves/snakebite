@@ -94,9 +94,12 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const meaning =
-        meaningOf(reading.elaboration, reading.source, node);
+        meaningOf(*reading.elaboration, reading.source, node);
+    // D permits it as an operand of some operators.
+    if (meaning.isType)
+        reading.notImplemented(node, "a type in an expression");
     const value = knownValue(
-        reading.elaboration,
+        *reading.elaboration,
         reading.source,
         meaning,
         node,
@@ -225,7 +228,7 @@ private Value otherConverted(Reading)(
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const from = elaboration.kindOf(value.type);
     const to = elaboration.kindOf(type);
     const match = conversionOf(*elaboration, value.type, type);
@@ -327,7 +330,7 @@ private Value explicitCast(Reading)(
     import snakebite.frontends.rules.compiletime: typeAt;
 
     const parts = reading.parts!CastParts(node);
-    const type = typeAt(reading.elaboration, reading.source, parts.type);
+    const type = typeAt(*reading.elaboration, reading.source, parts.type);
     if (type.isNull)
         return reading.invalid;
     if (type.get.isAny(BasicType.void_)) {

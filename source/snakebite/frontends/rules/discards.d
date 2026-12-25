@@ -92,7 +92,7 @@ package Discarded discarded(Reading)(
         case cast_: {
             const parts = reading.parts!CastParts(node);
             const type =
-                typeAt(reading.elaboration, reading.source, parts.type);
+                typeAt(*reading.elaboration, reading.source, parts.type);
             if (type.isNull) {
                 reading.invalid;
                 return Discarded.init;

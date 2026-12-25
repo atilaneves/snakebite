@@ -266,6 +266,31 @@ package void dotSuffix(ref Parser parser, in NodeIndex first) @safe {
 }
 
 
+// Whether `token` is all of an argument of a template that has no parentheses
+// around it. `__vector(T)` is one too.
+private bool canBeSingleArgument(in Token token) @safe @nogc nothrow pure {
+    if (!basicTypeOf(token).isNull || token.isObsolete)
+        return true;
+    if (!token.isKeyword)
+        with (Token.Kind) switch (token.kind) {
+            case identifier, foreignIdentifier, integer, floating, character,
+                    string_:
+                return true;
+            default:
+                return false;
+        }
+    with (Keyword) switch (token.keyword) {
+        case __vector_, null_, true_, false_, this_, __FILE___,
+                __FILE_FULL_PATH___, __FUNCTION___, __LINE___, __MODULE___,
+                __PRETTY_FUNCTION___, __DATE___, __TIME___, __TIMESTAMP___,
+                __VENDOR___, __VERSION___:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
 // `!argument` or `!(argument, ...)`.
 package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
     if (!parser.isAfterBareName)
@@ -278,8 +303,10 @@ package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
                 parser.expect(Token.Kind.comma);
         }
         parser.expect(Token.Kind.parenClose);
-    } else
+    } else if (canBeSingleArgument(parser.token))
         parser.singleArgument;
+    else
+        parser.fail;
     parser.endArguments;
     parser.wrap(first, Node.Kind.instance);
     // `a!b!c` is an error, but `a!b !is c` is not.

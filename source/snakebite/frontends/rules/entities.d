@@ -66,7 +66,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
         || kind == Node.Kind.not || kind == Node.Kind.comma;
     if (isOther)
         return Entity(expression(reading, node));
-    const meaning = meaningOf(reading.elaboration, reading.source, node);
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
     return meaning.isLocal
         ? Entity(localValue(reading, meaning))
         : Entity(meaning);
@@ -116,7 +116,7 @@ package Value valueOf(Reading)(
     if (meaning.isFunction || isFunctionSymbol(reading, meaning))
         return callWithout(reading, node, meaning);
     const value =
-        knownValue(reading.elaboration, reading.source, meaning, node);
+        knownValue(*reading.elaboration, reading.source, meaning, node);
     if (!value.isUsable)
         return reading.invalid;
     checkRunnable(reading, value, node);
@@ -172,7 +172,7 @@ private Meaning ofMeaning(Reading)(
 ) {
     import snakebite.frontends.rules.properties: memberMeaning;
 
-    return memberMeaning(reading.elaboration, reading.source, node, base);
+    return memberMeaning(*reading.elaboration, reading.source, node, base);
 }
 
 
@@ -208,14 +208,16 @@ private Entity dereferenced(Reading)(
         return Entity(Value.init);
     if (!operand.isValue && !isFunction(reading, operand.meaning))
         return Entity(snakebite.frontends.rules.compiletime.dereferenced(
-            reading.elaboration,
+            *reading.elaboration,
             reading.source,
             node,
             operand.meaning,
         ));
     const pointer = valueOf(reading, operand, operandNode);
-    const isPointer = pointer.isUsable && reading.elaboration
-        .kindOf(pointer.type) == TypeTable.Kind.pointer;
+    // D gives `*a` a type also when the type of `a` is the one of `null`.
+    const isPointer = pointer.isUsable && (pointer.type.isAny(BasicType.null_)
+        || reading.elaboration.kindOf(pointer.type)
+            == TypeTable.Kind.pointer);
     return Entity(
         isPointer ? behind(reading, pointer, node) : reading.invalid,
     );
@@ -235,11 +237,11 @@ private Value behind(Reading)(
 ) {
     if (Reading.hasCode)
         reading.notImplemented(node, "a read through a pointer");
+    const type = pointer.type.isAny(BasicType.null_)
+        ? Type(BasicType.noreturn_)
+        : reading.elaboration.nextOf(pointer.type);
     // `auto`: it gets the owner.
-    auto value = Value.ofStorage(
-        /*place*/ 0,
-        reading.elaboration.nextOf(pointer.type),
-    );
+    auto value = Value.ofStorage(/*place*/ 0, type);
     value.owner = pointer.points;
     return value;
 }
@@ -324,7 +326,7 @@ private Meaning functionFor(Reading)(
         instance = around.outer;
     }
     return moduleMeaning(
-        reading.elaboration,
+        *reading.elaboration,
         reading.source,
         name,
         nameNode,
@@ -340,7 +342,7 @@ private Value holderOf(Reading)(
     in NodeIndex node,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (elaboration.kindOf(value.type) != TypeTable.Kind.pointer
             || isProperty(reading, value, name, node))
         return value;
@@ -401,7 +403,7 @@ private Entity property(Reading)(
     alias WellKnown = Identifiers.WellKnown;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const isSlice =
         elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
     if (name == WellKnown.length_ && !isSlice)
@@ -446,7 +448,7 @@ private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
         || isFunction(reading, base.meaning);
     if (!isValue)
         return Entity(snakebite.frontends.rules.compiletime.indexed(
-            reading.elaboration,
+            *reading.elaboration,
             reading.source,
             node,
             base.meaning,
@@ -621,7 +623,7 @@ private Entity sliced(Reading)(ref Reading reading, in NodeIndex node) {
         || isFunction(reading, base.meaning);
     if (!isValue)
         return Entity(snakebite.frontends.rules.compiletime.sliced(
-            reading.elaboration,
+            *reading.elaboration,
             reading.source,
             node,
             base.meaning,
@@ -746,7 +748,7 @@ package Value sliceOfArray(Reading)(
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (!array.hasAddress && Reading.hasCode)
         reading.notImplemented(
             node,

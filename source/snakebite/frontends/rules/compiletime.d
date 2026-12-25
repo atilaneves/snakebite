@@ -152,15 +152,19 @@ package Meaning oneMeaningOf(Lookup)(
     in NodeIndex node,
     in Reads reads = Reads.all,
 ) {
+    import snakebite.frontends.rules.checking: ofLocal;
+
     const meaning = meaningOf(elaboration, scope_, node, reads);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
-    if (meaning.isLocal || meaning.isRuntime)
+    if (meaning.isRuntime)
         scope_.notImplemented(
             node,
             "a value at compile time that a function gives",
         );
-    return meaning;
+    return meaning.isLocal
+        ? ofLocal(elaboration, scope_, meaning, node)
+        : meaning;
 }
 
 
@@ -183,6 +187,9 @@ package Nullable!bool truthOf(Lookup)(
     in Reads reads = Reads.whatDecides,
 ) {
     const meaning = oneMeaningOf(elaboration, scope_, node, reads);
+    // D permits it as an operand of some operators.
+    if (meaning.isType)
+        scope_.notImplemented(node, "a type as a condition");
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
@@ -261,7 +268,12 @@ private Meaning typeOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.syntax.representation: FunctionAttributes;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
+    // D does not check the attributes of what a `typeof` calls.
+    const outerPromises =
+        elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const child = scope_.firstChild(node);
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {
@@ -442,9 +454,9 @@ private Nullable!ulong indexIn(Lookup)(
     in NodeIndex node,
     in Meaning sequence,
 ) {
-    const outer = elaboration.indexedSequence;
-    elaboration.indexedSequence = sequence;
-    scope(exit) elaboration.indexedSequence = outer;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    const outer = elaboration.indexedSequence.setUntilEnd(sequence);
     const index = oneMeaningOf(elaboration, scope_, node);
     return sizeOf(elaboration, scope_, index, node);
 }
@@ -521,7 +533,7 @@ private Meaning literalMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.functions: checkedLiteral;
 
-    if (!checkedLiteral(elaboration, scope_, node).isValid)
+    if (checkedLiteral(elaboration, scope_, node).isNull)
         return Meaning.invalid;
     return elaboration.ofValue(
         TypedValue(functionType(elaboration, scope_, node)),

@@ -126,7 +126,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case staticIf:
             return staticIfStatement(reading, node);
         case alias_, enumConstant, importedName, template_, staticAssert:
-            if (!declareOne(reading.elaboration, reading.source, node))
+            if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
         case missing:
@@ -202,7 +202,7 @@ private Flow staticIfStatement(Reading)(
 
     const parts = reading.parts!StaticIfParts(node);
     const truth =
-        truthOf(reading.elaboration, reading.source, parts.condition);
+        truthOf(*reading.elaboration, reading.source, parts.condition);
     if (truth.isNull) {
         reading.invalid;
         return Flow.init;
@@ -246,7 +246,7 @@ private void declareVariable(Reading)(
         value = converted(reading, parts.initializer, type);
     if (reading.isInvalid)
         return;
-    checkType(reading.elaboration, reading.source, node, type);
+    checkType(*reading.elaboration, reading.source, node, type);
     if (isInitial)
         value = initialOf(reading, type);
 
@@ -263,7 +263,7 @@ private void declareVariable(Reading)(
         if (value.isConstant)
             declared.constant = value.constant;
     }
-    const local = reading.elaboration.locals.put(declared);
+    const local = reading.elaboration.addLocal(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
 }
@@ -298,7 +298,7 @@ private Type typeOfVariable(Reading)(
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
 
-    const type = typeAt(reading.elaboration, reading.source, node);
+    const type = typeAt(*reading.elaboration, reading.source, node);
     if (type.isNull || type.get.isAny(BasicType.void_)) {
         reading.invalid;
         return Type(BasicType.void_);
@@ -380,10 +380,10 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
         if (reading.source.identifierAt(parts.name)
                 == Identifiers.WellKnown.stringof_) {
             const type =
-                typeAt(reading.elaboration, reading.source, parts.base);
+                typeAt(*reading.elaboration, reading.source, parts.base);
             if (!type.isNull)
                 return nameOf(
-                    reading.elaboration,
+                    *reading.elaboration,
                     reading.source,
                     node,
                     type.get,
@@ -674,7 +674,7 @@ private void returnStatement(Reading)(
             return;
         }
         if (Reading.hasCode)
-            checkType(reading.elaboration, reading.source, node, type);
+            checkType(*reading.elaboration, reading.source, node, type);
         returnValue(reading, node, value);
         return;
     }

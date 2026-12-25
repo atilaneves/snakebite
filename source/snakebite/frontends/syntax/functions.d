@@ -26,6 +26,8 @@ package void functionDeclaration(ref Parser parser) @safe {
     const position = parser.token.start;
     FunctionAttributes attributes;
     const hasAttributes = readAttributes(parser, attributes, Place.before);
+    if (hasAttributes && parser.token == Token.Kind.colon)
+        parser.missing("an attribute for all declarations after it");
     const typeStart = parser.token.start;
     const hasType =
         !parser.token.isName || parser.peek != Token.Kind.parenOpen;

@@ -11,6 +11,7 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Block, Node, Operator, Qualifiers, Representation, Template, TemplateName;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
@@ -207,9 +208,7 @@ package(snakebite.frontends) struct Parser {
     }
 
     private void trial(alias read)() {
-        const outer = _isInTrial;
-        scope(exit) _isInTrial = outer;
-        _isInTrial = true;
+        const outer = _isInTrial.setUntilEnd(true);
         read;
     }
 
@@ -854,14 +853,9 @@ package(snakebite.frontends) struct Parser {
     // Reads an expression or a type with `read`. The nodes of one that is a
     // part of no other one get their places at its end.
     private bool fullExpression(alias read, bool canBeType = false)() {
-        const typeStart = _typeStart;
-        const isType = _isType;
-        scope(exit) {
-            _typeStart = typeStart;
-            _isType = isType;
-        }
-        _typeStart = canBeType ? _nodes.next : NodeIndex.init;
-        _isType = false;
+        const start = canBeType ? _nodes.next : NodeIndex.init;
+        const outerStart = _typeStart.setUntilEnd(start);
+        const outerIsType = _isType.setUntilEnd(false);
         if (_isInExpression) {
             nested!read;
             return _isType;
@@ -1293,15 +1287,9 @@ package(snakebite.frontends) struct Parser {
 
     private void parentheses() {
         const position = token.start;
-        const typeStart = _typeStart;
-        const isType = _isType;
-        scope(exit) {
-            _typeStart = typeStart;
-            _isType = isType;
-        }
         // `(T*).init`.
-        _typeStart = _nodes.next;
-        _isType = false;
+        const outerStart = _typeStart.setUntilEnd(_nodes.next);
+        const outerIsType = _isType.setUntilEnd(false);
         advance;
         const isComma = nested!expression;
         expect(Token.Kind.parenClose);
