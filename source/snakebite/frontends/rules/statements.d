@@ -9,7 +9,7 @@ import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions:
     converted, expression, guardUnknown;
-import snakebite.frontends.rules.elaboration: Local;
+import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -244,6 +244,7 @@ private Flow foreachStatement(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.loops: eachElement;
+    import snakebite.frontends.syntax.numbers: MemberSlot;
 
     const source = reading.source;
     const parts = reading.parts!StaticForeachParts(node);
@@ -260,8 +261,12 @@ private Flow foreachStatement(Reading)(
     // Whether the body for one of them always leaves the function.
     bool isAnyLast;
     bool readElement() {
+        if (numDone == 1)
+            checkNames(reading, node, isStatic);
         if (numDone++ != 0)
-            forgetNames(reading, node, isStatic, firstSlot, form.slotsEnd);
+            foreach (slot; firstSlot .. form.slotsEnd)
+                reading.elaboration
+                    .bind(source, MemberSlot(slot), Meaning.unset);
         // A `break` in a `static foreach` needs a label.
         reading.loop = isStatic
             ? Nullable!Loop.init
@@ -304,21 +309,14 @@ private Flow foreachStatement(Reading)(
 }
 
 
-// Makes the names from `firstSlot` up to `slotsEnd`, which the body of the loop
-// at `node` declares, new ones for the next element. The statements after a
-// `static foreach` can use them, so D permits only one element to declare such
-// a name.
-private void forgetNames(Reading)(
+// Checks that the body of the loop at `node` can declare its names again for
+// another element. The statements after a `static foreach` can use them, so D
+// permits only one element to declare such a name.
+private void checkNames(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in bool isStatic,
-    in uint firstSlot,
-    in uint slotsEnd,
 ) {
-    import snakebite.frontends.syntax.numbers: MemberSlot;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
     const body_ = reading.parts!StaticForeachParts(node).body_;
     if (isStatic)
         checkVisibleNames(reading, body_);
@@ -332,8 +330,6 @@ private void forgetNames(Reading)(
                 node,
                 "a loop at compile time that declares a type or a template",
             );
-    foreach (slot; firstSlot .. slotsEnd)
-        elaboration.bind(reading.source, MemberSlot(slot), Meaning.unset);
 }
 
 
@@ -345,8 +341,7 @@ private void checkVisibleNames(Reading)(
     in NodeIndex body_,
 ) {
     foreach (child; reading.children(body_)) {
-        const item = reading.node(child);
-        final switch (visibilityOf(item.kind)) with (Visible) {
+        final switch (visibilityOf(reading.source, child)) with (Visible) {
             case no:
                 break;
             case name:
@@ -373,14 +368,31 @@ private enum Visible {
 }
 
 
-private Visible visibilityOf(in Node.Kind kind) @safe @nogc nothrow pure {
+private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
     import snakebite.failure.report: internalFailure;
+    import std.algorithm.searching: any;
 
-    final switch (kind) with (Node.Kind) {
+    bool isAnyVisible(in NodeIndex block) {
+        return source.children(block).any!(child =>
+            visibilityOf(source, child) != Visible.no
+        );
+    }
+
+    final switch (source.node(node).kind) with (Node.Kind) {
         case variable, uninitialized, alias_, enumConstant, aggregate,
                 enumType:
             return Visible.name;
-        case staticIf, staticForeach, template_:
+        case staticIf: {
+            const parts = source.parts!StaticIfParts(node);
+            const isAny = isAnyVisible(parts.body_)
+                || (!source.isAbsent(parts.else_) && isAnyVisible(parts.else_));
+            return isAny ? Visible.unknown : Visible.no;
+        }
+        case staticForeach: {
+            const body_ = source.parts!StaticForeachParts(node).body_;
+            return isAnyVisible(body_) ? Visible.unknown : Visible.no;
+        }
+        case template_:
             return Visible.unknown;
         case compound, expression, if_, while_, do_, for_, return_, break_,
                 continue_, assert_, staticAssert, importedName, missing:

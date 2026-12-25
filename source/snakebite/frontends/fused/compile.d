@@ -293,7 +293,9 @@ private struct Compilation {
         const instance = elaboration.instance(function_.instance);
         const syntax = modules.syntaxOf(instance.module_);
         const name = syntax.template_(instance.template_).name;
-        const spelling = modules.spellingOf(syntax.identifierOf(name));
+        const spelling = name.isNone
+            ? "function literal"
+            : modules.spellingOf(syntax.identifierOf(name));
         return _functionNames.keep(spelling).assumeUnique;
     }
 

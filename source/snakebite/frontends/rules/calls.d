@@ -825,13 +825,23 @@ private Value callOfLiteral(Reading)(
     in NodeIndex node,
     in NodeIndex literal,
 ) {
-    import snakebite.frontends.rules.functions: checkedLiteral;
+    import snakebite.frontends.rules.functions:
+        checkedLiteral, literalFunction;
 
-    if (Reading.hasCode)
-        reading.notImplemented(literal, "a function literal that runs");
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
+    static if (Reading.hasCode) {
+        // The literal of a function can use the variables of that function.
+        if (!reading.function_.isNone)
+            reading.notImplemented(literal, "a function literal that runs");
+        const callee = literalFunction(*elaboration, reading.source, literal);
+        if (!callee.isValid)
+            return reading.invalid;
+        return readArguments(reading, node, literal, callee, firstCalled)
+            ? invoked(reading, node, callee.function_, firstCalled)
+            : Value.init;
+    }
     if (!readArguments(reading, node, literal, Meaning.init, firstCalled))
         return Value.init;
     const result = checkedLiteral(
