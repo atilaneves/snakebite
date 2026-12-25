@@ -15,9 +15,9 @@
 //   (`visitIdentity`: the arguments of that call run from the last one on).
 //
 // The rules write no code for an operand that is a variable: its value stays
-// where it is, and an instruction reads it there later. The rules read each part
-// of an expression one time, in the order of the source. When a part has to run
-// after one that follows it, the writer exchanges the code of the two
+// where it is, and an instruction reads it there later. The rules read each
+// part of an expression one time, in the order of the source. When a part has
+// to run after one that follows it, the writer exchanges the code of the two
 // (`CodeWriter.exchange`). A part that runs two times gets a copy of its code
 // (`CodeWriter.repeat`).
 module snakebite.frontends.rules.order;
