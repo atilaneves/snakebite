@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, IdentifierNumber, NameIndex, NodeIndex;
+    BlockIndex, IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, FunctionAttributes, Node, PassedAs, Template;
@@ -14,6 +14,27 @@ import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
 import snakebite.frontends.syntax.token: Keyword, Token;
+
+
+// What the text says of a function before its parameters.
+package struct FunctionHead {
+    // The type of what the function returns.
+    package enum Result {
+        // The text does not say it.
+        inferred,
+        // The type is at the byte `typeStart`.
+        typed,
+        // The function is a constructor or another one that can have no type.
+        nothing,
+    }
+
+    package NodeIndex nameNode;
+    package FunctionAttributes attributes;
+    package Result result;
+    package uint typeStart;
+    // Whether the text after the name is `(this)`, which is no parameter.
+    package bool isPostblit;
+}
 
 
 // Reads a function of a module, with its attributes, up to the end of its
@@ -24,9 +45,10 @@ package void functionDeclaration(ref Parser parser) @safe {
 
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
-    FunctionAttributes attributes;
-    const hasAttributes = readAttributes(parser, attributes, Place.before);
-    const typeStart = parser.token.start;
+    FunctionHead head;
+    const hasAttributes =
+        readAttributes(parser, head.attributes, Place.before);
+    head.typeStart = parser.token.start;
     const hasType =
         !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
@@ -41,11 +63,12 @@ package void functionDeclaration(ref Parser parser) @safe {
         const type = parser.nextNode;
         parser.wholeType;
         parser.takeBack(type);
+        head.result = FunctionHead.Result.typed;
     } else if (!hasAttributes)
         return parser.fail;
 
-    const nameNode = parser.nextNode;
-    const name = parser.plainName;
+    head.nameNode = parser.nextNode;
+    parser.plainName;
     if (parser.isInvalid)
         return;
     with (Token.Kind) switch (parser.token.kind) {
@@ -61,7 +84,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         default:
             return parser.fail;
     }
-    functionAfterName(parser, nameNode, attributes, hasType, typeStart);
+    functionAfterName(parser, head);
     parser.close(node);
 }
 
@@ -82,16 +105,15 @@ private bool startsDeclaration(ref Parser parser) @safe {
 }
 
 
-// The rest of the declaration of the function whose name is at `nameNode`, from
-// its parameters on. The type that it returns, if it has one, is at the byte
-// `typeStart`.
-private void functionAfterName(
+// The rest of the declaration of the function `head`, from its parameters on.
+// Returns the function.
+package TemplateIndex functionAfterName(
     ref Parser parser,
-    in NodeIndex nameNode,
-    in FunctionAttributes attributes,
-    in bool hasType,
-    in uint typeStart,
+    in FunctionHead head,
 ) @safe {
+    import snakebite.frontends.syntax.representation: BasicType;
+    import snakebite.frontends.syntax.templates: thisIdentifier;
+
     // `auto`: `skipGroup` moves it.
     auto lexer = parser.lexerAfterToken;
     const isTemplate = lexer.skipGroup
@@ -99,29 +121,46 @@ private void functionAfterName(
     const form = isTemplate
         ? Template.Form.functionTemplate
         : Template.Form.function_;
-    const template_ = addTemplate(parser, form, parser.node(nameNode).name);
+    const isMember = parser.isInMembers;
+    const template_ =
+        addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
     const outer = parser.enterTemplate(template_);
     // Not `auto`, which is `const` here: it gets what the text says. The names
     // of the function go into it at the end.
     Template record = parser.template_(template_);
-    record.nameNode = nameNode;
-    record.attributes = attributes;
+    record.nameNode = head.nameNode;
+    record.attributes = head.attributes;
     if (isTemplate)
         templateParameters(parser, record);
     else
         record.parameters = record.parametersEnd = parser.nextNode;
 
+    if (isMember && !head.attributes.isStatic)
+        record.thisSlot = newSlot(parser, thisIdentifier);
+
     record.type = parser.nextNode;
-    if (hasType)
-        parser.typeAt(typeStart);
-    else
-        parser.absent;
+    final switch (head.result) with (FunctionHead.Result) {
+        case inferred:
+            parser.absent;
+            break;
+        case typed:
+            parser.typeAt(head.typeStart);
+            break;
+        case nothing:
+            parser.open(Node.ofType(BasicType.void_));
+            break;
+    }
     if (isTemplate && !parser.isInvalid)
         bindTemplateParameters(parser, record.parameters);
 
-    calledWith(parser, record);
-    readAttributes(parser, record.attributes, Place.after);
+    if (head.isPostblit) {
+        record.calledWith = record.calledWithEnd = parser.nextNode;
+        parser.skipGroup;
+    } else
+        calledWith(parser, record);
+    const place = isMember ? Place.afterMember : Place.after;
+    readAttributes(parser, record.attributes, place);
     if (isTemplate)
         constraint(parser, record);
     else {
@@ -133,6 +172,7 @@ private void functionAfterName(
     parser.setTemplate(template_, record);
     finish(parser);
     parser.leaveTemplate(outer);
+    return template_;
 }
 
 
@@ -170,6 +210,61 @@ private enum Place {
     before,
     // After the parameters, where D has less of them.
     after,
+    // The same for a member of a struct, which can have a qualifier there.
+    afterMember,
+}
+
+
+// The attributes and the qualifiers at the position, of a function or a field
+// of a struct. False when there is one that this frontend does not have.
+package bool readAttributesOfMember(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    SeenKeywords seen;
+    while (true) {
+        if (hasBareQualifier(parser))
+            readQualifier(parser, attributes, seen);
+        else if (parser.token == Token.Kind.at_
+                && !isNamedAttribute(parser.peek))
+            return false;
+        else if (!readAttribute(parser, attributes, seen, Place.before))
+            return true;
+    }
+}
+
+
+// The qualifier at the position, of a member of a struct.
+private void readQualifier(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    ref SeenKeywords seen,
+) @safe {
+    import snakebite.frontends.syntax.representation: Qualifiers;
+    import snakebite.frontends.syntax.types: qualifierOf;
+
+    const qualifier = qualifierOf(parser.token);
+    const both = cast(Qualifiers) (attributes.qualifiers | qualifier);
+    // Nothing can change an `immutable` value, so it is also `const`.
+    attributes.qualifiers = (both & Qualifiers.immutable_)
+        ? Qualifiers.immutable_
+        : both;
+    seen.add(parser);
+    parser.advance;
+}
+
+
+// Whether `@` and `name` are an attribute that this frontend has.
+private bool isNamedAttribute(in Token name) @safe @nogc nothrow pure {
+    with (Identifiers.WellKnown) switch (name.identifier.value) {
+        case safe_.value, trusted_.value, system_.value, nogc_.value,
+                property_.value, disable_.value:
+            return name.isName;
+        default:
+            return false;
+    }
 }
 
 
@@ -216,15 +311,23 @@ private bool readAttribute(
     ref SeenKeywords seen,
     in Place place,
 ) @safe {
+    import snakebite.frontends.syntax.representation: Qualifiers;
+    import snakebite.frontends.syntax.types: qualifierOf;
+
     if (parser.token == Token.Kind.at_)
         return readNamedAttribute(parser, attributes);
     if (!parser.token.isKeyword)
         return false;
-    const isElsewhere = place == Place.after
-        ? isOnlyBefore(parser.token)
-        : parser.token == Keyword.return_;
+    const isElsewhere = place == Place.before
+        ? parser.token == Keyword.return_
+        : isOnlyBefore(parser.token);
     if (isElsewhere)
         return false;
+    if (place == Place.afterMember
+            && qualifierOf(parser.token) != Qualifiers.none) {
+        readQualifier(parser, attributes, seen);
+        return true;
+    }
     with (Keyword) switch (parser.token.keyword) {
         case pure_:
             addAttribute(parser, attributes.isPure);
@@ -239,10 +342,13 @@ private bool readAttribute(
             // `auto ref`, or a function with no type.
             attributes.isAuto = parser.peek == ref_;
             break;
-        // Only a use from another scope reads the visibility, which the
-        // skimmer has. `return` and `scope` have no effect on a function that
-        // is not a member.
-        case private_, public_, static_, return_, scope_:
+        case static_:
+            attributes.isStatic = true;
+            break;
+        // The visibility of a member of a struct is read before, and that of
+        // another function is not here: the skimmer has it. `return` and
+        // `scope` only say where an address can go.
+        case private_, public_, return_, scope_:
             break;
         default:
             return false;
@@ -289,8 +395,11 @@ private bool readNamedAttribute(
         case nogc_.value:
             addAttribute(parser, attributes.isNogc);
             break;
-        // It has no effect on a call that is not an assignment.
         case property_.value:
+            addAttribute(parser, attributes.isProperty);
+            break;
+        case disable_.value:
+            addAttribute(parser, attributes.isDisabled);
             break;
         default:
             parser.missing("this attribute of a function");

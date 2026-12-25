@@ -27,6 +27,9 @@ package struct Arguments {
     // and then the `numCalled` arguments of the call.
     package bool isCall;
     package uint numCalled;
+    // Whether the value that a member of a struct is called on is before the
+    // arguments of the call. `numCalled` does not count it.
+    package bool hasReceiver;
     // A bit for each argument: see `Argument.isAny`.
     private ulong any;
 
@@ -35,7 +38,16 @@ package struct Arguments {
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        return elaboration.heldFrom(first)[numArguments + 1 + index];
+        return elaboration
+            .heldFrom(first)[numArguments + 1 + hasReceiver + index];
+    }
+
+    private Meaning receiver(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+    ) const
+    in (hasReceiver)
+    {
+        return elaboration.heldFrom(first)[numArguments + 1];
     }
 
     private enum bitsPerByte = 8;
@@ -68,7 +80,9 @@ package InstanceIndex choose(Lookup)(
     // Not `auto`, which is `const` here: it goes over the overloads.
     TemplateIndex template_ = set.template_;
     for (; !template_.isNone;
-            template_ = module_.template_(template_).nextOverload) {
+            template_ = set.isAlone
+                ? TemplateIndex.init
+                : module_.template_(template_).nextOverload) {
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
         const match =
@@ -215,6 +229,7 @@ private Nullable!Match matchedCall(Lookup)(
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
+    import snakebite.frontends.rules.functions: typeOfThis;
     import snakebite.frontends.syntax.representation:
         ParameterParts, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
@@ -223,6 +238,21 @@ private Nullable!Match matchedCall(Lookup)(
     const template_ = scope_.template_(index);
     // `auto`: each argument can make it worse.
     auto result = Match.exact;
+    if (!template_.thisSlot.isNone) {
+        const type = typeOfThis(elaboration, scope_.instance);
+        const local = elaboration.locals
+            .put(Local(type, /*place*/ 0, /*isRef*/ true));
+        elaboration.bind(scope_, template_.thisSlot, Meaning(local));
+        if (arguments.hasReceiver)
+            result = matchOf(
+                elaboration,
+                arguments.receiver(elaboration).runtimeType,
+                type,
+                /*isRef*/ true,
+            ).get;
+        if (result == Match.none)
+            return result.nullable;
+    }
     if (arguments.isCall) {
         uint numDone;
         foreach (node; scope_.calledWith(index)) {

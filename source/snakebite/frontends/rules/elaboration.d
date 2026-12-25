@@ -4,12 +4,12 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
-import snakebite.frontends.rules.aggregates: Aggregate, Field, FieldIndex;
+import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
-    FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings;
+    FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
@@ -468,6 +468,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             declared.module_,
             declared.instance,
         );
+    }
+
+    // The scope of the members of the struct or the union `type`.
+    package Scope scopeOfMembers(in Type type) {
+        return scopeOf(declaredType(type).aggregate.members);
     }
 
     // What the rules know of the struct or the union `type`.

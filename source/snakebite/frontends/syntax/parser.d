@@ -54,7 +54,7 @@ package(snakebite.frontends) struct Parser {
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
         functionLiteral, startsLiteral;
-    import snakebite.frontends.syntax.templates: addName;
+    import snakebite.frontends.syntax.templates: addName, addThis;
     import snakebite.frontends.syntax.types:
         basicPart, basicSuffixes, basicTypeOf, bracketSuffix, dotSuffix,
         instanceSuffix, pointerSuffix, qualifierOf, startsType,
@@ -105,6 +105,10 @@ package(snakebite.frontends) struct Parser {
         _tokens = TokenReader(syntax, identifiers);
     }
 
+    // Whether the members of the struct that the text is in are private from
+    // the position on.
+    package bool areMembersPrivate;
+
     // What the modules of this package that read a part of the text use.
 
     package ref inout(TokenReader) tokens() inout return {
@@ -117,6 +121,11 @@ package(snakebite.frontends) struct Parser {
 
     package bool isInTemplate() const {
         return _templates.isInTemplate;
+    }
+
+    // Whether the text is in a struct or a union, and in no function of it.
+    package bool isInMembers() const {
+        return isInTemplate && ownTemplate.hasMembers;
     }
 
     package TemplateScope.Position templatePosition() const {
@@ -498,7 +507,7 @@ package(snakebite.frontends) struct Parser {
             case break_: return jumpStatement(Node.Kind.break_);
             case continue_: return jumpStatement(Node.Kind.continue_);
             case assert_: return assertStatement;
-            case true_, false_, cast_, is_, null_, __traits_, ref_:
+            case true_, false_, cast_, is_, null_, __traits_, ref_, this_:
                 return expressionStatement;
             case import_:
                 if (peek == Token.Kind.parenOpen)
@@ -1428,6 +1437,9 @@ package(snakebite.frontends) struct Parser {
                 return;
             case null_:
                 addLeaf(Node.Kind.null_);
+                return;
+            case this_:
+                addThis(this);
                 return;
             case ref_:
                 if (!startsLiteral(this))

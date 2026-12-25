@@ -180,6 +180,9 @@ package bool declareOne(Lookup)(
                     elaboration,
                     elaboration.meaningIn(scope_, item.memberSlot).type,
                 );
+        // The rules read the fields before.
+        case field:
+            return true;
         case aliasAssign: {
             const value = scope_.firstChild(node);
             const meaning = meaningOf(elaboration, scope_, value);
@@ -212,7 +215,7 @@ package bool declareOne(Lookup)(
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                typeof_, vector, is_, traits, enumType, enumMember, field,
+                typeof_, vector, is_, traits, enumType, enumMember,
                 templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
@@ -394,9 +397,18 @@ private Meaning declareName(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates:
+        aggregateOfMembers, demandFields;
     import snakebite.frontends.rules.names: boundMeaning;
 
     const item = scope_.node(node);
+    if (item.kind == Node.Kind.field) {
+        demandFields(
+            elaboration,
+            aggregateOfMembers(elaboration, scope_.instance).get,
+        );
+        return elaboration.meaningIn(scope_, item.memberSlot);
+    }
     elaboration.bind(scope_, item.memberSlot, Meaning.inProgress);
     const meaning = item.kind == Node.Kind.importedName
         ? boundMeaning(
@@ -418,8 +430,20 @@ package Meaning demandMember(Lookup)(
     in Scope scope_,
     in MemberSlot slot,
 ) {
+    import snakebite.frontends.rules.aggregates:
+        aggregateOfMembers, readDeclarations, readFields;
+
     const node = memberAt(elaboration, scope_, slot);
-    return node.isNone ? Meaning.unset : declareName(elaboration, scope_, node);
+    if (!node.isNone)
+        return declareName(elaboration, scope_, node);
+    const aggregate = aggregateOfMembers(elaboration, scope_.instance);
+    // It can be in a `static if`.
+    if (aggregate.isNull)
+        return Meaning.unset;
+    readFields(elaboration, aggregate.get);
+    if (elaboration.meaningIn(scope_, slot) == Meaning.unset)
+        readDeclarations(elaboration, aggregate.get);
+    return elaboration.meaningIn(scope_, slot);
 }
 
 

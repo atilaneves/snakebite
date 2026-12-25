@@ -198,6 +198,9 @@ package(snakebite.frontends) struct Value {
     // can take it. This is the value of a literal with more than one part: D
     // folds the constants of one.
     package bool isNew;
+    // Whether the value is new and the one of a literal of a struct, with each
+    // field in the text: dmd takes a field of it for that text.
+    package bool isLiteral;
     // The values that an integer can have, or the lengths that a slice can
     // have.
     package Range range;
@@ -321,6 +324,7 @@ package(snakebite.frontends) struct Value {
         value._location = Location.stored;
         value.isShared = false;
         value.isNew = false;
+        value.isLiteral = false;
         value.hasAddress = false;
         value.owner = Owner.other;
         return value;

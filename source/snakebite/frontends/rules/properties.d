@@ -53,7 +53,7 @@ package Meaning memberMeaning(Lookup)(
         }
         case symbol:
             scope_.notImplemented(node, "a member of a template");
-        case function_, local, runtime:
+        case function_, local, runtime, field:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
@@ -86,20 +86,24 @@ package Meaning ofType(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldNamed;
     import snakebite.frontends.rules.compiletime: ofSize;
-    import snakebite.frontends.rules.enums: memberOf;
+    import snakebite.frontends.rules.aggregates: memberOf;
+    static import snakebite.frontends.rules.enums;
     import snakebite.frontends.rules.layouts: layoutOf;
     import snakebite.frontends.rules.typeconversions: isFloating;
 
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.enum_) {
-        const member = memberOf(elaboration, type, name);
+        const member = snakebite.frontends.rules.enums
+            .memberOf(elaboration, type, name);
         if (member != Meaning.unset)
             return member;
     }
-    if (kind.isAggregate && !fieldNamed(elaboration, type, name).isNone)
-        scope_.notImplemented(node, "a member of a struct");
+    if (kind.isAggregate) {
+        const member = memberOf(elaboration, type, name, scope_, node);
+        if (member != Meaning.unset)
+            return member;
+    }
 
     // The names of the source are not a closed set.
     switch (name.value) with (WellKnown) {

@@ -70,6 +70,9 @@ package(snakebite.frontends) struct DeclaredFunction {
     package(snakebite.frontends) InstanceIndex instance;
     // Whether the function returns the place of a value.
     package(snakebite.frontends) bool returnsPlace;
+    // Whether the first parameter is `this`: the place of the value that a
+    // member of a struct is called on.
+    package bool hasThis;
     // The place of the first parameter in `Elaboration.parameters`.
     package(snakebite.frontends) uint firstParameter;
     package(snakebite.frontends) uint numParameters;
@@ -96,6 +99,18 @@ package(snakebite.frontends) struct DeclaredFunction {
     {
         return findings.returnType.get;
     }
+}
+
+
+// The type of `this` in the function `instance` of a struct or a union.
+package Type typeOfThis(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    const outer = elaboration.instance(instance).outer;
+    const qualifiers = elaboration.templateOf(instance).attributes.qualifiers;
+    return elaboration
+        .qualified(elaboration.instance(outer).result.type, qualifiers);
 }
 
 
@@ -138,6 +153,20 @@ package Meaning functionMeaning(Lookup)(
     scope(exit) elaboration.locals.truncate(numOuter);
     const first = elaboration.parameters.length;
     bool hasInoutParameter;
+    if (!template_.thisSlot.isNone) {
+        const DeclaredFunction.Parameter this_ = {
+            type: typeOfThis(elaboration, instance),
+            offset: result.frame.reserve(TypeFacts.pointer),
+            isRef: true,
+            slot: template_.thisSlot,
+        };
+        result.hasThis = true;
+        ++result.numParameters;
+        hasInoutParameter = elaboration.hasInout(this_.type);
+        elaboration.parameters.put(this_);
+        bindParameter(elaboration, scope_, this_);
+    }
+    uint numDone;
     foreach (node; scope_.calledWith(
         elaboration.instance(instance).template_,
     )) {
@@ -145,7 +174,8 @@ package Meaning functionMeaning(Lookup)(
         auto parameter = parameterAt(elaboration, scope_, node);
         if (parameter.isNull)
             return Meaning.invalid;
-        const number = result.numParameters++;
+        const number = numDone++;
+        ++result.numParameters;
         const passedAs = scope_.node(node).passedAs;
         parameter.get.isRef = passedAs.isAuto
             ? (refs >> number & 1) != 0

@@ -49,6 +49,7 @@ package Value structLiteral(Reading)(
         reading.store(Value.ofInitial(type), place);
     // `auto`: it gets the owner of what the fields refer to.
     auto result = Value.ofNew(place, type);
+    result.isLiteral = true;
     // Not `auto`, which is `const` here: it goes from each field to the next.
     uint index = aggregate.first.value;
     foreach (argument; arguments) {
@@ -87,7 +88,7 @@ private Owner storeField(Reading)(
     in NodeIndex argument,
     in size_t place,
 ) {
-    import snakebite.frontends.rules.aggregates: FieldIndex;
+    import snakebite.frontends.rules.meanings: FieldIndex;
     import snakebite.frontends.rules.expressions: converted;
     import snakebite.frontends.rules.reading: placeAt;
 

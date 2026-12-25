@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.aggregates:
-    Aggregate, demandFields, hasFixedField, readFields;
+    Aggregate, controlsCopies, demandFields, hasFixedField, readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -119,7 +119,7 @@ package Aggregate.State measure(Lookup)(
     auto alignment = ulong(1);
     ulong end;
     // `auto`: as `alignment`.
-    auto isOfFunctions = true;
+    auto isOfFunctions = !controlsCopies(elaboration, type);
     bool canHoldAddress;
     bool hasFixedField;
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;

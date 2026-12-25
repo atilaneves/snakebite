@@ -75,7 +75,10 @@ package void bindLaterNames(
     NodeIndex index = first;
     while (index != end) {
         const node = parser.node(index);
-        if (node.kind == Node.Kind.template_) {
+        // The members of a struct have a scope of their own.
+        const isInner = node.kind == Node.Kind.template_
+            || node.kind == Node.Kind.aggregate;
+        if (isInner) {
             bindLaterNames(
                 parser,
                 parser.firstChild(index),
@@ -115,6 +118,29 @@ package void addName(
     const use = SlotUse(depth, name.get.slot);
     parser.add(Node.ofSlot(use, nameIndex), position);
 }
+
+
+// Adds the node of the `this` at the position, a parameter that the text does
+// not declare. A function literal uses the one of the function around it.
+package void addThis(ref Parser parser) @safe {
+    import std.conv: text;
+
+    // `auto`: it goes out of the literals.
+    auto template_ = parser.templatePosition.template_;
+    while (!template_.isNone && parser.template_(template_).form
+            == Template.Form.literal)
+        template_ = parser.template_(template_).outer;
+    const slot = parser.templateNameOf(thisIdentifier);
+    const isInFunction = !template_.isNone && !slot.isNull
+        && parser.template_(template_).level == slot.get.level;
+    if (!isInFunction)
+        parser.missing("`this` in this place");
+    addName(parser, thisIdentifier, parser.token.start);
+    parser.advance;
+}
+
+
+package enum thisIdentifier = IdentifierNumber(Keyword.this_);
 
 
 // The slot of `identifier`, which the text declares at the position. Two

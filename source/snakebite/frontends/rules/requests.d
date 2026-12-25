@@ -10,7 +10,7 @@ import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.overloads: Arguments;
 import snakebite.frontends.syntax.numbers:
-    MemberSlot, NodeIndex;
+    MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation: Node, Template;
 
 
@@ -22,7 +22,9 @@ package Meaning instanceMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates: demandBodies;
     import snakebite.frontends.rules.functions: demandBody;
+    import snakebite.frontends.rules.typetable: isAggregate;
 
     const first = elaboration.numHeld;
     scope(exit) elaboration.releaseFrom(first);
@@ -36,6 +38,11 @@ package Meaning instanceMeaning(Lookup)(
         symbol,
         Arguments(first, elaboration.numHeld - first),
     );
+    // An instance that only a test asked for has unchecked functions.
+    if (elaboration.numTests == 0 && result.isType
+            && elaboration.kindOf(result.type).isAggregate
+            && !demandBodies(elaboration, result.type))
+        return Meaning.invalid;
     // D reads the body of each function that a program names with arguments.
     return result.isFunction && !demandBody(elaboration, result.function_)
         ? Meaning.invalid
@@ -47,7 +54,8 @@ package Meaning instanceMeaning(Lookup)(
 // template are held from `first` on, and those of the call are the last ones
 // of `Elaboration.callArguments`, from `firstCalled` on. What a call means
 // depends only on the types of its arguments and on which of them have an
-// address.
+// address. `hasReceiver` says whether the first argument is the value that a
+// member of a struct is called on.
 package Meaning calledMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -55,12 +63,14 @@ package Meaning calledMeaning(Lookup)(
     in Meaning symbol,
     in uint first,
     in uint firstCalled,
+    in bool hasReceiver,
 ) {
     const numExplicit = elaboration.numHeld - first;
     const numCalled = elaboration.callArguments.length - firstCalled;
     scope(exit) elaboration.releaseFrom(first + numExplicit);
-    // It comes after the arguments of the template.
-    elaboration.hold(Meaning.open);
+    // It comes after the arguments of the template, and says if the first
+    // value is one that a member is called on.
+    elaboration.hold(hasReceiver ? Meaning.unset : Meaning.open);
     foreach (i; 0 .. numCalled) {
         const value = elaboration.callArguments[firstCalled + i].value;
         elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
@@ -69,7 +79,8 @@ package Meaning calledMeaning(Lookup)(
         first: first,
         numArguments: numExplicit,
         isCall: true,
-        numCalled: numCalled,
+        numCalled: numCalled - hasReceiver,
+        hasReceiver: hasReceiver,
     };
     return requested(elaboration, scope_, node, symbol, arguments);
 }
@@ -84,6 +95,30 @@ package Meaning plainMeaning(Lookup)(
 ) {
     const arguments = Arguments(elaboration.numHeld);
     return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// Asks for the body of `template_`, a function that is no template and one of
+// those that `symbol` stands for. False when its declaration is not valid.
+package bool demandPlain(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning symbol,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.functions: demandBody;
+
+    const set = elaboration.symbolOf(symbol);
+    const isOnly = set.template_ == template_
+        && scope_.template_(template_).nextOverload.isNone;
+    const alone = isOnly
+        ? symbol
+        : elaboration.ofSymbol(
+            Symbol(set.module_, template_, set.instance, /*isAlone*/ true),
+        );
+    const start = scope_.template_(template_).calledWith;
+    const meaning = plainMeaning(elaboration, scope_, start, alone);
+    return meaning.isValid && demandBody(elaboration, meaning.function_);
 }
 
 
@@ -145,7 +180,8 @@ package Meaning holdArguments(Lookup)(
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
-        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
+                || meaning.isField)
             scope_.notImplemented(
                 argument,
                 "an argument of a template that is a part of a function",
@@ -353,8 +389,8 @@ private Meaning resultOf(Lookup)(
             return memberOfBlock(elaboration, scope_);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
-        case literal:
-            internalFailure("a function literal has no name");
+        case literal, members:
+            internalFailure("no name refers to this scope");
             return Meaning.invalid;
     }
 }

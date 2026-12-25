@@ -160,7 +160,8 @@ package Value knownValue(Lookup)(
 ) {
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
-    if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+    if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
+            || meaning.isField)
         scope_.notImplemented(
             node,
             "a value that is known only when the program runs",

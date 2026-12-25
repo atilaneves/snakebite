@@ -176,7 +176,7 @@ package Meaning oneMeaningOf(Lookup)(
     const meaning = meaningOf(elaboration, scope_, node, reads);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
-    if (meaning.isLocal || meaning.isRuntime)
+    if (meaning.isLocal || meaning.isRuntime || meaning.isField)
         scope_.notImplemented(
             node,
             "a value at compile time that a function gives",
@@ -308,6 +308,10 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.locals[meaning.local].type);
         case runtime:
             return Meaning(meaning.runtimeType);
+        case field: {
+            const type = checkedType(elaboration, scope_, child);
+            return type.isNull ? Meaning.invalid : Meaning(type.get);
+        }
     }
 }
 

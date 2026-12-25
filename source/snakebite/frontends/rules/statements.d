@@ -254,10 +254,16 @@ private void declareVariable(Reading)(
     if (reading.isInvalid)
         return;
     checkType(reading.elaboration, reading.source, node, type);
-    if (isInitial)
-        value = initialOf(reading, type);
-
     const item = reading.node(node);
+    if (isInitial) {
+        if (item.kind != Node.Kind.uninitialized
+                && !hasInitial(reading, type)) {
+            reading.invalid;
+            return;
+        }
+        value = initialOf(reading, type);
+    }
+
     const place = value.isNew
         ? value.place
         : reading.reserveVariable(reading.factsOf(type));
@@ -313,6 +319,18 @@ private Type typeOfVariable(Reading)(
         return Type(BasicType.void_);
     }
     return type.get;
+}
+
+
+// Whether a variable of `type` can have no value in the text.
+private bool hasInitial(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.layouts: innermost;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    const inner = innermost(reading.elaboration.types, type);
+    return !reading.elaboration.kindOf(inner).isAggregate
+        || hasDefault(reading.elaboration, inner);
 }
 
 

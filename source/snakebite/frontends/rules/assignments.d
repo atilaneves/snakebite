@@ -77,6 +77,12 @@ private Value targetOf(Reading)(
                 );
             enum constant = Qualifiers.const_ | Qualifiers.immutable_
                 | Qualifiers.inout_;
+            if (target.hasAddress && (target.type.qualifiers & constant)
+                    && isInConstructor(reading))
+                reading.notImplemented(
+                    node,
+                    "an assignment to a constant field in a constructor",
+                );
             if (!target.hasAddress || (target.type.qualifiers & constant))
                 break;
             if (hasFixedField(reading.elaboration, target.type))
@@ -96,6 +102,21 @@ private Value targetOf(Reading)(
             internalFailure(text(item.kind, " is not an expression"));
     }
     return reading.invalid;
+}
+
+
+// Whether the function that is being read is a constructor. D permits one to
+// give a constant field its value.
+private bool isInConstructor(Reading)(ref Reading reading) {
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    if (reading.source.instance.isNone)
+        return false;
+    const template_ =
+        reading.elaboration.templateOf(reading.source.instance);
+    return template_.isFunction && !template_.name.isNone
+        && reading.source.identifierOf(template_.name)
+            == Identifiers.WellKnown.__ctor_;
 }
 
 

@@ -194,8 +194,8 @@ package(snakebite.frontends) struct Node {
         enumConstant,    // `EnumConstantParts`
         enumType,        // `EnumTypeParts`, enumMember...
         enumMember,      // `EnumMemberParts`
-        aggregate,       // `AggregateParts`, field or missing...
-        field,           // `FieldParts`
+        aggregate,       // `AggregateParts`
+        field,           // `FieldParts`; `memberSlot`
         template_,       // `TemplateParts`, and what `Template` says: a
                          // function is a template too
         templateParameter, // `TemplateParameterParts`; `parameterUse`
@@ -492,8 +492,26 @@ package(snakebite.frontends) struct Node {
     {
         return kind == Kind.alias_ || kind == Kind.enumConstant
             || kind == Kind.template_ || kind == Kind.importedName
-            || kind == Kind.aggregate;
+            || kind == Kind.aggregate || kind == Kind.field;
     }
+
+    // Whether the text says `private` of the member of a struct that the node
+    // declares.
+    package(snakebite.frontends) bool isPrivate() const
+        @safe @nogc nothrow pure
+    in (declaresMember)
+    {
+        return (_small & privateBit) != 0;
+    }
+
+    package void becomePrivate() @safe @nogc nothrow pure
+    in (declaresMember)
+    {
+        _small |= privateBit;
+    }
+
+    // It is above the bits of a slot.
+    private enum ushort privateBit = SlotUse.numSlots;
 
     package(snakebite.frontends) MemberSlot memberSlot() const
         @safe @nogc nothrow pure
@@ -679,10 +697,13 @@ package(snakebite.frontends) struct EnumMemberParts {
 }
 
 
-// The keyword is a `typeKeyword`. The members follow it.
+// The keyword is a `typeKeyword`. The record is the one of the scope of the
+// members, a `Template` of the form `members`, whose body is `members`.
 package(snakebite.frontends) struct AggregateParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex keyword;
+    package(snakebite.frontends) NodeIndex record;
+    package(snakebite.frontends) NodeIndex members;
 }
 
 
@@ -834,6 +855,14 @@ package(snakebite.frontends) struct FunctionAttributes {
     // A function that says `@safe` for itself, which D does not check.
     package(snakebite.frontends) bool isTrusted;
     package(snakebite.frontends) bool isSystem;
+    // Of a member of a struct: the qualifiers of the value that it is called
+    // on.
+    package(snakebite.frontends) Qualifiers qualifiers;
+    // Whether a member of a struct is called on no value.
+    package(snakebite.frontends) bool isStatic;
+    package(snakebite.frontends) bool isProperty;
+    // Whether the source declares the function only to refuse its use.
+    package(snakebite.frontends) bool isDisabled;
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const
@@ -865,11 +894,14 @@ package(snakebite.frontends) struct Template {
         // the declaration of the type, and the block has the fields.
         struct_,
         union_,
+        // The scope of the members of a struct or a union: the body has their
+        // declarations. No name refers to it.
+        members,
     }
 
     package(snakebite.frontends) Form form;
     package(snakebite.frontends) bool isVariadic;
-    // None for a function literal.
+    // None for a function literal and for the scope of members.
     package(snakebite.frontends) NameIndex name;
     // Of a function with a name: the node of the name.
     package(snakebite.frontends) NodeIndex nameNode;
@@ -893,6 +925,8 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) NodeIndex calledWithEnd;
     package(snakebite.frontends) uint numCalledWith;
     package(snakebite.frontends) FunctionAttributes attributes;
+    // The slot of `this`, for a function that is called on a value, or none.
+    package(snakebite.frontends) MemberSlot thisSlot;
     // Of the forms `constant` and `alias_`.
     package(snakebite.frontends) NodeIndex value;
     // Of the form `block`, of a struct or a union, or the body of a function.
@@ -914,6 +948,13 @@ package(snakebite.frontends) struct Template {
         @safe @nogc nothrow pure
     {
         return form == Form.struct_ || form == Form.union_;
+    }
+
+    // Whether it is the scope of the members of a struct or a union.
+    package(snakebite.frontends) bool hasMembers() const
+        @safe @nogc nothrow pure
+    {
+        return form == Form.members;
     }
 
     package(snakebite.frontends) bool isFunction() const
@@ -1277,7 +1318,9 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         const added = _templates[index];
-        foreach_reverse (ref before; _templates.items[0 .. index.value])
+        // A template comes after the one that it is in.
+        const start = added.outer.isNone ? 0 : added.outer.value;
+        foreach_reverse (ref before; _templates.items[start .. index.value])
             if (before.outer == added.outer && before.name == added.name) {
                 before.nextOverload = index;
                 return;
