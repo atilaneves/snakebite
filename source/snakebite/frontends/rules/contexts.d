@@ -102,17 +102,19 @@ private size_t contextFor(Reading)(
         reading.loadAddress(place, frame);
         return place;
     }
-    // A member function gives it the context of its own value.
+    // A member function gives it the context of the value that it is called on,
+    // which can be of another struct of the same function.
     const this_ = thisValue(reading);
-    const isOwn =
-        !this_.isNull && this_.get.type.unqualified == type.unqualified;
-    if (!isOwn)
+    const hasSame = !this_.isNull && elaboration
+        .aggregateOf(this_.get.type).contextFunction
+            == aggregate.contextFunction;
+    if (!hasSame)
         reading.notImplemented(
             node,
             "a new value of a struct of another function",
         );
     return CodeWriter.placeAfter(
         this_.get.place,
-        cast(size_t) aggregate.contextOffset,
+        cast(size_t) elaboration.aggregateOf(this_.get.type).contextOffset,
     );
 }

@@ -166,6 +166,7 @@ package void checkFieldsSet(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: demandFields, hasDefault;
+    import snakebite.frontends.rules.contexts: hasContext;
     import snakebite.frontends.rules.layouts: innermost;
     import snakebite.frontends.rules.typetable: isAggregate;
 
@@ -179,7 +180,7 @@ package void checkFieldsSet(Reading)(
         const type =
             innermost(elaboration.types, elaboration.fields[index].type);
         const needsValue = elaboration.kindOf(type).isAggregate
-            && !hasDefault(*elaboration, type);
+            && (!hasDefault(*elaboration, type) || hasContext(reading, type));
         const isSet = field < FieldsSet.maxNumFields
             && reading.fieldsSet.hasAll(field);
         if (needsValue && !isSet)
