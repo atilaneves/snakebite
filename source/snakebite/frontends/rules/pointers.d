@@ -14,6 +14,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Operator;
+import std.typecons: nullable, Nullable;
 
 
 package bool isPointer(Reading)(ref Reading reading, in Value value) {
@@ -197,6 +198,38 @@ private Value difference(Reading)(
 }
 
 
+// Whether D takes a value of `type`, which is neither an integer nor a pointer,
+// as a condition. Null when the rules do not know it.
+private Nullable!bool canBeCondition(Reading)(
+    ref Reading reading,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.typeconversions: isArithmetic;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return type.basic.isArithmetic
+                ? true.nullable
+                : Nullable!bool.init;
+        case enum_:
+            return canBeCondition(reading, elaboration.valuesOf(type));
+        case dynamicArray, associativeArray, pointer:
+            return true.nullable;
+        case staticArray:
+            return false.nullable;
+        case struct_, union_:
+            // It stops at a member that can say what the condition is.
+            demandFields(*elaboration, type);
+            return false.nullable;
+        case functionLiteral, placeholder:
+            return Nullable!bool.init;
+    }
+}
+
+
 // The value `value` as a condition: a pointer is true when it is not null, and
 // a slice when it is not all zero. An integer is itself.
 package Value asCondition(Reading)(
@@ -211,6 +244,16 @@ package Value asCondition(Reading)(
         return value;
     if (isPointerOrNull(reading, value))
         return value.asWord;
+    static if (!Reading.hasCode) {
+        const canBe = canBeCondition(reading, value.type);
+        if (!canBe.isNull)
+            return canBe.get
+                ? Value.ofPlace(
+                    reading.temporary(BasicType.bool_),
+                    BasicType.bool_,
+                )
+                : reading.invalid;
+    }
     const kind = reading.elaboration.kindOf(value.type);
     if (kind != TypeTable.Kind.dynamicArray)
         reading.notImplemented(node, "a condition of this type");

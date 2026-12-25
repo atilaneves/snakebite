@@ -421,14 +421,17 @@ private Entity memberAt(Reading)(
     in Named named,
 ) {
     import snakebite.frontends.rules.calls: callWithout;
+    import snakebite.frontends.rules.enums: memberOf;
 
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
     // Not `auto`, which is `const` here: it can become an item of itself.
     Entity base = entityOf(reading, named.base);
     if (reading.isInvalid)
         return Entity(Value.init);
     // The items of a sequence are the arguments of a trait.
     if (named.nameNode.isNone && !base.isValue && base.meaning.isSequence) {
-        const items = reading.elaboration.itemsOf(base.meaning);
+        const items = elaboration.itemsOf(base.meaning);
         if (items.length != 1)
             return Entity(Meaning.invalid);
         base = Entity(items[0]);
@@ -445,6 +448,12 @@ private Entity memberAt(Reading)(
     const field = fieldOf(reading, value.type, name);
     if (!field.isNone)
         return Entity(fieldValue(reading, value, field, node));
+    if (elaboration.kindOf(value.type) == TypeTable.Kind.enum_) {
+        const member = memberOf(*elaboration, value.type, name);
+        if (member != Meaning.unset)
+            return Entity(member);
+        reading.notImplemented(node, "a member of the values of an enum");
+    }
     if (isProperty(reading, value, name, node))
         return property(reading, value, name, node);
     if (named.nameNode.isNone)
@@ -754,8 +763,14 @@ private Value element(Reading)(
         return Value.init;
     if (array.isText && isSlice && index.isConstant) {
         // dmd refuses the index when it folds the constants.
-        if (index.constant >= reading.lengthOfText(array))
+        if (index.constant >= reading.lengthOfText(array)) {
+            if (reading.elaboration.isInTypeof)
+                reading.notImplemented(
+                    indexNode,
+                    "a constant index that a string does not have",
+                );
             return reading.invalid;
+        }
         return characterOf(reading, array, index.constant);
     }
     // It is an error only where dmd folds the constants of the expression.

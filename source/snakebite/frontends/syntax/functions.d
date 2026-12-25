@@ -380,8 +380,8 @@ private bool readNamedAttribute(
         case nogc_.value:
             addAttribute(parser, attributes.isNogc);
             break;
-        // It has no effect on a call that is not an assignment.
         case property_.value:
+            attributes.isProperty = true;
             break;
         default:
             parser.missing("this attribute of a function");

@@ -968,6 +968,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     // A function that says `@safe` for itself, which D does not check.
     package(snakebite.frontends) bool isTrusted;
     package(snakebite.frontends) bool isSystem;
+    // Whether the type of the function is the one of its result: `@property`.
+    package(snakebite.frontends) bool isProperty;
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const

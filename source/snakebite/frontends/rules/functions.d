@@ -173,6 +173,7 @@ package Meaning functionMeaning(Lookup)(
         if (!type.get.isAny(BasicType.void_)
                 && !elaboration.isOfFunctions(type.get))
             result.notRunnable = template_.type;
+        checkIsData(elaboration, scope_, template_.type, type.get);
         result.findings.returnType = type;
         // Nothing says what the `inout` stands for then.
         if (elaboration.hasInout(type.get) && !hasInoutParameter)
@@ -199,12 +200,28 @@ private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     const type = typeAt(elaboration, scope_, parts.type);
     if (type.isNull || type.get.isAny(BasicType.void_))
         return Nullable!(DeclaredFunction.Parameter).init;
+    checkIsData(elaboration, scope_, parts.type, type.get);
     DeclaredFunction.Parameter parameter = {
         type: type.get,
         slot: scope_.node(node).memberSlot,
         default_: parts.default_,
     };
     return parameter.nullable;
+}
+
+
+// Stops when `type`, at `node`, can be the type of a function, which no
+// function takes or returns.
+private void checkIsData(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+        scope_.notImplemented(node, "a value of the type of a function");
 }
 
 

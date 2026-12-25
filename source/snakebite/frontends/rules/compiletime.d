@@ -105,11 +105,15 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case string_:
             return stringMeaning(elaboration, scope_, item);
         case not: {
+            if (scope_.reads == Reads.all)
+                return checkedMeaning(elaboration, scope_, node);
             const operand = scope_.firstChild(node);
             const truth = truthOf(elaboration, scope_, operand);
             return truth.isNull ? Meaning.invalid : Meaning.ofBool(!truth.get);
         }
         case andAnd, orOr: {
+            if (scope_.reads == Reads.all)
+                return checkedMeaning(elaboration, scope_, node);
             const truth = logicalTruth!truthOf(elaboration, scope_, node);
             return truth.isNull ? Meaning.invalid : Meaning.ofBool(truth.get);
         }
@@ -239,6 +243,9 @@ private void checkBrackets(Lookup)(
 ) {
     if (scope_.node(node).isInExpression && isOfAggregates(elaboration, type))
         scope_.notImplemented(node, "an array type in an expression");
+    // D has no array of functions, but it has one of pointers to them.
+    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+        scope_.notImplemented(node, "an array of functions");
 }
 
 
@@ -424,7 +431,9 @@ private Meaning typeOf(Lookup)(
         case field:
             return Meaning(typeOfField(elaboration, meaning));
         case function_:
-            return Meaning(functionType(elaboration, scope_, node));
+            return isProperty(elaboration, meaning)
+                ? Meaning(elaboration.functionAt(meaning.function_).returnType)
+                : Meaning(functionType(elaboration, scope_, node));
         case local:
             return Meaning(elaboration.locals[meaning.local].type);
         case runtime:
@@ -465,6 +474,16 @@ private bool isFunction(Lookup)(
         .scopeOf(symbol.module_)
         .template_(symbol.template_)
         .form == Template.Form.function_;
+}
+
+
+// Whether `function_` has the attribute `@property`.
+private bool isProperty(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning function_,
+) {
+    const instance = elaboration.functionAt(function_.function_).instance;
+    return elaboration.templateOf(instance).attributes.isProperty;
 }
 
 
@@ -523,6 +542,7 @@ package Meaning indexed(Lookup)(
     if (index.isSequence)
         return Meaning.invalid;
     if (index.isType) {
+        checkBrackets(elaboration, scope_, index.type, node);
         // Neither the keys nor the values of a table can be `void`.
         const isTable = !base.type.isAny(BasicType.void_)
             && !index.type.isAny(BasicType.void_);
