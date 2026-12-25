@@ -40,7 +40,6 @@ the program does when it runs.
    that does not depend on a frontend: how instructions are written, the
    layout of a frame, how an operator on integers runs, and the bytecode
    virtual machine.
-7. A construct that the fused frontend implements stays implemented.
 
 ## Considered options
 
