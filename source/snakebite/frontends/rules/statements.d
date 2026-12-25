@@ -344,7 +344,7 @@ private Flow assertStatement(Reading)(
                 reading.placeOf(settled),
                 reading.factsOf(settled.type).size,
                 message,
-                reading.source.source.fileName,
+                reading.elaboration.fileNameOf(reading.source),
                 reading.elaboration.lineOf(reading.source, node),
             );
         }

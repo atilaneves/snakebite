@@ -71,8 +71,8 @@ private struct Compilation {
     // The names of the source files that a check can print, or null.
     private Column!(Address, ModuleIndex) _fileNames;
 
-    // The name of the source file as the program sees it.
-    package(snakebite.frontends) string fileName;
+    // The name of the source file of the program as the program sees it.
+    private string _fileName;
 
     private this(
         Modules* modules,
@@ -80,7 +80,7 @@ private struct Compilation {
         Program* program,
         Runner* runner,
     ) {
-        this.fileName = fileName;
+        _fileName = fileName;
         _program = program;
         _runner = runner;
         _module = program.newModule;
@@ -208,14 +208,21 @@ private struct Compilation {
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
     }
 
+    // The name of the source file of `module_` as the program sees it.
+    package(snakebite.frontends) string fileNameOf(in ModuleIndex module_) {
+        return module_ == Modules.root
+            ? _fileName
+            : modules.syntaxOf(module_).source.fileName;
+    }
+
     // The address of the name of the source file, as a C string.
-    package(snakebite.frontends) Address fileNameOf(in ModuleIndex module_) {
+    package(snakebite.frontends) Address fileNameAddress(in ModuleIndex module_) {
         import snakebite.native.address: Target;
 
         while (_fileNames.length <= module_.value)
             _fileNames.put(Address.init);
         if (_fileNames[module_] == Address.init) {
-            const name = modules.syntaxOf(module_).source.fileName;
+            const name = fileNameOf(module_);
             // `auto`: it gets the bytes of the name, and then a zero.
             auto copy = _program.store.newString(name.length + 1);
             copy[0 .. name.length] = cast(const(ubyte)[]) name;

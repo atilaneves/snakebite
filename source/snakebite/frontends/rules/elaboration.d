@@ -70,7 +70,8 @@ package(snakebite.frontends) struct Scope {
 //   `constant(bits, element, facts)`: the address of a constant;
 //   `arguments(numArguments)`: storage for the arguments of a call;
 //   `planOf(hook)`: how to call a hook of druntime;
-//   `fileNameOf(module_)`: the address of the name of a source file;
+//   `fileNameOf(module_)`: the name of a source file as the program sees it;
+//   `fileNameAddress(module_)`: the address of that name;
 //   `lineOf(module_, position)`: the line of a byte of a source file.
 package(snakebite.frontends) struct Elaboration(Lookup) {
     private Lookup* _lookup;
@@ -170,8 +171,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.planOf(hook);
     }
 
-    package auto fileNameOf(in ModuleIndex module_) {
-        return _lookup.fileNameOf(module_);
+    package auto fileNameAddress(in ModuleIndex module_) {
+        return _lookup.fileNameAddress(module_);
+    }
+
+    package string fileNameOf(in Scope scope_) {
+        return _lookup.fileNameOf(scope_.module_);
     }
 
     package size_t lineOf(in Scope scope_, in NodeIndex node) {

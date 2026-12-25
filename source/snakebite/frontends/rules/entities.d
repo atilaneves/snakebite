@@ -580,7 +580,7 @@ private size_t elementPlace(Reading)(
                 Arg(index, /*offset*/ 0, size_t.sizeof),
                 Arg(length, /*offset*/ 0, size_t.sizeof),
             ],
-            reading.elaboration.fileNameOf(reading.source.module_),
+            reading.elaboration.fileNameAddress(reading.source.module_),
             reading.elaboration.lineOf(reading.source, node),
         );
         reading.resolveHere(inside);
@@ -690,7 +690,7 @@ private Value part(Reading)(
                 Arg(high, /*offset*/ 0, size_t.sizeof),
                 Arg(length, /*offset*/ 0, size_t.sizeof),
             ],
-            reading.elaboration.fileNameOf(reading.source.module_),
+            reading.elaboration.fileNameAddress(reading.source.module_),
             reading.elaboration.lineOf(reading.source, node),
         );
         reading.resolveHere(inside);

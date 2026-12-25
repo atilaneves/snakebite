@@ -385,7 +385,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     else if (returnsValue && flow.possible.falls) {
         const name = reading.source.template_(template_).nameNode;
         reading.trapAtEnd(
-            reading.source.source.fileName,
+            elaboration.fileNameOf(reading.source),
             elaboration.lineOf(reading.source, name),
         );
     } else if (flow.possible.falls)
