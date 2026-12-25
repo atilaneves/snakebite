@@ -549,19 +549,27 @@ package(snakebite) struct CodeWriter {
             reduceToNot(left, bool.sizeof);
     }
 
-    // Replaces the slice at `left`, a copy, with the byte that says whether an
-    // assignment of the elements of the slice at `right` to its elements is
-    // valid: they have one length and no common memory.
-    package(snakebite) void compareSlices(
-        in size_t left,
-        in size_t right,
+    // Copies the elements of the slice at `source` to those of the one at
+    // `target` when D permits it: they have one length and no common memory.
+    // The byte at `conforms`, where there is space for a slice, then says yes.
+    // `check` writes the code that does not go on when it says no.
+    package(snakebite) void copyConformingElements(Check)(
+        in size_t target,
+        in size_t source,
         in size_t elementSize,
+        in size_t conforms,
+        scope Check check,
     ) {
-        emit(&opSlicesConform, left, right, elementSize);
+        import snakebite.native.value: arrayValueSize;
+
+        copyValue(conforms, target, arrayValueSize);
+        emit(&opSlicesConform, conforms, source, elementSize);
+        check();
+        copyElements(target, source, elementSize);
     }
 
     // Copies the elements of the slice at `source` to those of the one at
-    // `target`, for which `compareSlices` says yes.
+    // `target`, with no check.
     package(snakebite) void copyElements(
         in size_t target,
         in size_t source,

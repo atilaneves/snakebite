@@ -267,18 +267,17 @@ private void copyElements(Reading)(
         const to = reading.placeOf(target);
         const from = reading.placeOf(source);
         const conforms = reading.temporary(target.type);
-        reading.store(target, conforms);
-        reading.compareSlices(conforms, from, size);
-        CodeWriter.PendingJumps valid;
-        const isWhenValid = true;
-        reading.addPending(
-            valid,
-            reading.branch(isWhenValid, conforms, bool.sizeof),
-        );
-        const size_t[0] noPlaces;
-        failBounds(reading, DruntimeHook.rangeError, noPlaces, node);
-        reading.resolveHere(valid);
-        reading.copyElements(to, from, size);
+        reading.copyConformingElements(to, from, size, conforms, () {
+            CodeWriter.PendingJumps valid;
+            const isWhenValid = true;
+            reading.addPending(
+                valid,
+                reading.branch(isWhenValid, conforms, bool.sizeof),
+            );
+            const size_t[0] noPlaces;
+            failBounds(reading, DruntimeHook.rangeError, noPlaces, node);
+            reading.resolveHere(valid);
+        });
     }
 }
 

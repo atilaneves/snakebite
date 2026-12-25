@@ -69,17 +69,28 @@ private Operands operandsAfter(Reading)(
 
     const right = reading.parts!OperandParts(node).right;
     Operands operands;
-    // Compiled code reads an array or a struct only when it compares it, after
-    // the right operand ran. The compilers do not agree on an `is` of slices.
-    const kind = reading.elaboration.kindOf(left.type);
-    const isInMemory = (kind == TypeTable.Kind.dynamicArray
-            && !reading.node(node).operator.isIdentity)
-        || kind == TypeTable.Kind.staticArray || kind.isAggregate;
-    operands.left = isInMemory
+    operands.left = isComparedInMemory(reading, left, node)
         ? placedBefore(reading, left, right)
         : heldBefore(reading, left, right);
     operands.right = reading.settled(anyOperand(reading, right));
     return operands;
+}
+
+
+// Whether compiled code reads the left operand `left` of the operator at `node`
+// only when it compares it, after the right operand ran, as it does with an
+// array or a struct. The compilers do not agree on an `is` of slices.
+private bool isComparedInMemory(Reading)(
+    ref Reading reading,
+    in Value left,
+    in NodeIndex node,
+) {
+    if (left.type.isBasic)
+        return false;
+    const kind = reading.elaboration.kindOf(left.type);
+    return (kind == TypeTable.Kind.dynamicArray
+            && !reading.node(node).operator.isIdentity)
+        || kind == TypeTable.Kind.staticArray || kind.isAggregate;
 }
 
 
