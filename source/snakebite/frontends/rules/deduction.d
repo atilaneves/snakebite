@@ -863,21 +863,13 @@ private bool isMadeTwice(Lookup)(
     in Type type,
     in Qualifiers outer,
 ) {
-    // Not `auto`, which is `const` here: the loop goes to the inner types.
-    Type part = type;
-    while (true) {
-        final switch (elaboration.kindOf(part)) with (TypeTable.Kind) {
-            case pointer, dynamicArray, staticArray, associativeArray:
-                part = elaboration.nextOf(part);
-                continue;
-            case enum_, struct_, union_, functionLiteral, placeholder:
-                return false;
-            case basic:
-                break;
-        }
-        break;
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            return false;
+        case pointer, dynamicArray, staticArray, associativeArray:
+            break;
     }
-    if (type.isBasic || isString(elaboration, type))
+    if (isString(elaboration, type))
         return false;
     const next = elaboration.nextOf(type).qualifiers;
     return combined(outer, next) == next;
