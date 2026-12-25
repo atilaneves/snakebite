@@ -10,7 +10,7 @@ import snakebite.ffi.callplan: CallPlan;
 import snakebite.frontends.rules.elaboration: CallArgument, Elaboration;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.mangling: isConstructor;
-import snakebite.frontends.rules.meanings: FunctionIndex;
+import snakebite.frontends.rules.meanings: FunctionIndex, InstanceIndex;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -21,6 +21,9 @@ import snakebite.frontends.syntax.representation: BasicType, Template;
 // value of the type, or it is `void`.
 private struct NativeType(Lookup) {
     private Elaboration!Lookup* _elaboration;
+    // The function whose value it is: a type that the functions do not have yet
+    // stops there.
+    private InstanceIndex _function;
     private Type _type;
 
     public ValueKind kind() {
@@ -74,11 +77,16 @@ private struct NativeType(Lookup) {
     private auto facts() {
         import snakebite.frontends.rules.layouts: factsOf;
 
-        return factsOf(*_elaboration, _type);
+        const scope_ = _elaboration.scopeOf(_function);
+        return factsOf(*_elaboration, scope_, _type);
     }
 
     public NativeType element() {
-        return NativeType(_elaboration, _elaboration.nextOf(_type));
+        return NativeType(
+            _elaboration,
+            _function,
+            _elaboration.nextOf(_type),
+        );
     }
 
     public size_t numElements() {
@@ -95,10 +103,11 @@ private struct NativeType(Lookup) {
 
         // `auto`: the function literal takes the types from it.
         auto elaboration = _elaboration;
+        const function_ = _function;
         return elaboration.aggregateOf(_type).indices.map!((index) {
             const field = elaboration.field(index);
             return Field(
-                NativeType(elaboration, field.type),
+                NativeType(elaboration, function_, field.type),
                 cast(size_t) field.offset,
             );
         });
@@ -329,7 +338,11 @@ private const(CallPlan)* newPlan(Lookup)(
         hasContext: function_.hasThis,
         isVariadic: isVariadic,
         isVariadicCall: isVariadic,
-        result: Native(&elaboration, function_.returnType),
+        result: Native(
+            &elaboration,
+            function_.instance,
+            function_.returnType,
+        ),
         returnsAddress: function_.returnsPlace
             || isConstructor(elaboration, function_),
     );
@@ -341,11 +354,12 @@ private const(CallPlan)* newPlan(Lookup)(
         if (i >= function_.numParameters)
             return NativeArgument!Native(Native(
                 &elaboration,
+                function_.instance,
                 elaboration.callArguments[given.first + i].value.type,
             ));
         const parameter = elaboration.parametersOf(function_)[i];
         return NativeArgument!Native(
-            Native(&elaboration, parameter.type),
+            Native(&elaboration, function_.instance, parameter.type),
             isIndirect: parameter.isRef,
         );
     });

@@ -352,7 +352,7 @@ private Nullable!Match matchedCall(Lookup)(
         if (result == Match.possible)
             scope_.notImplementedAt(
                 scope_.positionOf(template_.calledWith),
-                "this qualifier of a member function",
+                "a member function whose qualifier needs a conversion",
             );
         if (result == Match.none)
             return result.nullable;

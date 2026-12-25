@@ -148,9 +148,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package bool isInWith() const @safe @nogc nothrow pure {
         return withs.length != 0;
     }
-    // What the code of the functions that the rules are reading reads and
-    // changes, the innermost function last.
-    package Column!(imported!"snakebite.frontends.rules.touches".Touch) touches;
     // The attributes of the function or the function literal that the rules are
     // reading, or none for an instance that is not in it. An expression that
     // only a test reads has to keep them, but not in a `typeof`.
@@ -253,21 +250,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return isOfFunctions(this, type);
     }
 
-    // The address of the constant `value`.
-    package auto constantOf(in Value value) {
+    // The address of the constant `value` in the function of `scope_`.
+    package auto constantOf(in Scope scope_, in Value value) {
         import snakebite.frontends.rules.initials:
             writeInitial, writeText, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
 
         return _lookup.constant(
-            factsOf(this, value.type),
+            factsOf(this, scope_, value.type),
             (scope ubyte[] bytes) {
                 if (value.isInteger)
                     writeWord(value.constant, bytes);
                 else if (value.isText)
                     writeText(textAt(value.text), bytes);
                 else
-                    writeInitial(this, value.type, bytes);
+                    writeInitial(this, scope_, value.type, bytes);
             },
         );
     }
@@ -332,7 +329,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
 
-    package Scope scopeOf(in InstanceIndex index) {
+    package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }

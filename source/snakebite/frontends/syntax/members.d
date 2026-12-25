@@ -255,9 +255,10 @@ private void functionOrFields(
         head.attributes,
         visibility,
         declarationStart,
+        head.seen,
     );
     if (!isKnown)
-        return missingInstead(parser, node, "this attribute of a member");
+        return missingInstead(parser, node, "an attribute of a member");
     if (head.attributes != FunctionAttributes.init) {
         const outer = parser.outerAttributes;
         if (startsGroup(parser, node, head.attributes))
@@ -266,7 +267,7 @@ private void functionOrFields(
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
-            return missingInstead(parser, node, "this member of a struct");
+            return missingInstead(parser, node, "an unknown member of a struct");
         if (head.attributes.isStatic || parser.outerAttributes.isStatic)
             return missingInstead(
                 parser,
@@ -305,7 +306,7 @@ private void functionOrFields(
                 return missingInstead(
                     parser,
                     node,
-                    "a field with this attribute",
+                    "a field with an attribute",
                 );
             if (head.typeStart == start)
                 return fieldsAfterType(parser, node, start);
@@ -373,11 +374,11 @@ private string missingAt(in Token token) @safe @nogc nothrow pure {
             case unittest_:
                 return "a unittest in a struct";
             case protected_, package_, export_:
-                return "this visibility of a member";
+                return "a member that is `protected`, `package` or `export`";
             default:
                 break;
         }
-    return "this member of a struct";
+    return "an unknown member of a struct";
 }
 
 
@@ -444,7 +445,7 @@ private void fieldsAfterType(
 }
 
 
-private enum formOfField = "this form of a field";
+private enum formOfField = "a field that is no name with a plain type";
 
 
 // The names and the values of fields of one type, as in `int a, b = 2;`, up to

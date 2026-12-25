@@ -163,7 +163,7 @@ private void take(Reading)(
 private noreturn stopAtUse(Reading)(ref Reading reading, in NodeIndex node) {
     reading.notImplemented(
         node,
-        "this use of a value that has a destructor or a postblit",
+        "a value with a destructor or a postblit in this place",
     );
 }
 

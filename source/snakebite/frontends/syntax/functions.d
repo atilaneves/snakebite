@@ -37,6 +37,8 @@ package struct FunctionHead {
     package uint typeStart;
     // Whether the text after the name is `(this)`, which is no parameter.
     package bool isPostblit;
+    // The keywords before the name.
+    package SeenKeywords seen;
 }
 
 
@@ -60,8 +62,9 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionHead head;
-    const hasAttributes =
-        readAttributes(parser, head.attributes, Place.before);
+    const last =
+        readAttributes(parser, head.attributes, head.seen, Place.before);
+    const hasAttributes = last != Attribute.none;
     if (hasAttributes && startsGroup(parser, node, head.attributes))
         return AttributesOf.manyDeclarations;
     if (hasAttributes && parser.token.isName
@@ -84,7 +87,7 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
         parser.wholeType;
         parser.takeBack(type);
         head.result = FunctionHead.Result.typed;
-    } else if (!hasAttributes) {
+    } else if (last != Attribute.storageClass) {
         parser.fail;
         return AttributesOf.oneDeclaration;
     }
@@ -163,7 +166,6 @@ package TemplateIndex functionAfterName(
         ? Template.Form.functionTemplate
         : Template.Form.function_;
     const isMember = parser.isInMembers;
-    const position = parser.token.start;
     const template_ =
         addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
@@ -204,17 +206,10 @@ package TemplateIndex functionAfterName(
     } else
         calledWith(parser, record);
     const place = isMember ? Place.afterMember : Place.after;
-    readAttributes(parser, record.attributes, place);
+    // Not `auto`, which is `const` here: it gets the keywords after the name.
+    SeenKeywords seen = head.seen;
+    readAttributes(parser, record.attributes, seen, place);
     record.attributes = record.attributes.within(parser.outerAttributes);
-    if (!hasPermittedParameters(record)) {
-        // D reads them only for an instance.
-        if (isTemplate)
-            parser.notImplementedAt(
-                position,
-                "a template with these parameters of a function",
-            );
-        parser.fail;
-    }
     if (isTemplate)
         constraint(parser, record);
     else {
@@ -233,27 +228,6 @@ package TemplateIndex functionAfterName(
     finish(parser);
     parser.leaveTemplate(outer);
     return template_;
-}
-
-
-// Whether D permits the number of parameters of `record`, a function, with its
-// attributes.
-private bool hasPermittedParameters(in Template record)
-    @safe @nogc nothrow pure
-{
-    import snakebite.ffi.argumentplan: Linkage;
-
-    // With a `@property`: `a.b = c` calls it with `a` and `c`.
-    enum maxNumOfProperty = 2;
-    // A function of C finds the variadic arguments after a parameter.
-    const hasNoStart = record.extraArguments == Template.ExtraArguments.untyped
-        && record.numCalledWith == 0
-        && record.attributes.linkage != Linkage.default_
-        && record.attributes.linkage != Linkage.d;
-    const isTooLong = record.attributes.isProperty
-        && (record.numCalledWith > maxNumOfProperty
-            || record.extraArguments != Template.ExtraArguments.none);
-    return !hasNoStart && !isTooLong;
 }
 
 
@@ -305,10 +279,10 @@ package bool readAttributesOfMember(
     ref FunctionAttributes attributes,
     ref Nullable!Visibility visibility,
     ref uint start,
+    ref SeenKeywords seen,
 ) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
-    SeenKeywords seen;
     while (true) {
         if (hasBareQualifier(parser))
             readQualifier(parser, attributes, seen);
@@ -317,7 +291,8 @@ package bool readAttributesOfMember(
         else if (parser.token == Token.Kind.at_
                 && !isNamedAttribute(parser.peek))
             return false;
-        else if (!readAttribute(parser, attributes, seen, Place.before))
+        else if (readAttribute(parser, attributes, seen, Place.before)
+                == Attribute.none)
             return true;
     }
 }
@@ -383,31 +358,59 @@ private bool isNamedAttribute(in Token name) @safe @nogc nothrow pure {
 }
 
 
-// The attributes at the position. Returns whether there is one.
-private bool readAttributes(
-    ref Parser parser,
-    ref FunctionAttributes attributes,
-    in Place place,
-) @safe {
-    SeenKeywords seen;
-    bool isAny;
-    for (; readAttribute(parser, attributes, seen, place); isAny = true) {}
-    return isAny;
+// What the parser reads at a place where an attribute can be.
+private enum Attribute {
+    none,
+    // It cannot be in the place of the type of a function.
+    notInPlaceOfType,
+    storageClass,
 }
 
 
-// The keywords at one place of a declaration. D does not permit one of them
-// two times.
-private struct SeenKeywords {
+// The attributes at the position. Returns the last one.
+private Attribute readAttributes(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    ref SeenKeywords seen,
+    in Place place,
+) @safe {
+    // Not `auto`, which is `const` here: the loop changes it.
+    Attribute last;
+    while (true) {
+        const next = readAttribute(parser, attributes, seen, place);
+        if (next == Attribute.none)
+            return last;
+        last = next;
+    }
+}
+
+
+// The keywords before and after the name of a declaration, or of a parameter.
+// D does not permit one of them two times.
+package struct SeenKeywords {
     private bool[Keyword.max + 1] _isSeen;
 
     // Adds the token of `parser`, which is a keyword.
     private void add(ref Parser parser) @safe {
+        // A declaration has one visibility.
+        const keyword = isVisibility(parser.token)
+            ? Keyword.public_
+            : parser.token.keyword;
         // `auto`: it changes.
-        auto isSeen = &_isSeen[parser.token.keyword];
+        auto isSeen = &_isSeen[keyword];
         if (*isSeen)
             return parser.fail;
         *isSeen = true;
+    }
+}
+
+
+private bool isVisibility(in Token token) @safe @nogc nothrow pure {
+    with (Keyword) switch (token.keyword) {
+        case private_, public_, protected_, export_, package_:
+            return true;
+        default:
+            return false;
     }
 }
 
@@ -420,7 +423,7 @@ private void addAttribute(ref Parser parser, ref bool attribute) @safe {
 }
 
 
-private bool readAttribute(
+private Attribute readAttribute(
     ref Parser parser,
     ref FunctionAttributes attributes,
     ref SeenKeywords seen,
@@ -431,19 +434,24 @@ private bool readAttribute(
     if (parser.token == Token.Kind.at_)
         return readNamedAttribute(parser, attributes);
     if (!parser.token.isKeyword)
-        return false;
-    if (place == Place.before && readAttributeWithArgument(parser, attributes))
-        return true;
+        return Attribute.none;
+    if (place == Place.before) {
+        const read = readAttributeWithArgument(parser, attributes, seen);
+        if (read != Attribute.none)
+            return read;
+    }
     const isElsewhere = place == Place.before
         ? parser.token == Keyword.return_
         : isOnlyBefore(parser.token);
     if (isElsewhere)
-        return false;
+        return Attribute.none;
     if (place == Place.afterMember
             && qualifierOf(parser.token) != Qualifiers.none) {
         readQualifier(parser, attributes, seen);
-        return true;
+        return Attribute.storageClass;
     }
+    // `auto`: the keyword can change it.
+    auto result = Attribute.storageClass;
     with (Keyword) switch (parser.token.keyword) {
         case pure_:
             addAttribute(parser, attributes.isPure);
@@ -470,39 +478,50 @@ private bool readAttribute(
         // `readVisibility` has the visibility of a member of a struct, and the
         // skimmer has that of another function.
         case private_, public_, protected_, export_:
+            result = Attribute.notInPlaceOfType;
             break;
         default:
-            return false;
+            return Attribute.none;
     }
     // D found the attribute two times, and the token is no keyword now.
     if (parser.isInvalid)
-        return false;
+        return Attribute.none;
     seen.add(parser);
     parser.advance;
-    return true;
+    return result;
 }
 
 
 // Reads the attribute at the position if it is one that can have something in
-// parentheses after it. Returns whether it is.
-private bool readAttributeWithArgument(
+// parentheses after it, which makes it one that cannot be in the place of a
+// type.
+private Attribute readAttributeWithArgument(
     ref Parser parser,
     ref FunctionAttributes attributes,
+    ref SeenKeywords seen,
 ) @safe {
+    const hasArgument = parser.peek == Token.Kind.parenOpen;
+    const isVisibility = parser.token.isVisibility;
     with (Keyword) switch (parser.token.keyword) {
         case extern_:
             parser.advance;
             readLinkage(parser, attributes);
-            return true;
+            break;
         case pragma_:
             readPragma(parser, attributes);
-            return true;
+            break;
         case package_, deprecated_:
+            seen.add(parser);
+            if (parser.isInvalid)
+                return Attribute.none;
             readUnusedArgument(parser);
-            return true;
+            break;
         default:
-            return false;
+            return Attribute.none;
     }
+    return hasArgument || isVisibility
+        ? Attribute.notInPlaceOfType
+        : Attribute.storageClass;
 }
 
 
@@ -649,7 +668,7 @@ private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
 }
 
 
-private bool readNamedAttribute(
+private Attribute readNamedAttribute(
     ref Parser parser,
     ref FunctionAttributes attributes,
 ) @safe {
@@ -683,10 +702,10 @@ private bool readNamedAttribute(
             if (!parser.isImported)
                 parser.missing("this attribute of a function");
             skipSourceAttribute(parser);
-            return true;
+            return Attribute.storageClass;
     }
     parser.advance;
-    return true;
+    return Attribute.storageClass;
 }
 
 
@@ -719,7 +738,8 @@ package FunctionAttributes attributesOfGroup(ref Parser parser) @safe {
         if (isIgnored)
             parser.advance;
         else if (isCondition
-                || !readAttribute(parser, attributes, seen, Place.before))
+                || readAttribute(parser, attributes, seen, Place.before)
+                    == Attribute.none)
             return attributes;
     }
 }
@@ -1051,7 +1071,8 @@ package void functionLiteral(ref Parser parser) @safe {
     if (parser.token == Token.Kind.parenOpen) {
         parser.skipGroup;
         FunctionAttributes attributes;
-        readAttributes(parser, attributes, Place.after);
+        SeenKeywords seen;
+        readAttributes(parser, attributes, seen, Place.after);
     } else if (parser.token == Token.Kind.braceOpen
             && !hasStatement(parser.lexerAfterToken))
         parser.missing("a value in braces");
@@ -1130,7 +1151,8 @@ package void literalBody(ref Parser parser) @safe {
     record.attributes.isRef = parser.accept(Keyword.ref_);
     if (parser.token == Token.Kind.parenOpen) {
         calledWith(parser, record);
-        readAttributes(parser, record.attributes, Place.after);
+        SeenKeywords seen;
+        readAttributes(parser, record.attributes, seen, Place.after);
     } else
         record.calledWith = record.calledWithEnd = parser.nextNode;
     record.type = record.constraint = parser.nextNode;

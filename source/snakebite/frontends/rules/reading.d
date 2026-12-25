@@ -196,13 +196,13 @@ package struct Reading(Lookup, Writer) {
     // How many calls the code has that dmd takes as able to throw. It takes a
     // call of a function in its own body as one that cannot.
     private size_t _numThrowing;
+    // How many checks the code has that call a hook when they fail.
+    private size_t _numChecks;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
     // How many operations such parts have that dmd refuses when it folds them.
     private size_t _numUnfoldable;
-    // The first one of this code in `Elaboration.touches`.
-    package uint firstTouch;
 
     package this(
         Elaboration!Lookup* elaboration,
@@ -213,7 +213,6 @@ package struct Reading(Lookup, Writer) {
         this.source = source;
         this.writer = writer;
         firstLive = firstTemporary = numLives;
-        firstTouch = elaboration.touches.length;
     }
 
     // The program can skip a part of the expression that is read until the
@@ -347,14 +346,14 @@ package struct Reading(Lookup, Writer) {
     package TypeFacts factsOf(in Type type) {
         import snakebite.frontends.rules.layouts: factsOf;
 
-        return factsOf(*elaboration, type);
+        return factsOf(*elaboration, source, type);
     }
 
     // The layout of what a call gives `parameter`.
     package TypeFacts factsOf(in DeclaredFunction.Parameter parameter) {
         import snakebite.frontends.rules.layouts: factsOf;
 
-        return factsOf(*elaboration, parameter);
+        return factsOf(*elaboration, source, parameter);
     }
 
     // The address of the constant `value`.
@@ -362,12 +361,11 @@ package struct Reading(Lookup, Writer) {
     in (value.isConstant)
     {
         static if (hasCode) {
-            if (!value.isInteger && !elaboration.isOfFunctions(value.type)) {
-                import snakebite.failure.report: internalFailure;
+            import snakebite.frontends.rules.layouts: stopAtValue;
 
-                internalFailure("this constant has no code");
-            }
-            return elaboration.constantOf(value);
+            if (!value.isInteger && !elaboration.isOfFunctions(value.type))
+                stopAtValue(*elaboration, source);
+            return elaboration.constantOf(source, value);
         }
         else {
             import snakebite.native.address: Address;
@@ -383,6 +381,7 @@ package struct Reading(Lookup, Writer) {
         private size_t _numPureCalls;
         private size_t _numThrowing;
         private uint _numLives;
+        private size_t _numChecks;
     }
 
     package Mark mark() {
@@ -392,6 +391,7 @@ package struct Reading(Lookup, Writer) {
             _numPureCalls,
             _numThrowing,
             numLives,
+            _numChecks,
         );
     }
 
@@ -402,6 +402,21 @@ package struct Reading(Lookup, Writer) {
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
         dropLives(mark._numLives);
+        _numChecks = mark._numChecks;
+    }
+
+    // Whether there is an instruction since `mark`.
+    package bool hasCodeSince(in Mark mark) const @safe @nogc nothrow pure {
+        return writer.numInstructions != mark._code.numInstructions;
+    }
+
+    // Whether the code since `mark` is an expression that `el_same` of dmd
+    // evaluates one time, before its first use: it has an assignment, a call or
+    // a check of a range. dmd evaluates another expression at each use.
+    package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
+        return _numEffects != mark._numEffects
+            || _numPureCalls != mark._numPureCalls
+            || _numChecks != mark._numChecks;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -441,6 +456,11 @@ package struct Reading(Lookup, Writer) {
     // The code gets a call of a function that can throw.
     package void addThrow() @safe @nogc nothrow pure {
         ++_numThrowing;
+    }
+
+    // The code gets a check that calls a hook when it fails.
+    package void addCheck() @safe @nogc nothrow pure {
+        ++_numChecks;
     }
 
     // The code gets an operation with a side effect.
@@ -562,7 +582,10 @@ package struct Reading(Lookup, Writer) {
 
     // Storage for a value of `type` that only the code reads.
     package size_t temporary(in Type type) {
-        return writer.reserveTemporary(factsOf(type));
+        static if (hasCode)
+            return writer.reserveTemporary(factsOf(type));
+        else
+            return 0;
     }
 
     // As above.
@@ -572,20 +595,22 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
-        import snakebite.frontends.rules.initials: storeFieldTexts;
+        static if (hasCode) {
+            import snakebite.frontends.rules.initials: storeFieldTexts;
 
-        const width = factsOf(value.type).size;
-        if (value.isText && isSlice(value.type))
-            storeText(value, place);
-        else if (value.isConstant) {
-            writer.loadConstant(place, constantOf(value), width);
-            if (!value.type.isBasic && !value.isText)
-                storeFieldTexts(this, value.type, place);
+            const facts = factsOf(value.type);
+            if (value.isText && isSlice(value.type))
+                storeText(value, place);
+            else if (value.isConstant) {
+                writer.loadConstant(place, constantOf(value), facts.size);
+                if (!value.type.isBasic && !value.isText)
+                    storeFieldTexts(this, value.type, place);
+            }
+            else if (value.isResult)
+                writer.placeResult(value.instruction, place, facts);
+            else if (value.isUsable)
+                writer.copyValue(place, value.place, facts.size);
         }
-        else if (value.isResult)
-            writer.placeResult(value.instruction, place, factsOf(value.type));
-        else if (value.isUsable)
-            writer.copyValue(place, value.place, width);
     }
 
     private bool isSlice(in Type type) {
@@ -617,17 +642,20 @@ package struct Reading(Lookup, Writer) {
 
     // Returns `value` from the function.
     package void returnValue(in Value value) {
-        const facts = factsOf(value.type);
-        if (value.isResult)
-            writer.returnResult(value.instruction, facts);
-        else
-            writer.returnLast(placeOf(value), facts.size);
+        static if (hasCode) {
+            const facts = factsOf(value.type);
+            if (value.isResult)
+                writer.returnResult(value.instruction, facts);
+            else
+                writer.returnLast(placeOf(value), facts.size);
+        }
     }
 
     // Nothing uses `value`.
     package void drop(in Value value) {
-        if (value.isResult && !isInvalid)
-            writer.dropResult(value.instruction, factsOf(value.type));
+        static if (hasCode)
+            if (value.isResult && !isInvalid)
+                writer.dropResult(value.instruction, factsOf(value.type));
     }
 
     // `value` with a place that stays when more code is written, or a

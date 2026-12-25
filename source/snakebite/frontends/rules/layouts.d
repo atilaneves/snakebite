@@ -233,7 +233,7 @@ package Type innermost(ref TypeTable types, Type type) @safe nothrow pure {
 
 
 // Whether a value of `type`, which is no static array, can refer to memory.
-package bool canHoldAddress(Lookup)(
+private bool canHoldAddress(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
@@ -336,13 +336,13 @@ private bool isBeingMeasured(Lookup)(
 }
 
 
-// The layout of a value of `type`, a type that the rules for functions have.
+// The layout of a value of `type` in the function of `scope_`.
 package(snakebite.frontends)
 imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
 ) {
-    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.types: factsOf;
     import snakebite.native.value: arrayValueSize, TypeFacts;
 
@@ -352,17 +352,19 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
         case pointer:
             return TypeFacts.pointer;
         case dynamicArray: {
-            const next = elaboration.nextOf(type);
+            const element =
+                .factsOf(elaboration, scope_, elaboration.nextOf(type));
             const TypeFacts facts = {
                 size: arrayValueSize,
                 alignment: size_t.alignof,
                 isDynamicArray: true,
-                elementSize: .factsOf(elaboration, next).size,
+                elementSize: element.size,
             };
             return facts;
         }
         case staticArray: {
-            const element = .factsOf(elaboration, elaboration.nextOf(type));
+            const element =
+                .factsOf(elaboration, scope_, elaboration.nextOf(type));
             const length = cast(size_t) elaboration.lengthOf(type);
             const TypeFacts facts = {
                 size: element.size * length,
@@ -381,22 +383,35 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
             return facts;
         }
         case associativeArray, enum_, functionLiteral, placeholder:
-            internalFailure("a function has no value of this type");
-            return TypeFacts.init;
+            stopAtValue(elaboration, scope_);
     }
 }
 
 
-// The layout of what a call gives the parameter: the address of the argument
-// for a `ref` one.
+// Stops at the function of `scope_`, which has a value of a type that the code
+// of the functions does not have yet.
+package noreturn stopAtValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    scope_.notImplemented(
+        elaboration.templateOf(scope_.instance).calledWith,
+        "a value of this type in a function",
+    );
+}
+
+
+// The layout of what a call gives the parameter of the function of `scope_`:
+// the address of the argument for a `ref` one.
 package(snakebite.frontends)
 imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
     import snakebite.native.value: TypeFacts;
 
     return parameter.isRef
         ? TypeFacts.pointer
-        : factsOf(elaboration, parameter.type);
+        : factsOf(elaboration, scope_, parameter.type);
 }

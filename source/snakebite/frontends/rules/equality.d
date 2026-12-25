@@ -213,7 +213,7 @@ private bool isMemory(Lookup)(
 
 // Whether dmd compares two values of the aggregate `type` field by field, and
 // not as bytes.
-private bool needsParts(Lookup)(
+package bool needsParts(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {

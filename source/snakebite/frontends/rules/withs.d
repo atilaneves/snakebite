@@ -65,19 +65,19 @@ private With subjectOf(Reading)(
         result.type = entity.meaning.type;
         const kind = elaboration.kindOf(result.type);
         if (!kind.isAggregate && kind != TypeTable.Kind.enum_)
-            reading.notImplemented(node, "`with` of this type");
+            reading.notImplemented(node, "`with` of a type that is no struct");
         return result;
     }
     if (!entity.isValue && (entity.meaning.isSymbol
             || entity.meaning.isSequence))
-        reading.notImplemented(node, "`with` of this name");
+        reading.notImplemented(node, "`with` of a function or a sequence");
     const value = valueOf(reading, entity, subjectNode);
     if (reading.isInvalid)
         return result;
     const isPointer = elaboration.kindOf(value.type) == TypeTable.Kind.pointer;
     result.type = isPointer ? elaboration.nextOf(value.type) : value.type;
     if (!elaboration.kindOf(result.type).isAggregate)
-        reading.notImplemented(node, "`with` of a value of this type");
+        reading.notImplemented(node, "`with` of a value that is no struct");
     // The body can change what the text of the subject names, such as the
     // pointer in `with (*p)`: its address is found one time.
     if (isPointer || value.hasAddress) {
