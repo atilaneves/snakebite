@@ -602,8 +602,10 @@ package(snakebite.frontends) struct Parser {
                         return false;
                     break;
                 case bang:
-                    // `!(a, b)`, or one token.
-                    if (lexer.next == parenOpen && !lexer.skipGroup)
+                    // `!(a, b)`, or one token, but not `!is`.
+                    const argument = lexer.next;
+                    if (argument == Keyword.is_ || argument == Keyword.in_
+                            || (argument == parenOpen && !lexer.skipGroup))
                         return false;
                     break;
                 case bracketOpen:
