@@ -125,8 +125,7 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     const target = targetOf(reading, node);
-    if (!reading.isInvalid && !target.isInteger
-            && !isPointer(reading, target))
+    if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
         reading.notImplemented(
             node,
             "an assignment with an operator to a value that is no integer",
