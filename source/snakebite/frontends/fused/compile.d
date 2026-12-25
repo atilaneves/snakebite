@@ -235,9 +235,6 @@ private struct Compilation {
         return valueInFunction(_elaboration, scope_, node);
     }
 
-    // The program can run each expression.
-    package(snakebite.frontends) enum permitsNoValue = false;
-
     package(snakebite.frontends) Arg[] arguments(in size_t numArguments) {
         return _arguments.take(numArguments);
     }

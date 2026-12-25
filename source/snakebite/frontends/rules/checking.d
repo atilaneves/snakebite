@@ -23,11 +23,9 @@ package Meaning checkedMeaning(Lookup)(
     const checked = checkedValue(elaboration, scope_, node);
     if (checked.isNull)
         return Meaning.invalid;
-    const value = checked.get.value;
-    // An arm of `?:` that is not chosen needs no value.
-    return checked.get.lacksValue && !value.isConstant
+    return checked.get.lacksValue
         ? Meaning.invalid
-        : ofChecked(elaboration, scope_, value, node);
+        : ofChecked(elaboration, scope_, checked.get.value, node);
 }
 
 
@@ -43,7 +41,7 @@ package Nullable!Type checkedType(Lookup)(
     if (checked.isNull)
         return Nullable!Type.init;
     const value = checked.get.value;
-    if (!value.isConstant && !checked.get.lacksValue)
+    if (!value.isConstant)
         scope_.notImplemented(node, "the type of this expression");
     return Type(value.type).nullable;
 }
@@ -52,7 +50,7 @@ package Nullable!Type checkedType(Lookup)(
 // What the rules know of an expression that nothing runs.
 private struct Checked {
     private Value value;
-    // Whether an operator in it has operands that give no value.
+    // Whether D cannot fold it, as `1 / 0`.
     private bool lacksValue;
 }
 
@@ -71,10 +69,12 @@ private Nullable!Checked checkedValue(Lookup)(
     auto checking = Checking!Lookup(&elaboration, scope_);
     auto reading = Reading!(Checking!Lookup)(&checking, scope_);
     reading.restart(elaboration.unusedWriter, BasicType.void_);
-    const value = expression(reading, node);
+    Checked checked;
+    checked.lacksValue =
+        reading.readDropped(() { checked.value = expression(reading, node); });
     return reading.isInvalid
         ? Nullable!Checked.init
-        : Checked(value, checking._lacksValue).nullable;
+        : checked.nullable;
 }
 
 
@@ -137,8 +137,7 @@ private Meaning ofChecked(Lookup)(
 
 
 // The value of the expression at `node`, which is in a function and which only
-// its meaning at compile time gives. It has the kind `none` when it is not
-// valid.
+// its meaning at compile time gives. It has no value when it is not valid.
 package(snakebite.frontends) Value valueInFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -155,7 +154,7 @@ package(snakebite.frontends) Value valueInFunction(Lookup)(
 
 
 // What the rules for expressions know of `meaning`, which is what `node`
-// means. It has the kind `none` when it is not a value.
+// means. It has no value when the meaning is not one.
 private Value knownValue(Lookup)(
     ref const Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -185,7 +184,6 @@ private struct Checking(Lookup) {
 
     private Elaboration!Lookup* _elaboration;
     private Scope _scope;
-    private bool _lacksValue;
 
     package Value valueAt(in NodeIndex node) {
         import snakebite.frontends.rules.compiletime: meaningOf;
@@ -201,11 +199,6 @@ private struct Checking(Lookup) {
         in NodeIndex node,
     ) {
         return null;
-    }
-
-    // `typeof` permits it.
-    package bool permitsNoValue() {
-        return _lacksValue = true;
     }
 
     // Nothing runs the code, so it needs no constant and no argument.

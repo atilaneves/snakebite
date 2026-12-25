@@ -10,7 +10,8 @@ import snakebite.frontends.rules.expressions:
     castRange, castTo, keptBefore, lastOperand, operand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: Reading, unplaced;
-import snakebite.frontends.rules.types: commonType, factsOf, promoted;
+import snakebite.frontends.rules.types:
+    commonType, factsOf, normalised, promoted;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -200,7 +201,9 @@ package Value foldedOperands(Lookup)(
     import snakebite.frontends.rules.constants: folded;
 
     const value = folded(operator, operands.left, operands.right);
-    return value.isNull ? reading.withoutValue(operands.type) : value.get;
+    return value.isNull
+        ? reading.unfoldable(operands.type)
+        : value.get;
 }
 
 
@@ -309,8 +312,11 @@ private Value shift(Lookup)(
     // The type of the result is the one of the left operand alone.
     const type = operands.left.type.promoted;
     if (!isCount(operands.right, type))
-        return reading.withoutValue(type);
-    const converted = convertedTo(reading, operands, type);
+        return reading.unfoldable(type);
+    Operands converted;
+    converted.left = reading.settled(castTo(reading, operands.left, type));
+    converted.right =
+        reading.settled(countAs(reading, operands.right, type));
     if (converted.areConstant)
         return foldedOperands(reading, operator, converted);
 
@@ -325,14 +331,32 @@ private Value shift(Lookup)(
 }
 
 
-// Whether `count` can be the count of a shift of a value of `type`: D refuses
-// a constant that is not less than the number of bits.
+// The count `count` of a shift as a value of `type`, the type of the operation.
+// dmd converts each count to `int` first. A shift reads only the low bits of
+// its count, so that matters for a constant alone.
+package Value countAs(Lookup)(
+    ref Reading!Lookup reading,
+    in Value count,
+    in BasicType type,
+) {
+    const converted = count.isConstant
+        ? castTo(reading, count, BasicType.int_)
+        : count;
+    return castTo(reading, converted, type);
+}
+
+
+// Whether `count` can be the count of a shift of a value of `type`: dmd
+// converts it to `int`, and refuses a constant that is negative or not less
+// than the number of bits.
 package bool isCount(in Value count, in BasicType type)
     @safe @nogc nothrow pure
 {
     enum bitsPerByte = 8;
+    // A negative count is a great number here.
     return !count.isConstant
-        || count.constant < bitsPerByte * type.factsOf.size;
+        || count.constant.normalised(BasicType.int_)
+            < bitsPerByte * type.factsOf.size;
 }
 
 

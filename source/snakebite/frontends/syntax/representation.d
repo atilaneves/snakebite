@@ -10,7 +10,7 @@ private:
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
-    ImportIndex, LiteralIndex, MemberSlot, NameIndex, NodeIndex, Slot,
+    ImportIndex, LiteralIndex, LocalIndex, MemberSlot, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.source: Source;
@@ -123,7 +123,7 @@ package(snakebite.frontends) struct Node {
         block,           // `block`
         integer,         // `type`, `literal`
         boolean,         // `truth`
-        local,           // `slot`: a parameter or a variable
+        local,           // `local`: a parameter or a variable
         absent,          // a part that the source leaves out
         break_,
         continue_,
@@ -249,8 +249,8 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.boolean, /*small*/ 0, truth);
     }
 
-    package static Node ofLocal(in Slot slot) @safe @nogc nothrow pure {
-        return Node(Kind.local, /*small*/ 0, slot.value);
+    package static Node ofLocal(in LocalIndex local) @safe @nogc nothrow pure {
+        return Node(Kind.local, /*small*/ 0, local.value);
     }
 
     package static Node ofSlot(in SlotUse use, in NameIndex name)
@@ -463,10 +463,11 @@ package(snakebite.frontends) struct Node {
         kind = Kind.template_;
     }
 
-    package(snakebite.frontends) Slot slot() const @safe @nogc nothrow pure
+    package(snakebite.frontends) LocalIndex local() const
+        @safe @nogc nothrow pure
     in (kind == Kind.local)
     {
-        return Slot(_operand);
+        return LocalIndex(_operand);
     }
 
     private LiteralIndex literal() const @safe @nogc nothrow pure

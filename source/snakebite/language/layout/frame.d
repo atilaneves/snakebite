@@ -28,12 +28,13 @@ import snakebite.stack.hostcall:
 // instance - is not this type's concern; a caller that needs those grows
 // its own frame past `size` on top of what this type already reserved.
 package(snakebite) struct FrameLayout {
+    import snakebite.language.layout.slots: SlotLayout;
     import snakebite.native.value: TypeFacts;
     import snakebite.frontend.ast: ArrayLiteralExp, FuncDeclaration,
         DmdParameter = Parameter, TypeFunction, VarDeclaration;
 
     // The size and the alignment of the frame.
-    package(snakebite) imported!"snakebite.language.layout.slots".SlotLayout slots;
+    package(snakebite) SlotLayout slots;
     alias slots this;
 
     package(snakebite) imported!"snakebite.stack.frames".ReturnPlace returnPlace;

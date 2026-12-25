@@ -8,7 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.column: Column;
-import snakebite.frontends.syntax.numbers: NameIndex, NodeIndex, Slot;
+import snakebite.frontends.syntax.numbers: LocalIndex, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, LeftChain, Node, Representation;
 import std.typecons: Nullable;
@@ -50,8 +50,6 @@ package CodeWriter.Destination placeAt(in size_t offset)
 //     name `name` at `node` refers to, or null when no declaration has it;
 //   `valueAt(node)`: the value of the expression at `node`, which only its
 //     meaning at compile time gives; it has no value when it is not valid;
-//   `permitsNoValue`: whether an operator whose operands are known, but give no
-//     value, as in `1 / 0`, is valid;
 //   `constant(value, facts)`: the address of a constant;
 //   `arguments(numArguments)`: storage for the arguments of a call.
 package(snakebite.frontends) struct Reading(Lookup) {
@@ -63,9 +61,17 @@ package(snakebite.frontends) struct Reading(Lookup) {
 
     package BasicType returnType;
     // The parameters and the variables of the function.
-    package Column!(Local, Slot) locals;
+    package Column!(Local, LocalIndex) locals;
     // The innermost loop, when the statement is in one.
     package Nullable!Loop loop;
+    // How many operations with a side effect the code has: an assignment or a
+    // call. dmd drops some expressions that have none.
+    private size_t _numEffects;
+    // Whether the expression is a part that dmd does not fold the constants
+    // of, such as the arm of `true ? a : b` that is not chosen.
+    private bool _isUnfolded;
+    // How many operations such parts have that dmd refuses when it folds them.
+    private size_t _numUnfoldable;
 
     package(snakebite.frontends) this(
         Lookup* lookup,
@@ -81,6 +87,9 @@ package(snakebite.frontends) struct Reading(Lookup) {
         this.returnType = returnType;
         locals.truncate(0);
         loop.nullify;
+        _numEffects = 0;
+        _isUnfolded = false;
+        _numUnfoldable = 0;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -152,14 +161,6 @@ package(snakebite.frontends) struct Reading(Lookup) {
         return value.isConstant ? value : invalid;
     }
 
-    // What an operator that gives a value of `type` gives for operands such as
-    // those of `1 / 0`.
-    package Value withoutValue(in BasicType type) {
-        return _lookup.permitsNoValue
-            ? Value.ofPlace(temporary(type), type)
-            : invalid;
-    }
-
     package auto arguments(in size_t numArguments) {
         return _lookup.arguments(numArguments);
     }
@@ -171,15 +172,83 @@ package(snakebite.frontends) struct Reading(Lookup) {
         return _lookup.constant(value.constant, value.type.factsOf);
     }
 
+    // The code up to now, to take back what comes after it.
+    package static struct Mark {
+        private CodeWriter.Mark _code;
+        private size_t _numEffects;
+    }
+
+    package Mark mark() const @safe @nogc nothrow pure {
+        return Mark(writer.mark, _numEffects);
+    }
+
+    // Takes back the code since `mark`. Nothing before the mark refers to it.
+    package void discardSince(in Mark mark) @safe @nogc nothrow pure {
+        writer.discardSince(mark._code);
+        _numEffects = mark._numEffects;
+    }
+
+    package bool hasEffectSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return _numEffects != mark._numEffects;
+    }
+
+    // The code gets an operation with a side effect.
+    package void addEffect() @safe @nogc nothrow pure {
+        ++_numEffects;
+    }
+
     // Reads a part that no path of the program reaches. D checks such a part;
     // its code is taken back.
     package void readUnreachable(Read)(scope Read read) {
-        const mark = writer.mark;
+        const start = mark;
         // `auto`: it goes back into the reading.
         auto outer = loop;
         read();
-        writer.discardSince(mark);
+        discardSince(start);
         loop = outer;
+    }
+
+    // Reads a part of an expression that dmd drops when it folds the
+    // constants, before it folds the part. Returns whether dmd would refuse
+    // the part if it folded it.
+    package bool readDropped(Read)(scope Read read) {
+        const isOuterUnfolded = _isUnfolded;
+        const numOuter = _numUnfoldable;
+        _isUnfolded = true;
+        readUnreachable(read);
+        const isRefused = _numUnfoldable != numOuter;
+        _isUnfolded = isOuterUnfolded;
+        _numUnfoldable = numOuter;
+        return isRefused;
+    }
+
+    // Reads, with `read`, a value that D converts to another type or gives to
+    // a function. dmd folds the constants of such a value at once, also in a
+    // part that it drops later. `node` is of the value.
+    package Value readFolded(Read)(in NodeIndex node, scope Read read) {
+        const numOuter = _numUnfoldable;
+        const value = read();
+        if (_numUnfoldable == numOuter)
+            return value;
+        // dmd does not fold a cast to the type that it wants.
+        const kind = this.node(node).kind;
+        if (kind == Node.Kind.cast_ || kind == Node.Kind.conditional)
+            notImplemented(
+                node,
+                "an operation that has no value, in a part with no effect",
+            );
+        return invalid;
+    }
+
+    // The value of an operation on constants that dmd refuses when it folds
+    // it, such as a division by zero. `type` is the type of the operation.
+    package Value unfoldable(in BasicType type) @safe @nogc nothrow pure {
+        if (!_isUnfolded)
+            return invalid;
+        ++_numUnfoldable;
+        return Value.ofConstant(/*constant*/ 0, type);
     }
 
     // Storage for a value of `type` that only the code reads.
@@ -190,51 +259,41 @@ package(snakebite.frontends) struct Reading(Lookup) {
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
         const width = value.type.factsOf.size;
-        final switch (value.kind) with (Value.Kind) {
-            case none:
-                break;
-            case constant:
-                writer.loadConstant(place, constantOf(value), width);
-                break;
-            case stored:
-                writer.copyValue(place, value.place, width);
-                break;
-            case result:
-                writer.placeResult(place);
-                break;
-        }
+        if (value.isConstant)
+            writer.loadConstant(place, constantOf(value), width);
+        else if (value.isResult)
+            writer.placeResult(place);
+        else if (value.isUsable)
+            writer.copyValue(place, value.place, width);
     }
 
     // Nothing uses `value`, which the last code gives.
     package void drop(in Value value) {
-        if (value.kind == Value.Kind.result && !isInvalid)
+        if (value.isResult && !isInvalid)
             writer.dropResult(value.type.factsOf);
     }
 
     // `value` with a place that stays when more code is written, or a
     // constant.
-    package Value settled(Value value) {
-        return value.kind == Value.Kind.result ? owned(value) : value;
+    package Value settled(in Value value) {
+        return value.isResult ? owned(value) : value;
     }
 
     // `value` in a place that an instruction can change.
-    package Value owned(Value value) {
-        const isOwned =
-            value.kind == Value.Kind.stored && value.variable.isNone;
-        if (isOwned || !value.isUsable)
+    package Value owned(in Value value) {
+        const isElsewhere = value.isConstant || value.isResult
+            || !value.variable.isNone;
+        if (!isElsewhere)
             return value;
         const place = temporary(value.type);
         store(value, place);
-        value.kind = Value.Kind.stored;
-        value.variable = Slot.init;
-        value.place = place;
-        return value;
+        return value.movedTo(place);
     }
 
     // The place of `value`, also for a constant.
     package size_t placeOf(in Value value) {
-        return value.kind == Value.Kind.stored
-            ? value.place
-            : owned(value).place;
+        return value.isConstant || value.isResult
+            ? owned(value).place
+            : value.place;
     }
 }

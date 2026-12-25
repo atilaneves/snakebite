@@ -5,12 +5,12 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.conditions: branchOn, Truth;
+import snakebite.frontends.rules.conditions: branchOn;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted;
 import snakebite.frontends.rules.reading: Local, Loop, Reading;
 import snakebite.frontends.rules.types: factsOf;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, DoParts, ForParts, IfParts, Node, VariableParts, WhileParts;
@@ -158,8 +158,12 @@ private Flow ifStatement(Lookup)(
     const hasElse = !reading.isAbsent(parts.else_);
 
     CodeWriter.PendingJumps toElse;
-    const truth =
-        branchOn(reading, parts.condition, /*jumpWhen*/ false, toElse);
+    const truth = branchOn(
+        reading,
+        parts.condition,
+        /*jumpWhen*/ false,
+        toElse,
+    ).truth;
 
     Flow result;
     if (truth == Truth.alwaysFalse)
@@ -244,7 +248,12 @@ private Flow loopWithTest(Lookup)(
     const start = reading.numInstructions;
     const truth = reading.isAbsent(condition)
         ? Truth.alwaysTrue
-        : branchOn(reading, condition, /*jumpWhen*/ false, loop.breaks);
+        : branchOn(
+            reading,
+            condition,
+            /*jumpWhen*/ false,
+            loop.breaks,
+        ).truth;
 
     bool breaks;
     void iterate() {
@@ -291,8 +300,12 @@ private Flow doStatement(Lookup)(
         return left;
     }
     CodeWriter.PendingJumps again;
-    const truth =
-        branchOn(reading, parts.condition, /*jumpWhen*/ true, again);
+    const truth = branchOn(
+        reading,
+        parts.condition,
+        /*jumpWhen*/ true,
+        again,
+    ).truth;
     if (truth == Truth.alwaysTrue)
         reading.jump(start);
     reading.resolve(again, start);
@@ -312,7 +325,8 @@ private void returnStatement(Lookup)(
         // A function that returns nothing can return a call that gives
         // nothing.
         if (!isAbsent
-                && discarded(reading, operand).type != BasicType.void_)
+                && discarded(reading, operand).value.type
+                    != BasicType.void_)
             reading.invalid;
         reading.returnVoid;
         return;

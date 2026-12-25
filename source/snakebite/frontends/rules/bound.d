@@ -16,10 +16,20 @@ package struct Bound {
     package ulong low;
     package bool isNegative;
 
-    package enum Bound least = Bound(0, true);
-    package enum Bound greatest = Bound(ulong.max, false);
-    package enum Bound zero = Bound(0, false);
-    package enum Bound minusOne = Bound(ulong.max, true);
+    // The number `low` less 2^64.
+    package static Bound negative(in ulong low) {
+        return Bound(low, /*isNegative*/ true);
+    }
+
+    // The number `low`.
+    package static Bound notNegative(in ulong low) {
+        return Bound(low, /*isNegative*/ false);
+    }
+
+    package enum Bound least = negative(0);
+    package enum Bound greatest = notNegative(ulong.max);
+    package enum Bound zero = notNegative(0);
+    package enum Bound minusOne = negative(ulong.max);
 
     // `public`: `min` and `max` of Phobos call it.
     public int opCmp(in Bound other) const {
@@ -36,8 +46,8 @@ package struct Bound {
     // The number with this magnitude, or zero.
     private static Bound ofMagnitude(in ulong magnitude, in bool isNegative) {
         return isNegative && magnitude != 0
-            ? Bound(-magnitude, true)
-            : Bound(magnitude, false);
+            ? negative(-magnitude)
+            : notNegative(magnitude);
     }
 
     private static Bound extreme(in bool isNegative) {
@@ -62,13 +72,13 @@ package struct Bound {
             return Bound(sum, !hasCarry);
         // Two numbers with one sign: the sum has that sign too.
         if (isNegative)
-            return hasCarry ? Bound(sum, true) : least;
-        return hasCarry ? greatest : Bound(sum, false);
+            return hasCarry ? negative(sum) : least;
+        return hasCarry ? greatest : notNegative(sum);
     }
 
     package Bound opBinary(string op : "-")(in Bound other) const {
         if (other == least)
-            return isNegative ? Bound(low, false) : greatest;
+            return isNegative ? notNegative(low) : greatest;
         return this + -other;
     }
 
@@ -89,7 +99,7 @@ package struct Bound {
 
     package Bound opBinary(string op : "/")(in Bound divisor) const {
         if (divisor == least)
-            return this == least ? Bound(1, false) : zero;
+            return this == least ? notNegative(1) : zero;
         if (divisor == zero)
             return extreme(isNegative);
         const isQuotientNegative = isNegative != divisor.isNegative;
@@ -121,7 +131,7 @@ package struct Bound {
         if (this == least)
             return count.low == 0
                 ? least
-                : Bound(ulong.max << (maxShift + 1 - count.low), true);
+                : negative(ulong.max << (maxShift + 1 - count.low));
         const signBits = isNegative ? ulong.max : 0;
         return Bound((low ^ signBits) >> count.low ^ signBits, isNegative);
     }

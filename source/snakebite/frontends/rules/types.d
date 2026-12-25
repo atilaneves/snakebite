@@ -8,7 +8,7 @@ import snakebite.frontends.syntax.representation: BasicType;
 import snakebite.native.value: TypeFacts;
 
 
-// The layout of a value of `type`, which is not `void`.
+// The layout of a value of `type`. One of `void` has no bytes.
 package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
     @safe @nogc nothrow pure
 {
@@ -32,8 +32,14 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
         return facts;
     }
 
+    enum TypeFacts ofVoid = {
+        size: 0,
+        alignment: 1,
+        canHoldAddress: false,
+    };
+
     final switch (type) with (BasicType) {
-        case void_: return TypeFacts.init;
+        case void_: return ofVoid;
         case bool_: return integral!bool;
         case byte_: return integral!byte;
         case ubyte_: return integral!ubyte;

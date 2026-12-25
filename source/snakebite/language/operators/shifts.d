@@ -9,9 +9,10 @@ import snakebite.frontend.typefacts: typeFacts;
 package(snakebite) alias ShiftPlan =
     imported!"snakebite.language.operators.integral".ShiftPlan;
 
-package(snakebite) ShiftPlan shiftPlan(imported!"snakebite.frontend.ast".BinExp expression) {
-    const operator = operatorOf(
-        expression.isShlExp !is null, expression.isUshrExp !is null);
+package(snakebite) ShiftPlan shiftPlan(
+    imported!"snakebite.frontend.ast".BinExp expression,
+) {
+    const operator = operatorOf(expression);
     return ShiftPlan.plain(operator, typeFacts(expression.e1.type));
 }
 
@@ -20,10 +21,7 @@ package(snakebite) ShiftPlan shiftPlan(
 ) {
     import snakebite.language.operators.compound: compoundTarget;
 
-    const operator = operatorOf(
-        expression.isShlAssignExp !is null,
-        expression.isUshrAssignExp !is null,
-    );
+    const operator = operatorOf(expression);
     auto shifted = expression.e1;
     if (auto promotion = shifted.isCastExp)
         shifted = promotion.e1;
@@ -37,14 +35,21 @@ package(snakebite) ShiftPlan shiftPlan(
 }
 
 
-// The operator of a shift that is `<<`, `>>>` or, when it is none of them,
-// `>>`.
-private ShiftPlan.Operator operatorOf(in bool isLeft, in bool isUnsignedRight)
-    @safe @nogc nothrow pure
-{
-    if (isLeft)
-        return ShiftPlan.Operator.left;
-    return isUnsignedRight
-        ? ShiftPlan.Operator.unsignedRight
-        : ShiftPlan.Operator.right;
+// The operator of the shift `expression`, plain or compound.
+private ShiftPlan.Operator operatorOf(
+    imported!"snakebite.frontend.ast".BinExp expression,
+) {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontend.ast: EXP;
+
+    switch (expression.op) with (EXP) {
+        case leftShift, leftShiftAssign:
+            return ShiftPlan.Operator.left;
+        case rightShift, rightShiftAssign:
+            return ShiftPlan.Operator.right;
+        case unsignedRightShift, unsignedRightShiftAssign:
+            return ShiftPlan.Operator.unsignedRight;
+        default:
+            internalFailure("this expression is not a shift");
+    }
 }

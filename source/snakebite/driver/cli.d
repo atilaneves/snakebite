@@ -315,12 +315,13 @@ public CliResult parseArgs(string[] args) {
     import snakebite.backends: parseBackendName, validBackendNames;
     import snakebite.build: parseBuildName, validBuildNames;
     import snakebite.driver.options: backendOption, parseProjectOptions;
-    import std.conv: ConvException;
+    import std.conv: ConvException, to;
     import std.getopt: GetOptException;
 
     CliResult result;
     string backendName = "bytecode";
     string buildName = "off";
+    string frontendName = "dmd";
 
     typeof(parseProjectOptions(args, result.options.project)) helpInfo;
     try {
@@ -328,7 +329,7 @@ public CliResult parseArgs(string[] args) {
             args,
             result.options.project,
             backendOption(backendName).expand,
-            "frontend", frontendHelp, &result.options.frontend,
+            "frontend", frontendHelp, &frontendName,
             "jit-perf-map", jitPerfMapHelp, &result.options.jitPerfMap,
             "no-optimise-image", "Build the dependency image without optimisation (faster build, slower run).",
                 &result.options.noOptimiseImage,
@@ -338,12 +339,6 @@ public CliResult parseArgs(string[] args) {
         );
     } catch (GetOptException exception) {
         return CliResult(1, exception.msg);
-    } catch (ConvException) {
-        // The name of a frontend is the only value that `getopt` converts.
-        return CliResult(
-            /*status*/ 1,
-            "unknown frontend\nvalid frontends: " ~ validFrontendNames,
-        );
     }
 
     if (helpInfo.helpWanted) {
@@ -364,6 +359,15 @@ public CliResult parseArgs(string[] args) {
             1,
             "unknown build mode: " ~ buildName ~ "\n" ~
                 "valid build modes: " ~ validBuildNames,
+        );
+
+    try
+        result.options.frontend = frontendName.to!Frontend;
+    catch (ConvException)
+        return CliResult(
+            /*status*/ 1,
+            "unknown frontend: " ~ frontendName ~ "\n" ~
+                "valid frontends: " ~ validFrontendNames,
         );
 
     if (const diagnostic = optionConflict(result.options, args.length))

@@ -56,16 +56,26 @@ package(snakebite) struct Source {
 package(snakebite) noreturn notImplemented(
     in char[] construct,
     in string place = null,
-) @trusted {
-    import core.stdc.stdlib: _Exit, EXIT_FAILURE;
-    import std.stdio: stderr;
+) @safe {
+    import std.conv: text;
 
-    stderr.writeln(
+    endWith(text(
         place,
         place.length ? ": " : "",
         "fused frontend: not implemented: ",
         construct,
-    );
+    ));
+}
+
+
+// Prints `message` and ends the process with a failure. `@trusted`: `stderr`
+// is a global variable that other threads can use, and `_Exit` is a C function
+// that takes only a number. No other thread runs while a frontend does.
+private noreturn endWith(in string message) @trusted {
+    import core.stdc.stdlib: _Exit, EXIT_FAILURE;
+    import std.stdio: stderr;
+
+    stderr.writeln(message);
     stderr.flush;
     _Exit(EXIT_FAILURE);
 }

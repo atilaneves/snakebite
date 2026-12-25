@@ -351,6 +351,7 @@ public FusedPreparation prepareFused(
     in imported!"core.time".Duration discovery,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
+    import snakebite.failure.report: SnakebiteException;
     import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
     import snakebite.frontends.fused.compile: compile;
     import snakebite.frontends.syntax.parser: Validity;

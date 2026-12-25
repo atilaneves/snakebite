@@ -142,11 +142,10 @@ private struct Skimmer {
 
     // Moves after the block whose `{` is the token.
     private void skipBlock() {
-        if (_lexer.skipBlock(_token.end)) {
-            _token.end = _lexer.position;
-            advance;
-        } else
-            failInLexer;
+        if (_lexer.skipBlock(_token.end).isNull)
+            return failInLexer;
+        _token.end = _lexer.position;
+        advance;
     }
 
     // Moves after the parentheses that the token opens.

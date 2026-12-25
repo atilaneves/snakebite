@@ -14,7 +14,7 @@ import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: Reading, unplaced;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: NodeIndex, Slot;
+import snakebite.frontends.syntax.numbers: LocalIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, CastParts, Node, Operator;
 
@@ -36,7 +36,7 @@ package Value expression(Lookup)(
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
         case local:
-            return variableValue(reading, item.slot);
+            return variableValue(reading, item.local);
         case name:
             if (reading.functionOf(item.name, node) !is null)
                 reading.notImplemented(node, "a call with no parentheses");
@@ -123,7 +123,7 @@ package Value converted(Lookup)(
     in NodeIndex node,
     in BasicType type,
 ) {
-    const value = operand(reading, node);
+    const value = reading.readFolded(node, () => operand(reading, node));
     return implicitlyConverted(reading, value, type, node);
 }
 
@@ -158,7 +158,7 @@ package Value implicitlyConverted(Lookup)(
 // The value `value` as one of `type`, which is not `void`.
 package Value castTo(Lookup)(
     ref Reading!Lookup reading,
-    Value value,
+    in Value value,
     in BasicType type,
 ) {
     import snakebite.language.operators.integral: integralCast;
@@ -166,12 +166,11 @@ package Value castTo(Lookup)(
 
     if (!value.isUsable || value.type == type)
         return value;
-    const before = value;
     if (value.isConstant) {
         // `auto`: it gets what D knows of `value`.
         auto constant = Value.ofConstant(value.constant, type);
-        constant.isChoice = before.isChoice;
-        constant.conversions = conversionsAfterCast(before, constant);
+        constant.isChoice = value.isChoice;
+        constant.conversions = conversionsAfterCast(value, constant);
         return constant;
     }
 
@@ -179,20 +178,28 @@ package Value castTo(Lookup)(
     const from = value.type.factsOf;
     const to = type.factsOf;
     const kind = integralCast(from, to);
+    // Nothing that D knows of the expression itself stays but its arms.
+    Value ofCast(in Value source) {
+        // `auto`: it gets what D knows of `value`.
+        auto result = source.isResult
+            ? Value.ofResult(type, range)
+            : Value.ofVariable(source.variable, source.place, type);
+        result.range = range;
+        result.isChoice = value.isChoice;
+        result.conversions = conversionsAfterCast(value, result);
+        return result;
+    }
     if (type == BasicType.bool_) {
-        value = reading.owned(value);
-        reading.reduceToBool(value.place, from.size);
-    } else if (kind != CastKind.copy) {
-        value = reading.settled(value);
-        reading.convert(kind, unplaced, value.place, to.size, from.size);
-        value.kind = Value.Kind.result;
-        value.variable = Slot.init;
+        const truth = reading.owned(value);
+        reading.reduceToBool(truth.place, from.size);
+        return ofCast(truth);
     }
     // After `CastKind.copy`, the same bytes are a value of each type.
-    value.type = type;
-    value.range = range;
-    value.conversions = conversionsAfterCast(before, value);
-    return value;
+    if (kind == CastKind.copy)
+        return ofCast(value);
+    const source = reading.settled(value).place;
+    reading.convert(kind, unplaced, source, to.size, from.size);
+    return ofCast(Value.ofResult(type, range));
 }
 
 
@@ -211,12 +218,12 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 }
 
 
-package Value variableValue(Lookup)(ref Reading!Lookup reading, in Slot slot) {
-    const local = reading.locals[slot];
-    // `auto`: it gets the variable.
-    auto value = Value.ofPlace(local.offset, local.type);
-    value.variable = slot;
-    return value;
+package Value variableValue(Lookup)(
+    ref Reading!Lookup reading,
+    in LocalIndex variable,
+) {
+    const local = reading.locals[variable];
+    return Value.ofVariable(variable, local.offset, local.type);
 }
 
 
