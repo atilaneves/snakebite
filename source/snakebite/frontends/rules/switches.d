@@ -31,13 +31,11 @@ package struct Switch {
     // The first ones in `Elaboration.cases` and `Elaboration.caseJumps`.
     package uint firstCase;
     package uint firstJump;
-    // See `Visible.lastInitialized`.
-    package uint lastInitialized;
+    // See `Visible.lastForCase`.
+    package uint lastForCase;
     package uint firstLive;
-    // As in `Reading`, for the body.
-    package uint numBranches;
-    // Whether the code of it is written.
-    package bool isWritten;
+    // The one of the `switch` in `Elaboration.targets`.
+    package uint target;
 }
 
 
@@ -94,10 +92,9 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
         isFinal: isFinal,
         firstCase: elaboration.cases.length,
         firstJump: elaboration.caseJumps.length,
-        lastInitialized: reading.visible.lastInitialized,
+        lastForCase: reading.visible.lastForCase,
         firstLive: numOuter,
-        numBranches: reading.numBranches,
-        isWritten: reading.isWritten,
+        target: target,
     ));
     // `auto`: a `break` adds to it.
     auto flow = statement(reading, parts.body_);
@@ -278,17 +275,16 @@ package Flow caseStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const kind = reading.node(node).kind;
     const switch_ = elaboration.switches[index];
     // D: "`switch` skips declaration of variable".
-    if (reading.visible.lastInitialized > switch_.lastInitialized
+    if (reading.visible.lastForCase > switch_.lastForCase
             || (switch_.isFinal && kind != Node.Kind.case_)) {
         reading.invalid;
         return Flow.init;
     }
-    if (reading.numBranches != switch_.numBranches
-            || reading.isWritten != switch_.isWritten
+    if (!reading.isReached(switch_.target)
             || elaboration.lives.length != switch_.firstLive)
         reading.notImplemented(
             node,
-            "a case in a statement in the body of a `switch`",
+            "a case that another statement of the `switch` is around",
         );
     const place = reading.targetHere;
     // `auto`: a loop goes over it.
@@ -409,8 +405,7 @@ package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
         reading.invalid;
         return Flow.init;
     }
-    const isReached =
-        reading.isWritten == elaboration.switches[index].isWritten;
+    const isReached = reading.isReached(elaboration.switches[index].target);
     leave(reading, elaboration.switches[index].firstLive);
     const jump = reading.jump;
     // `auto`: it gets the jump.

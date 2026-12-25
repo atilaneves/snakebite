@@ -197,6 +197,8 @@ private Flow overNumbers(Reading)(
 
     const isRef = reading.node(parts.variable).passedAs.isRef;
     return counted(reading, counter, parts.body_, before, {
+        // dmd takes it as a temporary there.
+        reading.addVariable(/*canCaseSkip*/ true);
         if (isRef && type == counter.value.type)
             // The variable is the counter.
             declareAt(reading, parts.variable, type, counter.value.place);
@@ -359,7 +361,6 @@ private void declareLocal(Reading)(
         reading.node(node).memberSlot,
         Meaning(reading.elaboration.addLocal(local)),
     );
-    reading.addVariable(/*isInitialized*/ true);
 }
 
 
@@ -421,6 +422,7 @@ private Flow overArray(Reading)(
     const variable = hasIndex ? parts.second : parts.variable;
     return counted(reading, counter, parts.body_, before, {
         declareElement(reading, variable, slice, counter.value);
+        reading.addVariable(/*canCaseSkip*/ false);
         if (hasIndex && !reading.isInvalid)
             declareIndex(
                 reading,

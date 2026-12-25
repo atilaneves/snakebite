@@ -513,9 +513,13 @@ private Meaning memberIn(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.enums: memberOfEnum = memberOf;
     import snakebite.frontends.rules.typetable: isAggregate;
 
-    return reading.elaboration.kindOf(type).isAggregate
+    const kind = reading.elaboration.kindOf(type);
+    if (kind == TypeTable.Kind.enum_)
+        return memberOfEnum(*reading.elaboration, type, name);
+    return kind.isAggregate
         ? memberOf(*reading.elaboration, type, name, reading.source, node)
         : Meaning.unset;
 }

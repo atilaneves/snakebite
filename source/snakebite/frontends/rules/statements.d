@@ -432,8 +432,8 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const local = reading.elaboration.addLocal(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
-    const isInitialized = item.kind != Node.Kind.uninitialized;
-    reading.addVariable(isInitialized);
+    const hasValue = item.kind != Node.Kind.uninitialized;
+    reading.addVariable(/*canCaseSkip*/ !hasValue);
 }
 
 

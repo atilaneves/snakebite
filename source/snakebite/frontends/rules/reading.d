@@ -210,12 +210,12 @@ package struct Reading(Lookup, Writer) {
         return own;
     }
 
-    // The function gets a variable in its frame. `isInitialized` says whether
-    // it gets a value.
-    package void addVariable(in bool isInitialized) @safe @nogc nothrow pure {
+    // The function gets a variable in its frame. `canCaseSkip` says whether D
+    // permits a case of a `switch` after it.
+    package void addVariable(in bool canCaseSkip) @safe @nogc nothrow pure {
         visible.last = ++_numVariables;
-        if (isInitialized)
-            visible.lastInitialized = _numVariables;
+        if (!canCaseSkip)
+            visible.lastForCase = _numVariables;
     }
 
     // Takes back what the function has of loops and labels.

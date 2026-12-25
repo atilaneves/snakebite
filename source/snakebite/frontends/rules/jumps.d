@@ -34,8 +34,8 @@ package struct Visible {
     // None is 0. So is a variable that is not in the frame, which D permits a
     // `goto` to skip.
     package uint last;
-    // The last one of the frame that gets a value.
-    package uint lastInitialized;
+    // The last one that no case of a `switch` can skip.
+    package uint lastForCase;
 }
 
 

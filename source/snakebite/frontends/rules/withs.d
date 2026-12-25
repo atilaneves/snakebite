@@ -37,7 +37,7 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const visible = reading.visible;
     // dmd makes a variable of the subject.
     if (!subject.value.isNull)
-        reading.addVariable(/*isInitialized*/ true);
+        reading.addVariable(/*canCaseSkip*/ false);
     flow.follow(statement(reading, parts.body_));
     endScope(reading, firstLive, flow.possible.falls);
     endBlock(reading, visible);
