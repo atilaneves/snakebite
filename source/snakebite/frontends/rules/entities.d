@@ -518,8 +518,13 @@ private Entity memberAt(Reading)(
             return Entity(Meaning.invalid);
         base = Entity(items[0]);
     }
-    if (!isRuntime(reading, base, named.name))
-        return Entity(ofMeaning(reading, base.meaning, node, named.name));
+    if (!isRuntime(reading, base, named.name)) {
+        const meaning = ofMeaning(reading, base.meaning, node, named.name);
+        // The mixin with the name `a` can be in a function.
+        return meaning.isLocal
+            ? Entity(localValue(reading, meaning, node))
+            : Entity(meaning);
+    }
     const name = named.name;
     if (!base.isValue && isTextOf(name))
         reading.notImplemented(node, "the text of what is not a value");

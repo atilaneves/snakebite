@@ -365,7 +365,8 @@ private Meaning found(Lookup)(
             position,
             "a name that the compiler can declare",
         );
-    if (outermost.numWaitingMixins != 0 && elaboration.canReadEarly)
+    // D reads most bodies after all the mixins, but not each one.
+    if (outermost.numWaitingMixins != 0 && elaboration.numBodiesInProgress != 0)
         scope_.notImplementedAt(
             position,
             "a name that only a later mixin can declare",

@@ -72,33 +72,53 @@ package struct MixedTexts {
 package NodeIndex unmixed(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    NodeIndex node,
+    in NodeIndex node,
 ) {
-    // A text can be a mixin of itself, without an end. This is the number of
-    // expansions in each other that D permits.
-    enum maxInEachOther = 500;
+    // Most nodes are no mixins, and the rules ask this for each expression.
+    pragma(inline, true);
 
-    uint numDone;
-    while (scope_.node(node).kind == Node.Kind.mixin_) {
-        if (++numDone > maxInEachOther)
-            scope_.notImplemented(node, "so many mixins in each other");
-        node = mixedAt(elaboration, scope_, node).node;
-        if (node.isNone)
-            break;
-    }
-    return node;
+    return scope_.node(node).kind == Node.Kind.mixin_
+        ? partOfMixin(elaboration, scope_, node)
+        : node;
 }
 
 
 // As above, for the expression that `reading` reads: its code is not valid when
 // the result is none.
 package NodeIndex unmixed(Reading)(ref Reading reading, in NodeIndex node) {
-    if (reading.isInvalid || reading.node(node).kind != Node.Kind.mixin_)
+    pragma(inline, true);
+
+    return reading.node(node).kind == Node.Kind.mixin_
+        ? partOfMixin(reading, node)
+        : node;
+}
+
+
+private NodeIndex partOfMixin(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid)
         return node;
-    const result = unmixed(*reading.elaboration, reading.source, node);
+    const result = partOfMixin(*reading.elaboration, reading.source, node);
     if (result.isNone)
         reading.invalid;
     return result;
+}
+
+
+private NodeIndex partOfMixin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    NodeIndex node,
+) {
+    // A text can be a mixin of itself, without an end.
+    enum maxInEachOther = 500;
+
+    uint numDone;
+    while (!node.isNone && scope_.node(node).kind == Node.Kind.mixin_) {
+        if (++numDone > maxInEachOther)
+            scope_.notImplemented(node, "so many mixins in each other");
+        node = mixedAt(elaboration, scope_, node).node;
+    }
+    return node;
 }
 
 
