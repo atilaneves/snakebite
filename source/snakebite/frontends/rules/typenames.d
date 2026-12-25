@@ -36,8 +36,7 @@ private string nameInside(Lookup)(
     if (own == Qualifiers.none)
         return unqualifiedName(elaboration, scope_, node, type);
     // `auto`: each qualifier goes around it.
-    auto result =
-        unqualifiedName(elaboration, scope_, node, type);
+    auto result = unqualifiedName(elaboration, scope_, node, type);
     // D writes them in this order, the last one innermost.
     if (own & Qualifiers.const_)
         result = text("const(", result, ")");

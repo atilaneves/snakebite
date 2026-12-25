@@ -246,8 +246,7 @@ package(snakebite.frontends) struct Modules {
         const declaring = _modules[module_];
         const path = declaring._path;
         // The module in this file has the name of its package.
-        const isPackage =
-            declaring.fileName.baseName(".d") == "package";
+        const isPackage = declaring.fileName.baseName(".d") == "package";
         const package_ = isPackage ? path : path[0 .. $ - 1];
         // A module with one part in its name is in no package.
         return package_.length != 0

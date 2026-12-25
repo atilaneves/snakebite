@@ -12,7 +12,8 @@ private:
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, DotParts, Node;
+import snakebite.frontends.syntax.representation:
+    BasicType, DotParts, Node, Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -29,6 +30,31 @@ package Value heldBefore(Reading)(
     const isLoaded = canAssign(reading, later)
         || (canFail && canStop(reading, later));
     return isLoaded ? reading.owned(value) : value;
+}
+
+
+// As above, for an argument. A division after it fails after the load of the
+// argument.
+package Value heldForCall(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex later,
+) {
+    const canFail = value.isShared && value.access != Access.direct;
+    return canFail && canDivide(reading, later)
+        ? reading.owned(value)
+        : heldBefore(reading, value, later);
+}
+
+
+private bool canDivide(Reading)(ref Reading reading, in NodeIndex node) {
+    const item = reading.node(node);
+    const hasOperator =
+        item.kind == Node.Kind.binary || item.kind == Node.Kind.assign;
+    if (hasOperator && (item.operator == Operator.divide
+            || item.operator == Operator.modulo))
+        return true;
+    return anyChild!canDivide(reading, node);
 }
 
 
@@ -109,7 +135,7 @@ package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
 // The type of the expression at `node` when it is a variable, or a field, the
 // length or the pointer of one. Null for each other expression: an `a.b` can
 // also be a call.
-private Nullable!Type partType(Reading)(
+package Nullable!Type partType(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {

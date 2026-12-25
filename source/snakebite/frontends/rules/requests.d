@@ -59,13 +59,11 @@ package Meaning calledMeaning(Lookup)(
     in uint first,
     in uint firstCalled,
 ) {
-    const numExplicit = elaboration.numHeld - first;
-    const numCalled = elaboration.callArguments.length - firstCalled;
-    scope held = elaboration.startHolding;
-    // It comes after the arguments of the template.
-    elaboration.hold(Meaning.open);
-    foreach (i; 0 .. numCalled) {
-        const argument = elaboration.callArguments[firstCalled + i];
+    import snakebite.frontends.rules.plainfunctions:
+        areFunctions, chosenFunction;
+
+    const called = elaboration.callArguments.items[firstCalled .. $];
+    foreach (argument; called) {
         const kind = scope_.node(argument.node).kind;
         // dmd replaces `true ? a : b` with one of its arms.
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
@@ -75,8 +73,20 @@ package Meaning calledMeaning(Lookup)(
             && elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
         if (isNewArray)
             checkImmutable(elaboration, scope_, argument.node, symbol);
-        elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
     }
+    if (areFunctions(elaboration, symbol))
+        return chosenFunction(elaboration, scope_, node, symbol, called);
+
+    const numExplicit = elaboration.numHeld - first;
+    const numCalled = cast(uint) called.length;
+    scope held = elaboration.startHolding;
+    // It comes after the arguments of the template.
+    elaboration.hold(Meaning.open);
+    foreach (argument; called)
+        elaboration.hold(Meaning.ofRuntime(
+            argument.value.type,
+            argument.value.hasAddress,
+        ));
     const Arguments arguments = {
         first: first,
         numArguments: numExplicit,
@@ -143,14 +153,11 @@ private bool anyParameterType(alias predicate, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
 ) {
-    import snakebite.frontends.syntax.numbers: TemplateIndex;
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
-    // Not `auto`, which is `const` here: it goes over the overloads.
-    TemplateIndex each = set.template_;
-    for (; !each.isNone; each = module_.template_(each).nextOverload)
+    foreach (each; elaboration.overloadsOf(set))
         foreach (parameter; module_.calledWith(each)) {
             const type = module_.parts!ParameterParts(parameter).type;
             if (predicate(module_, type))
@@ -160,33 +167,20 @@ private bool anyParameterType(alias predicate, Lookup)(
 }
 
 
-// The function that `symbol`, which `node` names, is with no arguments.
-package Meaning plainMeaning(Lookup)(
+// The function `template_` of those that `set` has. It is no template, so it
+// is one function, whatever calls it. `node` is what asks for it.
+package Meaning plainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Meaning symbol,
-) {
-    const arguments = Arguments(elaboration.numHeld);
-    return requested(elaboration, scope_, node, symbol, arguments);
-}
-
-
-// The function that `template_`, a function with no parameters for a template,
-// is in the instance of `scope_`, or in its module. The node `node` names it.
-package Meaning functionOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
+    in Symbol set,
     in TemplateIndex template_,
 ) {
-    const symbol = Symbol(
-        scope_.module_,
-        template_,
-        scope_.instance,
-        /*isAlone*/ scope_.template_(template_).isOverloaded,
+    const alone = elaboration.ofSymbol(
+        Symbol(set.module_, template_, set.instance, /*isAlone*/ true),
     );
-    return plainMeaning(elaboration, scope_, node, elaboration.ofSymbol(symbol));
+    const arguments = Arguments(elaboration.numHeld);
+    return requested(elaboration, scope_, node, alone, arguments);
 }
 
 
@@ -224,8 +218,7 @@ package Meaning holdRequest(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const symbol =
-        templateAt(elaboration, scope_, scope_.firstChild(node));
+    const symbol = templateAt(elaboration, scope_, scope_.firstChild(node));
     return holdArguments(elaboration, scope_, node, symbol);
 }
 
@@ -327,8 +320,7 @@ private Meaning templateAt(Lookup)(
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
         const base = meaningOf(elaboration, scope_, scope_.firstChild(node));
-        if (base.isValue || base.isLocal || base.isRuntime
-                || base.isFunction)
+        if (base.isValue || base.isLocal || base.isRuntime || base.isFunction)
             scope_.notImplemented(
                 node,
                 "a member of a value, with arguments for a template",

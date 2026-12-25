@@ -161,8 +161,7 @@ private MemberSlot slotInFunction(
         ? TemplateName.Kind.conditional
         : TemplateName.Kind.other;
     const around = parser.templateNameOf(identifier);
-    if (around.isNull
-            || around.get.level != parser.templatePosition.level)
+    if (around.isNull || around.get.level != parser.templatePosition.level)
         return newSlot(parser, identifier, kind);
 
     // D refuses it only when it analyses the body. An instance can be without
@@ -225,8 +224,7 @@ package MemberSlot matchedSlot(
     if (own.isNone || isParameter(parser, own))
         return newSlot(parser, identifier, TemplateName.Kind.matched);
     const kind = parser.templateNameOf(identifier).get.kind;
-    if (parser.templatePosition.isFunction
-            && kind != TemplateName.Kind.matched)
+    if (parser.templatePosition.isFunction && kind != TemplateName.Kind.matched)
         parser.missing("an `is()` that declares a name of the function");
     return own;
 }

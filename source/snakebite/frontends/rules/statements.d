@@ -291,8 +291,7 @@ private Nullable!Qualifiers qualifiersOfInferred(Reading)(
         return Qualifiers.none.nullable;
     if (item.kind != Node.Kind.qualified)
         return Nullable!Qualifiers.init;
-    const inner =
-        qualifiersOfInferred(reading, reading.firstChild(node));
+    const inner = qualifiersOfInferred(reading, reading.firstChild(node));
     if (inner.isNull)
         return inner;
     if (inner.get != Qualifiers.none)

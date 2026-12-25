@@ -83,8 +83,6 @@ private struct Skimmer {
         private ConditionIndex _condition;
         // An import is private unless the source says `public`.
         private bool _isPublicImport;
-        // Whether there is an attribute that is not a visibility.
-        private bool _hasAttributes;
     }
 
     // Reads the declaration at the start of the text, and moves `lexer` after
@@ -134,8 +132,6 @@ private struct Skimmer {
         const functionStart = token.start;
         // `auto`: the attributes of the declaration change it.
         auto own = context;
-        // Those of the text around it are not a part of its text.
-        own._hasAttributes = false;
         while (true) {
             const attribute = token;
             if (!acceptAttribute(own))
@@ -143,8 +139,6 @@ private struct Skimmer {
             if (accept(Token.Kind.colon)) {
                 context._visibility = own._visibility;
                 context._isPublicImport = own._isPublicImport;
-                context._hasAttributes =
-                    context._hasAttributes || own._hasAttributes;
                 return;
             }
             // `static` is an attribute too, but not of a declaration that
@@ -161,11 +155,8 @@ private struct Skimmer {
             if (token == Token.Kind.semicolon)
                 return advance;
         }
-        if (token == Token.Kind.braceOpen) {
-            own._hasAttributes = context._hasAttributes || own._hasAttributes;
+        if (token == Token.Kind.braceOpen)
             return block(own);
-        }
-        own._hasAttributes = context._hasAttributes;
         if (!token.isKeyword)
             return functionOrVariables(own, functionStart);
 
@@ -219,7 +210,6 @@ private struct Skimmer {
                 advance;
             while (token == Token.Kind.parenOpen)
                 skipParentheses;
-            context._hasAttributes = true;
             return true;
         }
         if (!token.isKeyword)
@@ -246,23 +236,19 @@ private struct Skimmer {
             case extern_, align_, deprecated_, pragma_:
                 advance;
                 skipOptionalParentheses;
-                context._hasAttributes = true;
                 return true;
             case const_, immutable_, shared_, inout_: {
                 // With parentheses it is a type.
                 const start = token;
                 advance;
-                if (token != Token.Kind.parenOpen) {
-                    context._hasAttributes = true;
+                if (token != Token.Kind.parenOpen)
                     return true;
-                }
                 backTo(start);
                 return false;
             }
             case static_, final_, abstract_, override_, synchronized_, auto_,
                 scope_, ref_, pure_, nothrow_, __gshared_:
                 advance;
-                context._hasAttributes = true;
                 return true;
             default:
                 return false;
@@ -444,7 +430,6 @@ private struct Skimmer {
             name: nameOf(identifier),
             start: start,
             condition: context._condition,
-            hasOuterAttributes: context._hasAttributes,
         );
         declare(declaration);
     }

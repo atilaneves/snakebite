@@ -9,14 +9,18 @@ import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
-    FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings;
+    FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings, Symbol;
+import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
+import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Representation, SlotUse, Template;
+import snakebite.language.call.druntimehook: DruntimeHook;
+import std.typecons: Nullable;
 
 
 // What is missing for a use of a meaning that is not known yet because it needs
@@ -107,10 +111,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
-    // The functions that something asked for, and their parameters.
+    // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
-    package(snakebite.frontends)
-    Column!(DeclaredFunction.Parameter) parameters;
+    // See `DeclaredFunction.firstParameter`.
+    private Column!(DeclaredFunction.Parameter) _parameters;
     // The functions whose body D checks after what asked for them.
     private Column!FunctionIndex _queue;
     private uint _numDone;
@@ -120,6 +124,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // What the code of the functions that the rules are reading reads and
+    // changes, the innermost function last.
+    package Column!(imported!"snakebite.frontends.rules.touches".Touch) touches;
     // The attributes of the function or the function literal that the rules are
     // reading, or none for an instance that is not in it. An expression that
     // only a test reads has to keep them, but not in a `typeof`.
@@ -189,9 +196,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.arguments(numArguments);
     }
 
-    package auto planOf(
-        in imported!"snakebite.language.call.druntimehook".DruntimeHook hook,
-    ) {
+    package auto planOf(in DruntimeHook hook) {
         return _lookup.planOf(hook);
     }
 
@@ -215,9 +220,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // The address of the constant `value`.
-    package auto constantOf(
-        in imported!"snakebite.frontends.rules.value".Value value,
-    ) {
+    package auto constantOf(in Value value) {
         import snakebite.frontends.rules.initials:
             writeInitial, writeText, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
@@ -255,6 +258,29 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _functions[index];
     }
 
+    // Makes room for the parameters of a function: the rules can make other
+    // functions between two of them. Returns the place of the first one.
+    package uint addParameters(in uint numParameters) @safe nothrow pure {
+        const first = _parameters.next;
+        _parameters.extend(numParameters);
+        return first;
+    }
+
+    package void setParameter(
+        in uint place,
+        in DeclaredFunction.Parameter parameter,
+    ) @safe @nogc nothrow pure {
+        _parameters[place] = parameter;
+    }
+
+    package(snakebite.frontends)
+    const(DeclaredFunction.Parameter)[] parametersOf(
+        in DeclaredFunction function_,
+    ) const return @safe @nogc nothrow pure {
+        const first = function_.firstParameter;
+        return _parameters.items[first .. first + function_.numParameters];
+    }
+
     package void enqueue(in FunctionIndex index) @safe nothrow pure {
         _queue.put(index);
     }
@@ -287,6 +313,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package ref const(Template) templateOf(in InstanceIndex index) {
         const item = _instances.instance(index);
         return scopeOf(item.module_).template_(item.template_);
+    }
+
+    // The templates that `symbol` stands for.
+    package Overloads overloadsOf(in Symbol symbol) {
+        return Overloads(
+            scopeOf(symbol.module_),
+            symbol.template_,
+            symbol.isAlone,
+        );
     }
 
     // The instance that has the slot of `use` in `scope_`.
@@ -445,7 +480,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The functions that the rules are reading.
 
     // The locals from now on are there until the result goes.
-    package auto startLocals() @safe @nogc nothrow pure {
+    package auto startLocals() return @safe @nogc nothrow pure {
         return locals.truncatedAtEnd;
     }
 
@@ -473,15 +508,17 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // As `startLocals`, for the arguments of a call.
-    package auto startCallArguments() @safe @nogc nothrow pure {
+    package auto startCallArguments() return
+        @safe @nogc nothrow pure
+    {
         return callArguments.truncatedAtEnd;
     }
 
-    package LocalIndex addLocal(Local local) @safe nothrow pure {
+    package LocalIndex addLocal(in Local local) @safe nothrow pure {
         return locals.put(local);
     }
 
-    package void addCallArgument(CallArgument argument) @safe nothrow pure {
+    package void addCallArgument(in CallArgument argument) @safe nothrow pure {
         callArguments.put(argument);
     }
 
@@ -645,6 +682,32 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 }
 
 
+// The templates of one name in one scope, as a range.
+package struct Overloads {
+    @safe @nogc nothrow pure:
+
+    private Scope _scope;
+    // None after the last one. Phobos uses it and the functions below.
+    public TemplateIndex front;
+    // Whether the range has only the first one.
+    private bool _isAlone;
+
+    public bool empty() const {
+        return front.isNone;
+    }
+
+    public void popFront() {
+        front = _isAlone
+            ? TemplateIndex.init
+            : _scope.template_(front).nextOverload;
+    }
+
+    public Overloads save() const {
+        return this;
+    }
+}
+
+
 // The declaration of an enum, a struct or a union, or a function literal.
 package struct DeclaredType {
     package ModuleIndex module_;
@@ -665,25 +728,21 @@ package struct Local {
     package bool isRef;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
-    package imported!"std.typecons".Nullable!ulong constant;
+    package Nullable!ulong constant;
     // What D knows of the value of a variable that cannot change, for an
     // integer.
-    package imported!"std.typecons".Nullable!(
-        imported!"snakebite.frontends.rules.ranges".Range
-    ) range;
+    package Nullable!Range range;
 }
 
 
 // An argument of a call, before the choice of the function.
 package struct CallArgument {
-    package imported!"snakebite.frontends.rules.value".Value value;
+    package Value value;
     package NodeIndex node;
     // The value when D evaluated the argument, if an argument after it can
     // change `value` and the rules do not know yet which of the two the
     // function takes.
-    package imported!"std.typecons".Nullable!(
-        imported!"snakebite.frontends.rules.value".Value
-    ) kept;
+    package Nullable!Value kept;
 }
 
 

@@ -293,55 +293,20 @@ package bool isValidFunction(Lookup)(
     in TemplateIndex template_,
 ) {
     import snakebite.frontends.rules.functions: demandBody;
-    import snakebite.frontends.rules.requests: functionOf;
+    import snakebite.frontends.rules.meanings: Symbol;
+    import snakebite.frontends.rules.plainfunctions: checkOthers;
+    import snakebite.frontends.rules.requests: plainFunction;
     import snakebite.frontends.syntax.representation: Template;
 
     if (scope_.template_(template_).form != Template.Form.function_)
         return true;
-    const meaning = functionOf(elaboration, scope_, node, template_);
+    const set = Symbol(scope_.module_, template_, scope_.instance);
+    const meaning =
+        plainFunction(elaboration, scope_, node, set, template_);
     if (!meaning.isValid)
         return false;
-    if (scope_.template_(template_).isOverloaded)
-        checkParameters(elaboration, scope_, node, template_);
+    checkOthers(elaboration, scope_, set, meaning.function_);
     return demandBody(elaboration, meaning.function_);
-}
-
-
-// Stops when another function with the name of `template_` has parameters of
-// the same types: dmd refuses some of these.
-private void checkParameters(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in TemplateIndex template_,
-) {
-    import snakebite.frontends.rules.requests: functionOf;
-    import snakebite.frontends.syntax.representation: Template;
-    import std.algorithm.comparison: equal;
-    import std.algorithm.iteration: map;
-
-    auto typesOf(in TemplateIndex index) {
-        const meaning = functionOf(elaboration, scope_, node, index);
-        if (!meaning.isValid)
-            scope_.notImplemented(node, "an overload that is not valid");
-        const function_ = elaboration.functionAt(meaning.function_);
-        const first = function_.firstParameter;
-        return elaboration.parameters
-            .items[first .. first + function_.numParameters]
-            .map!(parameter => parameter.type);
-    }
-
-    // Not `auto`, which is `const` here: it goes over the overloads.
-    TemplateIndex next = scope_.template_(template_).nextOverload;
-    for (; !next.isNone; next = scope_.template_(next).nextOverload) {
-        const isPlain =
-            scope_.template_(next).form == Template.Form.function_;
-        if (isPlain && typesOf(template_).equal(typesOf(next)))
-            scope_.notImplemented(
-                node,
-                "two functions with the same name and parameters",
-            );
-    }
 }
 
 

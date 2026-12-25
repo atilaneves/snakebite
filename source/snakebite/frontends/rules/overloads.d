@@ -14,7 +14,7 @@ import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Node, ParameterUse, TemplateParameterParts;
+    Node, ParameterUse, Template, TemplateParameterParts;
 import std.algorithm.comparison: min;
 import std.typecons: nullable, Nullable;
 
@@ -63,6 +63,8 @@ package InstanceIndex choose(Lookup)(
     in Meaning symbol,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.plainfunctions: checkNoTemplate;
+
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
     InstanceIndex best;
@@ -70,11 +72,14 @@ package InstanceIndex choose(Lookup)(
     auto bestMatch = Match.none;
     // Whether another template is as good as the best one.
     bool isAmbiguous;
-    // Not `auto`, which is `const` here: it goes over the overloads.
-    TemplateIndex template_ = set.template_;
-    for (; !template_.isNone; template_ = set.isAlone
-            ? TemplateIndex.init
-            : module_.template_(template_).nextOverload) {
+    foreach (template_; elaboration.overloadsOf(set)) {
+        const isPlain =
+            module_.template_(template_).form == Template.Form.function_;
+        // A function that is no template takes no arguments of a template.
+        if (isPlain && !set.isAlone) {
+            checkNoTemplate(elaboration, module_, symbol);
+            return InstanceIndex.init;
+        }
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
         const match =
@@ -87,8 +92,6 @@ package InstanceIndex choose(Lookup)(
             continue;
         const areFunctions =
             !best.isNone && module_.template_(template_).isFunction;
-        if (areFunctions)
-            checkPair(elaboration, best, instance);
         if (areFunctions && match.get == bestMatch) {
             const isNewBetter = !isAmbiguous
                 && isBetterFunction(elaboration, instance, best);
@@ -127,28 +130,6 @@ package InstanceIndex choose(Lookup)(
         bestMatch = match.get;
     }
     return isAmbiguous ? InstanceIndex.init : best;
-}
-
-
-// Stops when one of the two functions is a template: D compares how well the
-// arguments match the template first.
-private void checkPair(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in InstanceIndex first,
-    in InstanceIndex second,
-) {
-    import snakebite.frontends.syntax.representation: Template;
-
-    foreach (index; [first, second]) {
-        const template_ = elaboration.templateOf(index);
-        if (template_.form == Template.Form.function_)
-            continue;
-        const scope_ = elaboration.scopeOf(index);
-        scope_.notImplementedAt(
-            scope_.positionOf(template_.calledWith),
-            "the choice between a template and a function that both match",
-        );
-    }
 }
 
 
@@ -293,7 +274,8 @@ private Nullable!Match matched(Lookup)(
     }
 
     const truncated = elaboration.startLocals;
-    if (template_.isFunction) {
+    // The arguments of a call are not for the choice of a plain function.
+    if (template_.form == Template.Form.functionTemplate) {
         const match = matchedCall(elaboration, parameters, index, arguments);
         if (match.isNull || match.get == Match.none)
             return match;
@@ -350,8 +332,7 @@ private Nullable!Match matchedCall(Lookup)(
             }
             const argument = arguments.calledAt(elaboration, number);
             const passedAs = scope_.node(node).passedAs;
-            const isRef = passedAs.isRef
-                && (!passedAs.isAuto || argument.hasAddress);
+            const isRef = passedAs.isRefFor(argument.hasAddress);
             if (isRef && !argument.hasAddress)
                 return Match.none.nullable;
             // The argument goes to the type when the arguments of the template
@@ -421,8 +402,9 @@ private Nullable!Match matchedCall(Lookup)(
         const number = numDone++;
         const passedAs = scope_.node(node).passedAs;
         const isGiven = number < arguments.numCalled.get(0);
-        const isRef = passedAs.isRef && (!passedAs.isAuto || (isGiven
-            && arguments.calledAt(elaboration, number).hasAddress));
+        const isRef = passedAs.isRefFor(
+            isGiven && arguments.calledAt(elaboration, number).hasAddress,
+        );
         // With one function, a conversion with no answer is an error of the
         // call and not of the choice.
         if (isGiven && !template_.nextOverload.isNone) {
@@ -441,8 +423,7 @@ private Nullable!Match matchedCall(Lookup)(
                 return match;
             result = min(result, match.get);
         }
-        const local =
-            elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
+        const local = elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
         elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
     }
     return result.nullable;

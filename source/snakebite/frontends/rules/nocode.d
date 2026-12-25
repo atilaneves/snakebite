@@ -49,7 +49,8 @@ private mixin template WithNoCode() {
                 "scope auto ref Arguments) {}");
         else static if (givesValue!name)
             mixin("package ResultOf!name ", name, "(Arguments...)(",
-                "scope auto ref Arguments) const { return ResultOf!name.init; }");
+                "scope auto ref Arguments) const ",
+                "{ return ResultOf!name.init; }");
     }
 }
 
