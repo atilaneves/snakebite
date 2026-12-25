@@ -386,8 +386,11 @@ private Nullable!Match matched(Lookup)(
                 result = min(result, Match.converts);
             continue;
         }
-        // The arguments of the call can give the parameter its meaning.
-        if (place >= numArguments && !arguments.numCalled.isNull)
+        // The arguments of the call can give a parameter of a function its
+        // meaning.
+        const isFromCall = place >= numArguments
+            && !arguments.numCalled.isNull && template_.isFunction;
+        if (isFromCall)
             continue;
         const match = place < numArguments
             ? argumentMatch(
