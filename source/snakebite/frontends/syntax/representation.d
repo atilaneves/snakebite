@@ -155,6 +155,8 @@ package(snakebite.frontends) struct Node {
         expression,      // expression
         if_,             // `IfParts`
         while_,          // `WhileParts`
+        with_,           // `WithParts`; `memberSlot`: the first one that a
+                         // declaration in the body can have
         do_,             // `DoParts`
         for_,            // `ForParts`
         return_,         // expression or absent
@@ -343,7 +345,8 @@ package(snakebite.frontends) struct Node {
                     foreachForm, missing:
                 return false;
             case parameter, variable, uninitialized, compound, expression,
-                    if_, while_, do_, for_, return_, assert_, comma, assign,
+                    if_, while_, with_, do_, for_, return_, assert_, comma,
+                    assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
@@ -486,7 +489,8 @@ package(snakebite.frontends) struct Node {
     {
         return declaresMember || kind == Kind.aliasAssign
             || kind == Kind.staticForeach || kind == Kind.parameter
-            || kind == Kind.variable || kind == Kind.uninitialized;
+            || kind == Kind.variable || kind == Kind.uninitialized
+            || kind == Kind.with_;
     }
 
     // Whether the node declares a name of the template that it is in. An
@@ -496,7 +500,8 @@ package(snakebite.frontends) struct Node {
     {
         return kind == Kind.alias_ || kind == Kind.enumConstant
             || kind == Kind.template_ || kind == Kind.importedName
-            || kind == Kind.aggregate || kind == Kind.field;
+            || kind == Kind.aggregate || kind == Kind.field
+            || kind == Kind.enumType;
     }
 
     // Whether the text says `private` of the member of a struct that the node
@@ -594,6 +599,13 @@ package(snakebite.frontends) struct IfParts {
     package(snakebite.frontends) NodeIndex condition;
     package(snakebite.frontends) NodeIndex body_;
     package(snakebite.frontends) NodeIndex else_; // can be absent
+}
+
+
+package(snakebite.frontends) struct WithParts {
+    // The value or the type whose members the names in the body can be.
+    package(snakebite.frontends) NodeIndex subject;
+    package(snakebite.frontends) NodeIndex body_;
 }
 
 

@@ -77,7 +77,7 @@ package struct Flow {
         assumed.add(other.assumed);
     }
 
-    private void follow(in Flow next) @safe @nogc nothrow pure {
+    package void follow(in Flow next) @safe @nogc nothrow pure {
         possible.follow(next.possible);
         assumed.follow(next.assumed);
     }
@@ -95,7 +95,7 @@ private enum Exits falling = { falls: true };
 
 // The flow of a statement that has only the expressions whose code came since
 // `start`.
-private Flow flowSince(Reading)(
+package Flow flowSince(Reading)(
     ref const Reading reading,
     in Reading.Mark start,
 ) {
@@ -111,6 +111,7 @@ private Flow flowSince(Reading)(
 package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.declarations: declareOne;
+    import snakebite.frontends.rules.withs: withStatement;
     import std.conv: text;
 
     if (reading.isInvalid)
@@ -131,7 +132,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
-        case alias_, enumConstant, importedName, template_, aggregate,
+        case alias_, enumConstant, enumType, importedName, template_, aggregate,
                 staticAssert:
             if (!declareOne(reading.elaboration, reading.source, node))
                 reading.invalid;
@@ -144,6 +145,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.invalid;
             endExpression(reading, reading.firstTemporary, node);
             return flowSince(reading, start);
+        case with_:
+            return withStatement(reading, node);
         case if_, while_, do_, for_: {
             ++reading.numBranches;
             scope(exit) --reading.numBranches;
@@ -176,7 +179,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
                 namedArgument,
-                enumType, enumMember, field, templateParameter, aliasAssign,
+                enumMember, field, templateParameter, aliasAssign,
                 staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
@@ -201,7 +204,7 @@ private Flow branchingStatement(Reading)(
 
 // A full expression starts: what it makes and has to destroy comes after what
 // the function has to destroy now.
-private void beginExpression(Reading)(ref Reading reading) {
+package void beginExpression(Reading)(ref Reading reading) {
     reading.firstTemporary = reading.elaboration.lives.length;
 }
 

@@ -263,7 +263,7 @@ private Callee ofThis(Reading)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
-    const receiver = receiverFor(reading, meaning);
+    const receiver = receiverFor(reading, meaning, node);
     if (receiver.isNull)
         return Callee(meaning);
     reading.elaboration.callArguments.put(CallArgument(receiver.get, node));
@@ -271,14 +271,17 @@ private Callee ofThis(Reading)(
 }
 
 
-// The value that `callee` is called on when the source names none, or null.
+// The value that `callee`, whose name is at `node`, is called on when the
+// source names none, or null.
 private Nullable!Value receiverFor(Reading)(
     ref Reading reading,
     in Meaning callee,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: aggregateOfMembers;
     import snakebite.frontends.rules.entities: thisValue;
     import snakebite.frontends.rules.meanings: InstanceIndex;
+    import snakebite.frontends.rules.withs: subjectFor;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
@@ -293,6 +296,16 @@ private Nullable!Value receiverFor(Reading)(
     const type = aggregateOfMembers(*elaboration, scope_);
     if (type.isNull)
         return Nullable!Value.init;
+    const name = reading.node(node).kind == Node.Kind.instance
+        ? reading.firstChild(node)
+        : node;
+    const subject = subjectFor(
+        reading,
+        name,
+        (in Type subject) => subject.unqualified == type.get,
+    );
+    if (!subject.isNull)
+        return subject;
     const this_ = thisValue(reading);
     const isOwn =
         !this_.isNull && this_.get.type.unqualified == type.get;

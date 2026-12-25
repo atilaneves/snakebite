@@ -501,6 +501,7 @@ package(snakebite.frontends) struct Parser {
         with (Keyword) switch (token.keyword) {
             case if_: return ifStatement;
             case while_: return whileStatement;
+            case with_: return withStatement;
             case do_: return doStatement;
             case for_: return forStatement;
             case return_: return returnStatement;
@@ -805,6 +806,26 @@ package(snakebite.frontends) struct Parser {
         condition;
         scopedStatement;
         _nodes.close(while_);
+    }
+
+    private void withStatement() {
+        import snakebite.frontends.syntax.numbers: MemberSlot;
+        import snakebite.frontends.syntax.representation: SlotUse;
+
+        const numSlots = templatePosition.numSlots;
+        if (numSlots == SlotUse.numSlots)
+            missing("a `with` after so many declarations");
+        const with_ = open(Node.Kind.with_);
+        // `auto`: it gets the slot.
+        auto node = _syntax.node(with_);
+        node.memberSlot = MemberSlot(numSlots);
+        _syntax.setNode(with_, node);
+        advance;
+        expect(Token.Kind.parenOpen);
+        fullExpression!(expression, /*canBeType*/ true);
+        expect(Token.Kind.parenClose);
+        scopedStatement;
+        _nodes.close(with_);
     }
 
     private void doStatement() {

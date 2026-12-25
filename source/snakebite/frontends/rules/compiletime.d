@@ -36,8 +36,16 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
+    import snakebite.frontends.rules.withs: memberOfWith;
 
     const item = scope_.node(node);
+    const canBeOfWith = elaboration.withs.length != 0
+        && (item.kind == Node.Kind.slot || item.kind == Node.Kind.name);
+    if (canBeOfWith) {
+        const member = memberOfWith(elaboration, scope_, node);
+        if (member != Meaning.unset)
+            return member;
+    }
     final switch (item.kind) with (Node.Kind) {
         case slot:
             return slotMeaning(elaboration, scope_, node);
@@ -133,6 +141,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case parameter, plainName, absent, break_, continue_, typeKeyword,
                 templateRecord, importedName, foreachForm, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
+                with_,
                 return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_:

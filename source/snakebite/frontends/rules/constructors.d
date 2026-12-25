@@ -85,11 +85,21 @@ private FieldIndex fieldOfThis(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.withs: subjectFor;
 
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.slot || kind == Node.Kind.name) {
         const meaning =
             meaningOf(reading.elaboration, reading.source, node);
+        const isOfWith = meaning.isField
+            && !subjectFor(
+                reading,
+                node,
+                (in Type type) =>
+                    type.unqualified == typeOfStruct(reading).unqualified,
+            ).isNull;
+        if (isOfWith)
+            return FieldIndex.init;
         return meaning.isField ? meaning.field : FieldIndex.init;
     }
     if (kind != Node.Kind.dot)

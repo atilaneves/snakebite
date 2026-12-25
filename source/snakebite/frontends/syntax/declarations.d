@@ -183,9 +183,7 @@ package bool commonDeclaration(ref Parser parser) @safe {
         aliasAssign(parser);
         return true;
     }
-    const isLocalEnum =
-        parser.token == Keyword.enum_ && startsEnumType(parser);
-    return !isLocalEnum && knownDeclaration(parser);
+    return knownDeclaration(parser);
 }
 
 
@@ -478,7 +476,7 @@ private void enumType(ref Parser parser) @safe {
     parser.advance;
     if (!parser.token.isName)
         return missingInstead(parser, enum_, "an enum with no name");
-    parser.plainName;
+    const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
         // A qualifier needs parentheses here.
         if (hasBareQualifier(parser))
@@ -492,6 +490,7 @@ private void enumType(ref Parser parser) @safe {
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
     parser.expect(Token.Kind.braceClose);
+    setSlot(parser, enum_, name);
     parser.close(enum_);
 }
 

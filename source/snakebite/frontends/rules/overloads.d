@@ -576,6 +576,7 @@ private Meaning special(Lookup)(
                         typeKeyword, templateRecord, importedName,
                         functionLiteral, foreachForm, missing, variable,
                         uninitialized, compound, expression, if_, while_, do_,
+                        with_,
                         for_, return_, comma, assign, conditional, andAnd, orOr,
                         binary, unary, not, prefixStep, postfixStep, cast_,
                         call, addressOf, dereference, dot, instance,

@@ -106,6 +106,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the functions that the rules are reading have to destroy, the
     // innermost last.
     package Column!Live lives;
+    // The `with` statements that the rules are reading, the innermost last.
+    package Column!With withs;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
@@ -600,6 +602,20 @@ package struct Local {
     package imported!"std.typecons".Nullable!(
         imported!"snakebite.frontends.rules.ranges".Range
     ) range;
+}
+
+
+// A `with` statement whose body the rules are reading.
+package struct With {
+    // The function that has it.
+    package InstanceIndex instance;
+    // The first slot that a declaration in the body can have.
+    package MemberSlot firstSlot;
+    package Type type;
+    // The subject, or null when it is a type.
+    package imported!"std.typecons".Nullable!(
+        imported!"snakebite.frontends.rules.value".Value
+    ) value;
 }
 
 

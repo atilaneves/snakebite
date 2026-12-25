@@ -40,6 +40,7 @@ package Meaning moduleDeclaration(Lookup)(
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
+                with_,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
@@ -59,6 +60,7 @@ private Meaning declared(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: aggregateType;
+    import snakebite.frontends.rules.enums: declaredEnum = enumType;
 
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.template_) {
@@ -71,6 +73,8 @@ private Meaning declared(Lookup)(
         const value = scope_.parts!AliasParts(node).value;
         return aliasedMeaning(elaboration, scope_, value);
     }
+    if (kind == Node.Kind.enumType)
+        return declaredEnum(elaboration, scope_, node);
     if (kind == Node.Kind.aggregate)
         return aggregateType(elaboration, scope_, node);
     const parts = scope_.parts!EnumConstantParts(node);
@@ -169,12 +173,19 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.enums: hasValidMembers;
     import std.conv: text;
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
         case alias_, enumConstant, template_, importedName:
             return declareMember(elaboration, scope_, node, isConditional);
+        case enumType:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && hasValidMembers(
+                    elaboration,
+                    elaboration.meaningIn(scope_, item.memberSlot).type,
+                );
         case aggregate:
             return declareMember(elaboration, scope_, node, isConditional)
                 && isValidAggregate(
@@ -213,11 +224,12 @@ package bool declareOne(Lookup)(
                 dollar, obsoleteType, typeKeyword, templateRecord,
                 functionLiteral, foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
+                with_,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 namedArgument,
-                typeof_, vector, is_, traits, enumType, enumMember,
+                typeof_, vector, is_, traits, enumMember,
                 templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),

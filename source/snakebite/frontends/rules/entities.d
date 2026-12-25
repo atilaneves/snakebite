@@ -86,9 +86,18 @@ private Entity ofMember(Reading)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.typetable: isAggregate;
+    import snakebite.frontends.rules.withs: subjectFor;
+
     if (!meaning.isField)
         return Entity(meaning);
-    const value = thisValue(reading);
+    const subject = subjectFor(
+        reading,
+        node,
+        (in Type type) => reading.elaboration.kindOf(type).isAggregate
+            && reading.elaboration.aggregateOf(type).has(meaning.field),
+    );
+    const value = subject.isNull ? thisValue(reading) : subject;
     const isOwn = !value.isNull && reading.elaboration
         .aggregateOf(value.get.type).has(meaning.field);
     if (isOwn)
@@ -294,7 +303,7 @@ private bool isFunction(Reading)(ref Reading reading, in Meaning meaning) {
 
 
 // What the pointer `pointer`, a part of the expression at `node`, points to.
-private Value behind(Reading)(
+package Value behind(Reading)(
     ref Reading reading,
     in Value pointer,
     in NodeIndex node,
@@ -352,7 +361,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // The address of `value`, which has one, as a pointer of the type `type`.
-private Value addressAs(Reading)(
+package Value addressAs(Reading)(
     ref Reading reading,
     in Value value,
     in Type type,
