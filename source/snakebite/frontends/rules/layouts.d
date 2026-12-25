@@ -114,7 +114,8 @@ package Aggregate.LayoutState measure(Lookup)(
     if (state != Aggregate.LayoutState.unread)
         return state;
 
-    elaboration.aggregateOf(type).layoutState = Aggregate.LayoutState.inProgress;
+    elaboration.aggregateOf(type).layoutState =
+        Aggregate.LayoutState.inProgress;
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
     const node = elaboration.declaredType(type).node;
     const scope_ = elaboration.scopeOfDeclared(type);

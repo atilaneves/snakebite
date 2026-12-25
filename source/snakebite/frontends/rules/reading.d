@@ -259,7 +259,7 @@ package struct Reading(Lookup, Writer) {
     in (value.isConstant)
     {
         static if (hasCode) {
-            if (!elaboration.isOfFunctions(value.type)) {
+            if (!value.isInteger && !elaboration.isOfFunctions(value.type)) {
                 import snakebite.failure.report: internalFailure;
 
                 internalFailure("this constant has no code");

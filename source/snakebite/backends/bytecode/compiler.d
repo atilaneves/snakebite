@@ -3570,17 +3570,23 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         in Loc loc,
     ) {
         import snakebite.language.checks: boundsPlanOf, FailurePlan;
-        import snakebite.native.value: arrayValueSize;
 
         const plan = boundsPlanOf(_bytecode.checks, _function);
-        if (plan.kind != FailurePlan.Kind.ignore) {
-            const conforms = reserveTemp(sliceFacts);
-            emit(&opCopy, conforms, to, arrayValueSize);
-            _code.compareSlices(conforms, from, elementSize);
-            compileBoundsHook(conforms, BoundsCheck.sliceCopy, null, loc);
-        }
-
-        _code.copyElements(to, from, elementSize);
+        if (plan.kind == FailurePlan.Kind.ignore)
+            return _code.copyElements(to, from, elementSize);
+        const conforms = reserveTemp(sliceFacts);
+        _code.copyConformingElements(
+            to,
+            from,
+            elementSize,
+            conforms,
+            () => compileBoundsHook(
+                conforms,
+                BoundsCheck.sliceCopy,
+                /*extraArgs*/ null,
+                loc,
+            ),
+        );
     }
 
     // dmd's `blockAssign` gives `v` the element type, even when the

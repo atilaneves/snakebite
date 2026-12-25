@@ -383,12 +383,50 @@ package Value addressAs(Reading)(
 // `a.b`: a property of a type or a value, or a call of `b` with `a`.
 private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!DotParts(node);
-    if (!isOfType(reading.source.identifierAt(parts.name)))
+    const name = reading.source.identifierAt(parts.name);
+    if (name == Identifiers.WellKnown.offsetof_)
+        return Entity(offsetOf(reading, parts.base));
+    if (!isOfType(name))
         return memberAt(reading, node, parts);
     // Only the type of `a` counts, and nothing runs it.
     Entity result;
     reading.readDropped({ result = memberAt(reading, node, parts); });
     return result;
+}
+
+
+// The offset of the field that the expression at `node` names, in the struct
+// or the union that has it: of a value, of what a pointer points to, or of a
+// type.
+private Value offsetOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.layouts: layoutOf;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (reading.node(node).kind != Node.Kind.dot)
+        reading.notImplemented(node, "`.offsetof` of this expression");
+    const parts = reading.parts!DotParts(node);
+    Entity base;
+    // Only the type of the base counts, and nothing runs it.
+    reading.readDropped({ base = entityOf(reading, parts.base); });
+    if (reading.isInvalid)
+        return Value.init;
+    if (!base.isValue && !base.meaning.isType)
+        reading.notImplemented(node, "`.offsetof` of this expression");
+    const type = base.isValue ? base.value.type : base.meaning.type;
+    const isBehind = base.isValue
+        && elaboration.kindOf(type) == TypeTable.Kind.pointer;
+    const holder = isBehind ? elaboration.nextOf(type) : type;
+    const name = reading.source.identifierAt(parts.name);
+    const field = memberIn(reading, holder, name, node);
+    if (!field.isField)
+        reading.notImplemented(node, "`.offsetof` of what is not a field");
+    // The offset is that of a field in the layout.
+    layoutOf(*elaboration, reading.source, node, holder);
+    return Value.ofConstant(
+        elaboration.field(field.field).offset,
+        BasicType.ulong_,
+    );
 }
 
 
@@ -414,11 +452,6 @@ private Entity memberAt(Reading)(
                 BasicType.ulong_,
             ));
         }
-    }
-    if (name == Identifiers.WellKnown.offsetof_) {
-        const offset = offsetOf(reading, parts.base);
-        if (!offset.isNull)
-            return Entity(offset.get);
     }
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
@@ -733,41 +766,6 @@ private Entity property(Reading)(
 }
 
 
-// The offset of the field `a.b` that the expression at `node` is, where `a` is a
-// type or a value, or null.
-private Nullable!Value offsetOf(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.layouts: layoutOf;
-    import snakebite.frontends.rules.typetable: isAggregate;
-
-    if (reading.node(node).kind != Node.Kind.dot)
-        return Nullable!Value.init;
-    const parts = reading.parts!DotParts(node);
-    const start = reading.mark;
-    const base = entityOf(reading, parts.base);
-    // Nothing runs it: only its type counts.
-    reading.discardSince(start);
-    if (reading.isInvalid)
-        return Nullable!Value.init;
-    const type = base.isValue ? base.value.type : base.meaning.type;
-    const isKnown = (base.isValue || base.meaning.isType)
-        && reading.elaboration.kindOf(type).isAggregate;
-    if (!isKnown)
-        return Nullable!Value.init;
-    const name = reading.source.identifierAt(parts.name);
-    const field = memberIn(reading, type, name, node);
-    if (!field.isField)
-        return Nullable!Value.init;
-    layoutOf(*reading.elaboration, reading.source, node, type);
-    return Nullable!Value(Value.ofConstant(
-        reading.elaboration.field(field.field).offset,
-        BasicType.ulong_,
-    ));
-}
-
-
 // The value `a` when the expression at `node` is `a.tupleof`, the fields of a
 // value of a struct, or null.
 private Nullable!Value valueOfTupleof(Reading)(
@@ -927,7 +925,7 @@ private Value element(Reading)(
     const slice = isSlice
         ? reading.settled(array)
         : sliceOfArray(reading, array, node);
-    const length = lengthBefore(reading, array, slice, only(indexNode));
+    const length = lengthBefore(reading, array, slice, only(indexNode), node);
     const index = boundAt(reading, length, indexNode);
     if (reading.isInvalid)
         return Value.init;
@@ -968,20 +966,32 @@ private Value element(Reading)(
 
 
 // The value of `$` in the expressions at `bounds`: the number of elements of
-// `array`, whose elements `slice` has, before the code of them runs.
+// `array`, whose elements `slice` has, before the code of them runs. Stops at
+// the index or the slice at `node` when the compilers do not agree on whether
+// that code comes before they read `array`.
 private Value lengthBefore(Reading, Bounds)(
     ref Reading reading,
     in Value array,
     in Value slice,
     Bounds bounds,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.order: canAssign, hasDollar;
     import std.algorithm.searching: any;
 
     const length = lengthOf(reading, array, slice);
+    // A static array has a constant length, and its place does not change.
+    if (length.isConstant
+            || !bounds.save.any!(bound => canAssign(reading, bound)))
+        return length;
+    const kind = reading.node(reading.firstChild(node)).kind;
+    if (kind == Node.Kind.assign || kind == Node.Kind.conditional)
+        reading.notImplemented(
+            node,
+            "an index with an effect after an assignment or a `?:`",
+        );
     const isKept = length.isShared
-        && bounds.save.any!(node => canAssign(reading, node))
-        && bounds.any!(node => hasDollar(reading, node));
+        && bounds.any!(bound => hasDollar(reading, bound));
     return isKept ? reading.owned(length) : length;
 }
 
@@ -1132,6 +1142,7 @@ private Value slicedArray(Reading)(
         array,
         slice,
         only(parts.first, parts.end),
+        node,
     );
     const first = boundAt(reading, length, parts.first);
     const kept = heldBefore(reading, first, parts.end);
