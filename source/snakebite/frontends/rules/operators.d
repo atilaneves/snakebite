@@ -124,11 +124,14 @@ private Operands operandsInMemory(Reading)(
     const isRightFirst = kind.isAggregate
         && (operator.isIdentity
             || !needsParts(*elaboration, left.type));
-    const isOnce = isSeen && reading.runsOnceSince(start);
-    const isLeftLate = isSeen && (isRightFirst || !isOnce);
+    // `is` compares where two static arrays are, from left to right.
+    const isOfAddresses = kind == TypeTable.Kind.staticArray
+        && reading.node(node).operator.isIdentity;
+    const isLeftLate = isSeen && !isOfAddresses
+        && (isRightFirst || !reading.runsOnceSince(start));
     Operands operands;
     operands.left = reading.settled(left);
-    if (isOnce && !isLeftLate)
+    if (isSeen && !isLeftLate)
         operands.left = kind == TypeTable.Kind.dynamicArray
             ? heldBefore(reading, operands.left, parts.right)
             : placedBefore(reading, operands.left, parts.right);

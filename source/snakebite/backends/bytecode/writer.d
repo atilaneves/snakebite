@@ -1204,6 +1204,8 @@ package(snakebite) struct CodeWriter {
     // `exchange`, and has no call.
     package(snakebite) void repeat(in Part part) {
         const start = position;
+        if (part.first == part.end)
+            return;
         foreach (i; part.first._numInstructions .. part.end._numInstructions)
             code.instructions ~= code.instructions[i];
         foreach (i; part.first._numRelocs .. part.end._numRelocs)

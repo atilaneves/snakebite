@@ -5,11 +5,12 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.assignments: assignment, Kept, step;
+import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
-import snakebite.frontends.rules.expressions: castOfOther, castTo, expression;
+import snakebite.frontends.rules.expressions:
+    assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
 import snakebite.frontends.rules.reading: callWithNoEffect;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
@@ -61,16 +62,10 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case assign: {
-            const target = reading.node(reading.firstChild(node));
-            if (item.operator != Operator.none
-                    || target.kind == Node.Kind.slice)
-                return dropped(Use.effect);
-            const value = assignment(reading, node);
+            const value = assigned(reading, node, Kept.none);
             reading.drop(value);
             return Discarded(value.withNoUse, Use.effect);
         }
-        case prefixStep:
-            return dropped(Use.effect);
         case call, name, slot, dot, moduleScope, instance: {
             // A name can be a call of a function, and a call the literal of a
             // struct.
@@ -82,10 +77,9 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 ? Discarded(result.value, Use.effect)
                 : result;
         }
-        case postfixStep:
-            // Nothing uses the old value.
+        case prefixStep, postfixStep:
             return Discarded(
-                step(reading, node, Kept.newValue).withNoUse,
+                step(reading, node, Kept.none).withNoUse,
                 Use.effect,
             );
         case comma:
