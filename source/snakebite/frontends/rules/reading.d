@@ -5,12 +5,13 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.functions: FunctionType;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers: LocalIndex, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, LeftChain, Node, Representation;
+    BasicType, Children, LeftChain, Node, Operator, Representation;
 import std.typecons: Nullable;
 
 
@@ -46,8 +47,9 @@ package CodeWriter.Destination placeAt(in size_t offset)
 // `Lookup` is the type of what the rules ask when the body cannot give the
 // answer: what a free name (a name that is not a variable of the function)
 // refers to, and where a constant is. It has:
-//   `functionOf(name, node)`: the `FunctionType` of the function that the free
-//     name `name` at `node` refers to, or null when no declaration has it;
+//   `functionAt(declaration)`: the `FunctionType` of the function that the
+//     module declares at `declaration`, or null when it is not valid;
+//   `fileName`: the name of the source file as the program sees it;
 //   `valueAt(node)`: the value of the expression at `node`, which only its
 //     meaning at compile time gives; it has no value when it is not valid;
 //   `constant(value, facts)`: the address of a constant;
@@ -59,7 +61,8 @@ package(snakebite.frontends) struct Reading(Lookup) {
     package(snakebite.frontends) CodeWriter writer;
     alias writer this;
 
-    package BasicType returnType;
+    // The function whose body this reads.
+    package const(FunctionType)* function_;
     // The parameters and the variables of the function.
     package Column!(Local, LocalIndex) locals;
     // The innermost loop, when the statement is in one.
@@ -67,6 +70,9 @@ package(snakebite.frontends) struct Reading(Lookup) {
     // How many operations with a side effect the code has: an assignment or a
     // call. dmd drops some expressions that have none.
     private size_t _numEffects;
+    // How many calls the code has that dmd takes as able to throw. It takes a
+    // call of a function in its own body as one that cannot.
+    private size_t _numThrowing;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -82,12 +88,13 @@ package(snakebite.frontends) struct Reading(Lookup) {
     }
 
     // Prepares for the body of another function, whose code goes to `writer`.
-    package void restart(CodeWriter writer, in BasicType returnType) {
+    package void restart(CodeWriter writer, in FunctionType* function_) {
         this.writer = writer;
-        this.returnType = returnType;
+        this.function_ = function_;
         locals.truncate(0);
         loop.nullify;
         _numEffects = 0;
+        _numThrowing = 0;
         _isUnfolded = false;
         _numUnfoldable = 0;
     }
@@ -150,8 +157,26 @@ package(snakebite.frontends) struct Reading(Lookup) {
         _syntax.notImplemented(node, construct);
     }
 
-    package auto functionOf(in NameIndex name, in NodeIndex node) {
-        return _lookup.functionOf(name, node);
+    // The function of the module that the free name `name` refers to, or null
+    // when the module declares no such function.
+    package const(FunctionType)* functionOf(in NameIndex name) {
+        import snakebite.frontends.rules.functions: functionNode;
+
+        const node = functionNode(_syntax, _syntax.declarationOf(name));
+        return node.isNone ? null : _lookup.functionAt(node);
+    }
+
+    // Ends the function for a path that does not return the value that it
+    // must return. A template: only the reading of a body has this need, and
+    // the `Lookup` of an expression has no `fileName`.
+    package void trapAtEnd()() {
+        const name = _syntax.nameNodeOf(function_.declaration);
+        writer.trapAtEnd(_lookup.fileName, _syntax.lineOf(name));
+    }
+
+    // Adds `local` as the next variable of the function.
+    package void addLocal(in Local local) @safe nothrow pure {
+        locals.put(local);
     }
 
     // The value at compile time of the expression at `node`. An expression
@@ -176,22 +201,38 @@ package(snakebite.frontends) struct Reading(Lookup) {
     package static struct Mark {
         private CodeWriter.Mark _code;
         private size_t _numEffects;
+        private size_t _numThrowing;
     }
 
     package Mark mark() const @safe @nogc nothrow pure {
-        return Mark(writer.mark, _numEffects);
+        return Mark(writer.mark, _numEffects, _numThrowing);
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
     package void discardSince(in Mark mark) @safe @nogc nothrow pure {
         writer.discardSince(mark._code);
         _numEffects = mark._numEffects;
+        _numThrowing = mark._numThrowing;
     }
 
     package bool hasEffectSince(in Mark mark) const
         @safe @nogc nothrow pure
     {
         return _numEffects != mark._numEffects;
+    }
+
+    // Whether dmd says that the code since `mark` can throw.
+    package bool canThrowSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return _numThrowing != mark._numThrowing;
+    }
+
+    // The code gets a call of `callee`.
+    package void addCall(in FunctionType* callee) @safe @nogc nothrow pure {
+        addEffect;
+        if (callee !is function_)
+            ++_numThrowing;
     }
 
     // The code gets an operation with a side effect.
@@ -232,9 +273,13 @@ package(snakebite.frontends) struct Reading(Lookup) {
         const value = read();
         if (_numUnfoldable == numOuter)
             return value;
-        // dmd does not fold a cast to the type that it wants.
-        const kind = this.node(node).kind;
-        if (kind == Node.Kind.cast_ || kind == Node.Kind.conditional)
+        // dmd does not fold a cast to the type that it wants. The operand of a
+        // unary `+` takes its place, so it can be such a cast too.
+        const item = this.node(node);
+        const isPlus = item.kind == Node.Kind.unary
+            && item.operator == Operator.plus;
+        if (item.kind == Node.Kind.cast_ || isPlus
+                || item.kind == Node.Kind.conditional)
             notImplemented(
                 node,
                 "an operation that has no value, in a part with no effect",

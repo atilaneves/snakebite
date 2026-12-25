@@ -23,8 +23,8 @@ package(snakebite.frontends) uint mixed(in uint hash, in uint number)
 // never text.
 package(snakebite.frontends) struct NumberTable(Key, Value) {
     private struct Slot {
-        Key key;
-        Value value;
+        private Key key;
+        private Value value;
     }
 
     private Slot[] _slots;

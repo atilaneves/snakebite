@@ -27,12 +27,12 @@ package struct NodeWriter {
     package alias LateIndex = Number!"late parent";
 
     private static struct LateParent {
-        Node node;
+        private Node node;
         // Its first child.
-        NodeIndex first;
+        private NodeIndex first;
         // The late parent that is a child of this one and has the same first
         // child, or none.
-        LateIndex inner;
+        private LateIndex inner;
     }
     private Column!(LateParent, LateIndex) _lateParents;
 
@@ -52,17 +52,19 @@ package struct NodeWriter {
 
     // The index that the next node gets.
     package NodeIndex next() const @nogc {
-        return _syntax.nodes.next;
+        return _syntax.nextNode;
     }
 
     package NodeIndex add(in Node node, in uint position) {
-        _syntax.positions.put(position);
-        return _syntax.nodes.put(node);
+        return _syntax.addNode(node, position);
     }
 
     // Ends `parent`, whose last child is the last node.
     package void close(in NodeIndex parent) {
-        end(_syntax.nodes[parent], parent);
+        // `auto`: it gets its end.
+        auto node = _syntax.node(parent);
+        end(node, parent);
+        _syntax.setNode(parent, node);
     }
 
     // Makes the nodes from `first` to the last one the start of a late parent.
@@ -84,8 +86,7 @@ package struct NodeWriter {
 
     // Takes back the nodes from `first` on, which are complete.
     package void takeBack(in NodeIndex first) @nogc {
-        _syntax.nodes.truncate(first.value);
-        _syntax.positions.truncate(first.value);
+        _syntax.takeBackNodes(first);
         if (_lastAssignmentEnd.value > first.value)
             _lastAssignmentEnd = first;
     }
@@ -129,8 +130,7 @@ package struct NodeWriter {
         const numNodes = _outermost.length;
         _places.truncate(0);
         _places.extend(numNodes);
-        _syntax.nodes.extend(numLate);
-        _syntax.positions.extend(numLate);
+        _syntax.addNodes(numLate);
 
         // The index after the last node that is before the end `end`, when
         // the nodes have their places.
@@ -146,13 +146,12 @@ package struct NodeWriter {
             // `auto`: the late parents before the node get the next places.
             auto to = NodeIndex(from.value + numLate);
             // `auto`: a parent gets its new end.
-            auto node = _syntax.nodes[from];
-            const position = _syntax.positions[from];
+            auto node = _syntax.node(from);
+            const position = _syntax.positionOf(from);
             _places[offset] = to;
             if (node.isParent)
                 node.endAt(placeOfEnd(node.end));
-            _syntax.nodes[to] = node;
-            _syntax.positions[to] = position;
+            _syntax.setNode(to, node, position);
 
             // The innermost late parent is next to its first child.
             // `auto`: it goes from each late parent to the one inside it.
@@ -168,8 +167,7 @@ package struct NodeWriter {
                 // `auto`: it gets its new end.
                 auto parent = _lateParents[late].node;
                 parent.endAt(placeOfEnd(parent.end));
-                _syntax.nodes[to] = parent;
-                _syntax.positions[to] = position;
+                _syntax.setNode(to, parent, position);
                 to = NodeIndex(to.value + 1);
             }
         }

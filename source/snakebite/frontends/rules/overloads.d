@@ -341,7 +341,7 @@ private Meaning special(Lookup)(
                         moduleScope, integer, absent:
                     break;
                 case parameter, block, boolean, local, break_, continue_,
-                        plainName, null_, text, dollar, obsoleteType,
+                        plainName, null_, otherLiteral, dollar, obsoleteType,
                         typeKeyword, templateRecord, importedName,
                         functionLiteral, foreachForm, missing, function_,
                         variable, uninitialized, compound, expression, if_,

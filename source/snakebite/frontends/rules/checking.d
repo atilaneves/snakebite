@@ -68,7 +68,7 @@ private Nullable!Checked checkedValue(Lookup)(
     // `auto`: the reading changes both.
     auto checking = Checking!Lookup(&elaboration, scope_);
     auto reading = Reading!(Checking!Lookup)(&checking, scope_);
-    reading.restart(elaboration.unusedWriter, BasicType.void_);
+    reading.restart(elaboration.unusedWriter, /*function_*/ null);
     Checked checked;
     checked.lacksValue =
         reading.readDropped(() { checked.value = expression(reading, node); });
@@ -104,7 +104,7 @@ package Meaning convertedMeaning(Lookup)(
     // `auto`: the reading changes both.
     auto checking = Checking!Lookup(&elaboration, scope_);
     auto reading = Reading!(Checking!Lookup)(&checking, scope_);
-    reading.restart(elaboration.unusedWriter, BasicType.void_);
+    reading.restart(elaboration.unusedWriter, /*function_*/ null);
     const value = implicitlyConverted(
         reading,
         knownValue(elaboration, scope_, meaning, node),
@@ -194,10 +194,7 @@ private struct Checking(Lookup) {
 
     // A name of a function has no meaning, so the lookup of `valueAt` stops
     // at it.
-    package const(FunctionType)* functionOf(
-        in NameIndex name,
-        in NodeIndex node,
-    ) {
+    package const(FunctionType)* functionAt(in NodeIndex declaration) {
         return null;
     }
 

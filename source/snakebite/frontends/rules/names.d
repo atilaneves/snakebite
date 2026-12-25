@@ -271,7 +271,7 @@ private Meaning importedMeaning(Lookup)(
     auto result = Meaning.unset;
     foreach (index; module_.importIndices) {
         const import_ = module_.import_(index);
-        if (!import_.isOpen || (onlyPublic && !import_.isPublic)
+        if (!import_.isOpen || import_.isLocal || (onlyPublic && !import_.isPublic)
                 || !isActive(elaboration, module_, import_.condition))
             continue;
         const from = elaboration.importedModule(module_.module_, index);

@@ -352,6 +352,7 @@ public FusedPreparation prepareFused(
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
     import snakebite.failure.report: SnakebiteException;
+    import snakebite.frontend.compiler: compilerPath;
     import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
     import snakebite.frontends.fused.compile: compile;
     import snakebite.frontends.syntax.parser: Validity;
@@ -377,9 +378,11 @@ public FusedPreparation prepareFused(
     const host = hostCompiler;
     // `auto`: the compile and the run change the program.
     auto made = newProgram(/*image*/ null, jit);
+    scope(failure) made.runner.end;
     // The unit tests of the program are on, as with the dmd frontend.
     const validity = compile(
         sources.files[0],
+        compilerPath(sources.files[0], directory),
         host.hostImportPaths,
         host.versionIdentifiers ~ "unittest",
         *made.program,
@@ -588,6 +591,8 @@ private LoadedProgram newProgram(
     // On the GC heap, as the backend of a compile is: the module destructors
     // run when the process ends, after a run returns, and callback entries
     // reach the program and the runner until then.
+    // `wire` makes the runner in the memory that it gets here: `new` would
+    // make one first, and a `Runner` has no default value.
     auto result = LoadedProgram(
         image,
         new Program(image),

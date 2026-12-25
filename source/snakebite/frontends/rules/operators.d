@@ -128,32 +128,31 @@ private Value resultOf(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
 
-    final switch (operator) with (Operator) {
-        case add, subtract, multiply, divide, modulo:
-            return arithmetic(
+    final switch (operator.familyOf) with (Family) {
+        case Family.arithmetic:
+            return .arithmetic(
                 reading,
                 operator,
                 unified(reading, operands, BoolOperands.promoted),
             );
-        case bitAnd, bitOr, bitXor:
-            return bitwise(
+        case Family.bitwise:
+            return .bitwise(
                 reading,
                 operator,
                 unified(reading, operands, BoolOperands.kept),
             );
-        case shiftLeft, shiftRight, unsignedShiftRight:
-            return shift(reading, operator, operands);
-        case lessThan, lessOrEqual, greaterThan, greaterOrEqual, equal,
-                notEqual:
-            return comparison(
+        case Family.shift:
+            return .shift(reading, operator, operands);
+        case Family.comparison:
+            return .comparison(
                 reading,
                 operator,
                 unified(reading, operands, BoolOperands.kept),
             );
-        case concatenate:
+        case Family.concatenation:
             // Neither operand of a function is an array.
             return reading.invalid;
-        case none, negate, plus, complement:
+        case other:
             internalFailure("this operator does not have two operands");
     }
 }
@@ -286,19 +285,49 @@ private imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
 }
 
 
+// What an operator does, as far as its operands and its result depend on it.
+private enum Family {
+    arithmetic,
+    bitwise,
+    shift,
+    comparison,
+    concatenation,
+    // It does not have two operands.
+    other,
+}
+
+
+private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
+    final switch (operator) with (Operator) {
+        case add, subtract, multiply, divide, modulo:
+            return Family.arithmetic;
+        case bitAnd, bitOr, bitXor:
+            return Family.bitwise;
+        case shiftLeft, shiftRight, unsignedShiftRight:
+            return Family.shift;
+        case lessThan, lessOrEqual, greaterThan, greaterOrEqual, equal,
+                notEqual:
+            return Family.comparison;
+        case concatenate:
+            return Family.concatenation;
+        case none, negate, plus, complement:
+            return Family.other;
+    }
+}
+
+
 package bool isBitwise(in Operator operator) @safe @nogc nothrow pure {
-    return operator >= Operator.bitAnd && operator <= Operator.bitXor;
+    return operator.familyOf == Family.bitwise;
 }
 
 
 package bool isShift(in Operator operator) @safe @nogc nothrow pure {
-    return operator >= Operator.shiftLeft
-        && operator <= Operator.unsignedShiftRight;
+    return operator.familyOf == Family.shift;
 }
 
 
 package bool isComparison(in Operator operator) @safe @nogc nothrow pure {
-    return operator >= Operator.lessThan && operator <= Operator.notEqual;
+    return operator.familyOf == Family.comparison;
 }
 
 

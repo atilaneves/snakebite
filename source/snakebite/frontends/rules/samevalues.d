@@ -93,7 +93,7 @@ private Named namedAt(Lookup)(
         case instance:
             return namedByInstance(elaboration, scope_, node);
         case basicType, parameter, block, local, absent, break_, continue_,
-                plainName, text, dollar, obsoleteType, typeKeyword,
+                plainName, otherLiteral, dollar, obsoleteType, typeKeyword,
                 templateRecord, importedName, functionLiteral, foreachForm,
                 missing, function_, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,

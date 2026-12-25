@@ -106,7 +106,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             );
         case null_:
             return elaboration.ofValue(TypedValue(Type(BasicType.null_)));
-        case text:
+        case otherLiteral:
             scope_.notImplemented(
                 node,
                 "a string, character or floating point value at compile time",

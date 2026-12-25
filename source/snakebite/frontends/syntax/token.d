@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
+import snakebite.frontends.syntax.representation: BasicType;
 
 
 // The reserved words of D, in the order of their numbers in `Identifiers`.
@@ -81,7 +82,7 @@ package(snakebite.frontends) struct Token {
     package(snakebite.frontends) IdentifierNumber identifier;
     // The type and the value of an integer literal.
     package(snakebite.frontends)
-        imported!"snakebite.frontends.syntax.representation".BasicType type;
+        BasicType type;
     package(snakebite.frontends) ulong value;
 
     package(snakebite.frontends) bool isKeyword() const

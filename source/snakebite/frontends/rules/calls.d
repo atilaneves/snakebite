@@ -24,7 +24,7 @@ package Value callValue(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
     const callee = reading.node(calleeNode);
     if (callee.kind != Node.Kind.name)
         reading.notImplemented(node, "a call of something that is not a name");
-    const type = reading.functionOf(callee.name, calleeNode);
+    const type = reading.functionOf(callee.name);
     if (type is null) {
         // It stops at a name whose meaning this frontend does not have. No
         // other name is one of a function.
@@ -51,7 +51,7 @@ package Value callValue(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
     }
     if (!children.empty)
         return reading.invalid;
-    reading.addEffect;
+    reading.addCall(type);
 
     // `auto`: the code that is written keeps it.
     auto site = CallSite.guest(type.code, arguments, returnFacts.size);

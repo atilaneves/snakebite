@@ -16,7 +16,7 @@ package void traitsExpression(ref Parser parser) @safe {
     const traits = parser.open(Node.Kind.traits);
     parser.advance;
     parser.expect(Token.Kind.parenOpen);
-    const name = parser.syntax.identifierOf(parser.plainName);
+    const name = parser.identifierOf(parser.plainName);
     const isTrial = name == Identifiers.WellKnown.compiles_;
     while (parser.accept(Token.Kind.comma)) {
         if (parser.token == Token.Kind.parenClose)
@@ -45,7 +45,7 @@ package void isExpression(ref Parser parser) @safe {
         stopInTrial(parser);
         const identifier = parser.identifier;
         const use = SlotUse(/*depth*/ 0, matchedSlot(parser, identifier));
-        const name = parser.syntax.nameOf(identifier);
+        const name = parser.nameOf(identifier);
         parser.add(Node.ofSlot(use, name), position);
         const pattern = parser.nextNode;
         specification(parser, is_);
@@ -78,7 +78,7 @@ private void specification(ref Parser parser, in NodeIndex is_) @safe {
     if (!isEqual && !parser.accept(Token.Kind.colon))
         return parser.absent;
     if (isEqual)
-        parser.syntax.nodes[is_].compareWith(Operator.equal);
+        parser.setIsOperator(is_, Operator.equal);
 
     const pattern = parser.nextNode;
     const keyword = typeKeywordOf(parser.token);
@@ -98,7 +98,7 @@ private void specification(ref Parser parser, in NodeIndex is_) @safe {
     NodeIndex parameter = first;
     while (!parser.isInvalid && parameter != parser.nextNode) {
         bindParameter(parser, pattern, parameter);
-        parameter = parser.syntax.after(parameter);
+        parameter = parser.after(parameter);
     }
 }
 
@@ -110,8 +110,8 @@ private void bindParameter(
 ) @safe {
     import snakebite.frontends.syntax.templates: bindUses;
 
-    const slot = parser.syntax.node(parameter).parameterUse.slot;
-    bindUses(parser, pattern, parser.templates.identifierOf(slot), slot);
+    const slot = parser.node(parameter).parameterUse.slot;
+    bindUses(parser, pattern, parser.identifierOf(slot), slot);
 }
 
 

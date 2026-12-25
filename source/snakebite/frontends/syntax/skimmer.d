@@ -25,9 +25,6 @@ package(snakebite.frontends) Validity skim(
     Representation* syntax,
     Identifiers* identifiers,
 ) @safe {
-    import snakebite.frontends.syntax.parser: addModuleBlock;
-
-    addModuleBlock(*syntax);
     // `auto`: it goes over the text.
     auto skimmer = Skimmer(syntax, Lexer(syntax.source, identifiers));
     skimmer.advance;
@@ -142,7 +139,7 @@ private struct Skimmer {
 
     // Moves after the block whose `{` is the token.
     private void skipBlock() {
-        if (_lexer.skipBlock(_token.end).isNull)
+        if (!_lexer.skipBlock(_token.end))
             return failInLexer;
         _token.end = _lexer.position;
         advance;
@@ -337,13 +334,13 @@ private struct Skimmer {
         advance;
         if (accept(Token.Kind.assign)) {
             if (!_isDiscarded && _token.isName)
-                _syntax.versions.define(_token.identifier);
+                _syntax.defineVersion(_token.identifier);
             advance;
             return expect(Token.Kind.semicolon);
         }
         expect(Token.Kind.parenOpen);
         const isTaken = _token.kind == Token.Kind.identifier
-            && _syntax.versions.has(_token.identifier);
+            && _syntax.hasVersion(_token.identifier);
         advance;
         expect(Token.Kind.parenClose);
         branches(context, isTaken);
@@ -368,12 +365,12 @@ private struct Skimmer {
         skipParentheses;
         const outer = context.condition;
         context.condition =
-            _syntax.conditions.put(Condition(start, /*isElse*/ false, outer));
+            _syntax.addCondition(Condition(start, /*isElse*/ false, outer));
         blockOrDeclaration(context);
         if (!accept(Keyword.else_))
             return;
         context.condition =
-            _syntax.conditions.put(Condition(start, /*isElse*/ true, outer));
+            _syntax.addCondition(Condition(start, /*isElse*/ true, outer));
         blockOrDeclaration(context);
     }
 
@@ -384,7 +381,7 @@ private struct Skimmer {
             const import_ = importedModule(context);
             const index = _isDiscarded
                 ? ImportIndex.init
-                : _syntax.imports.put(import_);
+                : _syntax.addImport(import_);
             if (_token == Token.Kind.colon)
                 return bindings(context, index, import_.isPublic);
         } while (_token == Token.Kind.comma);
@@ -399,8 +396,12 @@ private struct Skimmer {
             isOpen: true,
             isLocal: _isLocal,
             condition: context.condition,
-            firstPart: _syntax.paths.length,
         };
+        void addPart(in IdentifierNumber part) {
+            const numBefore = _syntax.addPathPart(part);
+            if (import_.numParts++ == 0)
+                import_.firstPart = numBefore;
+        }
         do {
             const part = _token;
             advance;
@@ -410,12 +411,11 @@ private struct Skimmer {
                     declare(context, part.identifier, import_.start);
                 import_.isOpen = false;
                 import_.isRenamed = true;
-                _syntax.paths.put(_token.identifier);
+                addPart(_token.identifier);
                 advance;
             } else
-                _syntax.paths.put(part.identifier);
+                addPart(part.identifier);
         } while (accept(Token.Kind.dot));
-        import_.numParts = _syntax.paths.length - import_.firstPart;
         import_.isOpen = import_.isOpen && _token != Token.Kind.colon;
         return import_;
     }
@@ -447,7 +447,7 @@ private struct Skimmer {
                 importedName: _syntax.nameOf(importedName),
             };
             if (_isLocal)
-                _syntax.declarations.put(declaration);
+                _syntax.addDeclaration(declaration);
             else
                 _syntax.declare(declaration);
         } while (_token == Token.Kind.comma);

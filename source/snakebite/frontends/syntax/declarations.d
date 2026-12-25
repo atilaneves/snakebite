@@ -5,8 +5,8 @@ private:
 
 
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, DeclarationIndex, IdentifierNumber, MemberSlot, NameIndex,
-    NodeIndex;
+    ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
+    MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, Node, Template, TypeKeyword;
@@ -27,7 +27,7 @@ package(snakebite.frontends) Validity parseDeclaration(
     const node = parser.nextNode;
     if (!knownDeclaration(parser))
         parser.addMissing("this declaration", start);
-    parser.syntax.declarations[index].node = node;
+    parser.setNode(index, node);
     return parser.validity;
 }
 
@@ -37,10 +37,10 @@ package(snakebite.frontends) Validity parseCondition(
     ref Parser parser,
     in ConditionIndex index,
 ) @safe {
-    parser.moveTo(parser.syntax.condition(index).start);
+    parser.moveTo(parser.condition(index).start);
     const node = parser.nextNode;
     conditionInParentheses(parser);
-    parser.syntax.conditions[index].node = node;
+    parser.setNode(index, node);
     return parser.validity;
 }
 
@@ -76,21 +76,19 @@ package bool moduleDeclaration(ref Parser parser) @safe {
         start: start,
         node: node,
     };
-    parser.syntax.declare(declaration);
+    parser.declare(declaration);
     return true;
 }
 
 
 // The name of the declaration at `node`.
 private NameIndex nameAt(ref Parser parser, in NodeIndex node) @safe {
-    // `const`: the function only reads it.
-    const syntax = parser.syntax;
-    if (syntax.node(node).kind == Node.Kind.missing)
+    if (parser.node(node).kind == Node.Kind.missing)
         parser.missingAt(node);
-    const nameNode = syntax.node(node).kind == Node.Kind.enumConstant
-        ? syntax.parts!EnumConstantParts(node).name
-        : syntax.firstChild(node);
-    return syntax.node(nameNode).name;
+    const nameNode = parser.node(node).kind == Node.Kind.enumConstant
+        ? parser.parts!EnumConstantParts(node).name
+        : parser.firstChild(node);
+    return parser.node(nameNode).name;
 }
 
 
@@ -214,10 +212,10 @@ private void staticForeach(ref Parser parser) @safe {
     const slot = newSlot(parser, element);
     const indexSlot = hasIndex ? newSlot(parser, first) : MemberSlot.init;
     blockOrDeclaration(parser);
-    parser.templates.hide(slot);
+    parser.hideSlot(slot);
     if (hasIndex)
-        parser.templates.hide(indexSlot);
-    parser.syntax.nodes[staticForeach].memberSlot = slot;
+        parser.hideSlot(indexSlot);
+    parser.setMemberSlot(staticForeach, slot);
     parser.close(staticForeach);
 }
 
@@ -254,41 +252,37 @@ private void staticAssert(ref Parser parser) @safe {
 private void localImport(ref Parser parser) @safe {
     import snakebite.frontends.syntax.skimmer: readLocalImport;
 
-    // `auto`: the imports change.
-    auto syntax = parser.syntax;
     const position = parser.token.start;
-    const firstImport = syntax.imports.length;
-    const firstName = syntax.declarations.length;
+    const firstImport = parser.nextImport;
+    const firstName = parser.nextDeclaration;
     parser.readWith!readLocalImport;
-    const template_ = parser.templates.position.template_;
-    foreach (i; firstName .. syntax.declarations.length) {
+    const own = parser.ownTemplate.name;
+    foreach (i; firstName.value .. parser.nextDeclaration.value) {
         const index = DeclarationIndex(i);
-        const bound = syntax.declaration(index);
+        const bound = parser.syntax.declaration(index);
         // For dmd, the template has no member with its name then.
-        if (bound.name == syntax.template_(template_).name)
+        if (bound.name == own)
             parser.missing("an import that binds the name of the template");
-        const slot = declaredSlot(parser, syntax.identifierOf(bound.name));
+        const slot = declaredSlot(parser, parser.identifierOf(bound.name));
         parser.add(Node.ofImportedName(slot, index), bound.start);
     }
-    foreach (ref import_; syntax.imports.items[firstImport .. $]) {
-        if (!import_.isOpen && !import_.isRenamed)
-            continue;
-        // It gives names to the template only.
-        import_.isOpen = false;
-        parser.addMissing(
-            "an import of a full module in a template",
-            position,
-        );
+    foreach (i; firstImport.value .. parser.nextImport.value) {
+        const import_ = parser.import_(ImportIndex(i));
+        if (import_.isOpen || import_.isRenamed)
+            parser.addMissing(
+                "an import of a full module in a template",
+                position,
+            );
     }
 }
 
 
 private void aliasAssign(ref Parser parser) @safe {
     const aliasAssign = parser.open(Node.Kind.aliasAssign);
-    const slot = parser.templates.ownSlotOf(parser.identifier);
+    const slot = parser.ownSlotOf(parser.identifier);
     if (slot.isNone)
         parser.missing("an assignment to a name of another scope");
-    parser.syntax.nodes[aliasAssign].memberSlot = slot;
+    parser.setMemberSlot(aliasAssign, slot);
     parser.advance;
     parser.typeOrAssignment;
     parser.expect(Token.Kind.semicolon);
@@ -303,11 +297,11 @@ private void setSlot(
     in NodeIndex node,
     in NameIndex name,
 ) @safe {
-    if (!parser.templates.isInTemplate || parser.isInvalid)
+    if (!parser.isInTemplate || parser.isInvalid)
         return;
-    const slot = declaredSlot(parser, parser.syntax.identifierOf(name));
+    const slot = declaredSlot(parser, parser.identifierOf(name));
     if (!parser.isInvalid)
-        parser.syntax.nodes[node].memberSlot = slot;
+        parser.setMemberSlot(node, slot);
 }
 
 
@@ -342,7 +336,7 @@ private void missingInstead(
 ) @safe {
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
-    const position = parser.syntax.positionOf(node);
+    const position = parser.positionOf(node);
     parser.takeBack(node);
     parser.addMissing(construct, position);
     parser.moveTo(position);
@@ -360,22 +354,17 @@ private void templateAfterName(
     in Nullable!uint typeStart = Nullable!uint.init,
 ) @safe {
     const template_ = templateDeclaration(parser, form, name, typeStart);
-    parser.syntax.nodes[node].becomeTemplate;
+    // `auto`: it changes.
+    auto declaration = parser.node(node);
+    declaration.becomeTemplate;
+    parser.setNode(node, declaration);
     parser.close(node);
     setSlot(parser, node, name);
-    if (!parser.templates.isInTemplate || parser.isInvalid)
+    if (!parser.isInTemplate || parser.isInvalid)
         return;
 
-    // The one before it with the same name gets it as an overload. For a
-    // module, the rules do this: a condition can be between two of them.
-    const outer = parser.templates.position.template_;
-    // `auto`: one of them gets it.
-    auto older = parser.syntax.templates.items[0 .. template_.value];
-    foreach_reverse (ref before; older)
-        if (before.outer == outer && before.name == name) {
-            before.nextOverload = template_;
-            return;
-        }
+    // For a module, the rules do this: a condition can be between two of them.
+    parser.chainToLast(template_);
 }
 
 

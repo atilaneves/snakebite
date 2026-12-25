@@ -14,12 +14,13 @@ import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 
 
-// Compiles the program whose one source file is `fileName` into `program`,
-// which `runner` runs. The files of the modules that it imports are in
-// `importPaths`, and `versionIdentifiers` are the ones that the compile
-// defines. The result says whether the program is valid; `program` is complete
-// only when it is.
+// Compiles the program whose one source file is `path` into `program`, which
+// `runner` runs. `fileName` is the name of that file as the program sees it. The
+// files of the modules that it imports are in `importPaths`, and
+// `versionIdentifiers` are the ones that the compile defines. The result says
+// whether the program is valid; `program` is complete only when it is.
 package(snakebite) Validity compile(
+    in string path,
     in string fileName,
     in string[] importPaths,
     in string[] versionIdentifiers,
@@ -32,11 +33,12 @@ package(snakebite) Validity compile(
     // `auto`: the compile changes the modules.
     auto modules = new Modules(
         new Identifiers(numExpectedIdentifiers),
-        fileName,
+        path,
         importPaths,
         versionIdentifiers,
     );
-    return Compilation(modules, &program, &runner).compileProgram;
+    return Compilation(modules, fileName, &program, &runner)
+        .compileProgram;
 }
 
 
@@ -50,9 +52,9 @@ private struct Compilation {
     import snakebite.frontends.rules.value: Value;
     import snakebite.frontends.syntax.column: Arrays, Column;
     import snakebite.frontends.syntax.numbers:
-        BlockIndex, DeclarationIndex, NameIndex, NodeIndex, Number;
+        BlockIndex, NodeIndex, Number;
     import snakebite.frontends.syntax.numbertable: NumberTable;
-    import snakebite.native.signature: Shape;
+    import snakebite.native.signature: Shape, Signature;
     import snakebite.stack.hostcall: HostCallLayout;
 
     private Program* _program;
@@ -76,7 +78,16 @@ private struct Compilation {
     // The shapes of the parameters of one function.
     private Column!Shape _shapes;
 
-    private this(Modules* modules, Program* program, Runner* runner) {
+    // The name of the source file as the program sees it.
+    package(snakebite.frontends) string fileName;
+
+    private this(
+        Modules* modules,
+        in string fileName,
+        Program* program,
+        Runner* runner,
+    ) {
+        this.fileName = fileName;
         _program = program;
         _runner = runner;
         _module = program.newModule;
@@ -87,7 +98,6 @@ private struct Compilation {
 
     private Validity compileProgram() {
         import snakebite.frontends.rules.checks: checkModule;
-        import snakebite.frontends.syntax.representation: Block;
 
         if (_modules.parseProgram == Validity.invalid
                 || checkModule(_elaboration, Modules.root)
@@ -95,19 +105,16 @@ private struct Compilation {
             return Validity.invalid;
         // Each function has a block, so the column does not grow, and a
         // pointer to an item of it stays valid.
-        const numBlocks = _root.blocks.length;
+        const numBlocks = _root.numBlocks;
         _functions = typeof(_functions)(numBlocks);
 
         // `auto`: it reads each body.
         auto reading = Reading!Compilation(&this, _root);
         // A program has the functions that nothing calls too, and D checks
         // each of them. The loop adds no block.
-        foreach (i; 0 .. numBlocks) {
-            const block = BlockIndex(i);
-            if (_root.blocks[block].kind == Block.Kind.functionBody
-                    && compileBody(reading, block) == Validity.invalid)
+        foreach (i; 0 .. numBlocks)
+            if (compileBody(reading, BlockIndex(i)) == Validity.invalid)
                 return Validity.invalid;
-        }
         return _elaboration.hasEndlessTemplate
             ? Validity.invalid
             : addStartData;
@@ -121,11 +128,15 @@ private struct Compilation {
         import snakebite.frontends.rules.functions: readBody;
         import snakebite.frontends.rules.types: factsOf;
 
+        const declaration = _root.block(block).declaration;
+        // The block of a template has none.
+        if (declaration.isNone)
+            return Validity.valid;
         // `auto`: the code goes to its function.
-        auto type = functionAt(_root.blocks[block].declaration);
+        auto type = functionAt(declaration);
         if (type is null || _modules.parseBody(block) == Validity.invalid)
             return Validity.invalid;
-        const body_ = _root.blocks[block].firstNode;
+        const body_ = _root.block(block).firstNode;
         if (readBody(reading, CodeWriter(_program), type, body_)
                 == Validity.invalid)
             return Validity.invalid;
@@ -134,40 +145,29 @@ private struct Compilation {
             type.code,
             type.returnType.factsOf,
             signatureOf(*type),
-            hostCallOf(*type, _root.blocks[block].declaration),
+            hostCallOf(*type),
             *_runner,
         );
         return Validity.valid;
     }
 
-    private const(imported!"snakebite.native.signature".Signature)*
-    signatureOf(in FunctionType type) {
+    private const(Signature)* signatureOf(in FunctionType type) {
         import snakebite.frontends.rules.types: factsOf;
-        import snakebite.native.signature: Signature;
 
         _shapes.truncate(0);
         foreach (parameter; type.parameters)
             // Each basic type that the frontend has goes in an integer
             // register.
             _shapes.put(Shape.of(parameter.type.factsOf, Shape.Class.integer));
-        return _program.signatures
-            .intern(_shapes.items, Signature.Variadic.none);
+        return _program.signatureOf(_shapes.items);
     }
 
-    // What the host needs to call the function of `type`, which is declared at
-    // `declaration`.
-    private HostCallLayout hostCallOf(
-        in FunctionType type,
-        in NodeIndex declaration,
-    ) {
+    // What the host needs to call the function of `type`.
+    private HostCallLayout hostCallOf(in FunctionType type) {
         import snakebite.frontends.rules.types: factsOf;
-        import snakebite.frontends.syntax.representation: Node;
-        import std.algorithm.iteration: filter;
 
         HostCallLayout layout;
-        layout.name = nameAt(_root.children(declaration)
-            .filter!(child => _root.node(child).kind == Node.Kind.name)
-            .front);
+        layout.name = nameAt(_root.nameNodeOf(type.declaration));
         layout.parameters = _hostArguments.take(type.parameters.length);
         foreach (i, parameter; type.parameters)
             layout.parameters[i] = HostCallLayout.Argument.of(
@@ -177,9 +177,13 @@ private struct Compilation {
         return layout;
     }
 
+    // What the rules ask: see `Reading`.
+
     // The type of the function that is declared at `declaration`, or null
     // when its declaration is not valid.
-    private FunctionType* functionAt(in NodeIndex declaration) {
+    package(snakebite.frontends) FunctionType* functionAt(
+        in NodeIndex declaration,
+    ) {
         import snakebite.frontends.rules.functions: functionType;
 
         const known = _functionAt.find(declaration);
@@ -197,35 +201,6 @@ private struct Compilation {
         const index = _functions.put(type.get);
         _functionAt.add(declaration, index);
         return &_functions[index];
-    }
-
-    // What the rules ask: see `Reading`.
-
-    package(snakebite.frontends) const(FunctionType)* functionOf(
-        in NameIndex name,
-        in NodeIndex node,
-    ) {
-        const declaration = functionNode(_root.declarationOf(name));
-        return declaration.isNone ? null : functionAt(declaration);
-    }
-
-    // The node of the function that the declaration `index` of the module
-    // declares, or none when there is no such function.
-    private NodeIndex functionNode(in DeclarationIndex index) const {
-        import snakebite.frontends.syntax.representation: Node;
-
-        if (index.isNone)
-            return NodeIndex.init;
-        const declaration = _root.declaration(index);
-        if (declaration.node.isNone
-                || _root.node(declaration.node).kind != Node.Kind.function_)
-            return NodeIndex.init;
-        if (!declaration.next.isNone)
-            _root.notImplementedAt(
-                _root.declaration(declaration.next).start,
-                "two functions with one name",
-            );
-        return declaration.node;
     }
 
     package(snakebite.frontends) Value valueAt(in NodeIndex node) {
@@ -246,7 +221,7 @@ private struct Compilation {
         import snakebite.native.address: Target;
 
         // `auto`: it gets its bytes.
-        auto placed = _module.blocks.reserve(facts);
+        auto placed = _module.reserveConstant(facts);
         // The low bytes of the value come first in memory.
         const(void)[] bytes = (&value)[0 .. 1];
         placed.bytes[] = bytes[0 .. facts.size];
@@ -263,6 +238,7 @@ private struct Compilation {
     // The start data of the program, whose functions are compiled.
     private Validity addStartData() {
         import snakebite.backends.bytecode.runner: StartFunction;
+        import snakebite.frontends.rules.functions: canBeMain, functionNode;
         import snakebite.frontends.syntax.representation: BasicType;
         import snakebite.start.data: MainStart;
 
@@ -271,15 +247,15 @@ private struct Compilation {
         _module.start.standalone = true;
         _program.startData.modules ~= &_module.start;
 
-        const declaration =
-            functionNode(_root.declarationOf(Identifiers.WellKnown.main_));
+        const declaration = functionNode(
+            _root,
+            _root.declarationOf(Identifiers.WellKnown.main_),
+        );
         if (declaration.isNone)
             _root.notImplementedAt(/*position*/ 0, "a program with no `main`");
         // `auto`: the start of the program refers to its code.
         auto type = functionAt(declaration);
-        if (type.parameters.length != 0
-                || (type.returnType != BasicType.int_
-                    && type.returnType != BasicType.void_))
+        if (!canBeMain(*type))
             return Validity.invalid;
         MainStart main = {
             returnsVoid: type.returnType == BasicType.void_,

@@ -86,7 +86,7 @@ package void type(ref Parser parser) @safe {
         basicPart(parser);
     else if (parser.token.isKeyword
             || parser.token == Token.Kind.foreignIdentifier)
-        parser.missingAtToken;
+        parser.missingAtToken("a type");
     else
         parser.fail;
     suffixes(parser, first, isName, isName || isTypeof);
@@ -118,7 +118,7 @@ private void suffixes(
             case bracketOpen:
                 bracketSuffix(parser, first);
                 // It can be an item of a sequence, but `a[]` is an array.
-                const kind = parser.syntax.node(first).kind;
+                const kind = parser.node(first).kind;
                 hasMembers = hasMembers && kind == Node.Kind.index;
                 break;
             case dot:
@@ -254,7 +254,7 @@ package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
 package void dotSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     if (parser.token.isKeyword)
-        parser.missingAtToken;
+        parser.missingAtToken("a property");
     parser.plainName;
     parser.wrap(first, Node.Kind.dot);
 }

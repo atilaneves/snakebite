@@ -8,7 +8,7 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Representation, SlotUse, TemplateName;
+    Representation, TemplateName;
 
 
 // The names of the templates that the text of a parse is in.
@@ -109,11 +109,6 @@ package struct TemplateScope {
             if (name.slot == slot)
                 return name.identifier;
         return IdentifierNumber.init;
-    }
-
-    // Whether the template that the text is in can have no more slots.
-    package bool isFull() const @nogc {
-        return _position.numSlots == SlotUse.numSlots;
     }
 
     // Gives a new slot to `identifier`.

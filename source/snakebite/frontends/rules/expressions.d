@@ -26,6 +26,7 @@ package Value expression(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     if (reading.isInvalid)
         return Value.init;
@@ -38,7 +39,7 @@ package Value expression(Lookup)(
         case local:
             return variableValue(reading, item.local);
         case name:
-            if (reading.functionOf(item.name, node) !is null)
+            if (reading.functionOf(item.name) !is null)
                 reading.notImplemented(node, "a call with no parentheses");
             return reading.valueAt(node);
         case assign:
@@ -67,7 +68,7 @@ package Value expression(Lookup)(
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
 
-        case slot, null_, text, dollar, functionLiteral, missing, addressOf,
+        case slot, null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
@@ -80,7 +81,7 @@ package Value expression(Lookup)(
                 enumMember, aggregate, field, template_, templateParameter,
                 aliasAssign, staticIf, staticForeach, staticAssert:
         case Node.Kind.expression:
-            internalFailure("this node is not an expression");
+            internalFailure(text(item.kind, " is not an expression"));
     }
 }
 

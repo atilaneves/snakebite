@@ -9,12 +9,14 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.lexer: Lexer;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, IdentifierNumber, LocalIndex, NameIndex, NodeIndex;
+    BlockIndex, IdentifierNumber, LocalIndex, MemberSlot, NameIndex,
+    NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Block, Declaration, isOfFunctions, Node, Operator,
-    Representation;
+    Representation, Template, TemplateName;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import std.typecons: Nullable;
 
 
 // Whether a text is a D program as far as the function that says so looked.
@@ -45,15 +47,6 @@ private void checkEncoding(ref const Representation syntax) @safe {
 }
 
 
-package BlockIndex addModuleBlock(ref Representation syntax) @safe nothrow {
-    const parent = syntax.blocks.next;
-    const textEnd = cast(uint) syntax.source.text.length - 1;
-    return syntax.blocks.put(
-        Block(Block.Kind.module_, parent, /*textStart*/ 0, textEnd),
-    );
-}
-
-
 // Reads the text of one module.
 package(snakebite.frontends) struct Parser {
     @safe:
@@ -73,7 +66,7 @@ package(snakebite.frontends) struct Parser {
     private Validity _validity = Validity.valid;
 
     // The names of the templates that the text is in.
-    package TemplateScope templates;
+    private TemplateScope _templates;
 
     // The names of the parameters and variables that the statement can use,
     // the innermost last.
@@ -113,6 +106,71 @@ package(snakebite.frontends) struct Parser {
 
     package inout(Representation)* syntax() inout return {
         return _syntax;
+    }
+    alias syntax this;
+
+    // The names of the templates that the text is in: see `TemplateScope`.
+
+    package bool isInTemplate() const {
+        return _templates.isInTemplate;
+    }
+
+    package TemplateScope.Position templatePosition() const {
+        return _templates.position;
+    }
+
+    // The template that the text is in.
+    package ref const(Template) ownTemplate() const return {
+        return _syntax.template_(templatePosition.template_);
+    }
+
+    // Goes out of each template, and into `template_` if it is not none.
+    package void moveIntoTemplate(in TemplateIndex template_) {
+        _templates.moveInto(_syntax, template_);
+    }
+
+    package TemplateScope.Position enterTemplate(in TemplateIndex template_) {
+        return _templates.start(template_);
+    }
+
+    package void leaveTemplate(in TemplateScope.Position outer) {
+        _templates.leave(outer);
+    }
+
+    // The representation gets the names of the template that the text is in.
+    package void keepNames() {
+        const position = templatePosition;
+        _syntax.setNames(
+            position.template_,
+            _templates.ownNames,
+            position.numSlots,
+        );
+    }
+
+    package MemberSlot ownSlotOf(in IdentifierNumber identifier) const {
+        return _templates.ownSlotOf(identifier);
+    }
+
+    package Nullable!TemplateName templateNameOf(
+        in IdentifierNumber identifier,
+    ) const {
+        return _templates.find(identifier);
+    }
+
+    package IdentifierNumber identifierOf(in MemberSlot slot) const {
+        return _templates.identifierOf(slot);
+    }
+
+    package IdentifierNumber identifierOf(in NameIndex name) const {
+        return _syntax.identifierOf(name);
+    }
+
+    package MemberSlot addSlot(in IdentifierNumber identifier) {
+        return _templates.add(identifier);
+    }
+
+    package void hideSlot(in MemberSlot slot) {
+        _templates.hide(slot);
     }
 
     package Token token() const {
@@ -181,16 +239,12 @@ package(snakebite.frontends) struct Parser {
     // is the body of a template, or none when the text has an error.
     package BlockIndex passTemplateBlock() {
         const start = _token.end;
-        const end = _lexer.skipBlock(start);
-        if (end.isNull) {
+        if (!_lexer.skipBlock(start)) {
             failInLexer;
             return BlockIndex.init;
         }
         advance;
-        // Nothing reads which block is around it.
-        return _syntax.blocks.put(
-            Block(Block.Kind.template_, BlockIndex.init, start, end.get),
-        );
+        return _syntax.addBlock(Block(start));
     }
 
     // The nodes. A parent gets its end when its children are there.
@@ -296,18 +350,22 @@ package(snakebite.frontends) struct Parser {
         _syntax.notImplementedAt(_token.start, construct);
     }
 
-    // The construct that starts with the token at the position is missing.
-    package noreturn missingAtToken() {
+    // The construct that starts with the token is missing. `construct` names
+    // it, when the token does not say what it is.
+    package noreturn missingAtToken(in string construct) {
         import std.conv: text;
 
         const spelling = _syntax.source.text[_token.start .. _token.end];
+        if (_token.isKeyword)
+            missing(text(isType(_token) ? "the type `" : "`", spelling, "`"));
         with (Token.Kind) switch (_token.kind) {
             case foreignIdentifier:
                 missing("an identifier with a character that is not ASCII");
             case floating: missing("a floating point literal");
             case character: missing("a character literal");
             case string_: missing("a string literal");
-            default: missing(text("`", spelling, "`"));
+            case at_: missing("an attribute");
+            default: missing(construct);
         }
     }
 
@@ -342,9 +400,7 @@ package(snakebite.frontends) struct Parser {
     // Declarations.
 
     private void module_() {
-        const block = addModuleBlock(*_syntax);
         advance;
-        _syntax.blocks[block].firstNode = _nodes.next;
         if (accept(Keyword.module_)) {
             do
                 declaredName;
@@ -353,7 +409,7 @@ package(snakebite.frontends) struct Parser {
         }
         while (_token != Token.Kind.end)
             if (!accept(Token.Kind.semicolon))
-                declaration(block);
+                declaration;
     }
 
     // Adds the node of the name at the position; returns the name.
@@ -368,7 +424,7 @@ package(snakebite.frontends) struct Parser {
     // its number.
     package IdentifierNumber identifier() {
         if (_token == Token.Kind.foreignIdentifier)
-            missingAtToken;
+            missingAtToken("an identifier");
         const number = _token.identifier;
         if (_token.isName)
             advance;
@@ -377,7 +433,7 @@ package(snakebite.frontends) struct Parser {
         return number;
     }
 
-    private void declaration(in BlockIndex block) {
+    private void declaration() {
         import snakebite.frontends.syntax.declarations: moduleDeclaration;
 
         const position = _token.start;
@@ -387,8 +443,12 @@ package(snakebite.frontends) struct Parser {
         if (type.isNull) {
             // Only these can start a declaration.
             with (Token.Kind) switch (_token.kind) {
-                case identifier, foreignIdentifier, at_, tilde, braceOpen, dot:
-                    missingAtToken;
+                case identifier, foreignIdentifier, at_, dot:
+                    missingAtToken(unknownType);
+                case tilde:
+                    missing("a destructor");
+                case braceOpen:
+                    missing("a block of declarations");
                 default:
                     return fail;
             }
@@ -418,19 +478,20 @@ package(snakebite.frontends) struct Parser {
                 break;
             case semicolon:
                 missing("a function with no body");
-            case identifier, foreignIdentifier, arrow, at_, parenOpen:
-                missingAtToken;
+            case identifier, foreignIdentifier, at_:
+                missingAtToken("an attribute");
+            case arrow:
+                missing("a function that is one expression");
+            case parenOpen:
+                missing("a template");
             default:
                 return fail;
         }
 
         const start = _token.end;
-        const end = _lexer.skipBlock(start);
-        if (end.isNull)
+        if (!_lexer.skipBlock(start))
             return failInLexer;
-        const body_ = _syntax.blocks.put(
-            Block(Block.Kind.functionBody, block, start, end.get, function_),
-        );
+        const body_ = _syntax.addBlock(Block(start, function_));
         _nodes.add(Node.ofBlock(body_), start);
         advance;
         _nodes.close(function_);
@@ -450,8 +511,12 @@ package(snakebite.frontends) struct Parser {
             const type = functionTypeOf(_token);
             if (type.isNull) {
                 with (Token.Kind) switch (_token.kind) {
-                    case identifier, foreignIdentifier, ellipsis, at_, dot:
-                        missingAtToken;
+                    case identifier, foreignIdentifier, at_, dot:
+                        missingAtToken(
+                            "a parameter that does not start with a basic type",
+                        );
+                    case ellipsis:
+                        missing(variadic);
                     default:
                         return fail;
                 }
@@ -466,7 +531,7 @@ package(snakebite.frontends) struct Parser {
                 missing("a default argument");
             if (_token == Token.Kind.ellipsis
                     || _token == Token.Kind.foreignIdentifier)
-                missingAtToken;
+                missingAtToken(variadic);
             if (_token != Token.Kind.parenClose)
                 expect(Token.Kind.comma);
             if (_validity == Validity.invalid)
@@ -474,6 +539,10 @@ package(snakebite.frontends) struct Parser {
         }
         advance;
     }
+
+    private enum unknownType =
+        "a declaration with a type that is not a basic type";
+    private enum variadic = "a variadic function";
 
     // Adds the node of `type`, whose keyword is at the position.
     private void typeNode(in BasicType type) {
@@ -489,18 +558,27 @@ package(snakebite.frontends) struct Parser {
                 missing("a pointer type");
             case bracketOpen:
                 missing("an array type");
-            case dot, parenOpen:
-                missing("a type in an expression");
+            case dot:
+                missing("a property of a type");
+            case parenOpen:
+                missing("a value that a type makes, such as `int(3)`");
             default:
         }
         if (_token == Keyword.function_ || _token == Keyword.delegate_)
-            missingAtToken;
+            missing("a type of a function");
+    }
+
+    // Stops at an expression that starts with a basic type.
+    private noreturn missingWithType() {
+        advance;
+        endOfType;
+        missing("a type in an expression");
     }
 
     // Statements.
 
     private void functionBody(in BlockIndex index) {
-        const block = _syntax.blocks[index];
+        const block = _syntax.block(index);
         // The parameters are the first variables.
         foreach (parameter; _syntax.parameters(block.declaration))
             if (parameter.name.isNone)
@@ -509,7 +587,7 @@ package(snakebite.frontends) struct Parser {
                 declareVariable(_syntax.identifierOf(parameter.name));
         _lexer.moveTo(block.textStart);
         advance;
-        _syntax.blocks[index].firstNode = _nodes.next;
+        _syntax.startBlock(index);
         const body_ = open(Node.Kind.compound);
         statementsUntilClose(Visibility.inBlock);
         _nodes.close(body_);
@@ -608,7 +686,7 @@ package(snakebite.frontends) struct Parser {
         }
         const type = functionTypeOf(_token);
         if (type.isNull)
-            missingAtToken;
+            missingAtToken("a statement");
         if (place == Place.inBlock)
             return variables(type.get);
         const compound = open(Node.Kind.compound);
@@ -844,11 +922,12 @@ package(snakebite.frontends) struct Parser {
         const isBareConditional = conditional;
         const operator = assignmentOf(_token.kind);
         if (operator.isNull) {
-            if (_token == Token.Kind.concatenateAssign
-                    || _token == Token.Kind.powerAssign
-                    || _token == Token.Kind.arrow)
-                missingAtToken;
-            return;
+            with (Token.Kind) switch (_token.kind) {
+                case concatenateAssign: missing("the operator `~=`");
+                case powerAssign: missing("the operator `^^=`");
+                case arrow: missing(functionLiteralText);
+                default: return;
+            }
         }
         // `a ? b : c = d` needs parentheses.
         if (isBareConditional)
@@ -945,9 +1024,12 @@ package(snakebite.frontends) struct Parser {
                 fail;
             isComparison = level == Level.comparison;
         }
-        if (_token == Keyword.is_ || _token == Keyword.in_
-                || _token == Token.Kind.bang)
-            missing("`is`, `in` and their negations");
+        if (_token == Keyword.is_)
+            missing("the operator `is`");
+        if (_token == Keyword.in_)
+            missing("the operator `in`");
+        if (_token == Token.Kind.bang)
+            missing("the operator `!is` or `!in`");
         return isComparison;
     }
 
@@ -1061,7 +1143,7 @@ package(snakebite.frontends) struct Parser {
                     break;
                 }
                 case power:
-                    missingAtToken;
+                    missing("the operator `^^`");
                 default:
                     if (_token == Keyword.function_
                             || _token == Keyword.delegate_)
@@ -1123,7 +1205,7 @@ package(snakebite.frontends) struct Parser {
             case identifier:
                 if (_token.isKeyword)
                     return keywordExpression;
-                if (templates.isInTemplate) {
+                if (isInTemplate) {
                     const number = _token.identifier;
                     advance;
                     addName(this, number, position);
@@ -1139,7 +1221,7 @@ package(snakebite.frontends) struct Parser {
                 return Primary.other;
 
             case floating, character, string_:
-                addLeaf(Node.Kind.text);
+                addLeaf(Node.Kind.otherLiteral);
                 return Primary.other;
 
             case dollar:
@@ -1159,13 +1241,13 @@ package(snakebite.frontends) struct Parser {
                 return Primary.other;
 
             case braceOpen:
-                if (!templates.isInTemplate)
-                    missingAtToken;
+                if (!isInTemplate)
+                    missing(functionLiteralText);
                 functionLiteral(this);
                 return Primary.other;
 
             case foreignIdentifier, star, ampersand, at_:
-                missingAtToken;
+                missingAtToken("an expression");
 
             // No expression starts with these. The operators that can come
             // before one are gone.
@@ -1202,11 +1284,11 @@ package(snakebite.frontends) struct Parser {
         const position = _token.start;
         advance;
         if (_token == Token.Kind.parenClose)
-            missing("a function literal");
+            missing(functionLiteralText);
         const isComma = nested!expression;
         // `(T value) => value`: what came before is the type of a parameter.
         if (_token.isName || _token == Token.Kind.ellipsis)
-            missing("a function literal");
+            missing(functionLiteralText);
         expect(Token.Kind.parenClose);
         if (_validity == Validity.invalid)
             return;
@@ -1218,8 +1300,10 @@ package(snakebite.frontends) struct Parser {
         if (_token == Token.Kind.arrow || _token == Token.Kind.braceOpen
                 || _token == Token.Kind.at_ || _token == Keyword.pure_
                 || _token == Keyword.nothrow_)
-            missing("a function literal");
+            missing(functionLiteralText);
     }
+
+    private enum functionLiteralText = "a function literal";
 
     private void arrayLiteral() {
         const literal = open(Node.Kind.arrayLiteral);
@@ -1261,10 +1345,26 @@ package(snakebite.frontends) struct Parser {
                 return Primary.other;
             default:
                 if (!startsType(_token))
-                    missingAtToken;
+                    missingAtToken("an expression");
                 basicPart(this);
                 return Primary.typeOrFreeName;
         }
+    }
+}
+
+
+// Whether `token` is the keyword of a type.
+private bool isType(in Token token) @safe @nogc nothrow pure
+in (token.isKeyword)
+{
+    with (Keyword) switch (token.keyword) {
+        case bool_, byte_, cdouble_, cent_, cfloat_, char_, creal_, dchar_,
+                double_, float_, idouble_, ifloat_, int_, ireal_, long_,
+                real_, short_, ubyte_, ucent_, uint_, ulong_, ushort_, void_,
+                wchar_:
+            return true;
+        default:
+            return false;
     }
 }
 

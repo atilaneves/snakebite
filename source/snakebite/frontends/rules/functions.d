@@ -4,9 +4,11 @@ module snakebite.frontends.rules.functions;
 private:
 
 
+import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.reading: Reading;
-import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.syntax.numbers: DeclarationIndex, NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType, Representation;
+import snakebite.language.layout.slots: SlotLayout;
 
 
 // What a call needs to know of a function: its declaration, and where its
@@ -17,15 +19,15 @@ package(snakebite.frontends) struct FunctionType {
         package(snakebite.frontends) size_t offset;
     }
 
+    // The node of the declaration.
+    package(snakebite.frontends) NodeIndex declaration;
     package(snakebite.frontends) BasicType returnType;
     package(snakebite.frontends) Parameter[] parameters;
     // The part of the frame that holds the parameters, with the alignment of
     // the frame.
-    package(snakebite.frontends)
-        imported!"snakebite.language.layout.slots".SlotLayout frame;
+    package(snakebite.frontends) SlotLayout frame;
     // The compiled function. It is empty until its body is compiled.
-    package(snakebite.frontends)
-        imported!"snakebite.backends.bytecode.vm".Function* code;
+    package(snakebite.frontends) Function* code;
 }
 
 
@@ -34,10 +36,9 @@ package(snakebite.frontends) struct FunctionType {
 // parameter has the type `void`.
 package(snakebite.frontends)
     imported!"std.typecons".Nullable!FunctionType functionType(
-    in imported!"snakebite.frontends.syntax.representation".Representation*
-        syntax,
+    in Representation* syntax,
     in NodeIndex node,
-    imported!"snakebite.backends.bytecode.vm".Function* code,
+    Function* code,
     ref imported!"snakebite.frontends.syntax.column".Arrays!(
         FunctionType.Parameter) parameters,
 ) @safe nothrow pure {
@@ -46,6 +47,7 @@ package(snakebite.frontends)
     import std.typecons: nullable, Nullable;
 
     FunctionType type;
+    type.declaration = node;
     type.returnType = syntax.node(syntax.firstChild(node)).type;
     type.parameters = parameters.take(syntax.parameters(node).count);
     type.code = code;
@@ -59,6 +61,40 @@ package(snakebite.frontends)
         parameter.offset = type.frame.reserve(parameter.type.factsOf);
     }
     return type.nullable;
+}
+
+
+// The node of the function that the declaration `index` of the module declares,
+// or none when there is no such function.
+package(snakebite.frontends) NodeIndex functionNode(
+    in Representation* syntax,
+    in DeclarationIndex index,
+) @safe {
+    import snakebite.frontends.syntax.representation: Node;
+
+    if (index.isNone)
+        return NodeIndex.init;
+    const declaration = syntax.declaration(index);
+    if (declaration.node.isNone
+            || syntax.node(declaration.node).kind != Node.Kind.function_)
+        return NodeIndex.init;
+    if (!declaration.next.isNone)
+        syntax.notImplementedAt(
+            syntax.declaration(declaration.next).start,
+            "two functions with one name",
+        );
+    return declaration.node;
+}
+
+
+// Whether `type` is one that D permits for `main`. A parameter of `main` has a
+// type that this frontend does not have, so a function with one is not valid.
+package(snakebite.frontends) bool canBeMain(in FunctionType type)
+    @safe @nogc nothrow pure
+{
+    return type.parameters.length == 0
+        && (type.returnType == BasicType.int_
+            || type.returnType == BasicType.void_);
 }
 
 
@@ -76,18 +112,20 @@ package(snakebite.frontends)
     import snakebite.frontends.rules.types: factsOf;
     import snakebite.frontends.syntax.parser: Validity;
 
-    reading.restart(writer, type.returnType);
+    reading.restart(writer, type);
     reading.beginFrame(type.frame);
     foreach (parameter; type.parameters) {
         reading.addDeclared(parameter.offset, parameter.type.factsOf.size);
-        reading.locals.put(Local(parameter.type, parameter.offset));
+        reading.addLocal(Local(parameter.type, parameter.offset));
     }
 
     const flow = statement(reading, node);
-    if (flow.falls) {
-        if (type.returnType != BasicType.void_)
-            reading.invalid;
+    const returnsValue = type.returnType != BasicType.void_;
+    if (returnsValue && flow.assumed.falls)
+        reading.invalid;
+    else if (returnsValue && flow.possible.falls)
+        reading.trapAtEnd;
+    else if (flow.possible.falls)
         reading.returnVoid;
-    }
     return reading.isInvalid ? Validity.invalid : Validity.valid;
 }

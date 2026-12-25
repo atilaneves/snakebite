@@ -29,7 +29,7 @@ package(snakebite) struct Source {
 
     // The line of the byte at `position`, counted now: only a message and an
     // instruction that can fail need one.
-    private size_t lineOf(in uint position) const @safe @nogc nothrow pure {
+    package size_t lineOf(in uint position) const @safe @nogc nothrow pure {
         import std.algorithm.searching: count;
         import std.utf: byCodeUnit;
 
