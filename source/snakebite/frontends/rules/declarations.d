@@ -39,15 +39,16 @@ package Meaning moduleDeclaration(Lookup)(
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, variableRecord, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
-                caseRange, default_, gotoCase, label, foreach_, foreachReverse,
-                return_, comma, assign, with_, conditional, andAnd, orOr,
-                binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, qualified, pointer, namedArgument, typeof_,
-                vector, is_, traits, enumMember, field, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                foreachForm, variableRecord, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, foreachReverse, return_, comma, assign, with_,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                namedArgument, typeof_, vector, is_, traits, enumMember, field,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -102,11 +103,11 @@ private Meaning declared(Lookup)(
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, variableRecord, namedArgument, with_, missing,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
+                foreachForm, variableRecord, namedArgument,
+                with_, missing, variable, uninitialized, compound, expression,
+                if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, return_,
+                comma, assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
@@ -283,14 +284,15 @@ package bool declareOne(Lookup)(
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
-                variableRecord, variable, uninitialized, compound, expression,
-                if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
-                default_, gotoCase, label, foreach_, foreachReverse, return_,
-                comma, assign, with_, conditional, andAnd, orOr, binary, unary,
-                not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, qualified, pointer, namedArgument, typeof_,
-                vector, is_, traits, enumMember, templateParameter, assert_:
+                variableRecord, variable, uninitialized,
+                compound, expression, if_, while_, do_, for_, switch_,
+                finalSwitch, case_, caseRange, default_, gotoCase, label,
+                foreach_, foreachReverse, return_, comma, assign, with_,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                namedArgument, typeof_, vector, is_, traits, enumMember,
+                templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
@@ -315,8 +317,11 @@ private bool declareMember(Lookup)(
         if (!hasValidParameters(elaboration, scope_, node))
             return false;
     }
-    const isKnown =
-        elaboration.meaningIn(scope_, item.memberSlot) != Meaning.unset;
+    const known = elaboration.meaningIn(scope_, item.memberSlot);
+    // The rules read the fields before.
+    if (known.isField)
+        return false;
+    const isKnown = known != Meaning.unset;
     // The first one that each instance has.
     const first = isKnown || isConditional
         ? memberAt(elaboration, scope_, item.memberSlot)

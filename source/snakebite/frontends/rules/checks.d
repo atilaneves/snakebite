@@ -216,15 +216,15 @@ private bool isValidNow(Lookup)(
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
-                variableRecord, namedArgument, with_, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                typeof_, vector, is_, traits, enumMember, field,
-                templateParameter, aliasAssign, staticIf, staticForeach,
+                variableRecord, namedArgument, with_, missing,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, return_, comma,
+                assign, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral,
+                qualified, pointer, typeof_, vector, is_, traits, enumMember,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
@@ -239,7 +239,7 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
 ) {
     import snakebite.frontends.rules.meanings: FunctionIndex;
     import snakebite.frontends.rules.names: moduleMeaningAt;
-    import snakebite.frontends.rules.requests: plainMeaning;
+    import snakebite.frontends.rules.requests: plainFunction;
     import snakebite.frontends.syntax.representation: Template;
 
     const scope_ = elaboration.scopeOf(module_);
@@ -256,10 +256,21 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
     if (!symbol.isSymbol)
         return FunctionIndex.init;
     // `int main()() {}` is a template and no entry point.
-    const template_ = elaboration.symbolOf(symbol).template_;
-    if (scope_.template_(template_).form != Template.Form.function_)
+    const set = elaboration.symbolOf(symbol);
+    const template_ = scope_.template_(set.template_);
+    if (template_.form != Template.Form.function_)
         return FunctionIndex.init;
-    const meaning =
-        plainMeaning(elaboration, scope_, declaration.node, symbol);
+    if (!template_.nextOverload.isNone)
+        scope_.notImplemented(
+            declaration.node,
+            "two functions with the name `main`",
+        );
+    const meaning = plainFunction(
+        elaboration,
+        scope_,
+        declaration.node,
+        set,
+        set.template_,
+    );
     return meaning.isFunction ? meaning.function_ : FunctionIndex.init;
 }

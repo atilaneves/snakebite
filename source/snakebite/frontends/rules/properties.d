@@ -53,7 +53,22 @@ package Meaning memberMeaning(Lookup)(
         }
         case symbol:
             scope_.notImplemented(node, "a member of a template");
-        case function_, local, runtime, field, variable:
+        case field: {
+            // `S.a`, with no value that has the field: only its type counts.
+            const type = elaboration.field(base.field).type;
+            if (isOfType(name))
+                return ofType(elaboration, scope_, node, type, name);
+            const member = ofType(elaboration, scope_, node, type, name);
+            const isKnown = member.isField
+                || (member.isValue && name == WellKnown.length_);
+            if (!isKnown)
+                scope_.notImplemented(
+                    node,
+                    "a member of a field with no `this`",
+                );
+            return member;
+        }
+        case function_, local, runtime, variable:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
@@ -208,8 +223,7 @@ package Meaning ofType(Lookup)(
                 scope held = elaboration.startHolding;
                 foreach (index; elaboration.aggregateOf(type).indices)
                     elaboration.hold(Meaning(index));
-                return elaboration
-                    .ofSequence(elaboration.heldFrom(held.first));
+                return elaboration.ofSequence(elaboration.heldFrom(held.first));
             }
         case mangleof_.value, stringof_.value,
                 offsetof_.value, classinfo_.value:

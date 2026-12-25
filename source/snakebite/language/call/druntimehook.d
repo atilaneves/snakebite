@@ -38,6 +38,11 @@ public enum DruntimeHook {
 }
 
 
+// The symbol that druntime calls for the D `main` of a program. The mangler of
+// dmd gives it for the default frontend.
+public enum mainSymbol = "_Dmain";
+
+
 // `_d_arraybounds_indexp(const(char)* file, uint line, size_t index,
 // size_t length)` - one call site whether the array is dynamic or
 // static, since the hook itself only ever runs on the failure path.

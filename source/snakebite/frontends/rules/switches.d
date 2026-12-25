@@ -6,9 +6,9 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.jumps: endTarget, jumping, startTarget;
-import snakebite.frontends.rules.lifetimes: leave;
-import snakebite.frontends.rules.statements: beginExpression, Exits, Flow,
-    flowSince, statement;
+import snakebite.frontends.rules.lifetimes: beginExpression, leave;
+import snakebite.frontends.rules.statements:
+    Exits, Flow, flowSince, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -285,7 +285,7 @@ package Flow caseStatement(Reading)(ref Reading reading, in NodeIndex node) {
         return Flow.init;
     }
     if (!reading.isReached(switch_.target)
-            || elaboration.lives.length != switch_.firstLive)
+            || reading.numLives != switch_.firstLive)
         reading.notImplemented(
             node,
             "a case that another statement of the `switch` is around",

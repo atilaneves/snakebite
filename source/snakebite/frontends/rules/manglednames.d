@@ -45,19 +45,11 @@ package struct MangledName {
         _text.put(c);
     }
 
-    package void putNumber(ulong number) {
-        enum base = 10;
-        // The greatest number has this many digits.
-        enum maxNumDigits = 20;
+    package void putNumber(in ulong number) {
+        import std.conv: toChars;
 
-        char[maxNumDigits] digits = void;
-        // `auto`: the loop changes it.
-        auto start = maxNumDigits;
-        do {
-            digits[--start] = cast(char) ('0' + number % base);
-            number /= base;
-        } while (number != 0);
-        put(digits[start .. $]);
+        foreach (digit; number.toChars)
+            put(digit);
     }
 
     // `text` with its length before it.

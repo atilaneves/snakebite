@@ -6,13 +6,13 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.ffi.abi: ValueKind;
-import snakebite.ffi.argumentplan: Linkage;
 import snakebite.ffi.callplan: CallPlan;
 import snakebite.frontends.rules.elaboration: CallArgument, Elaboration;
 import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.mangling: isConstructor;
 import snakebite.frontends.rules.meanings: FunctionIndex;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.value: Owner, Value;
+import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Template;
 
@@ -120,12 +120,18 @@ private struct NativeType(Lookup) {
 package bool isUntypedVariadicOfC(in Template template_)
     @safe @nogc nothrow pure
 {
-    final switch (template_.attributes.linkage) with (Linkage) {
-        case c, system:
-            return template_.variadic == Template.Variadic.untyped;
-        case default_, d, cpp, windows, objc:
-            return false;
-    }
+    import snakebite.ffi.argumentplan: isVariadicOfC;
+
+    return template_.extraArguments == Template.ExtraArguments.untyped
+        && template_.attributes.linkage.isVariadicOfC;
+}
+
+
+// The arguments of a call: those that `Elaboration.callArguments` has from
+// `first` on.
+package struct GivenArguments {
+    package uint first;
+    package uint numArguments;
 }
 
 
@@ -156,10 +162,7 @@ package Value promoted(Reading)(
         case dynamicArray, staticArray:
             return reading.invalid;
         case associativeArray, enum_, functionLiteral, placeholder:
-            reading.notImplemented(
-                argument.node,
-                "this argument of a variadic function",
-            );
+            stopAtPromoted(reading, argument);
     }
     final switch (value.basic) with (BasicType) {
         case bool_, byte_, ubyte_, short_, ushort_, char_, wchar_:
@@ -200,32 +203,46 @@ package Value promoted(Reading)(
 }
 
 
+private noreturn stopAtPromoted(Reading)(
+    ref Reading reading,
+    in CallArgument argument,
+) {
+    import snakebite.frontends.rules.layouts: missingFor;
+    import std.conv: text;
+
+    const value =
+        missingFor(*reading.elaboration, argument.value.type);
+    reading.notImplemented(
+        argument.node,
+        text(value, ", as an argument of a variadic function"),
+    );
+}
+
+
 // Writes the call of the compiled function `index`, which returns `type`, with
-// the `numArguments` arguments that `Elaboration.callArguments` has from
-// `firstCalled` on. Gives what the function returns: the place of a value when
+// the arguments `given`. Gives what the function returns: the place of a value when
 // it returns one.
 package Value writeNativeCall(Reading)(
     ref Reading reading,
     in FunctionIndex index,
     in Type type,
-    in uint firstCalled,
-    in uint numArguments,
+    in GivenArguments given,
 ) {
-    import snakebite.backends.bytecode.vm: Arg, discardResult;
+    import snakebite.backends.bytecode.vm: discardResult;
     import snakebite.native.value: TypeFacts;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const function_ = elaboration.functionAt(index);
-    const plan = planOf(*elaboration, index, firstCalled, numArguments);
+    const plan = planOf(*elaboration, index, given);
     // `auto`: the loop sets them.
-    auto arguments = elaboration.arguments(numArguments);
-    foreach (i; 0 .. numArguments) {
-        const value = elaboration.callArguments[firstCalled + i].value;
+    auto arguments = elaboration.arguments(given.numArguments);
+    foreach (i; 0 .. given.numArguments) {
+        const value = elaboration.callArguments[given.first + i].value;
         const isRef = i < function_.numParameters
-            && elaboration.parameters[function_.firstParameter + i].isRef;
+            && elaboration.parametersOf(function_)[i].isRef;
         arguments[i] = isRef
-            ? Arg(reading.addressOf(value.place), 0, size_t.sizeof)
+            ? argumentAt(reading.addressOf(value.place), size_t.sizeof)
             : argumentOf(reading, value);
     }
     if (function_.returnsPlace) {
@@ -256,17 +273,30 @@ package Value writeNativeCall(Reading)(
 
 
 // Where the code has `value` in the frame, for a call that reads it.
-private auto argumentOf(Reading)(ref Reading reading, in Value value) {
-    import snakebite.backends.bytecode.vm: Arg;
-
+private imported!"snakebite.backends.bytecode.vm".Arg argumentOf(Reading)(
+    ref Reading reading,
+    in Value value,
+) {
     const width = reading.factsOf(value.type).size;
     const isReady = !value.isConstant && !value.isResult
         && CodeWriter.isInFrame(value.place);
     if (isReady)
-        return Arg(value.place, 0, width);
+        return argumentAt(value.place, width);
     const place = reading.temporary(value.type);
     reading.store(value, place);
-    return Arg(place, 0, width);
+    return argumentAt(place, width);
+}
+
+
+// The argument of `width` bytes at `place`. Only a function with a frame has a
+// place for it, and this is for one that has none.
+private imported!"snakebite.backends.bytecode.vm".Arg argumentAt(
+    in size_t place,
+    in size_t width,
+) @safe @nogc nothrow pure {
+    import snakebite.backends.bytecode.vm: Arg;
+
+    return Arg(place, /*calleeOffset*/ 0, width);
 }
 
 
@@ -275,14 +305,13 @@ private auto argumentOf(Reading)(ref Reading reading, in Value value) {
 private const(CallPlan)* planOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
-    in uint firstCalled,
-    in uint numArguments,
+    in GivenArguments given,
 ) {
     const function_ = elaboration.functionAt(index);
     if (function_.plan !is null)
         return function_.plan;
     // `auto`: `Elaboration` keeps it.
-    auto plan = newPlan(elaboration, function_, firstCalled, numArguments);
+    auto plan = newPlan(elaboration, function_, given);
     if (!isUntypedVariadicOfC(elaboration.templateOf(function_.instance)))
         elaboration.functionAt(index).plan = plan;
     return plan;
@@ -292,61 +321,50 @@ private const(CallPlan)* planOf(Lookup)(
 private const(CallPlan)* newPlan(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredFunction function_,
-    in uint firstCalled,
-    in uint numArguments,
+    in GivenArguments given,
 ) {
-    import snakebite.ffi.abi: parameterOf, setResult;
-    import snakebite.ffi.callplan: NativeSignature;
+    import snakebite.ffi.abi: NativeArgument, NativeCallee, signatureOf;
+    import snakebite.ffi.argumentplan: Linkage;
     import snakebite.frontends.rules.mangling: symbolOf;
+    import std.algorithm.iteration: map;
+    import std.range: iota;
 
     alias Native = NativeType!Lookup;
 
     const template_ = &elaboration.templateOf(function_.instance);
     const linkage = template_.attributes.linkage;
     const isVariadic = isUntypedVariadicOfC(*template_);
-    NativeSignature signature = {
+    // `auto`: a question to a type can change the elaboration.
+    auto callee = NativeCallee!Native(
         linkage: linkage == Linkage.default_ ? Linkage.d : linkage,
         hasContext: function_.hasThis,
-        variadic: isVariadic,
-        variadicCall: isVariadic,
-    };
-    setResult(
-        signature,
-        Native(&elaboration, function_.returnType),
-        function_.returnsPlace || isConstructor(elaboration, function_),
+        isVariadic: isVariadic,
+        isVariadicCall: isVariadic,
+        result: Native(&elaboration, function_.returnType),
+        returnsAddress: function_.returnsPlace
+            || isConstructor(elaboration, function_),
     );
-    signature.parameters.reserve(numArguments);
-    foreach (i; uint(function_.hasThis) .. numArguments) {
-        const isDeclared = i < function_.numParameters;
-        const parameter = isDeclared
-            ? elaboration.parameters[function_.firstParameter + i]
-            : DeclaredFunction.Parameter(
-                elaboration.callArguments[firstCalled + i].value.type,
-            );
-        signature.parameters ~= parameterOf(
+    // `auto`: the signature goes over them.
+    auto arguments = iota(
+        uint(function_.hasThis),
+        given.numArguments,
+    ).map!((i) {
+        if (i >= function_.numParameters)
+            return NativeArgument!Native(Native(
+                &elaboration,
+                elaboration.callArguments[given.first + i].value.type,
+            ));
+        const parameter = elaboration.parametersOf(function_)[i];
+        return NativeArgument!Native(
             Native(&elaboration, parameter.type),
-            parameter.isRef,
-            /*isLazy*/ false,
+            isIndirect: parameter.isRef,
         );
-    }
+    });
     const scope_ = elaboration.scopeOf(function_.instance);
     const name = scope_.identifierOf(template_.name);
     return elaboration.planOf(
-        signature,
+        signatureOf(callee, arguments),
         symbolOf(elaboration, function_),
         elaboration.spellingOf(name),
     );
-}
-
-
-private bool isConstructor(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in DeclaredFunction function_,
-) {
-    import snakebite.frontends.syntax.identifiers: Identifiers;
-
-    const scope_ = elaboration.scopeOf(function_.instance);
-    const name = elaboration.templateOf(function_.instance).name;
-    return function_.hasThis
-        && scope_.identifierOf(name) == Identifiers.WellKnown.__ctor_;
 }

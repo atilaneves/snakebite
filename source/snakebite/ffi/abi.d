@@ -65,10 +65,60 @@ public enum ValueKind {
 }
 
 
+// What the signature of a call says of one function. `T` has the facts of a
+// type, as each function below asks for them.
+public struct NativeCallee(T) {
+    import snakebite.ffi.argumentplan: Linkage;
+
+    public Linkage linkage;
+    // Whether the first argument is `this` or the frame around the function.
+    public bool hasContext;
+    // Whether the function has a `...` with no type.
+    public bool isVariadic;
+    // Whether the call can give more arguments than the function declares.
+    public bool isVariadicCall;
+    public T result;
+    // Whether the function gives the address of a value of `result`.
+    public bool returnsAddress;
+}
+
+
+// One argument of a call, but for the context: see `parameterOf`.
+public struct NativeArgument(T) {
+    public T type;
+    public bool isIndirect;
+    public bool isLazy;
+}
+
+
+// The signature of a call of `callee` with `arguments`, a range of
+// `NativeArgument!T`: the parameters of the function, and then what a variadic
+// call gives it more.
+public imported!"snakebite.ffi.callplan".NativeSignature
+signatureOf(T, Arguments)(NativeCallee!T callee, Arguments arguments) {
+    import snakebite.ffi.callplan: NativeSignature;
+
+    NativeSignature signature = {
+        linkage: callee.linkage,
+        hasContext: callee.hasContext,
+        variadic: callee.isVariadic,
+        variadicCall: callee.isVariadicCall,
+    };
+    setResult(signature, callee.result, callee.returnsAddress);
+    foreach (argument; arguments)
+        signature.parameters ~= parameterOf(
+            argument.type,
+            argument.isIndirect,
+            argument.isLazy,
+        );
+    return signature;
+}
+
+
 // The parameter of a call that takes a value of `type`. A `ref` or an `out`
 // one takes the address of the argument, and a `lazy` one takes a delegate that
 // gives the value.
-public imported!"snakebite.ffi.callplan".NativeSignature.Parameter
+private imported!"snakebite.ffi.callplan".NativeSignature.Parameter
 parameterOf(T)(T type, in bool isIndirect, in bool isLazy) {
     import snakebite.ffi.callplan: NativeSignature;
 
@@ -98,7 +148,7 @@ private ArgumentPlan lazyPlan() @safe @nogc nothrow pure {
 // Records in `signature` how a value of `type` comes back. A `ref` result is
 // the address of the value: one pointer, which never needs the hidden pointer
 // that a large value does.
-public void setResult(T)(
+private void setResult(T)(
     ref imported!"snakebite.ffi.callplan".NativeSignature signature,
     T type,
     in bool isRef,

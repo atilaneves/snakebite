@@ -80,26 +80,30 @@ public imported!"snakebite.language.definition".Definition whereDefined(
 private struct DmdDeclaration {
     import dmd.dmodule: Module;
     import dmd.dsymbol: Dsymbol;
+    import dmd.func: FuncDeclaration;
     import snakebite.language.definition: Definition;
     import std.typecons: Nullable;
 
     private Dsymbol _declaration;
+    // The declaration when it is a function, or null.
+    private FuncDeclaration _function;
     private const(bool[Module]) _rootModules;
     private Nullable!Owner _owner;
 
     private this(Dsymbol declaration, in bool[Module] rootModules) {
         _declaration = declaration;
+        _function = declaration.isFuncDeclaration;
         _rootModules = rootModules;
     }
 
     public bool isWithoutBody() {
-        auto function_ = _declaration.isFuncDeclaration;
-        return function_ !is null && function_.fbody is null;
+        return _function !is null && _function.fbody is null;
     }
 
     public bool isExtern() {
         import dmd.astenums: STC;
 
+        // `auto`: dmd has no `const` for a node.
         auto declaration = _declaration.isDeclaration;
         return declaration !is null
             && (declaration.storage_class & STC.extern_) != 0;
@@ -110,6 +114,7 @@ private struct DmdDeclaration {
     }
 
     public Nullable!Definition definitionOfOuter() {
+        // `auto`: dmd has no `const` for a node.
         auto outer = owner.outer;
         return outer is null
             ? Nullable!Definition.init
@@ -117,31 +122,24 @@ private struct DmdDeclaration {
     }
 
     public bool isLiteral() {
-        auto function_ = _declaration.isFuncDeclaration;
-        return function_ !is null
-            && function_.isFuncLiteralDeclaration !is null;
+        return _function !is null
+            && _function.isFuncLiteralDeclaration !is null;
     }
 
-    public bool isInstantiated() {
-        return owner.instantiated;
-    }
-
-    public bool isExecuted() {
-        auto function_ = _declaration.isFuncDeclaration;
-        return function_ is null || backendExecutes(function_);
+    public bool isExecutedInstance() {
+        return owner.instantiated
+            && (_function is null || backendExecutes(_function));
     }
 
     // The question takes the lock of the frontend, so it is asked one time.
     private Owner owner() {
-        if (_owner.isNull) {
-            auto function_ = _declaration.isFuncDeclaration;
-            _owner = function_ is null
+        if (_owner.isNull)
+            _owner = _function is null
                 ? ownerOf(_declaration)
                 : Owner(
-                    contextOf(function_).outerFunction,
-                    contextOf(function_).instantiated,
+                    contextOf(_function).outerFunction,
+                    contextOf(_function).instantiated,
                 );
-        }
         return _owner.get;
     }
 }

@@ -38,12 +38,13 @@ package bool isInTemplate(Lookup)(
     // Not `auto`, which is `const` here: it goes out.
     InstanceIndex around = instance;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
-        const form = elaboration.templateOf(around).form;
-        const isAlone = form == Template.Form.function_
-            || form == Template.Form.members
-            || form == Template.Form.literal;
-        if (!isAlone)
-            return true;
+        final switch (elaboration.templateOf(around).form)
+                with (Template.Form) {
+            case function_, members, literal:
+                break;
+            case block, functionTemplate, constant, alias_, struct_, union_:
+                return true;
+        }
     }
     return false;
 }
@@ -80,13 +81,10 @@ private struct DeclaredInstance(Lookup) {
         return template_.form == Template.Form.literal;
     }
 
-    public bool isInstantiated() {
+    // The compile stops at a body that it cannot make code of, so no other
+    // object can have one that a backend does not execute.
+    public bool isExecutedInstance() {
         return isInTemplate(*_elaboration, _instance);
-    }
-
-    // The compile stops at what it cannot make code of.
-    public bool isExecuted() const @safe @nogc nothrow pure {
-        return true;
     }
 }
 
@@ -140,12 +138,7 @@ private struct VariableOf(Lookup) {
         return false;
     }
 
-    public bool isInstantiated() {
+    public bool isExecutedInstance() {
         return isInTemplate(*_elaboration, _variable.instance);
-    }
-
-    // As that of `DeclaredInstance`.
-    public bool isExecuted() const @safe @nogc nothrow pure {
-        return true;
     }
 }

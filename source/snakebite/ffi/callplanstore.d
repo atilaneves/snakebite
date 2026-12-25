@@ -284,6 +284,18 @@ public struct CallPlanStore {
         return planAt(signature, name, null, failure);
     }
 
+    // As `plan`, for the symbol `symbol`, which a declaration with the name
+    // `declaredBy` stands for.
+    public CallPlan* planOfSymbol(
+        NativeSignature signature,
+        in char[] symbol,
+        in char[] declaredBy,
+    ) {
+        // `auto`: the plan finds the address of the symbol at the first call.
+        auto name = names.named(symbol, /*distance*/ 0, declaredBy);
+        return plan(signature, name);
+    }
+
     // As `plan`, for a caller that found the address of `name` itself:
     // `address` is what `addressOf` answered.
     public CallPlan* planAt(

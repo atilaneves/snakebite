@@ -6,12 +6,16 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.functions: Findings;
+import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
 import snakebite.frontends.rules.jumps: Visible;
-import snakebite.frontends.rules.meanings: FunctionIndex;
+import snakebite.frontends.rules.lifetimes: Live;
+import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
+import snakebite.frontends.rules.ranges: Range;
+import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
 import snakebite.native.value: TypeFacts;
@@ -72,6 +76,48 @@ package CodeWriter.Destination placeAt(in size_t offset)
 }
 
 
+// How many effects the code up to a place has.
+package struct Effects {
+    private size_t _numEffects;
+    private size_t _numPureCalls;
+    private size_t _numThrowing;
+
+    package bool canThrowMoreThan(in Effects before) const
+        @safe @nogc nothrow pure
+    {
+        return _numThrowing != before._numThrowing;
+    }
+
+    // Whether there is an operation with an effect, or a call that can be
+    // one, that `before` does not have.
+    package bool hasMoreThan(in Effects before) const
+        @safe @nogc nothrow pure
+    {
+        return _numEffects != before._numEffects
+            || _numPureCalls != before._numPureCalls;
+    }
+}
+
+
+// Where the value of an expression goes.
+package struct Wanted {
+    // What takes the value.
+    package enum Taker : ubyte {
+        // Something that has no place for it yet.
+        unknown,
+        // A field or an element of a new value: `Wanted.place` has its place.
+        part,
+        // The variable that the function returns.
+        returnedVariable,
+        // The caller of the function.
+        caller,
+    }
+
+    package Taker taker;
+    package size_t place;
+}
+
+
 // The rules of D read the body of one function, or one expression, and write
 // the code at once. This is the state of that work.
 //
@@ -102,14 +148,16 @@ package struct Reading(Lookup, Writer) {
     package NodeIndex body_;
     // Whether this reads the body of a constructor.
     package bool isOfConstructor;
+    // The first of the locals that belong to the function or to the function
+    // literal. Those before it belong to the functions around it.
+    package LocalIndex firstOwn;
     // Whether the function returns the place of a value.
     package bool returnsPlace;
     // The expression that an assignment changes, or none. When it is a call
     // with no parentheses, D first looks for a function that takes the value.
     package NodeIndex target;
-    // Where the value of the next expression goes, or null: a literal is made
-    // there.
-    package CodeWriter.Destination wanted;
+    // Where the value of the next expression goes. See `placeForNew`.
+    package Wanted wanted;
     // The first loop or `switch` of the function in `Elaboration.targets`, and
     // as this for the labels, for the `goto`s and for the `switch` statements.
     package uint firstTarget;
@@ -130,9 +178,11 @@ package struct Reading(Lookup, Writer) {
     package uint firstLive;
     // The first one there that ends with the full expression.
     package uint firstTemporary;
-    // How many values that run code when they are copied or end have no owner
-    // yet. A full expression leaves none.
-    package int numUnowned;
+    // The variable that has the place of the result of the function, or none.
+    package MemberSlot returnedSlot;
+    // What the `return` statements of the function return, after something
+    // asked for it.
+    package Nullable!Returns returns;
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
@@ -161,6 +211,8 @@ package struct Reading(Lookup, Writer) {
     private bool _isUnfolded;
     // How many operations such parts have that dmd refuses when it folds them.
     private size_t _numUnfoldable;
+    // The first one of this code in `Elaboration.touches`.
+    package uint firstTouch;
 
     package this(
         Elaboration!Lookup* elaboration,
@@ -170,11 +222,28 @@ package struct Reading(Lookup, Writer) {
         _elaboration = elaboration;
         this.source = source;
         this.writer = writer;
-        firstLive = firstTemporary = elaboration.lives.length;
+        firstLive = firstTemporary = numLives;
+        firstTouch = elaboration.touches.length;
         firstTarget = elaboration.targets.length;
         firstLabel = elaboration.labels.length;
         firstGoto = elaboration.gotos.length;
         firstSwitch = elaboration.switches.length;
+    }
+
+    // The program can skip a part of the expression that is read until the
+    // result goes.
+    package auto startConditional() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return numConditional.setUntilEnd(numConditional + 1);
+    }
+
+    // The program can skip a part of the statement that is read until the
+    // result goes.
+    package auto startBranches() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return numBranches.setUntilEnd(numBranches + 1);
     }
 
     // Whether the program can skip the expression at the position when it runs
@@ -183,9 +252,43 @@ package struct Reading(Lookup, Writer) {
         return numConditional != 0;
     }
 
+    // How many values the code up to now has to destroy, with those of the
+    // functions that are being read around this one.
+    package uint numLives() const @safe @nogc nothrow pure {
+        return _elaboration.lives.length;
+    }
+
+    package Live live(in uint index) const @safe @nogc nothrow pure {
+        return _elaboration.lives[index];
+    }
+
+    package void addLive(in Live live) {
+        elaboration.lives.put(live);
+    }
+
+    // The code has to destroy only the first `numKept` values.
+    package void dropLives(in uint numKept) {
+        elaboration.lives.truncate(numKept);
+    }
+
+    // The new value `value` of the full expression gets the state `state`.
+    // False when the expression has no such value.
+    package bool setState(in Value value, in Live.State state) {
+        foreach_reverse (i; firstTemporary .. numLives)
+            if (live(i).isNewOne(value)) {
+                elaboration.lives[i].state = state;
+                return true;
+            }
+        return false;
+    }
+
     // Whether the full expression up to now has values to destroy.
     package bool hasTemporaries() const @safe @nogc nothrow pure {
-        return _elaboration.lives.length != firstTemporary;
+        // Most expressions have none.
+        foreach (i; firstTemporary .. numLives)
+            if (live(i).state != Live.State.moved)
+                return true;
+        return false;
     }
 
     // Whether the position is in a loop or in a `switch`.
@@ -230,6 +333,10 @@ package struct Reading(Lookup, Writer) {
 
     package Elaboration!Lookup* elaboration() {
         return _elaboration;
+    }
+
+    package bool isOwn(in LocalIndex local) const @safe @nogc nothrow pure {
+        return local.value >= firstOwn.value;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -298,10 +405,7 @@ package struct Reading(Lookup, Writer) {
     }
 
     // The layout of what a call gives `parameter`.
-    package TypeFacts factsOf(
-        in imported!"snakebite.frontends.rules.functions"
-            .DeclaredFunction.Parameter parameter,
-    ) {
+    package TypeFacts factsOf(in DeclaredFunction.Parameter parameter) {
         import snakebite.frontends.rules.layouts: factsOf;
 
         return factsOf(*elaboration, parameter);
@@ -312,7 +416,7 @@ package struct Reading(Lookup, Writer) {
     in (value.isConstant)
     {
         static if (hasCode) {
-            if (!elaboration.isOfFunctions(value.type)) {
+            if (!value.isInteger && !elaboration.isOfFunctions(value.type)) {
                 import snakebite.failure.report: internalFailure;
 
                 internalFailure("this constant has no code");
@@ -333,7 +437,6 @@ package struct Reading(Lookup, Writer) {
         private size_t _numPureCalls;
         private size_t _numThrowing;
         private uint _numLives;
-        private int _numUnowned;
     }
 
     package Mark mark() {
@@ -342,8 +445,7 @@ package struct Reading(Lookup, Writer) {
             _numEffects,
             _numPureCalls,
             _numThrowing,
-            _elaboration.lives.length,
-            numUnowned,
+            numLives,
         );
     }
 
@@ -353,8 +455,7 @@ package struct Reading(Lookup, Writer) {
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
-        elaboration.lives.truncate(mark._numLives);
-        numUnowned = mark._numUnowned;
+        dropLives(mark._numLives);
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -379,6 +480,11 @@ package struct Reading(Lookup, Writer) {
     package void addPureCall(in NodeIndex node) @safe @nogc nothrow pure {
         ++_numPureCalls;
         _pureCall = node;
+    }
+
+    // How many effects the code has now, to compare with later.
+    package Effects effects() const @safe @nogc nothrow pure {
+        return Effects(_numEffects, _numPureCalls, _numThrowing);
     }
 
     // Whether dmd says that the code since `mark` can throw.
@@ -463,10 +569,10 @@ package struct Reading(Lookup, Writer) {
     }
 
     // Takes what `wanted` says, which is for one expression only.
-    package CodeWriter.Destination takeWanted() @safe @nogc nothrow pure {
-        const place = wanted;
-        wanted = unplaced;
-        return place;
+    package Wanted takeWanted() @safe @nogc nothrow pure {
+        const taken = wanted;
+        wanted = Wanted.init;
+        return taken;
     }
 
     // The value `value` as one that can go into a window that opens now.
@@ -502,10 +608,7 @@ package struct Reading(Lookup, Writer) {
     }
 
     // As above, when D knows the range of the value.
-    package Value lastResult(
-        in BasicType type,
-        in imported!"snakebite.frontends.rules.ranges".Range range,
-    ) const {
+    package Value lastResult(in BasicType type, in Range range) const {
         // `auto`: it gets the range.
         auto value = lastResult(Type(type));
         value.range = range;
@@ -600,6 +703,10 @@ package struct Reading(Lookup, Writer) {
             return value;
         const place = temporary(value.type);
         store(value, place);
+        if (value.isResult)
+            foreach (i; firstTemporary .. numLives)
+                if (live(i).isNewOne(value))
+                    elaboration.lives[i].moveTo(place);
         return value.movedTo(place);
     }
 

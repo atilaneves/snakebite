@@ -286,7 +286,7 @@ private Match constantConversion(
 
 // Whether D converts a pointer to something with the qualifiers `from` to a
 // pointer to something with `to`.
-private bool canQualify(in Qualifiers from, in Qualifiers to)
+package bool canQualify(in Qualifiers from, in Qualifiers to)
     @safe @nogc nothrow pure
 {
     with (Qualifiers) {

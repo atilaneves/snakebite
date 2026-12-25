@@ -5,19 +5,20 @@ module snakebite.frontends.rules.loops;
 private:
 
 
+import snakebite.backends.bytecode.vm: IndexBase;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.bound: Bound;
 import snakebite.frontends.rules.elaboration: Local;
 import snakebite.frontends.rules.jumps:
     endBlock, endTarget, resolveContinues, startTarget;
 import snakebite.frontends.rules.lifetimes:
-    begin, construct, endExpression, endScope;
+    begin, beginExpression, construct, endExpression, endScope, StoredValue;
 import snakebite.frontends.rules.operators: Operands, writeArithmetic;
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.statements: beginExpression, Exits, Flow,
-    flowSince, qualifiersOfInferred, statement;
+import snakebite.frontends.rules.statements:
+    Exits, Flow, flowSince, qualifiersOfInferred, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Truth, Value;
+import snakebite.frontends.rules.value: Addressable, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ForeachParts, isIntegerOrVoid, Node, Operator, ParameterParts,
@@ -30,7 +31,7 @@ package Flow foreachStatement(Reading)(
     in NodeIndex node,
 ) {
     const parts = reading.parts!ForeachParts(node);
-    const firstLive = reading.elaboration.lives.length;
+    const firstLive = reading.numLives;
     const visible = reading.visible;
     // `auto`: the end of the scope is after it.
     auto result = reading.isAbsent(parts.end)
@@ -96,7 +97,7 @@ private Flow counted(Reading, Declare)(
         step(Operator.subtract);
 
     const outer = reading.visible;
-    const firstLive = reading.elaboration.lives.length;
+    const firstLive = reading.numLives;
     declareVariables();
     if (reading.isInvalid)
         return Flow.init;
@@ -448,7 +449,7 @@ private Value sliceOf(Reading)(
     Value kept = array.hasAddress && !array.isConstant
         ? array
         : hidden(reading, array);
-    kept.hasAddress = true;
+    kept.addressable = Addressable.yes;
     scope safety = reading.keepSafety;
     return sliceOfArray(reading, kept, node);
 }
@@ -497,6 +498,7 @@ private void declareElement(Reading)(
         reading.settled(castTo(reading, index, BasicType.ulong_));
     reading.loadElementAddress(
         address,
+        IndexBase.slice,
         slice.place,
         reading.factsOf(element).size,
         counter.place,
@@ -524,7 +526,7 @@ private void declareElement(Reading)(
     const place = reading.reserveVariable(reading.factsOf(type));
     construct(reading, value, place, node);
     endExpression(reading, reading.firstTemporary, node);
-    begin(reading, type, place, node);
+    begin(reading, StoredValue(type, place, node));
     declareAt(reading, node, type, place);
 }
 

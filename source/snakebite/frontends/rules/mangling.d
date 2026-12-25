@@ -13,7 +13,8 @@ import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Template;
+    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Safety,
+    Template;
 
 
 // The linker symbol of `function_`, as dmd makes it. The body of a function
@@ -23,6 +24,8 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredFunction function_,
 ) {
+    import snakebite.language.call.druntimehook: mainSymbol;
+
     // `auto`: it writes the symbol.
     auto writer = start(elaboration);
     const template_ = &elaboration.templateOf(function_.instance);
@@ -40,7 +43,7 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
         if (hasPlainSymbol(attributes.linkage))
             return elaboration.spellingOf(name);
         if (name == Identifiers.WellKnown.main_)
-            return "_Dmain";
+            return mainSymbol;
     }
     writer.put("_D");
     writer.functionName(function_.instance);
@@ -80,7 +83,7 @@ package const(char)[] mangledMeaning(Lookup)(
     in NodeIndex node,
     in Meaning meaning,
 ) {
-    import snakebite.frontends.rules.requests: functionAlone;
+    import snakebite.frontends.rules.requests: plainFunction;
 
     if (meaning.isType) {
         // `auto`: it writes the text.
@@ -95,10 +98,11 @@ package const(char)[] mangledMeaning(Lookup)(
     const template_ = &declared.template_(symbol.template_);
     const isOnly = symbol.isAlone || template_.nextOverload.isNone;
     if (template_.form == Template.Form.function_ && isOnly) {
-        const function_ = functionAlone(
+        const function_ = plainFunction(
             elaboration,
             declared,
-            meaning,
+            template_.calledWith,
+            symbol,
             symbol.template_,
         );
         return mangledFunction(elaboration, scope_, node, function_);
@@ -109,6 +113,21 @@ package const(char)[] mangledMeaning(Lookup)(
     writer.around(symbol.instance, declared);
     writer.identifier(declared.identifierOf(template_.name));
     return writer.text;
+}
+
+
+// Whether `function_` is a constructor, which gives the value that it made as a
+// function that returns `ref` does.
+package bool isConstructor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.rules.constructors: isConstructor;
+
+    return function_.hasThis && isConstructor(
+        elaboration.scopeOf(function_.instance),
+        elaboration.instance(function_.instance).template_,
+    );
 }
 
 
@@ -296,7 +315,8 @@ private struct Mangler(Lookup) {
             return type(meaning.type, Qualifiers.none);
         }
         if (meaning.isSequence) {
-            // `auto`: a new sequence can move the items.
+            // Not one slice of the items: an argument can add a sequence,
+            // which moves them.
             foreach (i; 0 .. _elaboration.itemsOf(meaning).length)
                 argument(scope_, node, _elaboration.itemsOf(meaning)[i]);
             return;
@@ -363,24 +383,26 @@ private struct Mangler(Lookup) {
             output.put('M');
         qualifiers(attributes.qualifiers);
         output.put(letterOf(attributes.linkage));
-        const isConstructor = scope_.identifierOf(template_.name)
-            == Identifiers.WellKnown.__ctor_;
-        const result = isConstructor
+        const givesThis = isConstructor(*_elaboration, function_);
+        const result = givesThis
             ? _elaboration.qualified(
-                _elaboration.parameters[function_.firstParameter].type,
+                _elaboration.parametersOf(function_)[0].type,
                 Qualifiers.none,
             )
             : function_.returnType;
-        const returnsRef = function_.returnsPlace || isConstructor;
+        const returnsRef = function_.returnsPlace || givesThis;
         functionAttributes(function_, attributes, result, returnsRef);
 
-        const first = function_.firstParameter + function_.hasThis;
+        // `this` has no node in the text.
+        const parameters =
+            _elaboration.parametersOf(function_)[function_.hasThis .. $];
         uint numDone;
-        const isTyped = template_.variadic == Template.Variadic.typed;
+        const isTyped =
+            template_.extraArguments == Template.ExtraArguments.typed;
         foreach (node; scope_.calledWith(
             _elaboration.instance(function_.instance).template_,
         )) {
-            const parameter = _elaboration.parameters[first + numDone++];
+            const parameter = parameters[numDone++];
             // `auto`: it loses what D does not count.
             auto storage = scope_.storageOf(node);
             const isLast = numDone == template_.numCalledWith;
@@ -399,7 +421,7 @@ private struct Mangler(Lookup) {
                 storage.isIn ? Qualifiers.const_ : Qualifiers.none,
             );
         }
-        output.put(endOf(template_.variadic));
+        output.put(endOf(template_.extraArguments));
         if (withResult)
             type(result, Qualifiers.none);
     }
@@ -429,7 +451,7 @@ private struct Mangler(Lookup) {
         // `scope` says nothing of a value that refers to nothing.
         const isScope = attributes.isScope && (!function_.hasThis
             || hasPointers(_elaboration
-                .parameters[function_.firstParameter].type));
+                .parametersOf(function_)[0].type));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
         const isReturn = attributes.isReturn
@@ -445,7 +467,7 @@ private struct Mangler(Lookup) {
         }
         if (attributes.isLive)
             output.put("Nm");
-        if (attributes.isTrusted)
+        if (attributes.safety == Safety.trusted)
             output.put("Ne");
         else if (findings.isSafe)
             output.put("Nf");
@@ -555,7 +577,8 @@ private char letterOf(in BasicType type) @safe @nogc nothrow pure {
         case float_: return 'f';
         case double_: return 'd';
         case real_: return 'e';
-        case null_, noreturn_: internalFailure;
+        case null_, noreturn_:
+            internalFailure("this basic type has no letter of its own");
     }
 }
 
@@ -578,9 +601,11 @@ private char letterOf(in Linkage linkage) @safe @nogc nothrow pure {
 
 
 // What ends the parameters of a function.
-private char endOf(in Template.Variadic variadic) @safe @nogc nothrow pure {
-    final switch (variadic) with (Template.Variadic) {
-        case no: return 'Z';
+private char endOf(in Template.ExtraArguments extraArguments)
+    @safe @nogc nothrow pure
+{
+    final switch (extraArguments) with (Template.ExtraArguments) {
+        case none: return 'Z';
         case untyped: return 'Y';
         case typed: return 'X';
     }

@@ -10,7 +10,7 @@ import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, TypedValue, VariableIndex;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -201,14 +201,14 @@ private bool readInitial(Lookup)(
     ref Elaboration!Lookup elaboration,
     in VariableIndex index,
 ) {
-    import snakebite.frontends.rules.statements: hasInitial;
+    import snakebite.frontends.rules.aggregates: hasDefault;
 
     const variable = elaboration.variableAt(index);
     const scope_ = elaboration.scopeOf(variable);
     const parts = scope_.parts!StaticVariableParts(variable.node);
     if (scope_.isAbsent(parts.initializer))
         return variable.record.isExtern || variable.record.isUninitialized
-            || hasInitial(elaboration, variable.type);
+            || hasDefault(elaboration, variable.type);
     if (!elaboration.isOfFunctions(variable.type))
         scope_.notImplemented(variable.node, "a variable of this type");
     if (isInParts(elaboration, scope_, parts.initializer, variable.type))
@@ -324,7 +324,7 @@ package Value variableValue(Reading)(
         return storedVariable(reading, index, node);
     // `auto`: it is the value of a variable.
     auto value = valueOfTyped(elaboration.valueOf(initial));
-    value.hasAddress = true;
+    value.addressable = Addressable.yes;
     return value;
 }
 

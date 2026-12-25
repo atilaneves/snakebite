@@ -74,7 +74,7 @@ package uint startTarget(Reading)(ref Reading reading, in bool isLoop) {
     elaboration.targets.put(Target(
         isLoop: isLoop,
         label: reading.takeLabel,
-        firstLive: elaboration.lives.length,
+        firstLive: reading.numLives,
     ));
     return index;
 }
@@ -178,7 +178,7 @@ package Flow gotoStatement(Reading)(ref Reading reading, in NodeIndex node) {
         name: name,
         node: node,
         lastVariable: reading.visible.last,
-        numLives: elaboration.lives.length,
+        numLives: reading.numLives,
         isWritten: reading.isWritten,
     );
     const jump = reading.jump;
@@ -217,7 +217,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
         name: name,
         place: place,
         lastVariable: visible,
-        firstLive: elaboration.lives.length,
+        firstLive: reading.numLives,
         isWritten: reading.isWritten,
     ));
     foreach (index; reading.firstGoto .. elaboration.gotos.length) {
@@ -232,7 +232,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
         if (forward.isWritten && !reading.isWritten)
             stopAtUnwritten(reading, node);
-        if (forward.numLives != elaboration.lives.length)
+        if (forward.numLives != reading.numLives)
             reading.notImplemented(
                 forward.node,
                 "a `goto` out of the scope of a variable with a destructor",

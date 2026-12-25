@@ -75,10 +75,7 @@ private Nullable!Named namedAt(Lookup)(
     const item = scope_.node(node);
     if (item.isOperator)
         return Named.nothing.nullable;
-    const canBeOfWith = elaboration.withs.length != 0
-        && (item.kind == Node.Kind.slot || item.kind == Node.Kind.name);
-    if (canBeOfWith && memberOfWith(elaboration, scope_, node)
-            != Meaning.unset)
+    if (memberOfWith(elaboration, scope_, node) != Meaning.unset)
         return Nullable!Named.init;
     // Another expression that has a value can name something.
     final switch (item.kind) with (Node.Kind) {

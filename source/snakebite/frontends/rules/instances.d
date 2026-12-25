@@ -71,7 +71,9 @@ package struct Instances {
         _index = HashIndex!RequestIndex(numExpected);
     }
 
-    package Instance instance(in InstanceIndex index) const @nogc {
+    package ref const(Instance) instance(in InstanceIndex index) const return
+        @nogc
+    {
         return _items[index];
     }
 

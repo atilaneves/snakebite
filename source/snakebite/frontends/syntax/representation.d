@@ -20,6 +20,7 @@ import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
 import snakebite.frontends.syntax.versions: Versions;
 import snakebite.ffi.argumentplan: Linkage;
+import std.typecons: Nullable;
 
 
 // The types that a keyword names and that this frontend has, `typeof(null)`
@@ -238,10 +239,10 @@ package(snakebite.frontends) struct Node {
     }
 
     package(snakebite.frontends) Kind kind;
-    // Whether the node, which has children, or a descendant of it can assign to
-    // something. A name can mean a function, which the rules find out. The
-    // parser knows this when it has read the node, so that a rule reads a node
-    // again only when it can.
+    // Whether the node or a descendant of it can assign to something. A name
+    // can, but for one of a variable: it can mean a function, which the rules
+    // find out. The parser knows this when it has read the node, so that a rule
+    // reads a node again only when it can.
     package(snakebite.frontends) bool assigns;
     // The second value of a node that has two, or the one of a parent.
     private ushort _small;
@@ -262,7 +263,10 @@ package(snakebite.frontends) struct Node {
     }
 
     package static Node ofName(in NameIndex name) @safe @nogc nothrow pure {
-        return Node(Kind.name, /*small*/ 0, name.value);
+        // `auto`: it gets the flag.
+        auto node = Node(Kind.name, /*small*/ 0, name.value);
+        node.assigns = true;
+        return node;
     }
 
     package static Node ofInteger(in BasicType type, in LiteralIndex literal)
@@ -290,7 +294,10 @@ package(snakebite.frontends) struct Node {
     package static Node ofSlot(in SlotUse use, in NameIndex name)
         @safe @nogc nothrow pure
     {
-        return Node(Kind.slot, use.packed, name.value);
+        // `auto`: it gets the flag.
+        auto node = Node(Kind.slot, use.packed, name.value);
+        node.assigns = true;
+        return node;
     }
 
     package static Node ofPlainName(in NameIndex name)
@@ -915,7 +922,8 @@ package(snakebite.frontends) struct NamedArgumentParts {
 
 
 // The keyword is a `typeKeyword`. The record is the one of the scope of the
-// members, a `Template` of the form `members`, whose body is `members`.
+// members, a `Template` of the form `members`, whose body is `members`. It is
+// absent when the struct has only fields and does not use their names.
 package(snakebite.frontends) struct AggregateParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex keyword;
@@ -1036,6 +1044,14 @@ package(snakebite.frontends) struct PassedAs {
     // Whether the text says more: see `Representation.storageOf`.
     package(snakebite.frontends) bool hasStorage;
 
+    // Whether the parameter is so for an argument, which has an address when
+    // `hasAddress`.
+    package(snakebite.frontends) bool isRefFor(in bool hasAddress) const
+        @safe @nogc nothrow pure
+    {
+        return isRef && (!isAuto || hasAddress);
+    }
+
     private static PassedAs unpacked(in ushort bits)
         @safe @nogc nothrow pure
     {
@@ -1107,6 +1123,18 @@ package(snakebite.frontends) struct ForeachUse {
 }
 
 
+// What a function says of the safety of its memory.
+package(snakebite.frontends) enum Safety : ubyte {
+    // Nothing: D finds it out, or takes the function for a `@system` one.
+    inferred,
+    // A promise that D checks.
+    safe,
+    // A promise that D does not check.
+    trusted,
+    system,
+}
+
+
 // What a variable that is not in the frame of a function says of its storage.
 package(snakebite.frontends) struct VariableRecord {
     // Whether all threads have one storage of it, although its type does not
@@ -1127,17 +1155,14 @@ package(snakebite.frontends) struct VariableRecord {
 package(snakebite.frontends) struct FunctionAttributes {
     // Whether a call gives the place of a value and no copy.
     package(snakebite.frontends) bool isRef;
-    // Whether it has `auto`. With `isRef`, a call gives a place only when the
-    // body does.
+    // With `isRef`, a call gives a place only when the body does. Without it,
+    // the function must have no type.
     package(snakebite.frontends) bool isAuto;
+    package(snakebite.frontends) Safety safety;
     // Each of these is a promise that D checks.
-    package(snakebite.frontends) bool isSafe;
     package(snakebite.frontends) bool isPure;
     package(snakebite.frontends) bool isNothrow;
     package(snakebite.frontends) bool isNogc;
-    // A function that says `@safe` for itself, which D does not check.
-    package(snakebite.frontends) bool isTrusted;
-    package(snakebite.frontends) bool isSystem;
     // Of a member of a struct: the qualifiers of the value that it is called
     // on.
     package(snakebite.frontends) Qualifiers qualifiers;
@@ -1166,11 +1191,7 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool hasPromise() const
         @safe @nogc nothrow pure
     {
-        return isSafe || isPure || isNothrow || isNogc;
-    }
-
-    private bool hasSafety() const @safe @nogc nothrow pure {
-        return isSafe || isTrusted || isSystem;
+        return safety == Safety.safe || isPure || isNothrow || isNogc;
     }
 
     // These attributes of a declaration with those that the text around it,
@@ -1180,11 +1201,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     {
         // Not `auto`, which is `const` here: it gets more.
         FunctionAttributes result = this;
-        if (!hasSafety) {
-            result.isSafe = outer.isSafe;
-            result.isTrusted = outer.isTrusted;
-            result.isSystem = outer.isSystem;
-        }
+        if (safety == Safety.inferred)
+            result.safety = outer.safety;
         if (linkage == Linkage.default_)
             result.linkage = outer.linkage;
         result.isPure = isPure || outer.isPure;
@@ -1216,9 +1234,7 @@ package(snakebite.frontends) struct FunctionAttributes {
     // Those that the text around a struct gives the members of it.
     package FunctionAttributes ofMembers() const @safe @nogc nothrow pure {
         const FunctionAttributes result = {
-            isSafe: isSafe,
-            isTrusted: isTrusted,
-            isSystem: isSystem,
+            safety: safety,
             linkage: linkage,
         };
         return result;
@@ -1254,8 +1270,8 @@ package(snakebite.frontends) struct Template {
 
     // Whether a call can give a function more arguments than the parameters
     // that have a type and a name.
-    package(snakebite.frontends) enum Variadic : ubyte {
-        no,
+    package(snakebite.frontends) enum ExtraArguments : ubyte {
+        none,
         // `...` alone: the function finds out what it gets.
         untyped,
         // `T[] a...`: the last parameter gets the rest of the arguments.
@@ -1287,7 +1303,7 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) NodeIndex calledWith;
     package(snakebite.frontends) NodeIndex calledWithEnd;
     package(snakebite.frontends) uint numCalledWith;
-    package(snakebite.frontends) Variadic variadic;
+    package(snakebite.frontends) ExtraArguments extraArguments;
     // Of a function. For another form, what the text around it gives the
     // functions in it.
     package(snakebite.frontends) FunctionAttributes attributes;
@@ -1342,6 +1358,8 @@ package(snakebite.frontends) struct TemplateName {
         // It is in a branch of a `static if`, so the other branch can declare
         // it too.
         conditional,
+        // A variable or a parameter of the function, in each instance.
+        variable,
         other,
     }
 
@@ -1407,10 +1425,9 @@ package struct AttributeGroup {
     package uint start;
     // The one around it, or the one before it that applies too, or none.
     package GroupIndex outer;
-    // The attributes with those of `outer`, when `isRead`: only a use of a
+    // The attributes with those of `outer`, or null until a use of a
     // declaration asks for them.
-    package FunctionAttributes attributes;
-    package bool isRead;
+    package Nullable!FunctionAttributes attributes;
 }
 
 
@@ -1630,7 +1647,6 @@ package(snakebite.frontends) struct Representation {
         in FunctionAttributes attributes,
     ) @safe @nogc nothrow pure {
         _groups[index].attributes = attributes;
-        _groups[index].isRead = true;
     }
 
     // What the text says of the parameter at `node` besides `Node.passedAs`.

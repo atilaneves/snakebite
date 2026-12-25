@@ -9,6 +9,7 @@ import snakebite.backends.bytecode.runner: Runner;
 import snakebite.frontends.fused.modules: Modules;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
+import snakebite.language.call.druntimehook: DruntimeHook;
 import snakebite.native.address: Address;
 import snakebite.native.staticstore: Placed;
 import snakebite.native.value: TypeFacts;
@@ -133,7 +134,7 @@ private struct Compilation {
     }
 
     package(snakebite.frontends) auto planOf(
-        in imported!"snakebite.language.call.druntimehook".DruntimeHook hook,
+        in DruntimeHook hook,
     ) {
         static import snakebite.language.call.druntimehook;
 
@@ -146,11 +147,7 @@ private struct Compilation {
         in char[] symbol,
         in char[] declaredBy,
     ) {
-        // `auto`: the plan finds the address of the symbol at the first call.
-        auto store = _plans.store;
-        enum noDistance = 0;
-        auto name = store.names.named(symbol, noDistance, declaredBy);
-        return store.plan(signature, name);
+        return _plans.store.planOfSymbol(signature, symbol, declaredBy);
     }
 
     // Gives `function_` the code of `writer`.
@@ -168,13 +165,10 @@ private struct Compilation {
         layout.name = nameOf(elaboration, function_);
         layout.parameters = _hostArguments.take(function_.numParameters);
         _shapes.truncate(0);
-        foreach (i, ref argument; layout.parameters) {
-            const parameter =
-                elaboration.parameters[
-                    cast(uint) (function_.firstParameter + i)];
+        foreach (i, parameter; elaboration.parametersOf(function_)) {
             const kind = elaboration.kindOf(parameter.type);
             const facts = factsOf(elaboration, parameter);
-            argument =
+            layout.parameters[i] =
                 HostCallLayout.Argument.of(parameter.offset, facts);
             // Nothing calls one from native code but `main`, which has none
             // of the other types.
@@ -358,7 +352,7 @@ private struct Compilation {
         if (function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
-        if (function_.isElsewhere)
+        if (function_.isCompiled)
             modules.syntaxOf(Modules.root)
                 .notImplementedAt(/*position*/ 0, "a `main` with no body");
         const linkage =

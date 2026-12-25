@@ -583,10 +583,13 @@ private NativeSignature signatureOf(
     scope imported!"snakebite.frontend.ast".Type[] extraArgumentTypes,
     in bool isVariadicCall,
 ) {
-    import snakebite.ffi.abi: parameterOf, setResult;
-    import snakebite.ffi.argumentplan: supported;
+    import snakebite.ffi.abi:
+        NativeArgument, NativeCallee, signatureOfCall = signatureOf;
+    import snakebite.ffi.argumentplan: isVariadicOfC, supported;
     import snakebite.ffi.dmdtype: DmdType, linkageOf;
     import snakebite.frontend.ast: LINK, nextOf, STC, VarArg;
+    import std.algorithm.iteration: map;
+    import std.range: chain, iota;
     import std.conv: text;
 
     static if (!supported)
@@ -643,8 +646,7 @@ private NativeSignature signatureOf(
         // classifies like any other declared parameter below, through the
         // ordinary `prepare`/`.of` path.
         const isCVariadic = type.parameterList.varargs == VarArg.variadic
-            && (linkage == LINK.c || linkage == LINK.cpp
-                || linkage == LINK.system || linkage == LINK.objc);
+            && linkageOf(linkage).isVariadicOfC;
         // dmd's own frontend semantic (`dmd.expressionsem.
         // functionParameters`) inserts `_arguments` - a `TypeInfo_Tuple`
         // reference describing the call's own extra argument types - as
@@ -669,11 +671,6 @@ private NativeSignature signatureOf(
                     "` without its call-site argument types"),
             );
 
-        NativeSignature signature;
-        signature.linkage = linkageOf(linkage);
-        signature.hasContext = hasContext;
-        signature.variadic = type.parameterList.varargs == VarArg.variadic;
-        signature.variadicCall = isVariadicCall;
         // A `ref` return hands back the *address* of the result in the
         // return register, not the result: that address is what travels,
         // whatever `type.nextOf` says, so the return is a pointer and
@@ -681,25 +678,32 @@ private NativeSignature signatureOf(
         // The caller gets the address and reads the value through it -
         // the call adapter in `ffi.call` applies this same convention to
         // interpreted and native callees.
-        setResult(signature, DmdType(type.nextOf), type.isRef != 0);
-
-        foreach (i; 0 .. type.parameterList.length) {
-            // A `ref` parameter occupies a pointer slot in the caller's
-            // frame - the address of the argument's own storage, not a
-            // copy of its value (see `FrameLayout.of` in
-            // `language/layout/frame.d`, which lays such a slot out the
-            // same way). That address is the value that travels, so the
-            // argument is one pointer register whatever
-            // `parameterList[i].type` - the *pointee* type - would
-            // classify as.
+        // `auto`: a dmd type cannot be `const`.
+        auto callee = NativeCallee!DmdType(
+            linkage: linkageOf(linkage),
+            hasContext: hasContext,
+            isVariadic: type.parameterList.varargs == VarArg.variadic,
+            isVariadicCall: isVariadicCall,
+            result: DmdType(type.nextOf),
+            returnsAddress: type.isRef != 0,
+        );
+        // A `ref` parameter occupies a pointer slot in the caller's
+        // frame - the address of the argument's own storage, not a
+        // copy of its value (see `FrameLayout.of` in
+        // `language/layout/frame.d`, which lays such a slot out the
+        // same way). That address is the value that travels, so the
+        // argument is one pointer register whatever
+        // `parameterList[i].type` - the *pointee* type - would
+        // classify as.
+        // `auto`: a dmd type cannot be `const`.
+        auto declared = iota(type.parameterList.length).map!((i) {
             const storageClass = type.parameterList[i].storageClass;
-            signature.parameters ~= parameterOf(
+            return NativeArgument!DmdType(
                 DmdType(type.parameterList[i].type),
-                (storageClass & (STC.ref_ | STC.out_)) != 0,
-                (storageClass & STC.lazy_) != 0,
+                isIndirect: (storageClass & (STC.ref_ | STC.out_)) != 0,
+                isLazy: (storageClass & STC.lazy_) != 0,
             );
-        }
-
+        });
         // A variadic call site's own extra arguments classify exactly
         // like a named parameter (ADR-0010's C-variadics paragraph).
         //
@@ -707,14 +711,10 @@ private NativeSignature signatureOf(
         // pool-entry swap (`callWithCallbacks`) a declared parameter of
         // that shape gets: its type is known at this call site, which is
         // all the swap needs.
-        foreach (extraType; extraArgumentTypes)
-            signature.parameters ~= parameterOf(
-                DmdType(extraType),
-                /*isIndirect*/ false,
-                /*isLazy*/ false,
-            );
-
-        return signature;
+        // `auto`: a dmd type cannot be `const`.
+        auto extra = extraArgumentTypes
+            .map!(extraType => NativeArgument!DmdType(DmdType(extraType)));
+        return signatureOfCall(callee, declared.chain(extra));
     }
 }
 

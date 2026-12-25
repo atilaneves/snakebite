@@ -45,8 +45,8 @@ public enum Definition {
 // - `definitionOfOuter`: where the function around it is defined, or null when
 //   it is in none;
 // - `isLiteral`: whether it is a function literal;
-// - `isInstantiated`: whether it is in a template instance;
-// - `isExecuted`: whether a backend can execute it.
+// - `isExecutedInstance`: whether it is in a template instance, and a backend
+//   can execute it.
 public Definition definitionOf(Declaration)(Declaration declaration) {
     if (declaration.isWithoutBody || declaration.isExtern)
         return Definition.definedElsewhere;
@@ -59,7 +59,7 @@ public Definition definitionOf(Declaration)(Declaration declaration) {
             : outer.get;
     if (declaration.isLiteral)
         return Definition.rootOrElsewhere;
-    return declaration.isInstantiated && declaration.isExecuted
+    return declaration.isExecutedInstance
         ? Definition.rootOrElsewhere
         : Definition.definedElsewhere;
 }
