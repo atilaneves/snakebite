@@ -188,7 +188,9 @@ package Meaning ofType(Lookup)(
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.enums: memberOf;
     import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.strings: textMeaning;
     import snakebite.frontends.rules.typeconversions: isFloating;
+    import snakebite.frontends.rules.typenames: nameOf;
 
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.enum_) {
@@ -252,7 +254,12 @@ package Meaning ofType(Lookup)(
             if (type.isBasic)
                 return Meaning.invalid;
             break;
-        case mangleof_.value, stringof_.value, offsetof_.value, classinfo_.value:
+        case stringof_.value:
+            return textMeaning(
+                elaboration,
+                nameOf(elaboration, scope_, node, type),
+            );
+        case mangleof_.value, offsetof_.value, classinfo_.value:
             break;
         default:
             // No other name is a member of a type of the language.

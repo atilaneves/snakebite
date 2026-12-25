@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -107,8 +107,7 @@ package Meaning declaredName(Lookup)(
     in NodeIndex node,
     in Meaning meaning,
 ) {
-    import snakebite.frontends.syntax.representation:
-        AggregateParts, EnumTypeParts;
+    import snakebite.frontends.rules.typenames: nameOfDeclared;
 
     final switch (meaning.kind) with (Meaning.Kind) {
         case none:
@@ -134,12 +133,7 @@ package Meaning declaredName(Lookup)(
                     scope_.notImplemented(node, "the name of this type");
                 return Meaning.invalid;
             }
-            const own = elaboration.scopeOfDeclared(type);
-            const declaration = elaboration.declaredType(type).node;
-            const name = kind.isAggregate
-                ? own.parts!AggregateParts(declaration).name
-                : own.parts!EnumTypeParts(declaration).name;
-            return nameMeaning(elaboration, own.identifierAt(name));
+            return nameMeaning(elaboration, nameOfDeclared(elaboration, type));
         }
         case value, sequence, function_, local, runtime, container,
                 module_, package_:
@@ -167,9 +161,7 @@ private Meaning nameMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.strings: stringTypeOf;
+    import snakebite.frontends.rules.strings: textMeaning;
 
-    const bits = elaboration.ofText(elaboration.spellingOf(name));
-    const type = stringTypeOf(elaboration, BasicType.char_);
-    return elaboration.ofValue(TypedValue(type, bits));
+    return textMeaning(elaboration, elaboration.spellingOf(name));
 }
