@@ -364,6 +364,7 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 
 
 private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.checking: stopAtTemplate;
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
@@ -374,6 +375,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return reading.invalid;
     if (type.get.isAny(BasicType.void_)) {
         discarded(reading, parts.operand);
+        stopAtTemplate(reading, parts.operand);
         return Value.init;
     }
     const value = valueOperand(reading, parts.operand);
