@@ -123,8 +123,7 @@ private Operands operandsInMemory(Reading)(
             parts.left,
         );
         if (!reading.isInvalid)
-            operands.left =
-                reading.settled(anyOperand(reading, parts.left));
+            operands.left = reading.settled(anyOperand(reading, parts.left));
         return operands;
     }
     operands.right = reading.settled(anyOperand(reading, parts.right));

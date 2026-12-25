@@ -580,8 +580,7 @@ private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.order: canAssign, isOrderSeen;
 
     const parts = reading.parts!IndexParts(node);
-    const isIndexVariable =
-        reading.node(parts.index).kind == Node.Kind.slot;
+    const isIndexVariable = reading.node(parts.index).kind == Node.Kind.slot;
     const isSeen = isOrderSeen(reading, parts.base, parts.index)
         || isOrderSeen(reading, parts.index, parts.base)
         || (isIndexVariable && canAssign(reading, parts.base));
@@ -1169,8 +1168,7 @@ private SliceOperands sliceOperands(Reading)(
     const parts = reading.parts!SliceParts(node);
     const isSlice = isSliceValue(reading, array);
     const runsOnce = isSeen && reading.runsOnceSince(start);
-    const isReadAgain =
-        isSeen && !runsOnce && reading.hasCodeSince(start);
+    const isReadAgain = isSeen && !runsOnce && reading.hasCodeSince(start);
     const needsLength = hasLength(reading, node);
     // `auto`: the rules can read it again.
     auto elements = reading.settled(array);

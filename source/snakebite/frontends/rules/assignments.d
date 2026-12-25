@@ -259,13 +259,11 @@ package Value compoundAssignment(Reading)(
         return reading.invalid;
 
     // The right operand comes first: its effects can change the target.
-    const value = timed.finish!numberTargetOf(
-        reading,
-        parts.target,
-        type.basic == BasicType.bool_
-            ? reading.settled(converted(reading, parts.value, type))
-            : lastOperand(reading, parts.value),
-    );
+    const operand = type.basic == BasicType.bool_
+        ? reading.settled(converted(reading, parts.value, type))
+        : lastOperand(reading, parts.value);
+    const value =
+        timed.finish!numberTargetOf(reading, parts.target, operand);
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
