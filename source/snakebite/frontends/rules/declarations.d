@@ -12,7 +12,7 @@ import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    AliasParts, EnumConstantParts, Node, ParameterUse, StaticForeachParts,
+    AliasParts, EnumConstantParts, Node, ParameterUse, ForeachParts,
     StaticIfParts, TemplateParameterParts, TemplateParts;
 
 
@@ -582,7 +582,7 @@ private bool declareEach(Lookup)(
 ) {
     import snakebite.frontends.rules.loops: eachElement;
 
-    const body_ = scope_.parts!StaticForeachParts(node).body_;
+    const body_ = scope_.parts!ForeachParts(node).body_;
     return eachElement(
         elaboration,
         scope_,

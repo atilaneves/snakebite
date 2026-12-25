@@ -204,7 +204,7 @@ package(snakebite.frontends) struct Node {
         staticIf,        // `StaticIfParts`
         // The slot is that of the element; the index, if there is one, has
         // the next slot.
-        staticForeach,   // `StaticForeachParts`; `memberSlot`
+        staticForeach,   // `ForeachParts`; `memberSlot`
         staticAssert,    // condition
     }
 
@@ -885,7 +885,7 @@ package(snakebite.frontends) struct StaticIfParts {
 
 
 // The end is that of a range of numbers.
-package(snakebite.frontends) struct StaticForeachParts {
+package(snakebite.frontends) struct ForeachParts {
     package(snakebite.frontends) NodeIndex form;
     package(snakebite.frontends) NodeIndex sequence;
     package(snakebite.frontends) NodeIndex end; // can be absent

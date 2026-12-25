@@ -181,6 +181,9 @@ package Meaning oneMeaningOf(Lookup)(
     if (scope_.node(node).kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
     const meaning = meaningOf(elaboration, scope_, node);
+    // Most are one.
+    if (meaning.isValue)
+        return meaning;
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
@@ -203,6 +206,8 @@ package Meaning valueMeaningOf(Lookup)(
     import snakebite.frontends.rules.evaluation: evaluated;
 
     const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
+    if (meaning.isValue)
+        return meaning;
     const isFunction = meaning.isFunction
         || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
     return isFunction
@@ -537,6 +542,7 @@ package Meaning indexed(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
+    import snakebite.frontends.rules.evaluation: withValue;
     import std.range.primitives: empty;
 
     const parts = scope_.parts!IndexParts(node);
@@ -565,7 +571,8 @@ package Meaning indexed(Lookup)(
         return Meaning.invalid;
     checkBrackets(elaboration, scope_, base.type, node);
 
-    const index = meaningOf(elaboration, scope_, parts.index);
+    const meaning = meaningOf(elaboration, scope_, parts.index);
+    const index = withValue(elaboration, scope_, meaning, parts.index);
     // D has no table whose keys are a sequence.
     if (index.isSequence)
         return Meaning.invalid;

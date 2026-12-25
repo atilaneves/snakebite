@@ -21,8 +21,6 @@ import snakebite.stack.frames: FrameStack;
 // instruction does not say.
 package(snakebite) struct Guard {
     package(snakebite) enum Kind : ubyte {
-        // D refuses the operation.
-        refused,
         // This frontend does not know if D permits the operation. `construct`
         // is what the host calls it, and `node` is where it is.
         stop,
@@ -235,6 +233,11 @@ private struct Check {
     // mask of `1 << Field`.
     private ubyte places;
     private Hazard hazard;
+    // Whether the right operand is a value and not the place of one.
+    private bool isRightConstant;
+    // Whether the instruction returns a value of the frame. If not, the value
+    // is at the place that the caller gave already.
+    private bool isResultInFrame;
 }
 
 
@@ -291,7 +294,8 @@ package(snakebite) struct GuardedFunction {
         GuardedHost* host,
     ) {
         // The copy changes only its instructions.
-        Function own = *cast(Function*) compiled;
+        // `auto`: it gets them.
+        auto own = *cast(Function*) compiled;
         own.instructions = compiled.instructions.dup;
         const distance = cast(size_t) own.instructions.ptr
             - cast(size_t) compiled.instructions.ptr;
@@ -313,6 +317,8 @@ package(snakebite) struct GuardedFunction {
                 handler: cast(Instruction.Handler) form.plain,
                 places: placesOf(instruction, *form),
                 hazard: form.hazard,
+                isRightConstant: !(form.storage & 1 << Field.right),
+                isResultInFrame: form.general is &opReturn,
             };
             if (form.hazard == Hazard.address)
                 noteAddress(instruction, *form);
@@ -354,6 +360,9 @@ package(snakebite) struct GuardedFunction {
     // of the place of the result are of the VM.
     private ubyte placesOf(in Instruction instruction, in HandlerForm form) {
         ubyte places;
+        // A run refuses it in any case, and its result has no place.
+        if (form.hazard == Hazard.nativeCall)
+            return places;
         foreach (field; [Field.destination, Field.source, Field.right]) {
             const bit = 1 << field;
             const operand = *instruction.operandOf(field);
@@ -416,8 +425,6 @@ package(snakebite) struct GuardedFunction {
         if (check.guardEnd != 0) {
             const guard = _guards[check.guardEnd - 1];
             final switch (guard.kind) with (Guard.Kind) {
-                case refused:
-                    return Outcome.refused;
                 case stop:
                     _host.stopAt(_key, guard.node, guard.construct);
                     break;
@@ -435,15 +442,15 @@ package(snakebite) struct GuardedFunction {
             case signedDivision:
                 return isDivision(
                     loadSigned(operandStorage(frame, pc.source), pc.width),
-                    loadSigned(rightOf(pc, frame), pc.width),
+                    loadSigned(rightOf(check, pc, frame), pc.width),
                     pc.width,
                 );
             case unsignedDivision:
-                return loadUnsigned(rightOf(pc, frame), pc.width) == 0
+                return loadUnsigned(rightOf(check, pc, frame), pc.width) == 0
                     ? Outcome.refused
                     : Outcome.permitted;
             case shift:
-                return loadUnsigned(rightOf(pc, frame), pc.width)
+                return loadUnsigned(rightOf(check, pc, frame), pc.width)
                         >= pc.width * numBitsPerByte
                     ? Outcome.refused
                     : Outcome.permitted;
@@ -455,22 +462,24 @@ package(snakebite) struct GuardedFunction {
                     ? Outcome.refused
                     : Outcome.permitted;
             case return_:
-                return outcomeOfResult(pc, active, frame);
+                return outcomeOfResult(check, pc, active, frame);
             case nativeCall:
-                // The compiler records what D does with each native call.
-                if (check.guardEnd == 0)
-                    internalFailure("a native call has no guard");
-                return Outcome.permitted;
+                // D has no source of a native function to run. The only ones
+                // here are those of druntime that report a failed check.
+                return Outcome.refused;
             case none, windowCall, address:
                 return Outcome.permitted;
         }
     }
 
-    private const(ubyte)* rightOf(const(Instruction)* pc, ubyte* frame) const {
-        const form = handlerForms.find(checkAt(pc).handler);
-        return form.storage & 1 << Field.right
-            ? operandStorage(frame, pc.sourceWidth)
-            : cast(const(ubyte)*) pc.sourceWidth;
+    private static const(ubyte)* rightOf(
+        in Check check,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        return check.isRightConstant
+            ? cast(const(ubyte)*) pc.sourceWidth
+            : operandStorage(frame, pc.sourceWidth);
     }
 
     private static Outcome isDivision(
@@ -606,12 +615,12 @@ package(snakebite) struct GuardedFunction {
     }
 
     private Outcome outcomeOfResult(
+        in Check check,
         const(Instruction)* pc,
         Activation* active,
         ubyte* frame,
     ) {
-        const form = handlerForms.find(checkAt(pc).handler);
-        const value = form.general is &opReturn
+        const value = check.isResultInFrame
             ? operandStorage(frame, pc.source)
             : cast(const(ubyte)*) active.returnPlace;
         Outcome outcome;

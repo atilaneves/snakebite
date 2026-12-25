@@ -777,8 +777,6 @@ package(snakebite) struct CodeWriter {
         code.callSites ~=
             CallSite.native(plan, arguments, /*returnWidth*/ 0);
         ++code.hookSites;
-        // A hook that takes the place of a failed check.
-        guardNext(Guard.Kind.refused);
         emit(&opCall, discardResult, code.callSites.length - 1, 0);
     }
 
@@ -1134,24 +1132,18 @@ package(snakebite) struct CodeWriter {
     package(snakebite) struct Position {
         private size_t _numInstructions;
         private size_t _numRelocs;
-        private size_t _numGuards;
 
         private Position opBinary(string op)(in Position other) const
         if (op == "+" || op == "-")
         {
             return mixin("Position(_numInstructions ", op,
                 " other._numInstructions, _numRelocs ", op,
-                " other._numRelocs, _numGuards ", op,
-                " other._numGuards)");
+                " other._numRelocs)");
         }
     }
 
     package(snakebite) Position position() const @safe @nogc nothrow pure {
-        return Position(
-            numInstructions,
-            code.relocs.length,
-            _guards.data.length,
-        );
+        return Position(numInstructions, code.relocs.length);
     }
 
     // The code of one part of an expression.
@@ -1183,8 +1175,13 @@ package(snakebite) struct CodeWriter {
             return boundary;
         const early = Part(first, middle);
         const late = Part(middle, end);
+        // `auto`: they change places.
+        auto earlyGuards = guardsOf(early);
+        auto lateGuards = guardsOf(late);
         shift(early, early, boundary);
         shift(late, late, first);
+        shift(earlyGuards, early, boundary);
+        shift(lateGuards, late, first);
         bringToFront(
             code.instructions.data
                 [first._numInstructions .. middle._numInstructions],
@@ -1194,10 +1191,7 @@ package(snakebite) struct CodeWriter {
             code.relocs[first._numRelocs .. middle._numRelocs],
             code.relocs[middle._numRelocs .. $],
         );
-        bringToFront(
-            _guards.data[first._numGuards .. middle._numGuards],
-            _guards.data[middle._numGuards .. $],
-        );
+        bringToFront(earlyGuards, lateGuards);
         if (_callsEnd > first._numInstructions)
             _callsEnd = numInstructions;
         // A jump to the end of a part can go to the end of the code now.
@@ -1215,9 +1209,12 @@ package(snakebite) struct CodeWriter {
         foreach (i; part.first._numRelocs .. part.end._numRelocs)
             if (code.relocs[i].place.section == Place.Section.instruction)
                 code.relocs ~= code.relocs[i];
-        foreach (i; part.first._numGuards .. part.end._numGuards)
-            _guards ~= _guards[i];
-        shift(Part(start, position), part, start);
+        const repeated = Part(start, position);
+        shift(repeated, part, start);
+        // A copy, because the array can move.
+        foreach (guard; guardsOf(part).dup)
+            _guards ~= guard;
+        shift(_guards.data[$ - guardsOf(part).length .. $], part, start);
         _lastTarget = numInstructions;
     }
 
@@ -1241,9 +1238,35 @@ package(snakebite) struct CodeWriter {
                 [part.first._numRelocs .. part.end._numRelocs])
             if (reloc.place.section == Place.Section.instruction)
                 reloc.place.index = reloc.place.index - from + to;
-        foreach (ref guard; _guards.data
-                [part.first._numGuards .. part.end._numGuards])
+    }
+
+    // As above, for the guards `guards` of such a part.
+    private static void shift(
+        Guard[] guards,
+        in Part origin,
+        in Position destination,
+    ) {
+        const from = origin.first._numInstructions;
+        const to = destination._numInstructions;
+        foreach (ref guard; guards)
             guard.instruction = cast(uint) (guard.instruction - from + to);
+    }
+
+    // The guards of the instructions in `part`. They are in the order of the
+    // instructions, and most functions have none.
+    private Guard[] guardsOf(in Part part) {
+        import std.algorithm.iteration: map;
+        import std.range: assumeSorted;
+
+        if (_guards.data.length == 0)
+            return null;
+        // `auto`: a search is not `const`.
+        auto instructions =
+            _guards.data.map!(guard => guard.instruction).assumeSorted;
+        const first =
+            instructions.lowerBound(part.first._numInstructions).length;
+        const end = instructions.lowerBound(part.end._numInstructions).length;
+        return _guards.data[first .. end];
     }
 
     // How much code there is, to take back what comes after it.
@@ -1280,7 +1303,12 @@ package(snakebite) struct CodeWriter {
         _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);
         code.relocs = code.relocs[0 .. mark.position._numRelocs];
-        _guards.truncate(mark.position._numGuards);
+        // `auto`: the loop makes it shorter.
+        auto guards = _guards.data;
+        while (guards.length != 0
+                && guards[$ - 1].instruction >= mark.position._numInstructions)
+            guards = guards[0 .. $ - 1];
+        _guards.truncate(guards.length);
     }
 
     // What a complete function holds in addition to its code.
@@ -1396,7 +1424,9 @@ package(snakebite) struct CodeWriter {
             runner.jitInstance,
         ))
             internalFailure(reason);
-        return arrays.guards.keep(_guards);
+        return _guards.data.length == 0
+            ? null
+            : arrays.guards.keep(_guards.data);
     }
 
     // Dispatch tests no end of the code: the last instruction leaves it, and no

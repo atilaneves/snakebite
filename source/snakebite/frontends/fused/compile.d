@@ -85,6 +85,8 @@ private struct Compilation {
     // The texts of the string literals that the functions use, or null.
     private Column!(Address, TextIndex) _texts;
 
+    // The guards of each function that has one. Few functions do.
+    private const(Guard)[][const(Function)*] _guards;
     // The copies of the functions that ran while the program compiled, or
     // null.
     private Column!(GuardedFunction*, FunctionIndex) _guardedFunctions;
@@ -183,7 +185,7 @@ private struct Compilation {
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
                 : factsOf(elaboration, scope_, type));
-        function_.guards = writer.completeInto(
+        const guards = writer.completeInto(
             function_.code,
             returnFacts,
             _program.signatureOf(_shapes.items),
@@ -191,6 +193,8 @@ private struct Compilation {
             *_runner,
             _functionArrays,
         );
+        if (guards.length != 0)
+            _guards[function_.code] = guards;
         putBack(writer);
     }
 
@@ -215,7 +219,7 @@ private struct Compilation {
         const facts = factsForRun(
             elaboration,
             index,
-            function_.guards,
+            _guards.get(function_.code, null),
             function_.returnsPlace ? Type.init : function_.returnType,
         );
         // `auto`: as above.

@@ -135,7 +135,8 @@ package Meaning convertedMeaningAt(Lookup)(
     import snakebite.frontends.rules.arrayconstants: arrayMeaningAs;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.evaluation: evaluated;
-    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.expressions:
+        foldedOperand, implicitlyConverted;
 
     const item = scope_.node(node);
     const kind = elaboration.kindOf(type);
@@ -144,32 +145,30 @@ package Meaning convertedMeaningAt(Lookup)(
             && (kind == TypeTable.Kind.dynamicArray
                 || kind == TypeTable.Kind.staticArray))
         return arrayMeaningAs(elaboration, scope_, node, type);
-    if (!isConvertedAsWritten(item, type)) {
-        const wanted = Nullable!Type(type);
+    const wanted = Nullable!Type(type);
+    // A `&&`, `||` or `!` converts as its value does.
+    const isWritten = item.conditionForm == Node.ConditionForm.other
+        && item.isOperator && type.isNumber;
+    if (!isWritten) {
         const meaning = valueMeaningOf(elaboration, scope_, node, wanted);
         return convertedMeaning(elaboration, scope_, meaning, type, node);
     }
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    const value = converted(reading, node, type);
+    const value = foldedOperand(reading, node);
     checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
-    if (value.isConstant)
-        return ofValue(elaboration, value);
-    return evaluated(elaboration, scope_, node, Nullable!Type(type));
-}
-
-
-// Whether D converts the expression `item` to `type` as it is written, and not
-// its value.
-package bool isConvertedAsWritten(in Node item, in Type type)
-    @safe @nogc nothrow pure
-{
-    // A `&&`, `||` or `!` converts as its value does.
-    return item.conditionForm == Node.ConditionForm.other
-        && item.isOperator && type.isBasic
-        && type.basic.isOfFunctions && type.basic != BasicType.void_;
+    if (!value.isConstant) {
+        // D converts the result of the run, which can fit when the type of the
+        // expression does not.
+        const result = evaluated(elaboration, scope_, node, wanted);
+        return convertedMeaning(elaboration, scope_, result, type, node);
+    }
+    const constant = implicitlyConverted(reading, value, type, node);
+    return reading.isInvalid
+        ? Meaning.invalid
+        : ofValue(elaboration, constant);
 }
 
 

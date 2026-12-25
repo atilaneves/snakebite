@@ -18,7 +18,7 @@ import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, Node,
-    OperandParts, Operator, Qualifiers, StaticForeachParts, StaticIfParts,
+    OperandParts, Operator, Qualifiers, ForeachParts, StaticIfParts,
     VariableParts, WhileParts;
 import std.typecons: Nullable;
 
@@ -194,7 +194,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
                 enumType, enumMember, field, templateParameter, aliasAssign:
-            internalFailure(text(kind, " is not a statement"));
+            internalFailure(text(kind, notStatement));
     }
 }
 
@@ -244,15 +244,14 @@ private Flow foreachStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.loops: eachElement;
+    import snakebite.frontends.rules.loops: eachElement, firstSlotOfBody;
     import snakebite.frontends.syntax.numbers: MemberSlot;
 
     const source = reading.source;
-    const parts = reading.parts!StaticForeachParts(node);
+    const parts = reading.parts!ForeachParts(node);
     const form = reading.node(parts.form);
     const isStatic = form.foreachUse.isStatic;
-    const firstSlot =
-        reading.node(node).memberSlot.value + 1 + form.foreachUse.hasIndex;
+    const firstSlot = firstSlotOfBody(reading.node(node), form.foreachUse);
     // `auto`: it goes back into the reading.
     auto outer = reading.loop;
     CodeWriter.PendingJumps breaks;
@@ -284,9 +283,9 @@ private Flow foreachStatement(Reading)(
             isAnyLast = isAnyLast
                 || !(exits.falls || exits.breaks || exits.continues);
             // `auto`: its jumps get their targets.
-            auto loop = reading.loop.get;
-            reading.resolveHere(loop.continues);
-            breaks = loop.breaks;
+            auto jumps = reading.loop.get;
+            reading.resolveHere(jumps.continues);
+            breaks = jumps.breaks;
             flow.endIteration;
         }
         result.follow(flow);
@@ -318,7 +317,7 @@ private void checkNames(Reading)(
     in NodeIndex node,
     in bool isStatic,
 ) {
-    const body_ = reading.parts!StaticForeachParts(node).body_;
+    const body_ = reading.parts!ForeachParts(node).body_;
     if (isStatic)
         checkVisibleNames(reading, body_);
     // The rules can ask for a part of such a declaration later, when the
@@ -348,10 +347,17 @@ private void checkVisibleNames(Reading)(
             case name:
                 reading.invalid;
                 break;
-            case unknown:
+            case ofSomeElements:
                 reading.notImplemented(
                     child,
-                    "this declaration in a `static foreach` in a function",
+                    "a declaration for some elements of a `static foreach` in "
+                        ~ "a function",
+                );
+            case template_:
+                reading.notImplemented(
+                    child,
+                    "a function or a template in a `static foreach` in a "
+                        ~ "function",
                 );
         }
     }
@@ -363,15 +369,20 @@ private void checkVisibleNames(Reading)(
 private enum Visible {
     no,
     name,
-    // Only some elements can have the declaration, or another one can be its
-    // overload.
-    unknown,
+    // Only some elements can have the declaration.
+    ofSomeElements,
+    // Another element can declare an overload.
+    template_,
 }
+
+
+private enum notStatement = " is not a statement";
 
 
 private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
     import snakebite.failure.report: internalFailure;
     import std.algorithm.searching: any;
+    import std.conv: text;
 
     bool isAnyVisible(in NodeIndex block) {
         return source.children(block).any!(child =>
@@ -387,14 +398,14 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
             const parts = source.parts!StaticIfParts(node);
             const isAny = isAnyVisible(parts.body_)
                 || (!source.isAbsent(parts.else_) && isAnyVisible(parts.else_));
-            return isAny ? Visible.unknown : Visible.no;
+            return isAny ? Visible.ofSomeElements : Visible.no;
         }
         case staticForeach: {
-            const body_ = source.parts!StaticForeachParts(node).body_;
-            return isAnyVisible(body_) ? Visible.unknown : Visible.no;
+            const body_ = source.parts!ForeachParts(node).body_;
+            return isAnyVisible(body_) ? Visible.ofSomeElements : Visible.no;
         }
         case template_:
-            return Visible.unknown;
+            return Visible.template_;
         case compound, expression, if_, while_, do_, for_, return_, break_,
                 continue_, assert_, staticAssert, importedName, missing:
             return Visible.no;
@@ -406,7 +417,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
                 enumMember, field, templateParameter, aliasAssign:
-            internalFailure("this node is not a statement");
+            internalFailure(text(source.node(node).kind, notStatement));
     }
 }
 
@@ -903,12 +914,7 @@ private Value asReturned(Reading)(
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
     import snakebite.frontends.syntax.representation: isOfFunctions;
 
-    static bool isNumber(in Type type) {
-        return type.isBasic && type.basic.isOfFunctions
-            && type.basic != BasicType.void_;
-    }
-
-    const isKept = isNumber(value.type) && isNumber(returned)
+    const isKept = value.type.isNumber && returned.isNumber
         && conversionOf(*reading.elaboration, value.type, returned)
             != Match.none;
     // D can give the function the type of the later value: the code before this

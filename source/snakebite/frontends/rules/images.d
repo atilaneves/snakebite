@@ -101,7 +101,8 @@ private void copyImage(Lookup)(
             foreach (index; elaboration.aggregateOf(type).indices) {
                 const field = elaboration.field(index);
                 const start = cast(size_t) field.offset;
-                const end = start + factsOf(elaboration, scope_, field.type).size;
+                const size = factsOf(elaboration, scope_, field.type).size;
+                const end = start + size;
                 copyImage(
                     elaboration,
                     run,
@@ -122,12 +123,33 @@ private void copyImage(Lookup)(
         case associativeArray, enum_, functionLiteral, placeholder:
             import snakebite.failure.report: internalFailure;
 
-            internalFailure("a function has no value of this type");
+            internalFailure(noValueOf(elaboration.kindOf(type)));
     }
 }
 
 
-private inout(ubyte)[] wordAt(
+package string noValueOf(in TypeTable.Kind kind) @safe pure {
+    import std.conv: text;
+
+    return text("a function has no value of the kind ", kind);
+}
+
+
+// The number of elements of the type `element` in the array that `text` holds.
+package size_t numElementsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TextIndex text,
+    in Type element,
+) {
+    import snakebite.frontends.rules.layouts: factsOf;
+
+    const size = factsOf(elaboration, scope_, element).size;
+    return elaboration.textAt(text).length / size;
+}
+
+
+package inout(ubyte)[] wordAt(
     return scope inout(ubyte)[] image,
     in size_t start,
 ) @safe @nogc nothrow pure {
@@ -233,7 +255,7 @@ private TypedValue ofImage(Lookup)(
             return TypedValue(type, bitsOf(text));
         }
         case associativeArray, enum_, functionLiteral, placeholder:
-            internalFailure("a function has no value of this type");
+            internalFailure(noValueOf(elaboration.kindOf(type)));
             return TypedValue.init;
     }
 }
@@ -273,7 +295,8 @@ package TypedValue partOf(Lookup)(
         const image = cast(const(ubyte)[])
             elaboration.textAt(textOfBits(whole.bits))[start .. end];
         // A new text can move the others.
-        return ofImage(elaboration, scope_, type, type.isBasic ? image : image.dup);
+        const own = type.isBasic ? image : image.dup;
+        return ofImage(elaboration, scope_, type, own);
     }
     // `auto`: it gets its bytes.
     auto image = new ubyte[factsOf(elaboration, scope_, whole.type).size];

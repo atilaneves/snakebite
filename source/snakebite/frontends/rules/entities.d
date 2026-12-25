@@ -98,7 +98,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
             if (meaning.isRuntime)
-                return Entity(isCompiling(reading));
+                return Entity(compilingFlag(reading));
             return meaning.isLocal
                 ? Entity(localValue(reading, meaning, node))
                 : Entity(meaning);
@@ -146,7 +146,7 @@ private Nullable!NamedMember namedByTrait(Reading)(
 
 
 // The value of `__ctfe`, the one name of a value that the compiler has.
-private Value isCompiling(Reading)(ref Reading reading) {
+private Value compilingFlag(Reading)(ref Reading reading) {
     // D has it in functions only.
     if (Reading.hasCode && reading.function_.isNone)
         return reading.invalid;
@@ -192,11 +192,10 @@ private Value localValue(Reading)(
         }
         // The code runs while the program compiles, and only a variable that
         // cannot change can have a value then.
-        enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
         // A static array has a length that its type gives.
         const isArray = reading.elaboration.kindOf(local.type)
             == TypeTable.Kind.staticArray;
-        if (isArray || local.type.qualifiers & fixed)
+        if (isArray || local.type.isFixed)
             reading.notImplemented(
                 node,
                 "a value that is known only when the program runs",
@@ -761,6 +760,7 @@ private Entity property(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.properties: ofType;
+    import snakebite.frontends.rules.ranges: Range;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
     alias WellKnown = Identifiers.WellKnown;
@@ -803,6 +803,14 @@ private Entity property(Reading)(
     // does not have, so it has no address.
     auto part = Value.ofPlace(place, type).withStorageOf(value);
     part.points = isPointer ? value.points : Owner.other;
+    // dmd does not look for a constant in `a[]`.
+    const isLiteral = value.isText && reading
+        .node(reading.source.firstChild(node)).kind != Node.Kind.slice;
+    if (isPointer && isLiteral)
+        part.range = Range.ofConstant(
+            reading.lengthOfText(value),
+            BasicType.ulong_,
+        );
     return Entity(part);
 }
 
@@ -856,6 +864,21 @@ private Value elementOf(Reading)(
     const index = lastOperand(reading, indexNode);
     if (reading.isInvalid)
         return Value.init;
+    // dmd folds the index of a constant text. It does not count the zero after
+    // the characters.
+    const length = pointer.range.least;
+    const isOutside = length == pointer.range.greatest && index.isConstant
+        && index.constant >= length.low;
+    if (isOutside) {
+        reading.unfoldable(BasicType.ulong_);
+        if (reading.isInvalid && reading.elaboration.isInTypeof)
+            reading.notImplemented(
+                node,
+                "a constant index that a string does not have",
+            );
+        if (reading.isInvalid)
+            return Value.init;
+    }
     const target = moved(reading, node, Operator.add, pointer, index);
     return behind(reading, reading.settled(target), node);
 }

@@ -17,7 +17,7 @@ package void writeImage(Lookup)(
     in TypedValue value,
     scope ubyte[] bytes,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.images: numElementsOf, wordAt;
     import snakebite.frontends.rules.meanings: textOfBits;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
@@ -30,10 +30,9 @@ package void writeImage(Lookup)(
     if (elaboration.kindOf(value.type) != TypeTable.Kind.dynamicArray)
         return writeText(content, bytes);
     const element = elaboration.nextOf(value.type);
-    const length =
-        content.length / factsOf(elaboration, scope_, element).size;
-    writeWord(length, bytes[arrayLengthOffset .. $][0 .. size_t.sizeof]);
-    writeWord(value.bits, bytes[arrayPointerOffset .. $][0 .. size_t.sizeof]);
+    const length = numElementsOf(elaboration, scope_, text, element);
+    writeWord(length, wordAt(bytes, arrayLengthOffset));
+    writeWord(value.bits, wordAt(bytes, arrayPointerOffset));
 }
 
 
@@ -45,6 +44,7 @@ package void writeInitial(Lookup)(
     scope ubyte[] bytes,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.images: noValueOf;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.rules.properties: initialBits;
 
@@ -64,7 +64,7 @@ package void writeInitial(Lookup)(
         case struct_, union_:
             return writeFields(elaboration, scope_, type, bytes);
         case associativeArray, enum_, functionLiteral, placeholder:
-            internalFailure("a function has no value of this type");
+            internalFailure(noValueOf(elaboration.kindOf(type)));
     }
 }
 

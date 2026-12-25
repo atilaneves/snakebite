@@ -83,8 +83,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
             reading.notImplemented(node, "an array literal in an expression");
-        case null_, otherLiteral, string_, functionLiteral, missing, is_, basicType, obsoleteType, qualified, pointer,
-                typeof_, vector:
+        case null_, otherLiteral, string_, functionLiteral, missing, is_,
+                basicType, obsoleteType, qualified, pointer, typeof_, vector:
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -140,7 +140,7 @@ package void checkConstant(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
-    if (Reading.hasCode && value.isText && !isStatic(reading, value.type))
+    if (Reading.hasCode && value.isText && !staysInPlace(reading, value.type))
         reading.notImplemented(node, "an array constant that a program uses");
 }
 
@@ -148,7 +148,7 @@ package void checkConstant(Reading)(
 // Whether a constant of `type` can stay in one place while the program runs. D
 // makes a new array each time for one whose elements are no characters or can
 // change.
-private bool isStatic(Reading)(ref Reading reading, in Type type) {
+private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
     import snakebite.frontends.rules.strings: isCharacter;
     import std.algorithm.searching: all;
 
@@ -159,15 +159,14 @@ private bool isStatic(Reading)(ref Reading reading, in Type type) {
                 placeholder:
             return true;
         case dynamicArray: {
-            enum constant = Qualifiers.const_ | Qualifiers.immutable_;
             const next = elaboration.nextOf(type);
-            return next.isCharacter && (next.qualifiers & constant) != 0;
+            return next.isCharacter && next.isFixed;
         }
         case staticArray:
-            return isStatic(reading, elaboration.nextOf(type));
+            return staysInPlace(reading, elaboration.nextOf(type));
         case struct_, union_:
             return elaboration.aggregateOf(type).indices.all!(index =>
-                isStatic(reading, elaboration.field(index).type)
+                staysInPlace(reading, elaboration.field(index).type)
             );
     }
 }
@@ -227,9 +226,18 @@ package Value converted(Reading)(
         if (!literal.isNull)
             return literal.get;
     }
-    const value =
-        reading.readFolded(node, () => valueOperand(reading, node));
-    return implicitlyConverted(reading, value, type, node);
+    return implicitlyConverted(
+        reading,
+        foldedOperand(reading, node),
+        type,
+        node,
+    );
+}
+
+
+// Reads the expression at `node` as D does when it converts the value.
+package Value foldedOperand(Reading)(ref Reading reading, in NodeIndex node) {
+    return reading.readFolded(node, () => valueOperand(reading, node));
 }
 
 
@@ -248,12 +256,11 @@ package Value implicitlyConverted(Reading)(
         return Value.init;
     if (value.type == type)
         return value;
-    const isInteger = type.isBasic && type.basic.isOfFunctions
-        && !type.isAny(BasicType.void_);
+    const isInteger = type.isNumber;
     // D knows the value of a constant of an enum, as of any other constant.
     if (isInteger && value.isConstant && !value.type.isBasic) {
         const values = reading.elaboration.valuesOf(value.type);
-        if (values.isBasic && values.basic.isOfFunctions)
+        if (values.isNumber)
             return implicitlyConverted(
                 reading,
                 Value.ofConstant(value.constant, values.basic),

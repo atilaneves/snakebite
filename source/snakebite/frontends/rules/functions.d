@@ -4,7 +4,6 @@ module snakebite.frontends.rules.functions;
 private:
 
 
-import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.layouts: valueOfOtherType;
@@ -83,8 +82,6 @@ package(snakebite.frontends) struct DeclaredFunction {
     package(snakebite.frontends) SlotLayout frame;
     // The compiled function. It is empty until its body is compiled.
     package(snakebite.frontends) Function* code;
-    // The checks of `code` for a run while the program compiles.
-    package(snakebite.frontends) const(Guard)[] guards;
     package State state;
     // How many instances that are being made are around it.
     package uint numAround;

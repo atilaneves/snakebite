@@ -472,8 +472,10 @@ package struct Reading(Lookup, Writer) {
 
     // The number of characters of the string constant `value`.
     package size_t lengthOfText(in Value value) {
-        const size = factsOf(elaboration.nextOf(value.type)).size;
-        return elaboration.textAt(value.text).length / size;
+        import snakebite.frontends.rules.images: numElementsOf;
+
+        const element = elaboration.nextOf(value.type);
+        return numElementsOf(*elaboration, source, value.text, element);
     }
 
     private void storeText(in Value value, in size_t place) {

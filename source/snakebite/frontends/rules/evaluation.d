@@ -9,6 +9,7 @@ private:
 
 
 import snakebite.backends.bytecode.guarded: GuardedFunction, Run;
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
@@ -28,11 +29,9 @@ package Meaning evaluated(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
-    import snakebite.backends.bytecode.writer: CodeWriter;
-    import snakebite.frontends.rules.checking:
-        isConvertedAsWritten, ofValue;
+    import snakebite.frontends.rules.checking: ofValue;
     import snakebite.frontends.rules.expressions:
-        converted, expression, implicitlyConverted;
+        expression, implicitlyConverted;
     import snakebite.frontends.rules.images: valueOfBytes;
     import snakebite.frontends.rules.reading: Reading;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
@@ -50,17 +49,13 @@ package Meaning evaluated(Lookup)(
         scope_,
         elaboration.newWriter,
     );
-    scope(exit) elaboration.putBack(reading.writer);
+    const lent = LentWriter!Lookup(&elaboration, &reading.writer);
     reading.beginFrame(SlotLayout.init);
     // The code has no variables: those of a function are not there yet.
     reading.firstOwn = elaboration.locals.next;
 
-    const isWritten = !wanted.isNull
-        && isConvertedAsWritten(scope_.node(node), wanted.get);
     // `auto`: it can get the type `wanted`.
-    auto value = isWritten
-        ? converted(reading, node, wanted.get)
-        : expression(reading, node);
+    auto value = expression(reading, node);
     if (reading.isInvalid || !value.isUsable)
         return Meaning.invalid;
     if (value.isConstant)
@@ -71,7 +66,8 @@ package Meaning evaluated(Lookup)(
     const facts = reading.factsOf(value.type);
     reading.returnValue(value);
     // Most results fit here. The GC looks for the addresses in both forms.
-    void*[4] small;
+    enum numSmallWords = 4;
+    void*[numSmallWords] small;
     // `auto`: the run writes to it.
     auto result = facts.size <= small.sizeof
         ? (cast(void[]) small[])[0 .. facts.size]
@@ -94,18 +90,28 @@ package Meaning evaluated(Lookup)(
 }
 
 
+// A writer of the compile, which gets it back when this goes.
+private struct LentWriter(Lookup) {
+    @disable this(this);
+
+    private Elaboration!Lookup* _elaboration;
+    private CodeWriter* _writer;
+
+    ~this() {
+        _elaboration.putBack(*_writer);
+    }
+}
+
+
 // Whether D converts `value`, which only a run gives, to the integer type
-// `type`.
+// `type` for any result of the run.
 private bool isConvertible(in Value value, in Type type)
     @safe @nogc nothrow pure
 {
     import snakebite.frontends.rules.conversions: implicitConversion;
     import snakebite.frontends.rules.value: Targets;
-    import snakebite.frontends.syntax.representation:
-        BasicType, isOfFunctions;
 
-    return value.isInteger && type.isBasic && type.basic.isOfFunctions
-        && type.basic != BasicType.void_
+    return value.isInteger && type.isNumber
         && implicitConversion(value, type.basic) == Targets.Answer.permitted;
 }
 

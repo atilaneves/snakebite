@@ -224,7 +224,7 @@ package(snakebite.frontends) struct Value {
     // folds the constants of one.
     package bool isNew;
     // The values that an integer can have, or the lengths that a slice can
-    // have.
+    // have. For the address of a constant text, the length of that text.
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;

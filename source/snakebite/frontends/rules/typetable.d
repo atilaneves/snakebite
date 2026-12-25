@@ -73,6 +73,18 @@ package(snakebite.frontends) struct Type {
         return index.value <= BasicType.max;
     }
 
+    // Whether it is an integer type, a character type or `bool`.
+    package bool isNumber() const @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.representation: isOfFunctions;
+
+        return isBasic && basic.isOfFunctions && basic != BasicType.void_;
+    }
+
+    // Whether D lets nothing change a value of the type.
+    package bool isFixed() const @safe @nogc nothrow pure {
+        return (qualifiers & (Qualifiers.const_ | Qualifiers.immutable_)) != 0;
+    }
+
     package BasicType basic() const @safe @nogc nothrow pure
     in (isBasic)
     {
