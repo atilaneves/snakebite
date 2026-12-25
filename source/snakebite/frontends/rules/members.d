@@ -77,12 +77,23 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
 // The value of the variable or the parameter that `meaning` is.
 private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
     const local = reading.elaboration.locals[meaning.local];
+    if (!local.constant.isNull) {
+        // `auto`: it gets what D knows of the variable.
+        auto constant =
+            Value.ofConstant(local.constant.get, local.type.basic);
+        constant.type = local.type;
+        constant.hasAddress = true;
+        constant.owner = Owner.function_;
+        return constant;
+    }
     const place = local.isRef
         ? CodeWriter.placeBehind(local.place)
         : local.place;
     // `auto`: it gets what D knows of the variable.
     auto value = Value.ofStorage(place, local.type);
     value.owner = local.isRef ? Owner.caller : Owner.function_;
+    if (!local.range.isNull)
+        value.range = local.range.get;
     return value;
 }
 
@@ -432,7 +443,9 @@ private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
         return Entity(Value.init);
-    if (!base.isValue && !base.meaning.isFunction)
+    const isValue = base.isValue || base.meaning.isValue
+        || isFunction(reading, base.meaning);
+    if (!isValue)
         return Entity(snakebite.frontends.rules.compiletime.indexed(
             reading.elaboration,
             reading.source,
@@ -457,8 +470,12 @@ private bool isArray(Reading)(
     if (reading.isInvalid || !array.isUsable)
         return false;
     const kind = reading.elaboration.kindOf(array.type);
-    if (kind == TypeTable.Kind.pointer)
-        reading.notImplemented(node, "an index or a slice of a pointer");
+    const isOther = kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.associativeArray
+        || kind == TypeTable.Kind.enum_ || kind == TypeTable.Kind.struct_
+        || kind == TypeTable.Kind.union_;
+    if (isOther)
+        reading.notImplemented(node, "an index or a slice of this value");
     return kind == TypeTable.Kind.dynamicArray
         || kind == TypeTable.Kind.staticArray;
 }
@@ -580,7 +597,9 @@ private Entity sliced(Reading)(ref Reading reading, in NodeIndex node) {
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
         return Entity(Value.init);
-    if (!base.isValue && !base.meaning.isFunction)
+    const isValue = base.isValue || base.meaning.isValue
+        || isFunction(reading, base.meaning);
+    if (!isValue)
         return Entity(snakebite.frontends.rules.compiletime.sliced(
             reading.elaboration,
             reading.source,

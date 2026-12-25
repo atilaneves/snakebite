@@ -19,7 +19,7 @@ import std.typecons: nullable, Nullable;
 // The value of the call at `node`.
 package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.members: Entity, entityOf, receiverOf;
-    import snakebite.frontends.rules.requests: holdRequest;
+    import snakebite.frontends.rules.requests: holdArguments, holdRequest;
 
     const calleeNode = reading.firstChild(node);
     const kind = reading.node(calleeNode).kind;
@@ -40,8 +40,23 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
                 CallArgument(receiver.value.get, calleeNode),
             );
         callee = receiver.callee;
-    } else if (kind == Node.Kind.instance)
-        callee = holdRequest(*elaboration, reading.source, calleeNode);
+    } else if (kind == Node.Kind.instance) {
+        const templateNode = reading.firstChild(calleeNode);
+        if (reading.node(templateNode).kind == Node.Kind.dot) {
+            const receiver = receiverOf(reading, templateNode);
+            if (!receiver.value.isNull)
+                elaboration.callArguments.put(
+                    CallArgument(receiver.value.get, templateNode),
+                );
+            callee = holdArguments(
+                *elaboration,
+                reading.source,
+                calleeNode,
+                receiver.callee,
+            );
+        } else
+            callee = holdRequest(*elaboration, reading.source, calleeNode);
+    }
     else {
         const entity = entityOf(reading, calleeNode);
         if (reading.isInvalid)
@@ -182,6 +197,7 @@ private Value invoked(Reading)(
 ) {
     import snakebite.backends.bytecode.vm: discardResult;
     import snakebite.backends.bytecode.writer: CodeWriter, inWindow;
+    import snakebite.frontends.rules.functions: isInferred;
     import snakebite.frontends.syntax.representation: Qualifiers;
     import snakebite.native.value: TypeFacts;
 
@@ -254,7 +270,12 @@ private Value invoked(Reading)(
             return Value.init;
         elaboration.callArguments[firstCalled + i] = argument;
     }
-    reading.addEffect;
+    const canBePure = isInferred(*elaboration, index)
+        || (function_.findings.isPure && function_.findings.isNothrow);
+    if (canBePure)
+        reading.addPureCall(node);
+    else
+        reading.addEffect;
 
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm: Arg, CallSite;
@@ -449,7 +470,8 @@ private Value passed(Reading)(
         return reading.invalid;
     const pointer = elaboration.pointerTo(type);
     const address = reading.temporary(pointer);
-    reading.loadAddress(address, argument.value.place);
+    // A variable with a constant cannot change, so a copy of it is as good.
+    reading.loadAddress(address, reading.placeOf(argument.value));
     return Value.ofPlace(address, pointer);
 }
 
@@ -533,7 +555,7 @@ private Value callOfLiteral(Reading)(
     );
     if (!result.isValid)
         return reading.invalid;
-    reading.addEffect;
+    reading.addPureCall(node);
     if (result.type.isAny(BasicType.void_))
         return Value.init;
     return result.returnsPlace

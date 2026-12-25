@@ -188,8 +188,16 @@ private void declareVariable(Reading)(
     const place = reading.reserveVariable(reading.factsOf(type));
     if (item.kind != Node.Kind.uninitialized)
         reading.store(value, place);
-    const local = reading.elaboration.locals
-        .put(Local(type, place, /*isRef*/ false));
+    // `auto`: it can get a value.
+    auto declared = Local(type, place, /*isRef*/ false);
+    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+    if (value.isInteger && (type.qualifiers & fixed)
+            && item.kind != Node.Kind.uninitialized) {
+        declared.range = value.range;
+        if (value.isConstant)
+            declared.constant = value.constant;
+    }
+    const local = reading.elaboration.locals.put(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
 }

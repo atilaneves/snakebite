@@ -115,10 +115,22 @@ package Meaning holdRequest(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    const symbol =
+        templateAt(elaboration, scope_, scope_.firstChild(node));
+    return holdArguments(elaboration, scope_, node, symbol);
+}
+
+
+// As above, when `symbol` is what the source before the arguments means.
+package Meaning holdArguments(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const templateNode = scope_.firstChild(node);
-    const symbol = templateAt(elaboration, scope_, templateNode);
     if (symbol.isSequence)
         scope_.notImplemented(templateNode, "a sequence as a template");
     if (!symbol.isSymbol)

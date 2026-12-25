@@ -70,6 +70,10 @@ package struct Reading(Lookup, Writer) {
     // How many operations with a side effect the code has: an assignment or a
     // call. dmd drops some expressions that have none.
     private size_t _numEffects;
+    // How many calls the code has that dmd can take for ones with no side
+    // effect, and the last one.
+    private size_t _numPureCalls;
+    private NodeIndex _pureCall;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -182,22 +186,43 @@ package struct Reading(Lookup, Writer) {
     package static struct Mark {
         private CodeWriter.Mark _code;
         private size_t _numEffects;
+        private size_t _numPureCalls;
     }
 
     package Mark mark() const {
-        return Mark(writer.mark, _numEffects);
+        return Mark(writer.mark, _numEffects, _numPureCalls);
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
     package void discardSince(in Mark mark) {
         writer.discardSince(mark._code);
         _numEffects = mark._numEffects;
+        _numPureCalls = mark._numPureCalls;
     }
 
-    package bool hasEffectSince(in Mark mark) const
+    package bool hasEffectSince(in Mark mark) const @safe {
+        if (_numEffects != mark._numEffects)
+            return true;
+        if (_numPureCalls != mark._numPureCalls)
+            notImplemented(
+                _pureCall,
+                "a call that can have no side effect in this expression",
+            );
+        return false;
+    }
+
+    package bool hasCallSince(in Mark mark) const
         @safe @nogc nothrow pure
     {
-        return _numEffects != mark._numEffects;
+        return _numEffects != mark._numEffects
+            || _numPureCalls != mark._numPureCalls;
+    }
+
+    // The code gets a call, at `node`, of a function that can be `pure` and
+    // `nothrow`.
+    package void addPureCall(in NodeIndex node) @safe @nogc nothrow pure {
+        ++_numPureCalls;
+        _pureCall = node;
     }
 
     // The code gets an operation with a side effect.

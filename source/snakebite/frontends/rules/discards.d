@@ -62,7 +62,7 @@ package Discarded discarded(Reading)(
             // It can call a function with no parentheses.
             const start = reading.mark;
             const result = dropped(Use.useless);
-            return reading.hasEffectSince(start)
+            return reading.hasCallSince(start)
                 ? Discarded(result.value, Use.effect)
                 : result;
         }

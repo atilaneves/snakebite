@@ -523,6 +523,14 @@ package struct Local {
     package size_t place;
     // Whether the frame has its address instead.
     package bool isRef;
+    // The value of a variable that cannot change and that gets a constant. D
+    // takes such a variable for the constant.
+    package imported!"std.typecons".Nullable!ulong constant;
+    // What D knows of the value of a variable that cannot change, for an
+    // integer.
+    package imported!"std.typecons".Nullable!(
+        imported!"snakebite.frontends.rules.ranges".Range
+    ) range;
 }
 
 
