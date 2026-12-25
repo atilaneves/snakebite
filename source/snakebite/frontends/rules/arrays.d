@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.expressions: implicitlyConverted;
+import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -146,8 +147,8 @@ private void assignElements(Reading)(
     reading.findings.isSafe = isSafe;
     if (reading.isInvalid)
         return;
-    const isSame = withNoQualifiers(reading, elaboration.nextOf(source.type))
-        == withNoQualifiers(reading, element);
+    const isSame = withNoQualifiers(*elaboration, elaboration.nextOf(source.type))
+        == withNoQualifiers(*elaboration, element);
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");
     // dmd accepts some strings with another length than their target.
@@ -188,13 +189,6 @@ private bool canCopy(Reading)(
     const from = elaboration.nextOf(source.type);
     return from == element
         || conversionOf(*elaboration, from, element) != Match.none;
-}
-
-
-private Type withNoQualifiers(Reading)(ref Reading reading, in Type type) {
-    enum all = cast(Qualifiers) (Qualifiers.const_ | Qualifiers.immutable_
-        | Qualifiers.shared_ | Qualifiers.inout_);
-    return reading.elaboration.without(type, all);
 }
 
 

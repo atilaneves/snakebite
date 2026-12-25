@@ -113,9 +113,8 @@ package Aggregate.State measure(Lookup)(
 
     elaboration.aggregateOf(type).layoutState = Aggregate.State.inProgress;
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
-    const module_ = elaboration.declaredType(type).module_;
     const node = elaboration.declaredType(type).node;
-    const scope_ = elaboration.scopeOf(module_);
+    const scope_ = elaboration.scopeOfDeclared(type);
     // `auto`: the fields change it.
     auto alignment = ulong(1);
     ulong end;

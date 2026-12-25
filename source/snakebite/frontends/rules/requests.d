@@ -349,7 +349,7 @@ private Meaning resultOf(Lookup)(
             );
         case alias_:
             return aliasedMeaning(elaboration, scope_, template_.value);
-        case block:
+        case block, struct_, union_:
             return memberOfBlock(elaboration, scope_);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);

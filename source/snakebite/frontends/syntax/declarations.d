@@ -151,10 +151,9 @@ package void declaration(ref Parser parser) @safe {
         return localImport(parser);
     if (parser.token.isName && parser.peek == Token.Kind.assign)
         return aliasAssign(parser);
-    const isLocalType = parser.token == Keyword.struct_
-        || parser.token == Keyword.union_
-        || (parser.token == Keyword.enum_ && startsEnumType(parser));
-    if (!isLocalType && knownDeclaration(parser))
+    const isLocalEnum =
+        parser.token == Keyword.enum_ && startsEnumType(parser);
+    if (!isLocalEnum && knownDeclaration(parser))
         return;
 
     parser.addMissing(
@@ -491,19 +490,52 @@ private void aggregate(ref Parser parser) @safe {
         : TypeKeyword.struct_;
     const keywordPosition = parser.token.start;
     parser.advance;
-    if (!parser.token.isName || parser.peek != Token.Kind.braceOpen)
+    const next = parser.peek;
+    if (!parser.token.isName
+            || (next != Token.Kind.braceOpen && next != Token.Kind.parenOpen))
         return missingInstead(
             parser,
             aggregate,
-            "a struct with parameters, with no name or with no body",
+            "a struct with no name or with no body",
         );
-    parser.plainName;
+    const name = parser.plainName;
+    if (next == Token.Kind.parenOpen) {
+        const form = keyword == TypeKeyword.union_
+            ? Template.Form.union_
+            : Template.Form.struct_;
+        return templateAfterName(parser, form, aggregate, name);
+    }
     parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
+    fieldsUntilClose(parser);
+    setSlot(parser, aggregate, name);
+    parser.close(aggregate);
+}
+
+
+// The declaration of the struct or the union that the instances of `template_`
+// are. The text is after the `{` of the template.
+package void aggregateOfTemplate(
+    ref Parser parser,
+    in Template template_,
+) @safe {
+    const position = parser.token.start;
+    const aggregate = parser.open(Node.Kind.aggregate);
+    parser.add(Node.ofPlainName(template_.name), position);
+    const keyword = template_.form == Template.Form.union_
+        ? TypeKeyword.union_
+        : TypeKeyword.struct_;
+    parser.add(Node.ofTypeKeyword(keyword), position);
+    fieldsUntilClose(parser);
+    setSlot(parser, aggregate, template_.name);
+    parser.close(aggregate);
+}
+
+
+private void fieldsUntilClose(ref Parser parser) @safe {
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         aggregateMember(parser);
     parser.expect(Token.Kind.braceClose);
-    parser.close(aggregate);
 }
 
 

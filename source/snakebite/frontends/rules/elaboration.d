@@ -449,13 +449,23 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package DeclaredIndex addDeclaredType(in Scope scope_, in NodeIndex node)
         @safe nothrow pure
     {
-        return _declaredTypes.put(DeclaredType(scope_.module_, node));
+        return _declaredTypes.put(DeclaredType(scope_.module_, scope_.instance, node));
     }
 
     package ref const(DeclaredType) declaredType(in Type type) const return
         @safe @nogc nothrow pure
     {
         return _declaredTypes[meanings.declarationOf(type)];
+    }
+
+    // Where the names in the declaration of `type` mean what they mean.
+    package Scope scopeOfDeclared(in Type type) {
+        const declared = declaredType(type);
+        return Scope(
+            _lookup.syntaxOf(declared.module_),
+            declared.module_,
+            declared.instance,
+        );
     }
 
     // What the rules know of the struct or the union `type`.
@@ -556,6 +566,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 // The declaration of an enum, a struct or a union, or a function literal.
 package struct DeclaredType {
     package ModuleIndex module_;
+    // The instance that the declaration is in, or none.
+    package InstanceIndex instance;
     package NodeIndex node;
     // Of a struct or a union.
     package Aggregate aggregate;

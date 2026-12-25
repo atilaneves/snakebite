@@ -235,7 +235,8 @@ private Value otherConverted(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.strings: convertedText;
-    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.rules.typeconversions:
+        conversionOf, Match, withNoQualifiers;
 
     if (value.isText) {
         const text = convertedText(reading, value, type, node);
@@ -250,9 +251,11 @@ private Value otherConverted(Reading)(
     if (match == Match.none) {
         // A new value can become `immutable`, a constant can become an enum,
         // and a slice with a known length a static array.
-        const isUnknown = from == to || to == TypeTable.Kind.enum_
-            || to == TypeTable.Kind.struct_ || to == TypeTable.Kind.union_
+        const isUnknown = to == TypeTable.Kind.enum_
             || to == TypeTable.Kind.staticArray
+            || (from == to
+                && withNoQualifiers(*elaboration, value.type)
+                    == withNoQualifiers(*elaboration, type))
             || (from == TypeTable.Kind.staticArray && !value.hasAddress);
         if (isUnknown && !value.type.isAny(BasicType.void_))
             reading.notImplemented(node, "this conversion of a value");

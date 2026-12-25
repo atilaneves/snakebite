@@ -182,7 +182,7 @@ private Nullable!Named namedByInstance(Lookup)(
             return namedAt(elaboration, instance, template_.value);
         case functionTemplate, function_, literal:
             return Nullable!Named.init;
-        case block:
+        case block, struct_, union_:
             return template_.eponymousSlot.isNone
                 ? Nullable!Named.init
                 : namedBySlot(

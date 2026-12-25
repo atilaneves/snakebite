@@ -212,7 +212,11 @@ private Match deduced(Lookup)(
             if (parameters.areIn(node))
                 break;
             return ofType(elaboration, scope_, node, outer, type);
-        case pointer, Node.Kind.slice, index, instance, vector:
+        case instance:
+            return parameters.areIn(node)
+                ? ofParts(elaboration, parameters, node, outer, type)
+                : ofType(elaboration, scope_, node, outer, type);
+        case pointer, Node.Kind.slice, index, vector:
             return ofParts(elaboration, parameters, node, outer, type);
         case parameter, integer, boolean, absent, break_, continue_, plainName,
                 null_, otherLiteral, string_, dollar, obsoleteType, typeKeyword,
@@ -393,8 +397,10 @@ private Match ofParts(Lookup)(
 
     const isNull = type.isAny(BasicType.null_);
     const patternKind = scope_.node(node).kind;
-    // No type that this frontend has is an instance or a vector.
-    if (patternKind == Node.Kind.instance || patternKind == Node.Kind.vector)
+    if (patternKind == Node.Kind.instance)
+        return ofInstance(elaboration, parameters, node, outer, type);
+    // No type that this frontend has is a vector.
+    if (patternKind == Node.Kind.vector)
         return Match.none;
     if (patternKind == Node.Kind.index) {
         if (isNull)
@@ -418,6 +424,131 @@ private Match ofParts(Lookup)(
         return Match.none;
     const match = ofNext(elaboration, parameters, node, outer, type);
     return match >= Match.qualifies ? Match.converts : Match.none;
+}
+
+
+// Matches `type` with the pattern `a!b` at `node`: it can be the struct or the
+// union that an instance of `a` stands for.
+private Match ofInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Qualifiers outer,
+    in Type type,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.typetable: isAggregate;
+    import std.range: walkLength;
+
+    if (!elaboration.kindOf(type).isAggregate)
+        return Match.none;
+    const index = elaboration.declaredType(type).instance;
+    if (index.isNone)
+        return Match.none;
+    const scope_ = parameters.scope_;
+    const instance = elaboration.instance(index);
+    const template_ = elaboration.templateOf(index);
+    const callee = scope_.firstChild(node);
+    if (parameters.areIn(callee))
+        scope_.notImplemented(node, "a parameter that is a template");
+    if (instance.result != Meaning(type.unqualified) || template_.isVariadic)
+        scope_.notImplemented(node, "a pattern for this type of an instance");
+    const wanted = meaningOf(elaboration, scope_, callee);
+    if (wanted != instance.symbol) {
+        // Two names can be of one template, and an alias can stand for an
+        // instance.
+        if (!wanted.isSymbol || isAlias(elaboration, wanted))
+            scope_.notImplemented(node, "a pattern with an alias");
+        return Match.none;
+    }
+
+    // `auto`: a loop goes over it.
+    auto patterns = scope_.childrenAfter(node, callee);
+    if (patterns.save.walkLength != template_.numParameters)
+        scope_.notImplemented(node, "a pattern with a default argument");
+    const of = elaboration.scopeOf(index);
+    uint slot;
+    foreach (pattern; patterns) {
+        const argument = elaboration.meaningIn(of, MemberSlot(slot++));
+        const match = ofArgument(elaboration, parameters, pattern, argument);
+        if (match != Match.exact)
+            return match;
+    }
+    return outer == type.qualifiers
+        ? Match.exact
+        : withQualifiers(outer, type, scope_, node);
+}
+
+
+// How well an instance with the qualifiers of `type` matches a pattern with the
+// qualifiers `outer`.
+private Match withQualifiers(
+    in Qualifiers outer,
+    in Type type,
+    in Scope scope_,
+    in NodeIndex node,
+) @safe {
+    if (outer != Qualifiers.const_ || type.qualifiers != Qualifiers.none)
+        scope_.notImplemented(node, "a pattern with these qualifiers");
+    return Match.qualifies;
+}
+
+
+private bool isAlias(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    const symbol = elaboration.symbolOf(meaning);
+    return elaboration.scopeOf(symbol.module_)
+        .template_(symbol.template_).form == Template.Form.alias_;
+}
+
+
+// Matches the argument `argument` of an instance with the pattern at `node` of
+// one.
+private Match ofArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Meaning argument,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
+    import snakebite.frontends.syntax.representation: TemplateParameterParts;
+
+    const scope_ = parameters.scope_;
+    const item = scope_.node(node);
+    if (!parameters.areIn(node))
+        return meaningOf(elaboration, scope_, node) == argument
+            ? Match.exact
+            : Match.none;
+    if (argument.isType) {
+        const match = deduced(elaboration, parameters, node, argument.type);
+        if (match != Match.exact && match != Match.none)
+            scope_.notImplemented(node, "a conversion in a pattern");
+        return match;
+    }
+    if (!parameters.has(item) || !argument.isValue)
+        scope_.notImplemented(node, "this argument of an instance in a pattern");
+    const slot = item.slotUse.slot;
+    const known = elaboration.meaningIn(scope_, slot);
+    if (known == Meaning.open) {
+        const parameter = parameters.at(slot);
+        if (parameter.isNone || scope_.node(parameter).parameterUse.kind
+                != ParameterUse.Kind.value)
+            scope_.notImplemented(node, "a value for this parameter");
+        const typeNode =
+            scope_.parts!TemplateParameterParts(parameter).type;
+        const isSame = !parameters.areIn(typeNode)
+            && typeAt(elaboration, scope_, typeNode)
+                == elaboration.valueOf(argument).type;
+        if (!isSame)
+            scope_.notImplemented(node, "a value for a parameter of this type");
+        elaboration.bind(scope_, slot, argument);
+        return Match.exact;
+    }
+    return known == argument ? Match.exact : Match.none;
 }
 
 

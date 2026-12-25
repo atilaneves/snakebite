@@ -491,7 +491,8 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     {
         return kind == Kind.alias_ || kind == Kind.enumConstant
-            || kind == Kind.template_ || kind == Kind.importedName;
+            || kind == Kind.template_ || kind == Kind.importedName
+            || kind == Kind.aggregate;
     }
 
     package(snakebite.frontends) MemberSlot memberSlot() const
@@ -511,7 +512,7 @@ package(snakebite.frontends) struct Node {
     // Makes the parent, which was read as a constant, a template.
     package void becomeTemplate() @safe @nogc nothrow pure
     in (kind == Kind.alias_ || kind == Kind.enumConstant
-        || kind == Kind.template_)
+        || kind == Kind.template_ || kind == Kind.aggregate)
     {
         kind = Kind.template_;
     }
@@ -860,6 +861,10 @@ package(snakebite.frontends) struct Template {
         constant,
         // `alias x(T) = value;`
         alias_,
+        // `struct x(T) {}` and `union x(T) {}`: the body of the template has
+        // the declaration of the type, and the block has the fields.
+        struct_,
+        union_,
     }
 
     package(snakebite.frontends) Form form;
@@ -890,7 +895,8 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) FunctionAttributes attributes;
     // Of the forms `constant` and `alias_`.
     package(snakebite.frontends) NodeIndex value;
-    // Of the form `block`, or the body of a function. None for a function with
+    // Of the form `block`, of a struct or a union, or the body of a function.
+    // None for a function with
     // no body.
     package(snakebite.frontends) BlockIndex block;
     package(snakebite.frontends) uint numSlots;
@@ -903,6 +909,10 @@ package(snakebite.frontends) struct Template {
     // Its names in `Representation`.
     private uint _firstName;
     private uint _numNames;
+
+    package(snakebite.frontends) bool isAggregate() const @safe @nogc nothrow pure {
+        return form == Form.struct_ || form == Form.union_;
+    }
 
     package(snakebite.frontends) bool isFunction() const
         @safe @nogc nothrow pure

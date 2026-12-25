@@ -99,6 +99,17 @@ private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
 }
 
 
+// `type` with no qualifier in any part of it.
+package Type withNoQualifiers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    enum all = cast(Qualifiers) (Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.shared_ | Qualifiers.inout_);
+    return elaboration.without(type, all);
+}
+
+
 package bool isFloating(in BasicType type) @safe @nogc nothrow pure {
     return type >= BasicType.float_ && type <= BasicType.real_;
 }

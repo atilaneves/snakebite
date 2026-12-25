@@ -24,7 +24,7 @@ package Members membersOf(Parts, Lookup)(
     in Type type,
 ) {
     const declaration = elaboration.declaredType(type);
-    const scope_ = elaboration.scopeOf(declaration.module_);
+    const scope_ = elaboration.scopeOfDeclared(type);
     const parts = scope_.parts!Parts(declaration.node);
     return Members(
         scope_,

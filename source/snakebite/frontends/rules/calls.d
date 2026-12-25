@@ -25,6 +25,7 @@ package Value callValue(Reading)(
     in NodeIndex node,
     in CodeWriter.Destination wanted,
 ) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.literals: structLiteral;
     import snakebite.frontends.rules.typetable: isAggregate;
 
@@ -38,14 +39,30 @@ package Value callValue(Reading)(
 
     if (reading.node(calleeNode).kind == Node.Kind.functionLiteral)
         return callOfLiteral(reading, node, calleeNode);
-    const callee = calleeOf(reading, calleeNode);
+    // `auto`: an instance of a struct takes the place of the template.
+    auto callee = calleeOf(reading, calleeNode);
     if (reading.isInvalid)
         return Value.init;
+    if (reading.node(calleeNode).kind == Node.Kind.instance
+            && isAggregateTemplate(*elaboration, callee))
+        callee = meaningOf(*elaboration, reading.source, calleeNode);
     if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
         return structLiteral(reading, node, calleeNode, callee.type, wanted);
     if (!readArguments(reading, node, calleeNode, firstCalled))
         return Value.init;
     return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
+private bool isAggregateTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning callee,
+) {
+    if (!callee.isSymbol)
+        return false;
+    const symbol = elaboration.symbolOf(callee);
+    return elaboration.scopeOf(symbol.module_)
+        .template_(symbol.template_).isAggregate;
 }
 
 

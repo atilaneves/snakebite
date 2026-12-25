@@ -8,11 +8,12 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.aggregates: Aggregate, demandFields;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.operators: Operands;
+import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Operator, Qualifiers;
+    BasicType, Operator;
 
 
 // The value of the comparison at `node` of `operands`, which are arrays or
@@ -70,8 +71,6 @@ private Operands sameTypes(Reading)(
             && left.type.isAny(BasicType.null_))
         return Operands(Value.ofInitial(right.type), right);
 
-    enum all = cast(Qualifiers) (Qualifiers.const_ | Qualifiers.immutable_
-        | Qualifiers.shared_ | Qualifiers.inout_);
     // An array can be compared with a slice.
     const isMixed = (leftKind == TypeTable.Kind.staticArray
             && rightKind == TypeTable.Kind.dynamicArray)
@@ -88,8 +87,8 @@ private Operands sameTypes(Reading)(
         reading.findings.isSafe = isSafe;
         return sameTypes(reading, node, sliced);
     }
-    const isSame = elaboration.without(left.type, all)
-        == elaboration.without(right.type, all);
+    const isSame = withNoQualifiers(*elaboration, left.type)
+        == withNoQualifiers(*elaboration, right.type);
     const isKnown = leftKind == TypeTable.Kind.dynamicArray
         || leftKind == TypeTable.Kind.staticArray || leftKind.isAggregate;
     if (!isSame || !isKnown)

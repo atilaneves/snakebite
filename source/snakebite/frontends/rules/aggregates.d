@@ -96,7 +96,7 @@ package Aggregate demandFields(Lookup)(
     const state = readFields(elaboration, type);
     const aggregate = elaboration.aggregateOf(type);
     const declaration = elaboration.declaredType(type);
-    const scope_ = elaboration.scopeOf(declaration.module_);
+    const scope_ = elaboration.scopeOfDeclared(type);
     final switch (state) with (Aggregate.State) {
         case known:
             return aggregate;
@@ -183,7 +183,7 @@ package Aggregate.State readFields(Lookup)(
 private void checkNames(in Members members, in NodeIndex member) @safe {
     const scope_ = members.scope_;
     foreach (item; scope_.tree(member)) {
-        if (item.kind != Node.Kind.name)
+        if (item.kind != Node.Kind.name && item.kind != Node.Kind.slot)
             continue;
         foreach (other; members.nodes.save) {
             const name = scope_.parts!FieldParts(other).name;
@@ -247,8 +247,7 @@ package Meaning initialOf(Lookup)(
     import snakebite.frontends.rules.properties: initialValue;
 
     const field = elaboration.fields[index];
-    const scope_ =
-        elaboration.scopeOf(elaboration.declaredType(type).module_);
+    const scope_ = elaboration.scopeOfDeclared(type);
     if (scope_.isAbsent(field.initializer))
         return initialValue(elaboration, field.type);
     if (elaboration.kindOf(type) == TypeTable.Kind.union_)
