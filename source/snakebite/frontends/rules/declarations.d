@@ -294,7 +294,7 @@ package bool isValidFunction(Lookup)(
 ) {
     import snakebite.frontends.rules.functions: demandBody;
     import snakebite.frontends.rules.meanings: Symbol;
-    import snakebite.frontends.rules.plainfunctions: checkOthers;
+    import snakebite.frontends.rules.plainfunctions: isRepeated;
     import snakebite.frontends.rules.requests: plainFunction;
     import snakebite.frontends.syntax.representation: Template;
 
@@ -305,7 +305,8 @@ package bool isValidFunction(Lookup)(
         plainFunction(elaboration, scope_, node, set, template_);
     if (!meaning.isValid)
         return false;
-    checkOthers(elaboration, scope_, set, meaning.function_);
+    if (isRepeated(elaboration, scope_, set, meaning.function_))
+        return false;
     return demandBody(elaboration, meaning.function_);
 }
 

@@ -14,7 +14,6 @@ import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
-import snakebite.frontends.rules.touches: noteAddress;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: doubted, Value;
@@ -284,7 +283,6 @@ private Value otherConverted(Reading)(
             && to == TypeTable.Kind.dynamicArray) {
         if (elaboration.nextOf(type).isAny(BasicType.void_))
             reading.notImplemented(node, "a conversion to `void[]`");
-        noteAddress(reading, value);
         return sliceOfArray(reading, value, node).reinterpreted(type);
     }
     static if (!Reading.hasCode)
