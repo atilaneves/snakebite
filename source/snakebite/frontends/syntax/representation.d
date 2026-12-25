@@ -1663,7 +1663,10 @@ package(snakebite.frontends) struct Representation {
     // The byte that a name of the template is seen from at the byte `position`:
     // the byte itself, or the place of the mixin whose text has it, when the
     // template is around that mixin.
-    package(snakebite.frontends) uint placeIn(in TemplateIndex index, uint position) const
+    package(snakebite.frontends) uint placeIn(
+        in TemplateIndex index,
+        uint position,
+    ) const
         @safe @nogc nothrow pure
     {
         if (!source.isMixed(position))

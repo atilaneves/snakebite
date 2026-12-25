@@ -20,7 +20,7 @@ import std.typecons: nullable, Nullable;
 package(snakebite.frontends) Meaning meaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex written,
+    in NodeIndex node,
 ) {
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.failure.report: internalFailure;
@@ -33,11 +33,14 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.frontends.rules.traits: traitsMeaning;
     import std.conv: text;
 
-    const node = unmixed(elaboration, scope_, written);
-    if (node.isNone)
-        return Meaning.invalid;
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixin_: {
+            const part = unmixed(elaboration, scope_, node);
+            return part.isNone
+                ? Meaning.invalid
+                : meaningOf(elaboration, scope_, part);
+        }
         case slot:
             return slotMeaning(elaboration, scope_, node);
         case lateName:
@@ -140,7 +143,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                 uninitialized, compound, expression, if_, while_, do_, for_,
                 return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, mixin_,
+                staticIf, staticForeach, staticAssert, assert_,
                 mixinDeclaration,
                 templateMixin:
             internalFailure("this node is not a type or an expression");

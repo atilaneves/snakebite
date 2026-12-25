@@ -458,7 +458,8 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
             return Visible.unknown;
         // The next element checks the names that its text declares.
         case mixinDeclaration, templateMixin, compound, expression, if_, while_,
-                do_, for_, return_, break_, continue_, assert_, staticAssert, importedName, missing:
+                do_, for_, return_, break_, continue_, assert_, staticAssert,
+                importedName, missing:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,

@@ -342,8 +342,12 @@ package(snakebite.frontends) struct Parser {
 
     // The statements up to the end of the text.
     package void statementsUntilEnd() {
-        while (token != Token.Kind.end)
+        while (token != Token.Kind.end) {
+            // D permits an empty statement in a block only.
+            if (token == Token.Kind.semicolon)
+                return fail;
             nested!statement(Place.inBlock);
+        }
     }
 
     // Stops at bytes in `text` for which the lexer does not have the rules.

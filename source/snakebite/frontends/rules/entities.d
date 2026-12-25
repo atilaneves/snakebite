@@ -48,15 +48,16 @@ package struct Entity {
 
 
 // What the expression at `node` is.
-package Entity entityOf(Reading)(ref Reading reading, in NodeIndex written) {
+package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.expressions: valueAt = expression;
 
-    const node = unmixed(reading, written);
-    if (reading.isInvalid)
-        return Entity(Value.init);
     final switch (reading.node(node).kind) with (Node.Kind) {
+        case mixin_: {
+            const part = unmixed(reading, node);
+            return reading.isInvalid ? Entity(Value.init) : entityOf(reading, part);
+        }
         case dot: {
             const parts = reading.parts!DotParts(node);
             const Named named = {
@@ -90,16 +91,17 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex written) {
                 cast_, andAnd, orOr, not, assign, prefixStep, postfixStep,
                 comma:
             return Entity(valueAt(reading, node));
-        case name, lateName, slot, moduleScope, instance, null_, otherLiteral, string_,
-                functionLiteral, missing, arrayLiteral, is_,
-                basicType, obsoleteType, qualified, pointer, typeof_, vector:
+        case name, lateName, slot, moduleScope, instance, null_,
+                otherLiteral, string_, functionLiteral, missing, arrayLiteral,
+                is_, basicType, obsoleteType, qualified, pointer, typeof_,
+                vector:
         // The meaning at compile time stops at each of these.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, plainName,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, mixinDeclaration,
                 templateMixin:
         case Node.Kind.expression:
             const meaning =

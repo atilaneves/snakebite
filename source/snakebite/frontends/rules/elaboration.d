@@ -351,7 +351,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }
 
-    package(snakebite.frontends) Instance instance(in InstanceIndex index) const
+    package(snakebite.frontends) ref const(Instance) instance(
+        in InstanceIndex index,
+    ) const return
         @safe @nogc nothrow pure
     {
         return _instances.instance(index);

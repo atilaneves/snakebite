@@ -288,10 +288,11 @@ private bool usesElement(Lookup)(
             if (!isAround)
                 continue;
             const first = loop.memberSlot.value;
+            // The slots of the index and of the element.
+            enum numVariables = 2;
             // `auto`: a range.
-            auto elements = names
-                .filter!(name => name.slot.value == first
-                    || name.slot.value == first + 1);
+            auto elements = names.filter!(name => name.slot.value >= first
+                && name.slot.value < first + numVariables);
             if (elements.any!(name =>
                     hasName(elaboration, user, used, name.identifier)))
                 return true;
@@ -490,16 +491,15 @@ private string inUtf8(Character)(
     in char[] bytes,
 ) @trusted {
     import std.conv: text;
-    import std.utf: UTFException;
+    import std.encoding: isValid;
 
     // `@trusted`: the bytes can be at any address, so this copies them.
     // `auto`: it gets the bytes.
     auto characters = new Character[bytes.length / Character.sizeof];
     (cast(char[]) characters)[] = bytes[];
-    try
-        return text(characters);
-    catch (UTFException)
+    if (!isValid(characters))
         scope_.notImplemented(node, "an argument that is not Unicode");
+    return text(characters);
 }
 
 

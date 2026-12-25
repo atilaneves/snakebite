@@ -40,13 +40,12 @@ package struct Discarded {
 
 
 // Reads the expression at `node`, whose value nothing uses.
-package Discarded discarded(Reading)(ref Reading reading, in NodeIndex written) {
+package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: typeAt;
     import std.conv: text;
 
-    const node = unmixed(reading, written);
     // Reads the expression as one whose value something uses.
     Discarded dropped(in Use use) {
         const value = expression(reading, node);
@@ -54,10 +53,12 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex written) 
         return Discarded(value.withNoUse, use);
     }
 
-    if (reading.isInvalid)
-        return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixin_: {
+            const part = unmixed(reading, node);
+            return reading.isInvalid ? Discarded.init : discarded(reading, part);
+        }
         case assign: {
             const target = reading.node(reading.firstChild(node));
             if (item.operator != Operator.none
@@ -133,7 +134,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex written) 
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, mixinDeclaration,
                 templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));

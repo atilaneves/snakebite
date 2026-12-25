@@ -25,17 +25,22 @@ import snakebite.frontends.syntax.representation:
 
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
-package Value expression(Reading)(ref Reading reading, in NodeIndex written) {
+package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
-    const node = unmixed(reading, written);
-    if (reading.isInvalid)
-        return Value.init;
     const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixin_: {
+            const part = unmixed(reading, node);
+            if (reading.isInvalid)
+                return Value.init;
+            // The part is in the place of the mixin.
+            reading.wanted = wanted;
+            return .expression(reading, part);
+        }
         case integer:
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
@@ -75,13 +80,12 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex written) {
                 ? reading.dollar
                 : knownAt(reading, node);
         case name, lateName, slot, dot, index, slice, moduleScope, instance,
-                addressOf,
-                dereference, traits:
+                addressOf, dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
             reading.notImplemented(node, "an array literal in an expression");
-        case null_, otherLiteral, string_, functionLiteral, missing, is_, basicType, obsoleteType, qualified, pointer,
-                typeof_, vector:
+        case null_, otherLiteral, string_, functionLiteral, missing, is_,
+                basicType, obsoleteType, qualified, pointer, typeof_, vector:
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -89,7 +93,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex written) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, mixinDeclaration,
                 templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));

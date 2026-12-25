@@ -92,11 +92,12 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
 
 // Whether the code of the expression at `node` can end the program or the
 // function in another way than a load from a null pointer does.
-private bool canStop(Reading)(ref Reading reading, in NodeIndex written) {
-    const node = unmixed(reading, written);
-    if (reading.isInvalid)
-        return false;
+private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
     final switch (reading.node(node).kind) with (Node.Kind) {
+        case mixin_: {
+            const part = unmixed(reading, node);
+            return reading.isInvalid ? false : canStop(reading, part);
+        }
         // A division can fail, but dmd and ldc do not agree on the order of
         // that and of the load of the other operand.
         case integer, boolean, null_, otherLiteral, string_, slot, dollar,
@@ -117,7 +118,7 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex written) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, mixinDeclaration,
                 templateMixin:
         case Node.Kind.expression:
             return true;
