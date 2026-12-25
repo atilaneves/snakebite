@@ -99,6 +99,14 @@ private immutable Register[2] _arrayAppendRegisters = [
     Register(Register.Kind.unsigned, 4),
 ];
 
+// The message of an `assert` that has none and that fails. The hook of druntime
+// for one directly in a `unittest` block has its own.
+public string defaultAssertMessage(in bool isInUnittest)
+    @safe @nogc nothrow pure
+{
+    return isInUnittest ? "unittest failure" : "Assertion failure";
+}
+
 // `_d_assert_msg(string msg, string file, uint line)`: a D string is two
 // registers, length first.
 private immutable Register[5] _assertMessageRegisters = [

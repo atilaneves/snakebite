@@ -111,8 +111,11 @@ package struct TokenReader {
     }
 
     // Reads the declaration of the name of the module, when the token starts
-    // one.
+    // one. A `deprecated` before it has no effect on the program.
     package void readModuleName() {
+        if (isDeprecatedModule)
+            while (_token != Keyword.module_)
+                advance;
         if (!accept(Keyword.module_))
             return;
         do {
@@ -122,6 +125,24 @@ package struct TokenReader {
                 _syntax.addNamePart(part.identifier);
         } while (accept(Token.Kind.dot));
         expect(Token.Kind.semicolon);
+    }
+
+    // Whether `deprecated` or `deprecated("text")` and then `module` are at the
+    // position.
+    private bool isDeprecatedModule() {
+        if (_token != Keyword.deprecated_)
+            return false;
+        // `auto`: `next` moves it.
+        auto lexer = lexerAfterToken;
+        // Not `auto`, which is `const` here: it goes over the tokens.
+        Token next = lexer.next;
+        if (next == Token.Kind.parenOpen) {
+            if (lexer.next != Token.Kind.string_
+                    || lexer.next != Token.Kind.parenClose)
+                return false;
+            next = lexer.next;
+        }
+        return next == Keyword.module_;
     }
 
     package void expect(in Token.Kind kind) {

@@ -70,7 +70,7 @@ package Meaning memberMeaning(Lookup)(
             return member;
         }
         case module_:
-            return memberOfModule(elaboration, scope_, node, base.modulePath);
+            return memberOfModule(elaboration, scope_, node, base);
         case function_, local, runtime, variable:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;

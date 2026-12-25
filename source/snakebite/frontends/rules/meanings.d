@@ -58,7 +58,7 @@ package(snakebite.frontends) struct Meaning {
         field,
         // A variable that is not in the frame of a function.
         variable,
-        // A module or a package.
+        // A module or a package: see `ofModule`.
         module_,
     }
 
@@ -155,8 +155,12 @@ package(snakebite.frontends) struct Meaning {
         return VariableIndex(index);
     }
 
-    package this(in ModulePath path) @safe @nogc nothrow pure {
-        this(Kind.module_, path.value);
+    // The module or the package with the name `path`. `isImported` says whether
+    // an import of it is visible, and not only one of something in it.
+    package static Meaning ofModule(in ModulePath path, in bool isImported)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.module_, path.value << 1 | isImported);
     }
 
     package bool isModule() const @safe @nogc nothrow pure {
@@ -166,7 +170,13 @@ package(snakebite.frontends) struct Meaning {
     package ModulePath modulePath() const @safe @nogc nothrow pure
     in (isModule)
     {
-        return ModulePath(index);
+        return ModulePath(index >> 1);
+    }
+
+    package bool isImported() const @safe @nogc nothrow pure
+    in (isModule)
+    {
+        return (index & 1) != 0;
     }
 
     package static Meaning ofRuntime(in Type type, in bool hasAddress)

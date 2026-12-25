@@ -273,7 +273,7 @@ package(snakebite.frontends) struct Modules {
         import snakebite.failure.report: SnakebiteException;
 
         if (_object.isNone) {
-            _object = moduleWithName(
+            _object = moduleAt(
                 modulePaths.pathOf([Identifiers.WellKnown.object_]),
             );
             if (_object.isNone)
@@ -293,7 +293,7 @@ package(snakebite.frontends) struct Modules {
         const known = importer._imported.find(import_);
         if (!known.isNone)
             return known;
-        const imported = moduleWithName(pathOf(module_, import_));
+        const imported = moduleAt(pathOf(module_, import_));
         if (imported.isNone)
             importer.notImplementedAt(
                 importer.import_(import_).start,
@@ -322,7 +322,7 @@ package(snakebite.frontends) struct Modules {
 
     // As `loadedModule`, but reads the module. The result is none when no file
     // has it.
-    private ModuleIndex moduleWithName(in ModulePath path) {
+    package(snakebite.frontends) ModuleIndex moduleAt(in ModulePath path) {
         import snakebite.frontends.syntax.skimmer: skim;
 
         const known = loadedModule(path);
@@ -393,9 +393,9 @@ package(snakebite.frontends) struct Modules {
         return null;
     }
 
-    // Whether the module is the one of its package: it has the name of the
+    // Whether the module is the `package.d` of a package: it has the name of the
     // package.
-    private bool isPackage(in ModuleIndex module_) const @safe nothrow pure {
+    package(snakebite.frontends) bool isPackage(in ModuleIndex module_) const @safe nothrow pure {
         import std.path: baseName, stripExtension;
 
         return syntaxOf(module_).fileName.baseName.stripExtension == "package";

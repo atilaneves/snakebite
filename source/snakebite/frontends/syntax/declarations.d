@@ -97,7 +97,11 @@ package void moduleDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.skimmer: readImport;
 
     if (startsImport(parser)) {
-        parser.readWith!readImport(parser.outerVisibility, parser.outerCondition);
+        parser.readWith!readImport(
+            parser.outerVisibility,
+            parser.outerCondition,
+            parser.isDiscarded,
+        );
         return;
     }
     const start = parser.token.start;

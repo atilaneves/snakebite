@@ -51,15 +51,18 @@ package Validity skipDeclaration(Representation* syntax, ref Lexer lexer)
 // Reads the import declaration at the start of the text of `lexer`, and moves
 // `lexer` after it. The names that it binds are declared in the module.
 // `visibility` is the one that the text around it gives, or null, and
-// `condition` is the innermost condition around it, or none.
+// `condition` is the innermost condition around it, or none. The module does
+// not have the import when `isDiscarded`.
 package Validity readImport(
     Representation* syntax,
     ref Lexer lexer,
     in Nullable!Visibility visibility,
     in ConditionIndex condition,
+    in bool isDiscarded,
 ) @safe {
     // `auto`: it goes over the text.
     auto skimmer = Skimmer(TokenReader(syntax, lexer));
+    skimmer._isDiscarded = isDiscarded;
     const outer = visibility.get(Visibility.private_);
     const Skimmer.Context context = {
         _condition: condition,

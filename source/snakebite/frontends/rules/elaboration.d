@@ -81,6 +81,7 @@ package(snakebite.frontends) struct Scope {
 //   `objectModule`: the module that each module imports;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
+//   `isPackage(module_)`: whether the module is the `package.d` of a package;
 //   `spellingOf(identifier)`: the text of an identifier;
 //   `nameOf(module_)`: the identifiers of the name of a module;
 //   `isRoot(module_)`: whether the module is one of the program;
@@ -90,6 +91,8 @@ package(snakebite.frontends) struct Scope {
 //   `pathOf(module_, import_)`: the name of the module that an import names;
 //   `loadedModule(path)`: the module with the name `path` that the compile
 //     read, or none;
+//   `moduleAt(path)`: as `loadedModule`, but reads the module; none when no
+//     file has it;
 //   `addStart(module_, role, function_)`: adds a function that the start of
 //     the program calls;
 //   `demandDeclaration(module_, declaration)`,
@@ -747,6 +750,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.isInPackageOf(user, module_);
     }
 
+    package bool isPackage(in ModuleIndex module_) const {
+        return _lookup.isPackage(module_);
+    }
+
     package const(char)[] spellingOf(in IdentifierNumber identifier) const {
         return _lookup.spellingOf(identifier);
     }
@@ -777,6 +784,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package ModuleIndex loadedModule(in ModulePath path) const {
         return _lookup.loadedModule(path);
+    }
+
+    package ModuleIndex moduleAt(in ModulePath path) {
+        return _lookup.moduleAt(path);
     }
 
     package void addStart(
