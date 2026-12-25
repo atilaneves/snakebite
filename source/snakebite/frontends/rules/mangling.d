@@ -22,6 +22,8 @@ package const(char)[] symbolOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredFunction function_,
 ) {
+    import snakebite.language.call.druntimehook: mainSymbol;
+
     // `auto`: it writes the symbol.
     auto writer = start(elaboration);
     const template_ = &elaboration.templateOf(function_.instance);
@@ -39,7 +41,7 @@ package const(char)[] symbolOf(Lookup)(
         if (hasPlainSymbol(attributes.linkage))
             return elaboration.spellingOf(name);
         if (name == Identifiers.WellKnown.main_)
-            return "_Dmain";
+            return mainSymbol;
     }
     writer.put("_D");
     writer.functionName(function_.instance);
@@ -85,6 +87,19 @@ package const(char)[] mangledMeaning(Lookup)(
     writer.around(symbol.instance, declared);
     writer.identifier(declared.identifierOf(template_.name));
     return writer.text;
+}
+
+
+// Whether `function_` is a constructor, which gives the value that it made as a
+// function that returns `ref` does.
+package bool isConstructor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    const scope_ = elaboration.scopeOf(function_.instance);
+    const name = elaboration.templateOf(function_.instance).name;
+    return function_.hasThis
+        && scope_.identifierOf(name) == Identifiers.WellKnown.__ctor_;
 }
 
 
@@ -272,7 +287,8 @@ private struct Mangler(Lookup) {
             return type(meaning.type, Qualifiers.none);
         }
         if (meaning.isSequence) {
-            // `auto`: a new sequence can move the items.
+            // Not one slice of the items: an argument can add a sequence,
+            // which moves them.
             foreach (i; 0 .. _elaboration.itemsOf(meaning).length)
                 argument(scope_, node, _elaboration.itemsOf(meaning)[i]);
             return;
@@ -339,20 +355,20 @@ private struct Mangler(Lookup) {
             output.put('M');
         qualifiers(attributes.qualifiers);
         output.put(letterOf(attributes.linkage));
-        const isConstructor = scope_.identifierOf(template_.name)
-            == Identifiers.WellKnown.__ctor_;
-        const result = isConstructor
+        const givesThis = isConstructor(*_elaboration, function_);
+        const result = givesThis
             ? _elaboration.qualified(
                 _elaboration.parameters[function_.firstParameter].type,
                 Qualifiers.none,
             )
             : function_.returnType;
-        const returnsRef = function_.returnsPlace || isConstructor;
+        const returnsRef = function_.returnsPlace || givesThis;
         functionAttributes(function_, attributes, result, returnsRef);
 
         const first = function_.firstParameter + function_.hasThis;
         uint numDone;
-        const isTyped = template_.variadic == Template.Variadic.typed;
+        const isTyped =
+            template_.extraArguments == Template.ExtraArguments.typed;
         foreach (node; scope_.calledWith(
             _elaboration.instance(function_.instance).template_,
         )) {
@@ -375,7 +391,7 @@ private struct Mangler(Lookup) {
                 storage.isIn ? Qualifiers.const_ : Qualifiers.none,
             );
         }
-        output.put(endOf(template_.variadic));
+        output.put(endOf(template_.extraArguments));
         if (withResult)
             type(result, Qualifiers.none);
     }
@@ -531,7 +547,8 @@ private char letterOf(in BasicType type) @safe @nogc nothrow pure {
         case float_: return 'f';
         case double_: return 'd';
         case real_: return 'e';
-        case null_, noreturn_: internalFailure;
+        case null_, noreturn_:
+            internalFailure("this basic type has no letter of its own");
     }
 }
 
@@ -554,9 +571,11 @@ private char letterOf(in Linkage linkage) @safe @nogc nothrow pure {
 
 
 // What ends the parameters of a function.
-private char endOf(in Template.Variadic variadic) @safe @nogc nothrow pure {
-    final switch (variadic) with (Template.Variadic) {
-        case no: return 'Z';
+private char endOf(in Template.ExtraArguments extraArguments)
+    @safe @nogc nothrow pure
+{
+    final switch (extraArguments) with (Template.ExtraArguments) {
+        case none: return 'Z';
         case untyped: return 'Y';
         case typed: return 'X';
     }

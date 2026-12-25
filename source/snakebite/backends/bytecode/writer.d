@@ -707,9 +707,8 @@ package(snakebite) struct CodeWriter {
         );
         arguments[0] = Arg(fileOffset, 0, size_t.sizeof);
         arguments[1] = Arg(lineOffset, 0, uint.sizeof);
-        code.callSites ~= CallSite.native(plan, arguments, 0);
         ++code.hookSites;
-        emit(&opCall, discardResult, code.callSites.length - 1, 0);
+        callNative(plan, arguments, /*returnWidth*/ 0, discardResult);
     }
 
     // Calls the native code that `plan` is of. `arguments` are places in the
@@ -721,8 +720,7 @@ package(snakebite) struct CodeWriter {
         in size_t returnWidth,
         in size_t destination,
     ) {
-        code.callSites ~= CallSite.native(plan, arguments, returnWidth);
-        emit(&opCall, destination, code.callSites.length - 1, unused);
+        call(CallSite.native(plan, arguments, returnWidth), destination);
     }
 
     // As above, for a result that waits for its place.
@@ -733,6 +731,13 @@ package(snakebite) struct CodeWriter {
     ) {
         callNative(plan, arguments, returnWidth, noPlace);
         ++_numUnplaced;
+    }
+
+    // Calls the callee of `site`, whose arguments are not in a call window. The
+    // result goes to `destination`, as for `callNative`.
+    package(snakebite) void call(CallSite site, in size_t destination) {
+        code.callSites ~= site;
+        emit(&opCall, destination, code.callSites.length - 1, unused);
     }
 
     // A jump to `target`, or to where `patchTarget` says later. Returns the

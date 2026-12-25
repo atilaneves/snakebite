@@ -53,7 +53,9 @@ package Meaning memberMeaning(Lookup)(
         }
         case symbol:
             scope_.notImplemented(node, "a member of a template");
-        case function_, local, runtime, field:
+        case field:
+            scope_.notImplemented(node, "a member of a field of a type");
+        case function_, local, runtime:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }

@@ -693,7 +693,7 @@ private Value invoked(Reading)(
 ) {
     import snakebite.frontends.rules.functions: isInferred;
     import snakebite.frontends.rules.nativecalls:
-        isUntypedVariadicOfC, promoted, writeNativeCall;
+        GivenArguments, isUntypedVariadicOfC, promoted, writeNativeCall;
     import snakebite.frontends.syntax.representation: Template;
     import std.algorithm.comparison: max;
 
@@ -711,7 +711,7 @@ private Value invoked(Reading)(
         dropReceiver(reading, node, firstCalled);
     const numGiven = elaboration.callArguments.length - firstCalled;
     const isVariadic = isUntypedVariadicOfC(*template_);
-    if (template_.variadic != Template.Variadic.no && !isVariadic)
+    if (template_.extraArguments != Template.ExtraArguments.none && !isVariadic)
         reading.notImplemented(node, "a call of this variadic function");
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
@@ -753,13 +753,15 @@ private Value invoked(Reading)(
     const type =
         withActual(*elaboration, function_.returnType, actual);
     static if (Reading.hasCode) {
-        if (function_.isElsewhere) {
+        if (function_.isCompiled) {
             const result = writeNativeCall(
                 reading,
                 index,
                 type,
-                firstCalled,
-                max(function_.numParameters, numGiven),
+                GivenArguments(
+                    firstCalled,
+                    max(function_.numParameters, numGiven),
+                ),
             );
             if (type.isAny(BasicType.void_))
                 return Value.init;
@@ -809,7 +811,7 @@ private Value ofPlaceReturned(
 
 
 // What `inout` in the types of `function_` stands for in the call at `node`,
-// or null when they have none.
+// or null when no argument says it.
 private Nullable!Qualifiers inoutOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -824,16 +826,17 @@ private Nullable!Qualifiers inoutOf(Reading)(
     const numGiven = elaboration.callArguments.length - firstCalled;
     // A variadic function can get more.
     foreach (i; 0 .. min(numGiven, function_.numParameters)) {
-        const type =
-            elaboration.parameters[function_.firstParameter + i].type;
-        if (!elaboration.hasInout(type))
-            continue;
+        const parameter =
+            elaboration.parameters[function_.firstParameter + i];
         const actual = qualifiersFor(
             *elaboration,
-            type,
+            parameter.type,
             elaboration.callArguments[firstCalled + i].value.type,
+            parameter.isRef,
         );
-        if (!result.isNull && result.get != actual)
+        if (actual.isNull)
+            continue;
+        if (!result.isNull && result != actual)
             reading.notImplemented(node, "a call with more than one `inout`");
         result = actual;
     }
@@ -1007,27 +1010,55 @@ private bool isReady(Reading)(
 
 
 // The qualifiers that `inout` in the type `parameter` stands for when the
-// argument has the type `argument`.
-private Qualifiers qualifiersFor(Lookup)(
+// argument has the type `argument`, or null when the argument does not say it:
+// `deduceWild` of dmd. `isRef` says that the parameter gets the address of the
+// argument.
+private Nullable!Qualifiers qualifiersFor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type parameter,
     in Type argument,
+    in bool isRef,
 ) {
     import snakebite.frontends.rules.typetable: TypeTable;
 
-    if (parameter.qualifiers & Qualifiers.inout_)
-        return argument.qualifiers;
+    if (!elaboration.hasInout(parameter))
+        return Nullable!Qualifiers.init;
+    // `inout` says nothing of `shared`.
+    const outer = cast(Qualifiers)
+        (argument.qualifiers & ~Qualifiers.shared_);
+    const own = parameter.qualifiers & Qualifiers.inout_
+        ? Nullable!Qualifiers(outer)
+        : Nullable!Qualifiers.init;
+    if (!hasNext(elaboration, parameter) || !hasNext(elaboration, argument))
+        return own;
+    const next = qualifiersFor(
+        elaboration,
+        elaboration.nextOf(parameter),
+        elaboration.nextOf(argument),
+        /*isRef*/ true,
+    );
+    // A pointer that goes to the function by value can lose its own
+    // qualifiers, so what it points to decides.
     const kind = elaboration.kindOf(argument);
-    const hasNext = kind == TypeTable.Kind.pointer
-        || kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
-    return hasNext
-        ? qualifiersFor(
-            elaboration,
-            elaboration.nextOf(parameter),
-            elaboration.nextOf(argument),
-        )
-        : Qualifiers.none;
+    const isCopied = !isRef && (kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray);
+    return next.isNull || (!isCopied && !own.isNull) ? own : next;
+}
+
+
+// Whether `type` is a pointer or an array.
+private bool hasNext(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case pointer, dynamicArray, staticArray, associativeArray:
+            return true;
+        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            return false;
+    }
 }
 
 
@@ -1095,8 +1126,9 @@ package Nullable!Match matchOf(Lookup)(
         return Match.exact.nullable;
     if (elaboration.hasInout(to) && !elaboration.hasInout(from)) {
         // What `inout` stands for makes the qualifiers equal.
+        const qualifiers = qualifiersFor(elaboration, to, from, isRef);
         const actual = elaboration
-            .withoutInout(to, qualifiersFor(elaboration, to, from));
+            .withoutInout(to, qualifiers.get(Qualifiers.none));
         const match = matchOf(elaboration, from, actual, isRef);
         return match.isNull
             ? Nullable!Match.init

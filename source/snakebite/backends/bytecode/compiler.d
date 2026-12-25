@@ -2216,8 +2216,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             _bytecode._staticWorld.plans,
             DruntimeHook.assertMessage,
         );
-        _code.callSites ~= CallSite.native(plan, args, 0);
-        emit(&opCall, discardResult, _code.callSites.length - 1, 0);
+        _code.callNative(plan, args, /*returnWidth*/ 0, discardResult);
     }
 
     // `-checkaction=C`: the C runtime aborts the process.
@@ -2254,8 +2253,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             _bytecode._staticWorld.plans,
             DruntimeHook.cAssertFail,
         );
-        _code.callSites ~= CallSite.native(plan, args, 0);
-        emit(&opCall, discardResult, _code.callSites.length - 1, 0);
+        _code.callNative(plan, args, /*returnWidth*/ 0, discardResult);
     }
 
     // The message of a failed assertion runs only then.
@@ -2327,9 +2325,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             DruntimeHook.classInvariant,
         );
 
-        _code.callSites ~= CallSite.native(
-            plan, [Arg(objectOffset, 0, size_t.sizeof)], 0);
-        emit(&opCall, discardResult, _code.callSites.length - 1, 0);
+        _code.callNative(
+            plan,
+            [Arg(objectOffset, /*calleeOffset*/ 0, size_t.sizeof)],
+            /*returnWidth*/ 0,
+            discardResult,
+        );
     }
 
     // Only the branch taken at run time ever executes - the other one, if
@@ -5353,9 +5354,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const object = reserveTemp(pointerFacts);
         evalInto(deletion.object, object, size_t.sizeof);
         auto plan = planOf(_bytecode._staticWorld.plans, deletion.hook);
-        _code.callSites ~= CallSite.native(plan,
-            [Arg(object, 0, size_t.sizeof)], 0);
-        emit(&opCall, discardResult, _code.callSites.length - 1, 0);
+        _code.callNative(
+            plan,
+            [Arg(object, /*calleeOffset*/ 0, size_t.sizeof)],
+            /*returnWidth*/ 0,
+            discardResult,
+        );
     }
 
     // `null` is all-zero bytes whatever it means - a pointer, a class
@@ -5516,15 +5520,15 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const valueOffset = reserveTemp(valueFacts);
         evalInto(expression.e2, valueOffset, valueFacts.size);
 
-        _code.callSites ~= CallSite.native(
+        _code.callNative(
             plan,
             [
-                Arg(arrayOffset, 0, size_t.sizeof),
-                Arg(valueOffset, 0, valueFacts.size),
+                Arg(arrayOffset, /*calleeOffset*/ 0, size_t.sizeof),
+                Arg(valueOffset, /*calleeOffset*/ 0, valueFacts.size),
             ],
-            0,
+            /*returnWidth*/ 0,
+            discardResult,
         );
-        emit(&opCall, discardResult, _code.callSites.length - 1, 0);
 
         if (_destination != discardResult)
             emit(&opLoadIndirect, _destination, arrayOffset, arrayValueSize);
@@ -5643,11 +5647,15 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         enum resultWidth = int.sizeof;
         const result = reserveTemp(pointerFacts);
         auto plan = planOf(_bytecode._staticWorld.plans, DruntimeHook.isBaseOf);
-        _code.callSites ~= CallSite.native(plan, [
-            Arg(objectInfo, 0, size_t.sizeof),
-            Arg(targetInfo, 0, size_t.sizeof),
-        ], resultWidth);
-        emit(&opCall, result, _code.callSites.length - 1, 0);
+        _code.callNative(
+            plan,
+            [
+                Arg(objectInfo, /*calleeOffset*/ 0, size_t.sizeof),
+                Arg(targetInfo, /*calleeOffset*/ 0, size_t.sizeof),
+            ],
+            resultWidth,
+            result,
+        );
 
         const successIndex =
             _code.branch(/*jumpWhen*/ true, result, resultWidth);
@@ -8222,11 +8230,15 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const info = reserveTemp(pointerFacts);
         emitRuntimeTypeInfoConstant(
             expression.type, info, size_t.sizeof);
-        _code.callSites ~= CallSite.native(
+        _code.callNative(
             plan,
-            [Arg(info, 0, size_t.sizeof), Arg(length, 0, size_t.sizeof)],
-            2 * size_t.sizeof);
-        emit(&opCall, destOffset, _code.callSites.length - 1, 0);
+            [
+                Arg(info, /*calleeOffset*/ 0, size_t.sizeof),
+                Arg(length, /*calleeOffset*/ 0, size_t.sizeof),
+            ],
+            /*returnWidth*/ (void[]).sizeof,
+            destOffset,
+        );
         return true;
     }
 
@@ -8897,11 +8909,11 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     }
 
     // Prepares a barrier-shaped call's arguments and return place, and
-    // emits `opCall` against the `CallSite` `site` builds. A native call
+    // emits the call through `call`. A native call
     // and a builtin call are the same shape on the far side of the
     // barrier - arguments bound by `compileBarrierArgument`, a return
     // place decided by `CallAdapter.ofType` - and differ only in what
-    // `CallSite` variant the callee resolves to, which `site` supplies.
+    // the callee resolves to, which `call` knows.
     // `allowExtraArguments` matches `arityMismatches`' own flag: a native
     // callee can be a C variadic function past its declared parameters; a
     // builtin never is.
@@ -8912,7 +8924,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         Arg[] initialArgs,
         in size_t destOffset,
         in bool allowExtraArguments,
-        scope CallSite delegate(Arg[] args, size_t returnWidth) site,
+        scope void delegate(Arg[] args, size_t returnWidth, size_t place) call,
         in size_t destinationParameter = size_t.max,
     ) {
         import snakebite.language.call.selection: arityMismatches;
@@ -8933,12 +8945,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             args ~= compileBarrierArgument(value);
         });
 
-        _code.callSites ~= site(args, returnShape.resultIsReceiver
-            ? 0 : returnShape.returnFacts.size);
-        emit(&opCall,
-            nativeResultPlace(destOffset, returnShape.isVoid,
-                returnShape.returnFacts),
-            _code.callSites.length - 1, 0);
+        const returnWidth =
+            returnShape.resultIsReceiver ? 0 : returnShape.returnFacts.size;
+        const place = nativeResultPlace(
+            destOffset,
+            returnShape.isVoid,
+            returnShape.returnFacts,
+        );
+        call(args, returnWidth, place);
         if (returnShape.resultIsReceiver)
             emitReceiverResult(
                 returnShape, destOffset, initialArgs[0].callerOffset);
@@ -8963,7 +8977,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
         compileBarrierCall(type, arguments, loc, initialArgs,
             destOffset, /* allowExtraArguments */ true,
-            (args, returnWidth) {
+            (args, returnWidth, place) {
                 auto preparation = CallAdapter.Arguments.of(type, arguments);
                 // `CallSelection` routes every compiler intrinsic to
                 // `compileBuiltinCall` instead, before this is ever
@@ -8972,9 +8986,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 // one. Its plan is unbound: the call binds the symbol when
                 // execution reaches it, and fails if the symbol is still
                 // absent.
-                return CallSite.native(
+                _code.callNative(
                     preparation.plan(_bytecode._staticWorld.plans, callee),
-                    args, returnWidth);
+                    args,
+                    returnWidth,
+                    place,
+                );
             });
     }
 
@@ -8994,7 +9011,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     ) {
         compileBarrierCall(type, arguments, loc, null,
             destOffset, /* allowExtraArguments */ false,
-            (args, returnWidth) => CallSite.builtin(entry, args, returnWidth),
+            (args, returnWidth, place) => _code.call(
+                CallSite.builtin(entry, args, returnWidth),
+                place,
+            ),
             destinationParameter);
     }
 
@@ -9015,8 +9035,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         }
         compileBarrierCall(type, arguments, loc,
             null, destOffset, /* allowExtraArguments */ false,
-            (args, returnWidth) => CallSite.builtin(
-                entry, args ~ Arg(cursor, 0, size_t.sizeof), returnWidth));
+            (args, returnWidth, place) => _code.call(
+                CallSite.builtin(
+                    entry,
+                    args ~ Arg(cursor, 0, size_t.sizeof),
+                    returnWidth,
+                ),
+                place,
+            ));
     }
 
     // The copy of a `va_list` lives in storage of the activation that makes
@@ -9038,8 +9064,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         emit(&opAlloca, storage, size, size_t.sizeof);
         compileBarrierCall(type, arguments, loc,
             null, destOffset, /* allowExtraArguments */ false,
-            (args, returnWidth) => CallSite.builtin(
-                entry, args ~ Arg(storage, 0, size_t.sizeof), returnWidth));
+            (args, returnWidth, place) => _code.call(
+                CallSite.builtin(
+                    entry,
+                    args ~ Arg(storage, 0, size_t.sizeof),
+                    returnWidth,
+                ),
+                place,
+            ));
     }
 
     // Where a native callee's result lands. A caller at statement level
@@ -10015,17 +10047,16 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const typeInfoOffset = reserveTemp(pointerFacts);
         emit(&opConstant, typeInfoOffset, addConstant(0), size_t.sizeof);
 
-        const siteIndex = _code.callSites.length;
-        _code.callSites ~= CallSite.native(
+        _code.callNative(
             _bytecode.allocatorPlan,
             [
-                Arg(sizeOffset, 0, size_t.sizeof),
-                Arg(bitsOffset, 0, uint.sizeof),
-                Arg(typeInfoOffset, 0, size_t.sizeof),
+                Arg(sizeOffset, /*calleeOffset*/ 0, size_t.sizeof),
+                Arg(bitsOffset, /*calleeOffset*/ 0, uint.sizeof),
+                Arg(typeInfoOffset, /*calleeOffset*/ 0, size_t.sizeof),
             ],
             (void*).sizeof,
+            resultOffset,
         );
-        emit(&opCall, resultOffset, siteIndex, 0);
     }
 
 }

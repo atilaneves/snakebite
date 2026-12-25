@@ -264,6 +264,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
+    import snakebite.frontends.rules.layouts: hasPointers;
 
     const parts = reading.parts!VariableParts(node);
     // D takes the type of the value when the text has no type.
@@ -307,6 +308,10 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
     }
     const item = reading.node(node);
+    // `@safe` code cannot read a pointer that has no value.
+    if (item.kind == Node.Kind.uninitialized
+            && hasPointers(*reading.elaboration, type))
+        reading.findings.isSafe = false;
     if (isInitial) {
         if (item.kind != Node.Kind.uninitialized
                 && !hasInitial(reading, type)) {

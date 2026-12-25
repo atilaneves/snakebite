@@ -24,6 +24,18 @@ public enum Linkage {
     system,
 }
 
+// Whether a function with a `...` and this linkage gets the arguments for it as
+// a function of C does. One of D gets their types too, and one of Windows is
+// for an ABI that this does not have.
+public bool isVariadicOfC(in Linkage linkage) @safe @nogc nothrow pure {
+    final switch (linkage) with (Linkage) {
+        case c, cpp, objc, system:
+            return true;
+        case default_, d, windows:
+            return false;
+    }
+}
+
 // The integer register limit is separate: values after the first six
 // integer words go on the stack, but they still belong to the function's
 // parameter list.

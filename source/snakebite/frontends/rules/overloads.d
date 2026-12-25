@@ -124,6 +124,16 @@ package InstanceIndex choose(Lookup)(
             const oldMatch = isFunction
                 ? functionAsSpecial(elaboration, best, instance)
                 : asSpecial(elaboration, symbol, module_, old, template_);
+            if (newMatch == oldMatch && isFunction
+                    && isRepeated(elaboration, symbol, template_, old)) {
+                // D takes the declaration that has the body, or else the
+                // first one.
+                if (!module_.template_(template_).block.isNone) {
+                    isAmbiguous = false;
+                    best = instance;
+                }
+                continue;
+            }
             if (newMatch == oldMatch) {
                 isAmbiguous = true;
                 continue;
@@ -149,6 +159,42 @@ package InstanceIndex choose(Lookup)(
             "the choice of a function that depends on a conversion",
         );
     return isAmbiguous ? InstanceIndex.init : best;
+}
+
+
+// Whether `one` and `other`, two of the functions that `symbol` stands for and
+// that a call can mean, are declarations of one function: at least one of them
+// has no body.
+private bool isRepeated(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning symbol,
+    in TemplateIndex one,
+    in TemplateIndex other,
+) {
+    import snakebite.frontends.rules.requests: functionAlone;
+
+    const scope_ =
+        elaboration.scopeOf(elaboration.symbolOf(symbol).module_);
+    const isOnlyDeclared = scope_.template_(one).block.isNone
+        || scope_.template_(other).block.isNone;
+    if (!isOnlyDeclared || !isPlain(scope_, one) || !isPlain(scope_, other))
+        return false;
+    const own = functionAlone(elaboration, scope_, symbol, one);
+    const second = functionAlone(elaboration, scope_, symbol, other);
+    if (own.isFunction && second.isFunction) {
+        const function_ = elaboration.functionAt(own.function_);
+        const known = elaboration.functionAt(second.function_);
+        const isSame = haveSameParameters(elaboration, function_, known)
+            && function_.findings.returnType == known.findings.returnType
+            && haveSameAttributes(scope_, one, other);
+        if (isSame)
+            return true;
+    }
+    scope_.notImplementedAt(
+        scope_.positionOf(scope_.template_(one).calledWith),
+        "the choice between two declarations that both match",
+    );
+    return false;
 }
 
 
@@ -267,18 +313,16 @@ package bool isNewOverload(Lookup)(
         const other = functionAlone(elaboration, scope_, symbol, index);
         if (!own.isFunction || !other.isFunction)
             return false;
-        if (!haveSameParameters(
+        // D permits a declaration with no body beside any other one.
+        const isOnlyDeclared = scope_.template_(index).block.isNone
+            || scope_.template_(template_).block.isNone;
+        if (isOnlyDeclared || !haveSameParameters(
             elaboration,
             elaboration.functionAt(own.function_),
             elaboration.functionAt(other.function_),
         ))
             continue;
-        const isOther = scope_.template_(index).attributes
-                != scope_.template_(template_).attributes
-            || scope_.template_(index).variadic
-                != scope_.template_(template_).variadic
-            || hasStorage(scope_, index) || hasStorage(scope_, template_);
-        if (isOther)
+        if (!haveSameAttributes(scope_, index, template_))
             scope_.notImplementedAt(
                 scope_.positionOf(scope_.template_(template_).calledWith),
                 "two functions with the same parameters",
@@ -286,6 +330,21 @@ package bool isNewOverload(Lookup)(
         return false;
     }
     return true;
+}
+
+
+// Whether all but the parameters and the result of two functions is known to
+// be the same.
+private bool haveSameAttributes(
+    in Scope scope_,
+    in TemplateIndex one,
+    in TemplateIndex other,
+) @safe @nogc nothrow pure {
+    const own = &scope_.template_(one);
+    const second = &scope_.template_(other);
+    return own.attributes == second.attributes
+        && own.extraArguments == second.extraArguments
+        && !hasStorage(scope_, one) && !hasStorage(scope_, other);
 }
 
 
@@ -483,7 +542,7 @@ private Nullable!Match matchedCall(Lookup)(
     }
     if (!arguments.numCalled.isNull) {
         const numCalled = arguments.numCalled.get;
-        if (template_.variadic != Template.Variadic.no && hasOthers)
+        if (template_.extraArguments != Template.ExtraArguments.none && hasOthers)
             scope_.notImplementedAt(
                 scope_.positionOf(template_.calledWith),
                 "the choice of a variadic function",
@@ -534,7 +593,7 @@ private Nullable!Match matchedCall(Lookup)(
             result = min(result, match);
         }
         if (numCalled > template_.numCalledWith
-                && template_.variadic == Template.Variadic.no)
+                && template_.extraArguments == Template.ExtraArguments.none)
             return Match.none.nullable;
     }
     uint place;

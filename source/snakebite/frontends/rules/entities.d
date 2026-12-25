@@ -116,7 +116,8 @@ private Entity ofField(Reading)(
         return Entity(fieldValue(reading, value.get, meaning.field, node));
     if (!Reading.hasCode || isInContext(reading))
         reading.notImplemented(node, "a field with no `this`");
-    return Entity(reading.invalid);
+    // It has no value, but D knows its type: `S.a.sizeof` is valid.
+    return Entity(meaning);
 }
 
 
@@ -192,6 +193,8 @@ package Value valueOf(Reading)(
     // It can be the start of a declaration, as in `S* p;`.
     if (meaning.isType)
         reading.notImplemented(node, "a type in an expression");
+    if (meaning.isField)
+        return reading.invalid;
     if (meaning.isFunction || isFunctionSymbol(reading, meaning))
         return callWithout(reading, node, meaning);
     const value =
@@ -363,8 +366,20 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // The rules keep the value and not the variable.
     if (value.isConstant)
         reading.notImplemented(node, "the address of a constant variable");
-    reading.findings.isSafe = false;
+    // dmd permits the address of a field and of an element in `@safe` code.
+    if (isVariable(reading, operandNode))
+        reading.findings.isSafe = false;
     return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
+}
+
+
+// Whether the expression at `node` is the name of a variable or a parameter.
+private bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    const kind = reading.node(node).kind;
+    return (kind == Node.Kind.name || kind == Node.Kind.slot)
+        && meaningOf(*reading.elaboration, reading.source, node).isLocal;
 }
 
 
@@ -517,10 +532,8 @@ private Value fieldValue(Reading)(
     // The offset is that of a field in the layout.
     layoutOf(*elaboration, reading.source, node, value.type);
     const field = elaboration.field(index);
-    // D does not permit each access to a pointer that has the storage of
-    // another field in `@safe` code.
     if (elaboration.kindOf(value.type) == TypeTable.Kind.union_)
-        reading.findings.isSafe = false;
+        stopAtUnsafeField(reading, value.type, field.type, node);
     // `auto`: it gets the owner.
     auto part = Value.ofStorage(
         CodeWriter.placeAfter(
@@ -536,6 +549,37 @@ private Value fieldValue(Reading)(
         part.points = value.points;
     checkRunnable(reading, part, node);
     return part;
+}
+
+
+// Stops where dmd can refuse the access at `node`, to a field of the type
+// `field` of the union `type`, in `@safe` code. Each field of a union has the
+// storage of the others.
+private void stopAtUnsafeField(Reading)(
+    ref Reading reading,
+    in Type type,
+    in Type field,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+
+    // dmd refuses it only where the text says `@safe`: a function that has no
+    // such attribute gets it all the same.
+    if (reading.promises.isSafe && hasPointers(*reading.elaboration, field))
+        reading.notImplemented(node, "a pointer of a union in `@safe` code");
+    if (!reading.needsAttributes)
+        return;
+    const aggregate = reading.elaboration.aggregateOf(type);
+    foreach (i; 0 .. aggregate.numFields) {
+        const other = reading.elaboration
+            .field(FieldIndex(aggregate.first.value + i));
+        // A write to one of them can change a `const` value.
+        if (other.type.qualifiers != field.qualifiers)
+            reading.notImplemented(
+                node,
+                "a union whose fields have different qualifiers",
+            );
+    }
 }
 
 
@@ -714,7 +758,9 @@ private Entity property(Reading)(
             Value.ofConstant(reading.lengthOfText(value), BasicType.ulong_),
         );
     const isPointer = name == WellKnown.ptr_;
-    if (isPointer)
+    // Nothing is at the address when the array is empty.
+    if (isPointer
+            && (isSlice || elaboration.lengthOf(value.type) == 0))
         reading.findings.isSafe = false;
     if (isPointer && !isSlice) {
         if (!value.hasAddress || value.isConstant)
@@ -929,7 +975,7 @@ private Value element(Reading)(
     // Compiled code reads the slice after the index.
     const slice = isSlice
         ? reading.settled(array)
-        : allOf(reading, array, node);
+        : sliceOfArray(reading, array, node);
     const length = lengthBefore(reading, array, slice, only(indexNode));
     const index = boundAt(reading, length, indexNode);
     if (reading.isInvalid)
@@ -1223,22 +1269,10 @@ private Value part(Reading)(
 }
 
 
-// The value of `a[]`, where `a` is the static array `array`.
-package Value sliceOfArray(Reading)(
-    ref Reading reading,
-    in Value array,
-    in NodeIndex node,
-) {
-    // D finds out if such a slice can go to a function in `@safe` code.
-    if (array.owner != Owner.other)
-        reading.findings.isSafe = false;
-    return allOf(reading, array, node);
-}
-
-
 // A slice of all elements of the static array `array`, which the source does
-// not have to ask for.
-private Value allOf(Reading)(
+// not have to ask for. dmd permits it in `@safe` code also for a variable of
+// the function, without its option `-preview=dip1000`.
+package Value sliceOfArray(Reading)(
     ref Reading reading,
     in Value array,
     in NodeIndex node,

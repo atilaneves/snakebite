@@ -19,6 +19,7 @@ import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
 import snakebite.frontends.syntax.versions: Versions;
 import snakebite.ffi.argumentplan: Linkage;
+import std.typecons: Nullable;
 
 
 // The types that a keyword names and that this frontend has, `typeof(null)`
@@ -1124,8 +1125,8 @@ package(snakebite.frontends) struct Template {
 
     // Whether a call can give a function more arguments than the parameters
     // that have a type and a name.
-    package(snakebite.frontends) enum Variadic : ubyte {
-        no,
+    package(snakebite.frontends) enum ExtraArguments : ubyte {
+        none,
         // `...` alone: the function finds out what it gets.
         untyped,
         // `T[] a...`: the last parameter gets the rest of the arguments.
@@ -1157,7 +1158,7 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) NodeIndex calledWith;
     package(snakebite.frontends) NodeIndex calledWithEnd;
     package(snakebite.frontends) uint numCalledWith;
-    package(snakebite.frontends) Variadic variadic;
+    package(snakebite.frontends) ExtraArguments extraArguments;
     // Of a function. For another form, what the text around it gives the
     // functions in it.
     package(snakebite.frontends) FunctionAttributes attributes;
@@ -1277,10 +1278,9 @@ package struct AttributeGroup {
     package uint start;
     // The one around it, or the one before it that applies too, or none.
     package GroupIndex outer;
-    // The attributes with those of `outer`, when `isRead`: only a use of a
+    // The attributes with those of `outer`, or null until a use of a
     // declaration asks for them.
-    package FunctionAttributes attributes;
-    package bool isRead;
+    package Nullable!FunctionAttributes attributes;
 }
 
 
@@ -1499,7 +1499,6 @@ package(snakebite.frontends) struct Representation {
         in FunctionAttributes attributes,
     ) @safe @nogc nothrow pure {
         _groups[index].attributes = attributes;
-        _groups[index].isRead = true;
     }
 
     // What the text says of the parameter at `node` besides `Node.passedAs`.

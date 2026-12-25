@@ -40,11 +40,10 @@ package struct FunctionHead {
 }
 
 
-// What a part of the text of a module was.
-package enum Read {
-    declaration,
-    // Attributes for more than one declaration.
-    attributes,
+// What the attributes at a place of a module are for.
+package enum AttributesOf {
+    oneDeclaration,
+    manyDeclarations,
 }
 
 
@@ -55,7 +54,7 @@ package enum Read {
 // The text can instead be attributes with a `:` or a `{}` after them, for each
 // declaration that follows or is in it. Then nothing is added, and the token is
 // the `:` or the `{`: `outerAttributes` gets the attributes.
-package Read functionDeclaration(ref Parser parser) @safe {
+package AttributesOf functionDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
     const node = parser.open(Node.Kind.template_);
@@ -64,7 +63,7 @@ package Read functionDeclaration(ref Parser parser) @safe {
     const hasAttributes =
         readAttributes(parser, head.attributes, Place.before);
     if (hasAttributes && startsGroup(parser, node, head.attributes))
-        return Read.attributes;
+        return AttributesOf.manyDeclarations;
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, "a variable of a module");
@@ -74,7 +73,7 @@ package Read functionDeclaration(ref Parser parser) @safe {
     if (hasType) {
         if (!startsDeclaration(parser)) {
             parser.fail;
-            return Read.declaration;
+            return AttributesOf.oneDeclaration;
         }
         // It qualifies the function and not its type, and only a member can
         // have one. dmd refuses a template with it only when something
@@ -88,13 +87,13 @@ package Read functionDeclaration(ref Parser parser) @safe {
         head.result = FunctionHead.Result.typed;
     } else if (!hasAttributes) {
         parser.fail;
-        return Read.declaration;
+        return AttributesOf.oneDeclaration;
     }
 
     head.nameNode = parser.nextNode;
     parser.plainName;
     if (parser.isInvalid)
-        return Read.declaration;
+        return AttributesOf.oneDeclaration;
     with (Token.Kind) switch (parser.token.kind) {
         case parenOpen:
             break;
@@ -104,11 +103,11 @@ package Read functionDeclaration(ref Parser parser) @safe {
             parser.missing("a bit field");
         default:
             parser.fail;
-            return Read.declaration;
+            return AttributesOf.oneDeclaration;
     }
     functionAfterName(parser, head);
     parser.close(node);
-    return Read.declaration;
+    return AttributesOf.oneDeclaration;
 }
 
 
@@ -166,6 +165,7 @@ package TemplateIndex functionAfterName(
         ? Template.Form.functionTemplate
         : Template.Form.function_;
     const isMember = parser.isInMembers;
+    const position = parser.token.start;
     const template_ =
         addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
@@ -206,6 +206,15 @@ package TemplateIndex functionAfterName(
     const place = isMember ? Place.afterMember : Place.after;
     readAttributes(parser, record.attributes, place);
     record.attributes = record.attributes.within(parser.outerAttributes);
+    if (!hasPermittedParameters(record)) {
+        // D reads them only for an instance.
+        if (isTemplate)
+            parser.notImplementedAt(
+                position,
+                "a template with these parameters of a function",
+            );
+        parser.fail;
+    }
     if (isTemplate)
         constraint(parser, record);
     else {
@@ -224,6 +233,27 @@ package TemplateIndex functionAfterName(
     finish(parser);
     parser.leaveTemplate(outer);
     return template_;
+}
+
+
+// Whether D permits the number of parameters of `record`, a function, with its
+// attributes.
+private bool hasPermittedParameters(in Template record)
+    @safe @nogc nothrow pure
+{
+    import snakebite.ffi.argumentplan: Linkage;
+
+    // With a `@property`: `a.b = c` calls it with `a` and `c`.
+    enum maxNumOfProperty = 2;
+    // A function of C finds the variadic arguments after a parameter.
+    const hasNoStart = record.extraArguments == Template.ExtraArguments.untyped
+        && record.numCalledWith == 0
+        && record.attributes.linkage != Linkage.default_
+        && record.attributes.linkage != Linkage.d;
+    const isTooLong = record.attributes.isProperty
+        && (record.numCalledWith > maxNumOfProperty
+            || record.extraArguments != Template.ExtraArguments.none);
+    return !hasNoStart && !isTooLong;
 }
 
 
@@ -320,6 +350,8 @@ private void readQualifier(
     import snakebite.frontends.syntax.types: qualifierOf;
 
     const qualifier = qualifierOf(parser.token);
+    if (!canBeTogether(attributes.qualifiers, qualifier))
+        return parser.fail;
     const both = cast(Qualifiers) (attributes.qualifiers | qualifier);
     // Nothing can change an `immutable` value, so it is also `const`.
     attributes.qualifiers = (both & Qualifiers.immutable_)
@@ -327,6 +359,15 @@ private void readQualifier(
         : both;
     seen.add(parser);
     parser.advance;
+}
+
+
+// Whether D permits both qualifiers in front of one declaration.
+private bool canBeTogether(in Qualifiers one, in Qualifiers other)
+    @safe @nogc nothrow pure
+{
+    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+    return !(one & other) && (!(one & fixed) || !(other & fixed));
 }
 
 
@@ -365,7 +406,7 @@ private struct SeenKeywords {
         // `auto`: it changes.
         auto isSeen = &_isSeen[parser.token.keyword];
         if (*isSeen)
-            parser.fail;
+            return parser.fail;
         *isSeen = true;
     }
 }
@@ -374,7 +415,7 @@ private struct SeenKeywords {
 // Sets `attribute`. D does not permit one attribute two times.
 private void addAttribute(ref Parser parser, ref bool attribute) @safe {
     if (attribute)
-        parser.fail;
+        return parser.fail;
     attribute = true;
 }
 
@@ -433,6 +474,9 @@ private bool readAttribute(
         default:
             return false;
     }
+    // D found the attribute two times, and the token is no keyword now.
+    if (parser.isInvalid)
+        return false;
     seen.add(parser);
     parser.advance;
     return true;
@@ -454,15 +498,34 @@ private bool readAttributeWithArgument(
             readPragma(parser, attributes);
             return true;
         case package_, deprecated_:
-            // The skimmer has the visibility, and dmd only prints a message
-            // for a use of what is `deprecated`.
-            parser.advance;
-            if (parser.token == Token.Kind.parenOpen)
-                parser.skipGroup;
+            readUnusedArgument(parser);
             return true;
         default:
             return false;
     }
+}
+
+
+// Reads the `package` or the `deprecated` at the position. The skimmer has the
+// visibility, and dmd only prints a message for a use of what is `deprecated`.
+private void readUnusedArgument(ref Parser parser) @safe {
+    const isDeprecated = parser.token == Keyword.deprecated_;
+    parser.advance;
+    if (parser.token != Token.Kind.parenOpen)
+        return;
+    if (parser.isImported) {
+        parser.skipGroup;
+        return;
+    }
+    // D refuses a message that is no text, and a package that the module is
+    // not in.
+    parser.advance;
+    const isText = parser.token == Token.Kind.string_
+        && parser.peek == Token.Kind.parenClose;
+    if (!isDeprecated || !isText)
+        parser.missing("this argument of an attribute");
+    parser.advance;
+    parser.expect(Token.Kind.parenClose);
 }
 
 
@@ -478,7 +541,12 @@ private void readLinkage(
         return;
     }
     if (attributes.linkage != Linkage.default_)
-        parser.fail;
+        return parser.fail;
+    // `extern()`, which dmd takes for `extern(D)`.
+    if (parser.accept(Token.Kind.parenClose)) {
+        attributes.linkage = Linkage.d;
+        return;
+    }
     with (Identifiers.WellKnown) switch (parser.token.identifier.value) {
         case C_.value:
             attributes.linkage = Linkage.c;
@@ -511,24 +579,43 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
     parser.advance;
     parser.expect(Token.Kind.parenOpen);
     with (Identifiers.WellKnown) switch (parser.token.identifier.value) {
-        case mangle_.value:
+        case mangle_.value: {
             parser.advance;
             parser.expect(Token.Kind.comma);
-            attributes.symbolName = symbolName(parser);
+            const name = symbolName(parser);
+            // dmd uses the first one of two.
+            if (attributes.symbolName.isNone)
+                attributes.symbolName = name;
             break;
-        // They say how to compile the function, and which calls of it get a
-        // message that `bin/sb` does not print.
-        case inline_.value, printf_.value, scanf_.value:
-            while (parser.token != Token.Kind.parenClose && !parser.isInvalid)
-                if (parser.token == Token.Kind.parenOpen)
-                    parser.skipGroup;
-                else
-                    parser.advance;
+        }
+        // How to compile the function, which has no effect on the result.
+        case inline_.value:
+            readInline(parser);
+            break;
+        // D asks for a linkage and for parameters that the function must have
+        // with them. They give messages that `bin/sb` does not print.
+        case printf_.value, scanf_.value:
+            if (!parser.isImported)
+                parser.missing("a `pragma` for a format");
+            parser.advance;
             break;
         default:
             parser.missing("this `pragma`");
     }
     parser.expect(Token.Kind.parenClose);
+}
+
+
+// The rest of a `pragma(inline)`, up to its `)`.
+private void readInline(ref Parser parser) @safe {
+    parser.advance;
+    if (!parser.accept(Token.Kind.comma))
+        return;
+    const isPlain = parser.token == Keyword.true_
+        || parser.token == Keyword.false_;
+    if (!isPlain || parser.peek != Token.Kind.parenClose)
+        parser.missing("this argument of `pragma(inline)`");
+    parser.advance;
 }
 
 
@@ -543,6 +630,10 @@ private NameIndex symbolName(ref Parser parser) @safe {
     const read = parser.stringAt;
     if (read.finding != Finding.valid)
         parser.missing("this name of a symbol");
+    if (read.text.length == 0) {
+        parser.fail;
+        return NameIndex.init;
+    }
     parser.advance;
     return parser.nameOf(parser.numberOf(read.text));
 }
@@ -594,7 +685,9 @@ private bool readNamedAttribute(
             addAttribute(parser, attributes.isLive);
             break;
         default:
-            // The value of an attribute of the source has no effect on a call.
+            // Only `__traits(getAttributes)` can see such an attribute, and
+            // this frontend stops at that trait. When it reads the trait, it
+            // must not go past the attributes of an imported module here.
             if (!parser.isImported)
                 parser.missing("this attribute of a function");
             skipSourceAttribute(parser);
@@ -646,13 +739,13 @@ private void calledWith(ref Parser parser, ref Template record) @safe {
     parser.expect(Token.Kind.parenOpen);
     while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
         if (acceptUntyped(parser)) {
-            record.variadic = Template.Variadic.untyped;
+            record.extraArguments = Template.ExtraArguments.untyped;
             break;
         }
         const isTyped = parameter(parser);
         ++record.numCalledWith;
         if (isTyped) {
-            record.variadic = Template.Variadic.typed;
+            record.extraArguments = Template.ExtraArguments.typed;
             break;
         }
         if (parser.token != Token.Kind.parenClose)
@@ -701,6 +794,8 @@ private bool parameter(ref Parser parser) @safe {
     Qualifiers qualifiers;
     while (readStorage(parser, passedAs, storage, seen)
         || readQualifier(parser, qualifiers)) {}
+    if (!canQualify(parser, qualifiers, storage.isIn))
+        parser.fail;
     // An `in` parameter is a `const` one.
     if (storage.isIn)
         qualifiers |= Qualifiers.const_;
@@ -759,6 +854,23 @@ private bool parameter(ref Parser parser) @safe {
     node.passedAs(passedAs, slot);
     parser.setNode(parameter, node);
     return isTyped;
+}
+
+
+// Whether D permits the qualifier with no parentheses at the position, if any,
+// after the `qualifiers` of the same parameter and, when `isIn`, its `in`.
+private bool canQualify(
+    ref Parser parser,
+    in Qualifiers qualifiers,
+    in bool isIn,
+) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier, qualifierOf;
+
+    const own = hasBareQualifier(parser)
+        ? qualifierOf(parser.token)
+        : Qualifiers.none;
+    return canBeTogether(qualifiers, own)
+        && !(isIn && ((qualifiers | own) & Qualifiers.const_));
 }
 
 
@@ -825,6 +937,9 @@ private bool readStorage(
         default:
             return false;
     }
+    // The token is no keyword now.
+    if (parser.isInvalid)
+        return false;
     seen.add(parser);
     parser.advance;
     return true;

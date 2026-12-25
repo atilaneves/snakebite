@@ -144,11 +144,7 @@ private struct Compilation {
         in char[] symbol,
         in char[] declaredBy,
     ) {
-        // `auto`: the plan finds the address of the symbol at the first call.
-        auto store = _plans.store;
-        enum noDistance = 0;
-        auto name = store.names.named(symbol, noDistance, declaredBy);
-        return store.plan(signature, name);
+        return _plans.store.planOfSymbol(signature, symbol, declaredBy);
     }
 
     // Gives `function_` the code of `writer`.
@@ -302,7 +298,7 @@ private struct Compilation {
         if (function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
-        if (function_.isElsewhere)
+        if (function_.isCompiled)
             modules.syntaxOf(Modules.root)
                 .notImplementedAt(/*position*/ 0, "a `main` with no body");
         const linkage =

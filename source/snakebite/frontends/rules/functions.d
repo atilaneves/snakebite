@@ -92,7 +92,7 @@ package(snakebite.frontends) struct DeclaredFunction {
     package bool isQueued;
     // Whether another object has the code: a call goes to the symbol of the
     // function.
-    package(snakebite.frontends) bool isElsewhere;
+    package(snakebite.frontends) bool isCompiled;
     // How to call it then. Null until a call needs it.
     package const(imported!"snakebite.ffi.callplan".CallPlan)* plan;
     // Whether something took the body for a valid one before all of it was
@@ -141,7 +141,7 @@ package Meaning functionMeaning(Lookup)(
     DeclaredFunction result = {
         instance: instance,
         returnsPlace: attributes.isRef,
-        isElsewhere: isDefinedElsewhere(elaboration, instance),
+        isCompiled: isDefinedElsewhere(elaboration, instance),
         // D does not count around a function that is no template.
         numAround: template_.form == Template.Form.function_
             ? 0
@@ -311,7 +311,28 @@ package void checkType(Lookup)(
     in Type type,
 ) {
     if (!elaboration.isOfFunctions(type))
-        scope_.notImplemented(node, "a value of this type in a function");
+        scope_.notImplemented(node, valueInFunction(elaboration, type));
+}
+
+
+// The construct that a value of `type` in a function is, for a message.
+package string valueInFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case enum_:
+            return "a value of an enum in a function";
+        case associativeArray:
+            return "a value of an associative array in a function";
+        case struct_, union_:
+            return "a value of this struct or union in a function";
+        case basic, pointer, dynamicArray, staticArray, functionLiteral,
+                placeholder:
+            return "a value of this type in a function";
+    }
 }
 
 
@@ -339,7 +360,7 @@ package bool demandBody(Lookup)(
 ) {
     // `auto`: its state changes.
     auto function_ = &elaboration.functionAt(index);
-    if (function_.isElsewhere)
+    if (function_.isCompiled)
         return true;
     if (elaboration.numTests == 0
             && function_.state == DeclaredFunction.State.unread) {
@@ -397,10 +418,13 @@ private void compile(Lookup)(
     elaboration.checkStack(scope_, start);
     if (scope_.template_(template_).block.isNone)
         scope_.notImplemented(start, "a function with no body");
-    const isElsewhere = elaboration.functionAt(index).isElsewhere;
+    const isCompiled = elaboration.functionAt(index).isCompiled;
     const notRunnable = elaboration.functionAt(index).notRunnable;
-    if (!notRunnable.isNone && !isElsewhere)
-        scope_.notImplemented(notRunnable, "a value of this type in a body");
+    if (!notRunnable.isNone && !isCompiled)
+        scope_.notImplemented(
+            notRunnable,
+            "a body of a function with this parameter or result",
+        );
 
     // The instances that the body asks for are in this one.
     const numOutside = elaboration.numInProgress
@@ -410,25 +434,21 @@ private void compile(Lookup)(
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // Only what the body says of the function counts when another object has
     // the code.
-    if (isElsewhere)
-        compileWith(elaboration, index, NoCode.init);
+    if (isCompiled)
+        compileWith(elaboration, index, scope_, NoCode.init);
     else
-        compileWith(elaboration, index, elaboration.newWriter);
+        compileWith(elaboration, index, scope_, elaboration.newWriter);
 }
 
 
-// Reads the body of the function, whose code goes to `writer`.
+// Reads the body of the function, whose source is `scope_` and whose code goes
+// to `writer`.
 private void compileWith(Lookup, Writer)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
+    in Scope scope_,
     Writer writer,
 ) {
-    const instance = elaboration.functionAt(index).instance;
-    const scope_ = elaboration.scopeOf(instance);
-    const template_ =
-        scope_.template_(elaboration.instance(instance).template_);
-    const attributes = template_.attributes;
-    const start = template_.calledWith;
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, writer);
     reading.beginFrame(elaboration.functionAt(index).frame);
@@ -439,6 +459,8 @@ private void compileWith(Lookup, Writer)(
     function_.state = isValid
         ? DeclaredFunction.State.valid
         : DeclaredFunction.State.invalid;
+    const template_ = elaboration.templateOf(function_.instance);
+    const start = template_.calledWith;
     if (!isValid) {
         if (function_.isAssumedValid && elaboration.numTests != 0)
             scope_.notImplemented(
@@ -447,14 +469,15 @@ private void compileWith(Lookup, Writer)(
             );
         return;
     }
-    if (!reading.findings.keeps(attributes))
+    if (!reading.findings.keeps(template_.attributes))
         scope_.notImplemented(
             start,
             "a function whose attributes are not certain",
         );
     function_.findings.returnType = reading.findings.returnType;
     if (isInferred(elaboration, index))
-        function_.findings = withPromises(reading.findings, attributes);
+        function_.findings =
+            withPromises(reading.findings, template_.attributes);
     static if (reading.hasCode)
         elaboration.complete(index, reading.writer);
 }

@@ -4,7 +4,7 @@ module snakebite.frontends.syntax.declarations;
 private:
 
 
-import snakebite.frontends.syntax.functions: Read;
+import snakebite.frontends.syntax.functions: AttributesOf;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.members: IsStatic, members;
 import snakebite.frontends.syntax.numbers:
@@ -48,8 +48,8 @@ private FunctionAttributes attributesOf(
     if (group.isNone)
         return FunctionAttributes.init;
     const known = parser.group(group);
-    if (known.isRead)
-        return known.attributes;
+    if (!known.attributes.isNull)
+        return known.attributes.get;
     const outer = attributesOf(parser, known.outer);
     parser.moveTo(known.start);
     const attributes = attributesOfGroup(parser).within(outer);
@@ -94,7 +94,7 @@ package void moduleDeclaration(ref Parser parser) @safe {
     const start = parser.token.start;
     const node = parser.nextNode;
     const outer = parser.outerAttributes;
-    if (moduleMember(parser) == Read.attributes) {
+    if (moduleMember(parser) == AttributesOf.manyDeclarations) {
         if (parser.accept(Token.Kind.colon))
             return;
         parser.advance;
@@ -118,12 +118,12 @@ package void moduleDeclaration(ref Parser parser) @safe {
 
 
 // A declaration that gives a name to the module, as one node.
-private Read moduleMember(ref Parser parser) @safe {
+private AttributesOf moduleMember(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionDeclaration;
 
     const isKnown = knownDeclaration(parser);
     if (isKnown)
-        return Read.declaration;
+        return AttributesOf.oneDeclaration;
     if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
             || parser.token == Keyword.mixin_)
         parser.missingAtToken("this declaration");
