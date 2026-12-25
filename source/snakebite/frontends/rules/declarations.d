@@ -601,10 +601,7 @@ private bool declareEach(Lookup)(
     if (!sequence.isValid)
         return false;
     if (!scope_.isAbsent(parts.end))
-        scope_.notImplemented(
-            parts.end,
-            "a `static foreach` over a range of numbers",
-        );
+        return declareEachNumber(elaboration, scope_, node, sequence);
     if (!sequence.isSequence)
         scope_.notImplemented(
             node,
@@ -627,6 +624,71 @@ private bool declareEach(Lookup)(
             return false;
     }
     return true;
+}
+
+
+// As `declareEach`, for each number of a range that starts with `first`.
+private bool declareEachNumber(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning first,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.meanings: TypedValue;
+    import snakebite.frontends.rules.types:
+        choiceType, factsOf, normalised;
+    import snakebite.frontends.rules.typetable: Type;
+    import snakebite.frontends.syntax.representation: BasicType;
+
+    const parts = scope_.parts!StaticForeachParts(node);
+    const last = oneMeaningOf(elaboration, scope_, parts.end);
+    if (!last.isValid)
+        return false;
+    const form = scope_.node(parts.form).foreachUse;
+    const areIntegers = isInteger(elaboration, first)
+        && isInteger(elaboration, last) && !form.hasIndex;
+    if (!areIntegers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over this range",
+        );
+    const start = elaboration.valueOf(first);
+    const end = elaboration.valueOf(last);
+    const type = choiceType(start.type.basic, end.type.basic);
+    // D has no next value for a `bool`.
+    if (type == BasicType.bool_)
+        return false;
+    const from = start.bits.normalised(type);
+    const to = end.bits.normalised(type);
+    const isEmpty = type.factsOf.isUnsigned
+        ? from >= to
+        : cast(long) from >= cast(long) to;
+    const length = isEmpty ? 0 : to - from;
+    const slot = scope_.node(node).memberSlot;
+    foreach (step; 0 .. length) {
+        const bits = form.isReverse ? to - 1 - step : from + step;
+        const value = TypedValue(Type(type), bits.normalised(type));
+        elaboration.bind(scope_, slot, elaboration.ofValue(value));
+        if (!declare(elaboration, scope_, parts.body_, IsConditional.yes))
+            return false;
+    }
+    return true;
+}
+
+
+private bool isInteger(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.syntax.representation:
+        BasicType, isOfFunctions;
+
+    if (!meaning.isValue)
+        return false;
+    const type = elaboration.valueOf(meaning).type;
+    return type.isBasic && type.basic.isOfFunctions
+        && type.basic != BasicType.void_;
 }
 
 
