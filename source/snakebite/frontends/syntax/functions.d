@@ -10,11 +10,12 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, PassedAs, Safety, Template;
+    Block, FunctionAttributes, Node, PassedAs, Qualifiers, Safety, Template;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import snakebite.frontends.syntax.types: qualifierOf;
 
 
 // Reads a function of a module, with its attributes, up to the end of its
@@ -43,7 +44,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         // have one. dmd refuses a template with it only when something
         // uses it.
         if (hasBareQualifier(parser))
-            parser.missing("a qualifier of a function");
+            parser.missing(functionQualifier);
         // The parameters are after the type, and it can use them.
         const type = parser.nextNode;
         parser.wholeType;
@@ -68,6 +69,9 @@ package void functionDeclaration(ref Parser parser) @safe {
     functionAfterName(parser, nameNode, attributes, seen, hasType, typeStart);
     parser.close(node);
 }
+
+
+private enum functionQualifier = "a qualifier of a function";
 
 
 package enum bitField = "a bit field";
@@ -613,7 +617,7 @@ package bool startsLiteral(ref Parser parser) @safe {
     return after == Token.Kind.arrow || after == Token.Kind.braceOpen
         || after == Token.Kind.at_ || after == Keyword.pure_
         || after == Keyword.nothrow_ || after == Keyword.return_
-        || after == Keyword.scope_;
+        || after == Keyword.scope_ || qualifierOf(after) != Qualifiers.none;
 }
 
 
@@ -630,6 +634,8 @@ package void functionLiteral(ref Parser parser) @safe {
         FunctionAttributes attributes;
         SeenKeywords seen;
         readAttributes(parser, attributes, seen, Place.after);
+        if (qualifierOf(parser.token) != Qualifiers.none)
+            parser.missing(functionQualifier);
     } else if (parser.token.isName)
         parser.advance;
     else if (parser.token == Token.Kind.braceOpen
