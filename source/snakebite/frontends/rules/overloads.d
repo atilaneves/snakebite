@@ -225,12 +225,15 @@ private Nullable!Match matchedCall(Lookup)(
     // `auto`: each argument can make it worse.
     auto result = Match.exact;
     if (arguments.isCall) {
-        if (arguments.numCalled > template_.numCalledWith)
-            return Match.none.nullable;
         uint numDone;
         foreach (node; scope_.calledWith(index)) {
             const number = numDone++;
             const parts = scope_.parts!ParameterParts(node);
+            // dmd reads a type that depends on no argument here. An error in
+            // it is an error of the call, also when another function matches.
+            if (!parameters.areIn(parts.type)
+                    && typeAt(elaboration, scope_, parts.type).isNull)
+                return Nullable!Match.init;
             if (number >= arguments.numCalled) {
                 if (scope_.isAbsent(parts.default_))
                     return Match.none.nullable;
@@ -266,6 +269,8 @@ private Nullable!Match matchedCall(Lookup)(
                 return Nullable!Match(match);
             result = min(result, match);
         }
+        if (arguments.numCalled > template_.numCalledWith)
+            return Match.none.nullable;
     }
     uint place;
     foreach (node; parameters.nodes.save) {

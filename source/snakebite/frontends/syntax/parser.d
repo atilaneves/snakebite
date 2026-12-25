@@ -61,14 +61,21 @@ package(snakebite.frontends) struct Parser {
         functionLiteral, startsLiteral;
     import snakebite.frontends.syntax.templates: addName;
     import snakebite.frontends.syntax.types:
-        basicPart, bracketSuffix, dotSuffix, instanceSuffix, pointerSuffix,
-        qualifierOf, startsType;
+        basicPart, basicSuffixes, basicTypeOf, bracketSuffix, dotSuffix,
+        instanceSuffix, pointerSuffix, qualifierOf, startsType,
+        stopAtTwoQualifiers;
 
     private Representation* _syntax;
     private Identifiers* _identifiers;
     private NodeWriter _nodes;
     private Lexer _lexer;
     private Token _token;
+    private bool _isAfterBareName;
+    // The first node of the text that can be a type or an expression, or none
+    // when it can only be an expression, and whether it is a type that has a
+    // qualifier or a `*`.
+    private NodeIndex _typeStart;
+    private bool _isType;
     private Validity _validity = Validity.valid;
 
     // The names of the templates and the functions that the text is in.
@@ -324,9 +331,21 @@ package(snakebite.frontends) struct Parser {
     package void advance() {
         if (_validity == Validity.invalid)
             return;
+        _isAfterBareName = _token.isName;
         _token = _lexer.next;
         if (_token == Token.Kind.malformed)
             failInLexer;
+    }
+
+    // Whether the token before this one is a name that is no argument of a
+    // template: only such a name takes arguments.
+    package bool isAfterBareName() const @nogc {
+        return _isAfterBareName;
+    }
+
+    // The arguments of a template end before the token.
+    package void endArguments() @nogc {
+        _isAfterBareName = false;
     }
 
     // The lexer found an error, or something that it does not have.
@@ -527,6 +546,9 @@ package(snakebite.frontends) struct Parser {
         }
         if (_token == Token.Kind.braceOpen)
             return compoundStatement(Visibility.inBlock);
+        // An expression can start with these, but not a statement.
+        if (_token == Token.Kind.ampersand || _token == Token.Kind.dollar)
+            return fail;
         if (!_token.isKeyword)
             return startsVariable
                 ? variablesIn(place)
@@ -551,8 +573,13 @@ package(snakebite.frontends) struct Parser {
             case else_, in_: return fail;
             default:
         }
-        if (startsType(_token))
-            return variablesIn(place);
+        if (startsType(_token)) {
+            // `int(a)` and `int.max` are expressions.
+            const next = peek;
+            return next == Token.Kind.parenOpen || next == Token.Kind.dot
+                ? expressionStatement
+                : variablesIn(place);
+        }
         missingStatement;
     }
 
@@ -615,10 +642,13 @@ package(snakebite.frontends) struct Parser {
     // Whether the name at the position is the start of a type and the name of
     // a variable follows that type.
     private bool startsVariable() {
-        if (!_token.isName && _token != Token.Kind.dot)
-            return false;
-        // `auto`: the loop moves both.
+        // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;
+        const isName = _token.isName
+            || (_token == Token.Kind.dot && lexer.next.isName);
+        if (!isName)
+            return false;
+        // `auto`: as `lexer`.
         auto next = lexer.next;
         while (true) {
             with (Token.Kind) switch (next.kind) {
@@ -657,6 +687,11 @@ package(snakebite.frontends) struct Parser {
         // How the type of the variables is known: from the text, or from the
         // values, which then get the qualifier.
         const isAuto = accept(Keyword.auto_);
+        if (isAuto && _token == Keyword.auto_)
+            return fail;
+        if (isAuto && (!_token.isName || peek != Token.Kind.assign))
+            missing("this form of a variable with `auto`");
+        stopAtTwoQualifiers(this);
         const isQualified = !isAuto && isQualifiedValue;
         // `auto`: it goes after the qualifier.
         auto qualifier = _token;
@@ -872,10 +907,18 @@ package(snakebite.frontends) struct Parser {
 
     // Reads an expression or a type with `read`. The nodes of one that is a
     // part of no other one get their places at its end.
-    private void fullExpression(alias read)() {
+    private bool fullExpression(alias read, bool canBeType = false)() {
+        const typeStart = _typeStart;
+        const isType = _isType;
+        scope(exit) {
+            _typeStart = typeStart;
+            _isType = isType;
+        }
+        _typeStart = canBeType ? _nodes.next : NodeIndex.init;
+        _isType = false;
         if (_isInExpression) {
             nested!read;
-            return;
+            return _isType;
         }
         _isInExpression = true;
         _nodes.startExpression;
@@ -883,21 +926,28 @@ package(snakebite.frontends) struct Parser {
         if (_validity == Validity.valid)
             _nodes.endExpression;
         _isInExpression = false;
+        return _isType;
     }
 
     package void wholeExpression() {
         fullExpression!expression;
     }
 
-    // Reads a type or an expression with no comma, such as the argument of a
-    // template: only the meaning of a name says which one it is.
-    package void typeOrAssignment() {
+    // Reads an expression with no comma.
+    package void wholeAssignment() {
         fullExpression!assignment;
+    }
+
+    // Reads a type or an expression with no comma, such as the argument of a
+    // template: only the meaning of a name says which one it is. Returns
+    // whether the text can only be a type.
+    package bool typeOrAssignment() {
+        return fullExpression!(assignment, /*canBeType*/ true);
     }
 
     // As `typeOrAssignment`, for a part that a `=` can come after.
     package void typeOrConditional() {
-        fullExpression!conditional;
+        fullExpression!(conditional, /*canBeType*/ true);
     }
 
     package void wholeType() {
@@ -955,6 +1005,7 @@ package(snakebite.frontends) struct Parser {
         logicalOr;
         if (_token != Token.Kind.question)
             return false;
+        failIfType(first);
         const conditional =
             _nodes.startLate(first, Node.ofKind(Node.Kind.conditional));
         advance;
@@ -984,6 +1035,7 @@ package(snakebite.frontends) struct Parser {
         const first = _nodes.next;
         readOperand;
         while (_token == token) {
+            failIfType(first);
             const parent = _nodes.startLate(first, Node.ofKind(kind));
             advance;
             readOperand;
@@ -1007,9 +1059,11 @@ package(snakebite.frontends) struct Parser {
             if (level < weakest)
                 break;
             if (operator.get == Operator.multiply && isPointerSuffix) {
+                noteType(first);
                 pointerSuffix(this, first);
                 continue;
             }
+            failIfType(first);
             // `a < b < c` is not D.
             if (isComparison && level == Level.comparison) {
                 fail;
@@ -1034,6 +1088,19 @@ package(snakebite.frontends) struct Parser {
                 || _token == Token.Kind.bang)
             missing("`is`, `in` and their negations");
         return isComparison;
+    }
+
+    // An operator cannot come after a type.
+    private void failIfType(in NodeIndex first) {
+        if (_isType && first == _typeStart)
+            fail;
+    }
+
+    // The nodes from `first` on are a type, not an expression.
+    private void noteType(in NodeIndex first) {
+        if (first != _typeStart)
+            return fail;
+        _isType = true;
     }
 
     // Whether the `*` makes a pointer type of what is before it: then the
@@ -1258,9 +1325,20 @@ package(snakebite.frontends) struct Parser {
 
     private void parentheses() {
         const position = _token.start;
+        const typeStart = _typeStart;
+        const isType = _isType;
+        scope(exit) {
+            _typeStart = typeStart;
+            _isType = isType;
+        }
+        // `(T*).init`.
+        _typeStart = _nodes.next;
+        _isType = false;
         advance;
         const isComma = nested!expression;
         expect(Token.Kind.parenClose);
+        if (_isType && _token != Token.Kind.dot)
+            return fail;
         if (_validity == Validity.invalid)
             return;
         if (isComma)
@@ -1316,7 +1394,18 @@ package(snakebite.frontends) struct Parser {
             default:
                 if (!startsType(_token))
                     missingAtToken;
+                const isQualified = qualifierOf(_token) != Qualifiers.none;
+                const isBasic = !basicTypeOf(_token).isNull;
+                const first = _nodes.next;
                 basicPart(this);
+                // D reads `int * a` as a type and a name.
+                if (isBasic)
+                    basicSuffixes(this, first);
+                // `const(T).init` or `const(T)(a)`.
+                const isPart = _token == Token.Kind.dot
+                    || _token == Token.Kind.parenOpen;
+                if (isQualified && !isPart)
+                    noteType(first);
                 return;
         }
     }

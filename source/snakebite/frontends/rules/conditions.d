@@ -345,7 +345,13 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const left = branchOnLeft(reading, node, end);
     // Reads the right operand, and converts it.
     Value rightValue() {
-        const value = operand(reading, rightNode);
+        const value = expression(reading, rightNode);
+        // One that gives nothing makes the whole expression give nothing.
+        if (!reading.isInvalid && !value.isInteger)
+            reading.notImplemented(
+                rightNode,
+                "an operand of `&&` or `||` that is not an integer",
+            );
         checkCondition(reading, value, rightNode);
         return castTo(reading, value, BasicType.bool_);
     }

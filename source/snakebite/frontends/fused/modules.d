@@ -192,14 +192,22 @@ package(snakebite.frontends) struct Modules {
         return null;
     }
 
-    package(snakebite.frontends) bool areInOnePackage(
-        in ModuleIndex first,
-        in ModuleIndex second,
-    ) const @safe @nogc nothrow pure {
-        const a = _modules[first].path;
-        const b = _modules[second].path;
+    package(snakebite.frontends) bool isInPackageOf(
+        in ModuleIndex user,
+        in ModuleIndex module_,
+    ) const @safe nothrow pure {
+        import std.algorithm.searching: startsWith;
+        import std.path: baseName;
+
+        const declaring = _modules[module_];
+        const path = declaring.path;
+        // The module in this file has the name of its package.
+        const isPackage =
+            declaring.syntax.source.fileName.baseName(".d") == "package";
+        const package_ = isPackage ? path : path[0 .. $ - 1];
         // A module with one part in its name is in no package.
-        return a.length > 1 && b.length > 1 && a[0 .. $ - 1] == b[0 .. $ - 1];
+        return package_.length != 0
+            && _modules[user].path.startsWith(package_);
     }
 
     package(snakebite.frontends) const(char)[] spellingOf(

@@ -498,10 +498,13 @@ private Value element(Reading)(
     const index = boundAt(reading, slice, indexNode);
     if (reading.isInvalid)
         return Value.init;
-    // D checks a constant index of a static array when it compiles.
+    // It is an error only where dmd folds the constants of the expression.
     if (!isSlice && index.isConstant
             && index.constant >= reading.elaboration.lengthOf(array.type))
-        return reading.invalid;
+        reading.notImplemented(
+            indexNode,
+            "a constant index that a static array does not have",
+        );
 
     const type = reading.elaboration.nextOf(array.type);
     const place = elementPlace(
@@ -628,26 +631,7 @@ private Entity sliced(Reading)(ref Reading reading, in NodeIndex node) {
     const end = boundAt(reading, slice, parts.end);
     if (reading.isInvalid)
         return Entity(Value.init);
-    // As for an index of a static array.
-    if (!isSlice && isOutside(
-        first,
-        end,
-        reading.elaboration.lengthOf(array.type),
-    ))
-        return Entity(reading.invalid);
     return Entity(part(reading, slice, kept, end, node));
-}
-
-
-// Whether constant bounds do not give a part of an array with `length`
-// elements.
-private bool isOutside(in Value first, in Value end, in ulong length)
-    @safe @nogc nothrow pure
-{
-    const isAfter = (first.isConstant && first.constant > length)
-        || (end.isConstant && end.constant > length);
-    return isAfter || (first.isConstant && end.isConstant
-        && first.constant > end.constant);
 }
 
 
@@ -761,6 +745,7 @@ package Value sliceOfArray(Reading)(
         reading.findings.isSafe = false;
     // `auto`: it gets the owner.
     auto slice = Value.ofPlace(place, type);
-    slice.points = array.owner;
+    // An array with no address is in a temporary of the function.
+    slice.points = array.hasAddress ? array.owner : Owner.unknown;
     return slice;
 }

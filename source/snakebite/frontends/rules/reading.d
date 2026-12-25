@@ -211,11 +211,10 @@ package struct Reading(Lookup, Writer) {
         return false;
     }
 
-    package bool hasCallSince(in Mark mark) const
-        @safe @nogc nothrow pure
-    {
-        return _numEffects != mark._numEffects
-            || _numPureCalls != mark._numPureCalls;
+    // Whether the last call that `addPureCall` got is the expression at
+    // `node`.
+    package bool isPureCall(in NodeIndex node) const @safe @nogc nothrow pure {
+        return _numPureCalls != 0 && _pureCall == node;
     }
 
     // The code gets a call, at `node`, of a function that can be `pure` and

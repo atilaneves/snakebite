@@ -221,9 +221,9 @@ private void staticForeach(ref Parser parser) @safe {
     parser.expect(Token.Kind.semicolon);
     const use = ForeachUse(hasIndex, isReverse);
     parser.add(Node.ofForeach(use), formPosition);
-    parser.typeOrAssignment;
+    parser.wholeAssignment;
     if (parser.accept(Token.Kind.range))
-        parser.typeOrAssignment;
+        parser.wholeAssignment;
     else
         parser.absent;
     parser.expect(Token.Kind.parenClose);
@@ -256,13 +256,13 @@ private void staticAssert(ref Parser parser) @safe {
     const staticAssert =
         openAfterTwoKeywords(parser, Node.Kind.staticAssert);
     parser.expect(Token.Kind.parenOpen);
-    parser.typeOrAssignment;
+    parser.wholeAssignment;
     parser.close(staticAssert);
     // The message has no meaning: dmd makes it, for a program with an error.
     const messageStart = parser.nextNode;
     while (parser.accept(Token.Kind.comma)
             && parser.token != Token.Kind.parenClose)
-        parser.typeOrAssignment;
+        parser.wholeAssignment;
     parser.takeBack(messageStart);
     parser.expect(Token.Kind.parenClose);
     parser.expect(Token.Kind.semicolon);
@@ -447,7 +447,7 @@ private void enumDeclaration(ref Parser parser) @safe {
 
     const name = parser.plainName;
     parser.expect(Token.Kind.assign);
-    parser.typeOrAssignment;
+    parser.wholeAssignment;
     setSlot(parser, enum_, name);
     if (parser.token == Token.Kind.comma)
         parser.missing("two constants in one declaration");
@@ -487,7 +487,7 @@ private void enumMember(ref Parser parser) @safe {
         parser.missing("this form of an enum member");
     parser.plainName;
     if (parser.accept(Token.Kind.assign))
-        parser.typeOrAssignment;
+        parser.wholeAssignment;
     else
         parser.absent;
     parser.close(member);

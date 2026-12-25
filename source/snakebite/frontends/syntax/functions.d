@@ -160,15 +160,41 @@ private bool readAttributes(
     ref Parser parser,
     ref FunctionAttributes attributes,
 ) @safe {
+    SeenKeywords seen;
     bool isAny;
-    for (; readAttribute(parser, attributes); isAny = true) {}
+    for (; readAttribute(parser, attributes, seen); isAny = true) {}
     return isAny;
+}
+
+
+// The keywords at one place of a declaration. D does not permit one of them
+// two times.
+private struct SeenKeywords {
+    private bool[Keyword.max + 1] _isSeen;
+
+    // Adds the token of `parser`, which is a keyword.
+    private void add(ref Parser parser) @safe {
+        // `auto`: it changes.
+        auto isSeen = &_isSeen[parser.token.keyword];
+        if (*isSeen)
+            parser.fail;
+        *isSeen = true;
+    }
+}
+
+
+// Sets `attribute`. D does not permit one attribute two times.
+private void addAttribute(ref Parser parser, ref bool attribute) @safe {
+    if (attribute)
+        parser.fail;
+    attribute = true;
 }
 
 
 private bool readAttribute(
     ref Parser parser,
     ref FunctionAttributes attributes,
+    ref SeenKeywords seen,
 ) @safe {
     if (parser.token == Token.Kind.at_)
         return readNamedAttribute(parser, attributes);
@@ -176,13 +202,13 @@ private bool readAttribute(
         return false;
     with (Keyword) switch (parser.token.keyword) {
         case pure_:
-            attributes.isPure = true;
+            addAttribute(parser, attributes.isPure);
             break;
         case nothrow_:
-            attributes.isNothrow = true;
+            addAttribute(parser, attributes.isNothrow);
             break;
         case ref_:
-            attributes.isRef = true;
+            addAttribute(parser, attributes.isRef);
             break;
         case auto_:
             // `auto ref`, or a function with no type.
@@ -196,6 +222,7 @@ private bool readAttribute(
         default:
             return false;
     }
+    seen.add(parser);
     parser.advance;
     return true;
 }
@@ -206,18 +233,26 @@ private bool readNamedAttribute(
     ref FunctionAttributes attributes,
 ) @safe {
     parser.advance;
+    const hasSafety =
+        attributes.isSafe || attributes.isTrusted || attributes.isSystem;
     with (Identifiers.WellKnown) switch (parser.token.identifier.value) {
         case safe_.value:
+            if (hasSafety)
+                parser.fail;
             attributes.isSafe = true;
             break;
         case trusted_.value:
+            if (hasSafety)
+                parser.fail;
             attributes.isTrusted = true;
             break;
         case system_.value:
+            if (hasSafety)
+                parser.fail;
             attributes.isSystem = true;
             break;
         case nogc_.value:
-            attributes.isNogc = true;
+            addAttribute(parser, attributes.isNogc);
             break;
         // It has no effect on a call that is not an assignment.
         case property_.value:
@@ -247,11 +282,20 @@ private void calledWith(ref Parser parser, ref Template record) @safe {
 
 private void parameter(ref Parser parser) @safe {
     import snakebite.frontends.syntax.representation: TemplateName;
+    import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
 
     PassedAs passedAs;
     const parameter = parser.open(Node.Kind.parameter);
-    while (readStorage(parser, passedAs)) {}
+    SeenKeywords seen;
+    while (readStorage(parser, passedAs, seen)) {}
+    // `(a) => a`: such a literal is a template.
+    const isUntyped = parser.token.isName && isInLiteral(parser)
+        && (parser.peek == Token.Kind.comma
+            || parser.peek == Token.Kind.parenClose);
+    if (isUntyped)
+        parser.missing("a function literal with a parameter with no type");
 
+    stopAtTwoQualifiers(parser);
     if (parser.token.isKeyword || parser.token.isName)
         parser.wholeType;
     else if (parser.token == Token.Kind.foreignIdentifier
@@ -287,9 +331,19 @@ private void parameter(ref Parser parser) @safe {
 }
 
 
+private bool isInLiteral(ref Parser parser) @safe {
+    const template_ = parser.templates.position.template_;
+    return parser.syntax.template_(template_).form == Template.Form.literal;
+}
+
+
 // Reads what is before the type of a parameter. Returns whether there was
 // something.
-private bool readStorage(ref Parser parser, ref PassedAs passedAs) @safe {
+private bool readStorage(
+    ref Parser parser,
+    ref PassedAs passedAs,
+    ref SeenKeywords seen,
+) @safe {
     if (!parser.token.isKeyword)
         return false;
     with (Keyword) switch (parser.token.keyword) {
@@ -309,6 +363,7 @@ private bool readStorage(ref Parser parser, ref PassedAs passedAs) @safe {
         default:
             return false;
     }
+    seen.add(parser);
     parser.advance;
     return true;
 }
@@ -385,7 +440,6 @@ package void literalBody(ref Parser parser) @safe {
     record.parameters = record.parametersEnd = parser.nextNode;
     record.attributes.isRef = parser.accept(Keyword.ref_);
     if (parser.token == Token.Kind.parenOpen) {
-        stopAtUntyped(parser);
         calledWith(parser, record);
         readAttributes(parser, record.attributes);
     } else
@@ -396,7 +450,7 @@ package void literalBody(ref Parser parser) @safe {
     const body_ = parser.open(Node.Kind.compound);
     if (parser.accept(Token.Kind.arrow)) {
         const return_ = parser.open(Node.Kind.return_);
-        parser.typeOrAssignment;
+        parser.wholeAssignment;
         parser.close(return_);
         // The text of the literal ends where its expression does.
         if (parser.token.start != syntax.blocks[record.block].textEnd)
@@ -408,17 +462,4 @@ package void literalBody(ref Parser parser) @safe {
     parser.close(body_);
     syntax.templates[template_] = record;
     syntax.blocks[record.block].firstNode = body_;
-}
-
-
-// Stops at a parameter with no type, as in `(a) => a`: such a literal is a
-// template.
-private void stopAtUntyped(ref Parser parser) @safe {
-    // `auto`: `next` moves it.
-    auto lexer = parser.lexerAfterToken;
-    if (!lexer.next.isName)
-        return;
-    const after = lexer.next;
-    if (after == Token.Kind.comma || after == Token.Kind.parenClose)
-        parser.missing("a function literal with a parameter with no type");
 }

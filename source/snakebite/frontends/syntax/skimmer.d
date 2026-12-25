@@ -458,6 +458,7 @@ private struct Skimmer {
                 condition: context.condition,
                 import_: import_,
                 importedName: _syntax.nameOf(importedName),
+                isLocal: _isLocal,
             };
             if (_isLocal)
                 _syntax.declarations.put(declaration);

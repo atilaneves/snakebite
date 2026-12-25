@@ -182,8 +182,8 @@ package(snakebite.frontends) struct Node {
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
 
-        // Declarations. In a template or a function, `memberSlot` is that of the
-        // name.
+        // Declarations. In a template or a function, `memberSlot` is that of
+        // the name.
         alias_,          // `AliasParts`
         enumConstant,    // `EnumConstantParts`
         enumType,        // `EnumTypeParts`, enumMember...
@@ -910,6 +910,9 @@ package(snakebite.frontends) struct Declaration {
     // the imported module. None for another declaration.
     package(snakebite.frontends) ImportIndex import_;
     package(snakebite.frontends) NameIndex importedName;
+    // Whether the declaration is in a template or a function, not in the
+    // module.
+    package(snakebite.frontends) bool isLocal;
 }
 
 

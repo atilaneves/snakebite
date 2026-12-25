@@ -135,7 +135,7 @@ package MemberSlot declaredSlot(
     const own = parser.templates.ownSlotOf(identifier);
     if (!own.isNone) {
         if (isParameter(parser, own))
-            parser.fail;
+            parser.missing("a second declaration of this name in a template");
         return own;
     }
     const around = parser.templates.find(identifier);
@@ -160,12 +160,8 @@ private MemberSlot slotInFunction(
             || around.get.level != parser.templates.position.level)
         return newSlot(parser, identifier, kind);
 
-    if (around.get.kind == TemplateName.Kind.other) {
-        parser.fail;
-        return MemberSlot.init;
-    }
-    // An instance can be without the declaration before it, or it can be one
-    // that D permits to hide.
+    // D refuses it only when it analyses the body. An instance can be without
+    // the declaration before it, or it can be one that D permits to hide.
     const isAlternative = kind == TemplateName.Kind.conditional
         && around.get.kind == kind && parser.templates.isInBlock(identifier);
     if (!isAlternative)
@@ -190,6 +186,8 @@ private MemberSlot parameterSlot(
     ref Parser parser,
     in IdentifierNumber identifier,
 ) @safe {
+    if (!parser.templates.ownSlotOf(identifier).isNone)
+        parser.missing("a second declaration of this name in a template");
     return newSlot(parser, identifier, TemplateName.Kind.parameter);
 }
 

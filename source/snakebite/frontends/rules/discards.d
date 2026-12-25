@@ -22,6 +22,8 @@ import snakebite.frontends.syntax.representation:
 package enum Use {
     // It changes something itself: an assignment or a call.
     effect,
+    // It is a call that dmd can take for one that changes nothing.
+    call,
     // It is permitted.
     accepted,
     // It does nothing, which is an error.
@@ -56,13 +58,21 @@ package Discarded discarded(Reading)(
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, call, prefixStep:
+        case assign, prefixStep:
             return dropped(Use.effect);
+        case call: {
+            const result = dropped(Use.effect);
+            return reading.isPureCall(node)
+                ? Discarded(result.value, Use.call)
+                : result;
+        }
         case name, slot, dot, moduleScope, instance: {
             // It can call a function with no parentheses.
             const start = reading.mark;
             const result = dropped(Use.useless);
-            return reading.hasCallSince(start)
+            if (reading.isPureCall(node))
+                return Discarded(result.value, Use.call);
+            return reading.hasEffectSince(start)
                 ? Discarded(result.value, Use.effect)
                 : result;
         }
@@ -197,7 +207,7 @@ private Discarded discardedLogical(Reading)(
     checkCondition(reading, right.value, rightNode);
     if (reading.isInvalid)
         return Discarded.init;
-    const use = right.use == Use.effect ? Use.accepted : right.use;
+    const use = right.use == Use.useless ? Use.useless : Use.accepted;
     if (right.value.basic == BasicType.void_) {
         reading.resolveHere(end);
         return Discarded(Value.init, use);
@@ -277,7 +287,12 @@ private Discarded discardedConditional(Reading)(
     // hides the effect.
     const isUseful = firstArm.use == Use.effect
         || secondArm.use == Use.effect
-        || (firstArm.use == Use.accepted && secondArm.use == Use.accepted);
+        || (firstArm.use != Use.useless && secondArm.use != Use.useless);
+    if (!isUseful && (firstArm.use == Use.call || secondArm.use == Use.call))
+        reading.notImplemented(
+            node,
+            "a call that can have no side effect in this expression",
+        );
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {
         // `auto`: it gets what D knows of the arms.

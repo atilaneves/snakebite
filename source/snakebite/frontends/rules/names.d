@@ -321,7 +321,7 @@ private bool isVisible(Lookup)(
         case private_:
             return false;
         case package_:
-            return elaboration.areInOnePackage(user, from.module_);
+            return elaboration.isInPackageOf(user, from.module_);
         case namedPackage:
             from.notImplementedAt(
                 declaration.start,

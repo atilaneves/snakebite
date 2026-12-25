@@ -125,6 +125,8 @@ package Match deducedArgument(Lookup)(
     const scope_ = parameters.scope_;
     const item = scope_.node(node);
     const own = isRef ? type : elaboration.ofCopy(type);
+    if (item.isInout && hasInnerInout(scope_, node))
+        scope_.notImplemented(node, "an `inout` inside another one");
     if (item.isInout)
         return deduced(
             elaboration,
@@ -132,6 +134,8 @@ package Match deducedArgument(Lookup)(
             scope_.firstChild(node),
             own.unqualified,
         );
+    if (own.isAny(BasicType.null_) && item.kind == Node.Kind.slice)
+        scope_.notImplemented(node, "`null` for a parameter that is a slice");
     const kind = elaboration.kindOf(own);
     const isOfNext = (item.kind == Node.Kind.pointer
             && kind == TypeTable.Kind.pointer)
@@ -150,6 +154,17 @@ package Match deducedArgument(Lookup)(
     return kind == TypeTable.Kind.staticArray
         ? min(match, Match.converts)
         : match;
+}
+
+
+// Whether a part of the `inout` type at `node` is also `inout`.
+private bool hasInnerInout(in Scope scope_, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    foreach (item; scope_.tree(node)[/*the outer one*/ 1 .. $])
+        if (item.isInout)
+            return true;
+    return false;
 }
 
 

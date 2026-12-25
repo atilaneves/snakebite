@@ -45,7 +45,8 @@ package(snakebite.frontends) struct Scope {
 //   `importedModule(module_, import_)`: the module that an import names;
 //   `hasImported(module_, import_)`: whether there is such a module;
 //   `objectModule`: the module that each module imports;
-//   `areInOnePackage(first, second)`: whether two modules are;
+//   `isInPackageOf(user, module_)`: whether `user` is in the package of
+//   `module_`, or in one inside that package;
 //   `spellingOf(identifier)`: the text of an identifier, for a message;
 //   `isReserved(identifier)`: whether D keeps it for the compiler;
 //   `demandDeclaration(module_, declaration)`,
@@ -452,10 +453,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.objectModule;
     }
 
-    package bool areInOnePackage(in ModuleIndex first, in ModuleIndex second)
+    package bool isInPackageOf(in ModuleIndex user, in ModuleIndex module_)
         const
     {
-        return _lookup.areInOnePackage(first, second);
+        return _lookup.isInPackageOf(user, module_);
     }
 
     package const(char)[] spellingOf(in IdentifierNumber identifier) const {

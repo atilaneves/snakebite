@@ -99,6 +99,33 @@ package bool hasBareQualifier(ref Parser parser) @safe {
 }
 
 
+// The `*` and the `[a]` after a basic type. The nodes of the type start at
+// `first`.
+package void basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
+    while (true) {
+        if (parser.token == Token.Kind.star)
+            pointerSuffix(parser, first);
+        else if (parser.token == Token.Kind.bracketOpen)
+            bracketSuffix(parser, first);
+        else
+            return;
+    }
+}
+
+
+// Stops at a declaration that starts with two qualifiers, as `const shared int
+// a`: D does not permit all of these.
+package void stopAtTwoQualifiers(ref Parser parser) @safe {
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    const hasTwo = qualifierOf(parser.token) != Qualifiers.none
+        && qualifierOf(lexer.next) != Qualifiers.none
+        && lexer.next != Token.Kind.parenOpen;
+    if (hasTwo)
+        parser.missing("a declaration with two qualifiers");
+}
+
+
 private void suffixes(ref Parser parser, in NodeIndex first) @safe {
     while (true) {
         with (Token.Kind) switch (parser.token.kind) {
@@ -187,7 +214,8 @@ package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
         parser.absent;
         parser.absent;
     } else {
-        parser.typeOrAssignment;
+        if (parser.typeOrAssignment)
+            parser.missing("the type of an associative array");
         if (parser.accept(Token.Kind.range)) {
             kind = Node.Kind.slice;
             parser.typeOrAssignment;
@@ -211,6 +239,8 @@ package void dotSuffix(ref Parser parser, in NodeIndex first) @safe {
 
 // `!argument` or `!(argument, ...)`.
 package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
+    if (!parser.isAfterBareName)
+        return parser.fail;
     parser.advance;
     if (parser.accept(Token.Kind.parenOpen)) {
         while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
@@ -221,5 +251,6 @@ package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
         parser.expect(Token.Kind.parenClose);
     } else
         parser.singleArgument;
+    parser.endArguments;
     parser.wrap(first, Node.Kind.instance);
 }
