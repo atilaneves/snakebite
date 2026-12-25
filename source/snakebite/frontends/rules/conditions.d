@@ -18,13 +18,14 @@ import snakebite.frontends.rules.operators:
 import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.types: commonTypeOfArms, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
     Addressable, Assignment, Conversions, doubted, Owner, Truth, truthOf,
     Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, Node, OperandParts, Qualifiers;
+import snakebite.native.value: TypeFacts;
 
 
 // What D knows of a condition after it folded the constants.
@@ -498,7 +499,11 @@ package Value conditionalValue(Reading)(
     // An arm with no value has no place. Nor has `null`, whose type here
     // depends on the other arm.
     size_t place;
-    if (first.isUsable && !isNull) {
+    const isInMemory = first.isUsable && isMemory(reading, first);
+    if (isInMemory) {
+        place = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadAddress(place, reading.placeOf(first));
+    } else if (first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
@@ -517,11 +522,17 @@ package Value conditionalValue(Reading)(
     if (!first.isInteger || !second.isInteger) {
         if (isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
-        const arm = Value.ofPlace(place, first.type);
+        const arm = isInMemory
+            ? Value.ofStorage(CodeWriter.placeBehind(place), first.type)
+                .withFixedAddress(CodeWriter.placeBehind(place))
+            : Value.ofPlace(place, first.type);
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
-        reading.store(second, place);
+        if (isInMemory)
+            reading.loadAddress(place, reading.placeOf(second));
+        else
+            reading.store(second, place);
         reading.resolveHere(afterFirst);
         return value;
     }
@@ -559,6 +570,15 @@ package Value conditionalValue(Reading)(
     reading.store(castTo(reading, storedFirst, type), resultPlace);
     reading.resolveHere(end);
     return result;
+}
+
+
+// Whether a `?:` with the arm `first` gives the place of the arm, and not a
+// copy of the value (`addressElem` of `e2ir.d`): what runs after it can change
+// the value.
+private bool isMemory(Reading)(ref Reading reading, in Value first) {
+    const kind = reading.elaboration.kindOf(first.type);
+    return kind.isAggregate || kind == TypeTable.Kind.staticArray;
 }
 
 

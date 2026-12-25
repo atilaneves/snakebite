@@ -9,7 +9,7 @@ import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
-import snakebite.frontends.rules.expressions: castTo, expression;
+import snakebite.frontends.rules.expressions: assigned, castTo, expression;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -56,8 +56,11 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, prefixStep:
-            return dropped(Use.effect);
+        case assign: {
+            const value = assigned(reading, node, Kept.none);
+            reading.drop(value);
+            return Discarded(value.withNoUse, Use.effect);
+        }
         case call, name, slot, dot, moduleScope, instance: {
             // A name can be a call of a function, and a call the literal of a
             // struct.
@@ -69,10 +72,9 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 ? Discarded(result.value, Use.effect)
                 : result;
         }
-        case postfixStep:
-            // Nothing uses the old value.
+        case prefixStep, postfixStep:
             return Discarded(
-                step(reading, node, Kept.newValue).withNoUse,
+                step(reading, node, Kept.none).withNoUse,
                 Use.effect,
             );
         case comma:
