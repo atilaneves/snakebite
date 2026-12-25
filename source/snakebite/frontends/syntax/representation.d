@@ -20,6 +20,7 @@ import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
 import snakebite.frontends.syntax.versions: Versions;
 import snakebite.ffi.argumentplan: Linkage;
+import snakebite.start.data: StartRole;
 import std.typecons: Nullable;
 
 
@@ -1397,6 +1398,13 @@ package(snakebite.frontends) struct Template {
 
     package(snakebite.frontends) Form form;
     package(snakebite.frontends) bool isVariadic;
+    // Of a function that the start of the program calls, or null.
+    package(snakebite.frontends) Nullable!StartRole startRole;
+    // Whether the text is in a branch of a `version` or a `debug` that the
+    // module does not have: only its syntax counts.
+    package(snakebite.frontends) bool isDiscarded;
+    // The innermost `static if` of the module around it, or none.
+    package(snakebite.frontends) ConditionIndex condition;
     // None for a function literal and for the scope of members.
     package(snakebite.frontends) NameIndex name;
     // Of a function with a name: the node of the name.
@@ -1510,6 +1518,14 @@ package(snakebite.frontends) enum Visibility : ubyte {
 }
 
 
+// A `static assert` of a module.
+package(snakebite.frontends) struct StaticAssert {
+    package(snakebite.frontends) NodeIndex node;
+    // The innermost condition around it, or none.
+    package(snakebite.frontends) ConditionIndex condition;
+}
+
+
 // A declaration of a module that is found by its name.
 package(snakebite.frontends) struct Declaration {
     package(snakebite.frontends) Visibility visibility;
@@ -1525,8 +1541,9 @@ package(snakebite.frontends) struct Declaration {
     package(snakebite.frontends) ConditionIndex condition;
     // The next declaration with the same name, or none.
     package(snakebite.frontends) DeclarationIndex next;
-    // For a name that a selective import binds: the import, and the name in
-    // the imported module. None for another declaration.
+    // For a name that an import binds: the import, and the name in the
+    // imported module, which is none for the `a` of `import a = b;`. None for
+    // another declaration.
     package(snakebite.frontends) ImportIndex import_;
     package(snakebite.frontends) NameIndex importedName;
     // Whether the declaration is in a template or a function, not in the
@@ -1565,6 +1582,9 @@ package(snakebite.frontends) struct Import {
     // Whether each public name of the module is visible with no name of the
     // module before it.
     package(snakebite.frontends) bool isOpen;
+    // Whether the source can use the module with its full name: neither
+    // `import a = b;` nor `import a : b;`.
+    package(snakebite.frontends) bool namesModule;
     // Whether the source gives the module another name: `import a = b;`.
     package bool isRenamed;
     // Whether it is in a template. dmd looks for the module only when an
@@ -1611,6 +1631,7 @@ package(snakebite.frontends) struct Representation {
     private Column!char _text;
     private Column!(Block, BlockIndex) _blocks;
     private Column!(Declaration, DeclarationIndex) _declarations;
+    private Column!StaticAssert _staticAsserts;
     // The first declaration of the module with each name.
     private NumberTable!(NameIndex, DeclarationIndex) _members;
     private NumberTable!(IdentifierNumber, NameIndex) _nameOf;
@@ -1619,8 +1640,10 @@ package(snakebite.frontends) struct Representation {
     private NumberTable!(NodeIndex, StorageBits) _storages;
     private Column!(VariableRecord, VariableRecordIndex) _variables;
     private Column!(Import, ImportIndex) _imports;
-    // The parts of the names of the modules that `_imports` has.
+    // The parts of the name of the module, and then of the names of the modules
+    // that `_imports` has.
     private Column!IdentifierNumber _paths;
+    private uint _numNameParts;
     private Column!(Template, TemplateIndex) _templates;
     // The names that the templates declare.
     private Column!TemplateName _templateNames;
@@ -1661,6 +1684,24 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         return _versions.has(identifier);
+    }
+
+    // The source has `debug = identifier;`.
+    package void defineDebug(in IdentifierNumber identifier)
+        @safe nothrow pure
+    {
+        _versions.defineDebug(identifier);
+    }
+
+    package bool hasDebug(in IdentifierNumber identifier) const
+        @safe @nogc nothrow pure
+    {
+        return _versions.hasDebug(identifier);
+    }
+
+    // Whether the source of a `debug` with no identifier is in the program.
+    package bool isDebug() const @safe @nogc nothrow pure {
+        return _versions.isDebug;
     }
 
     // Takes the storage for a parse of the module.
@@ -2187,18 +2228,20 @@ package(snakebite.frontends) struct Representation {
         return LeftChain(child, last);
     }
 
-    // The nodes of the parts of the name that the module declares: the first
-    // nodes that are names.
-    package(snakebite.frontends) auto moduleName() const
-        return @safe nothrow pure
+    // The parts of the name that the source declares for the module, or none
+    // when it declares none.
+    package(snakebite.frontends) const(IdentifierNumber)[] moduleName() const
+        return @safe @nogc nothrow pure
     {
-        import std.algorithm.iteration: map;
-        import std.algorithm.searching: until;
-        import std.range: iota;
+        return _paths.items[0 .. _numNameParts];
+    }
 
-        return iota(0U, _nodes.length)
-            .map!(index => NodeIndex(index))
-            .until!(index => _nodes[index].kind != Node.Kind.name);
+    // Adds a part of the name of the module. The name comes before each import.
+    package void addNamePart(in IdentifierNumber part) @safe nothrow pure
+    in (_imports.length == 0)
+    {
+        _paths.put(part);
+        ++_numNameParts;
     }
 
     // The children of the node at `parent`, in their order.
@@ -2215,11 +2258,14 @@ package(snakebite.frontends) struct Representation {
         return Children(&this, first, _nodes.next);
     }
 
-    // The nodes that are in no other node.
-    package(snakebite.frontends) Children topLevelNodes() const return
-        @safe @nogc nothrow pure
+    package void addStaticAssert(in StaticAssert assert_) @safe nothrow pure {
+        _staticAsserts.put(assert_);
+    }
+
+    package(snakebite.frontends) const(StaticAssert)[] staticAsserts() const
+        return @safe @nogc nothrow pure
     {
-        return Children(&this, NodeIndex(0), _nodes.next);
+        return _staticAsserts.items;
     }
 
     // Whether the source leaves out the part at `index`.

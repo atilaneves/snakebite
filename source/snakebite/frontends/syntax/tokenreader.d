@@ -8,7 +8,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.lexer: Lexer;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Representation;
-import snakebite.frontends.syntax.token: Token;
+import snakebite.frontends.syntax.token: Keyword, Token;
 
 
 // Reads the text of a representation token by token, up to its end or the
@@ -96,6 +96,32 @@ package struct TokenReader {
             return false;
         advance;
         return true;
+    }
+
+    // Goes past a name of a module or of a declaration.
+    package void expectName() {
+        if (_token == Token.Kind.foreignIdentifier)
+            _syntax.notImplementedAt(
+                _token.start,
+                "an identifier with a character that is not ASCII",
+            );
+        if (!_token.isName)
+            return fail;
+        advance;
+    }
+
+    // Reads the declaration of the name of the module, when the token starts
+    // one.
+    package void readModuleName() {
+        if (!accept(Keyword.module_))
+            return;
+        do {
+            const part = _token;
+            expectName;
+            if (!isInvalid)
+                _syntax.addNamePart(part.identifier);
+        } while (accept(Token.Kind.dot));
+        expect(Token.Kind.semicolon);
     }
 
     package void expect(in Token.Kind kind) {

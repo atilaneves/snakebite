@@ -17,6 +17,7 @@ import snakebite.frontends.rules.meanings:
     FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
     Symbol, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
+import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -84,8 +85,13 @@ package(snakebite.frontends) struct Scope {
 //   `nameOf(module_)`: the identifiers of the name of a module;
 //   `isRoot(module_)`: whether the module is one of the program;
 //   `isReserved(identifier)`: whether D keeps it for the compiler;
-//   `startsModuleName(identifier)`: whether it is the first part of the name
-//     of a module that the compile read or that such a module imports;
+//   `modulePaths`: the names of the modules and the packages;
+//   `pathOf(module_)`: the name of a module as a module path;
+//   `pathOf(module_, import_)`: the name of the module that an import names;
+//   `loadedModule(path)`: the module with the name `path` that the compile
+//     read, or none;
+//   `addStart(module_, role, function_)`: adds a function that the start of
+//     the program calls;
 //   `demandDeclaration(module_, declaration)`,
 //   `demandCondition(module_, condition)`,
 //   `demandBody(module_, template_)`: read the text of an item if nothing
@@ -757,8 +763,28 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.isReserved(identifier);
     }
 
-    package bool startsModuleName(in IdentifierNumber identifier) const {
-        return _lookup.startsModuleName(identifier);
+    package ref modulePaths() {
+        return _lookup.modulePaths;
+    }
+
+    package ModulePath pathOf(in ModuleIndex module_) const {
+        return _lookup.pathOf(module_);
+    }
+
+    package ModulePath pathOf(in ModuleIndex module_, in ImportIndex import_) {
+        return _lookup.pathOf(module_, import_);
+    }
+
+    package ModuleIndex loadedModule(in ModulePath path) const {
+        return _lookup.loadedModule(path);
+    }
+
+    package void addStart(
+        in ModuleIndex module_,
+        in imported!"snakebite.start.data".StartRole role,
+        in FunctionIndex function_,
+    ) {
+        _lookup.addStart(module_, role, _functions[function_].code);
     }
 
     package void demandDeclaration(

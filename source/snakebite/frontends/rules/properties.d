@@ -24,6 +24,7 @@ package Meaning memberMeaning(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.names: memberOfModule;
     import snakebite.frontends.syntax.representation: DotParts;
 
     const parts = scope_.parts!DotParts(node);
@@ -68,6 +69,8 @@ package Meaning memberMeaning(Lookup)(
                 );
             return member;
         }
+        case module_:
+            return memberOfModule(elaboration, scope_, node, base.modulePath);
         case function_, local, runtime, variable:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;

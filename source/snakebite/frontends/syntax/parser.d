@@ -7,11 +7,11 @@ private:
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, IdentifierNumber, MemberSlot, NameIndex, NodeIndex,
-    TemplateIndex;
+    BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot, NameIndex,
+    NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Block, FunctionAttributes, Node, Operator, Qualifiers, Representation,
-    Template, TemplateName;
+    Template, TemplateName, Visibility;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -111,6 +111,17 @@ package(snakebite.frontends) struct Parser {
     // Whether the members of the struct that the text is in are private from
     // the position on.
     package bool areMembersPrivate;
+
+    // Of the text of a module, what the text around the position gives each
+    // declaration: its visibility, or null when nothing says one; the innermost
+    // `static if`, or none; and whether the module does not have the
+    // declaration, because of a `version` or a `debug`.
+    package Nullable!Visibility outerVisibility;
+    package ConditionIndex outerCondition;
+    package bool isDiscarded;
+    // The visibility among the attributes of the declaration that the parser
+    // reads, or null.
+    package Nullable!Visibility ownVisibility;
 
     // The attributes that the text around the position gives each function.
     package FunctionAttributes outerAttributes;
@@ -254,12 +265,12 @@ package(snakebite.frontends) struct Parser {
     }
 
     // Reads the declaration that starts with the token with `read`, which has a
-    // lexer of its own.
-    package void readWith(alias read)() {
+    // lexer of its own. `read` also gets `arguments`.
+    package void readWith(alias read, Arguments...)(in Arguments arguments) {
         // `auto`: `read` moves it.
         auto lexer = lexerAfterToken;
         lexer.moveTo(token.start);
-        if (read(_syntax, lexer) == Validity.invalid)
+        if (read(_syntax, lexer, arguments) == Validity.invalid)
             return fail;
         moveTo(lexer.position);
     }
@@ -396,27 +407,38 @@ package(snakebite.frontends) struct Parser {
         return _nodes.add(Node.ofKind(kind, operator), token.start);
     }
 
+    // The place of a byte of the text as dmd counts it, from 1 on. The bytes of
+    // the calls must be in the order of the text, so that the parser goes over
+    // it one time.
+    package struct TextPlace {
+        package size_t line = 1;
+        package size_t column = 1;
+        private uint _position;
+    }
+    private TextPlace _place;
+
+    package TextPlace placeOf(in uint position)
+    in (position >= _place._position)
+    {
+        import std.string: representation;
+
+        foreach (c; _syntax.text[_place._position .. position].representation) {
+            const isNewLine = c == '\n';
+            _place.line += isNewLine;
+            _place.column = isNewLine ? 1 : _place.column + 1;
+        }
+        _place._position = position;
+        return _place;
+    }
+
     // Declarations.
 
     private void module_() {
         advance;
-        if (accept(Keyword.module_)) {
-            do
-                declaredName;
-            while (accept(Token.Kind.dot));
-            expect(Token.Kind.semicolon);
-        }
+        readModuleName;
         while (token != Token.Kind.end)
             if (!accept(Token.Kind.semicolon))
                 declaration;
-    }
-
-    // Adds the node of the name at the position; returns the name.
-    package NameIndex declaredName() {
-        const position = token.start;
-        const name = _syntax.nameOf(identifier);
-        _nodes.add(Node.ofName(name), position);
-        return name;
     }
 
     // Goes over an identifier that the source declares or refers to; returns
@@ -425,10 +447,7 @@ package(snakebite.frontends) struct Parser {
         if (token == Token.Kind.foreignIdentifier)
             missingAtToken("an identifier");
         const number = token.identifier;
-        if (token.isName)
-            advance;
-        else
-            fail;
+        expectName;
         return number;
     }
 
@@ -441,7 +460,7 @@ package(snakebite.frontends) struct Parser {
     // Statements.
 
     // Where one can use the variables that a statement in `{}` declares.
-    private enum Visibility {
+    private enum Scoping {
         inBlock,
         // Also after the `}`, up to the end of the statement around it.
         afterBlock,
@@ -450,18 +469,18 @@ package(snakebite.frontends) struct Parser {
     // The statements up to the `}` that ends the body of a function, and that
     // `}`.
     package void statementsUntilClose() {
-        statementsUntilClose(Visibility.afterBlock);
+        statementsUntilClose(Scoping.afterBlock);
     }
 
     // The statements up to the `}` and that `}`.
-    private void statementsUntilClose(in Visibility visibility) {
+    private void statementsUntilClose(in Scoping scoping) {
         const outer = _templates.enterBlock;
         const isElseAwaited = _isElseAwaited.setUntilEnd(false);
         const isConditional = _isConditional.setUntilEnd(false);
         while (token != Token.Kind.braceClose && token != Token.Kind.end)
             nested!statement(Place.inBlock);
         expect(Token.Kind.braceClose);
-        if (visibility == Visibility.inBlock)
+        if (scoping == Scoping.inBlock)
             _templates.leaveBlock(outer, token.start);
     }
 
@@ -511,7 +530,7 @@ package(snakebite.frontends) struct Parser {
             return _nodes.close(empty);
         }
         if (token == Token.Kind.braceOpen)
-            return compoundStatement(Visibility.inBlock);
+            return compoundStatement(Scoping.inBlock);
         // An expression can start with these, but not a statement.
         if (token == Token.Kind.ampersand || token == Token.Kind.dollar)
             return fail;
@@ -668,10 +687,10 @@ package(snakebite.frontends) struct Parser {
         }
     }
 
-    private void compoundStatement(in Visibility visibility) {
+    private void compoundStatement(in Scoping scoping) {
         const compound = open(Node.Kind.compound);
         advance;
-        statementsUntilClose(visibility);
+        statementsUntilClose(scoping);
         _nodes.close(compound);
     }
 
@@ -930,7 +949,7 @@ package(snakebite.frontends) struct Parser {
         }
         const outer = _isElseAwaited.setUntilEnd(false);
         if (token == Token.Kind.braceOpen)
-            compoundStatement(Visibility.afterBlock);
+            compoundStatement(Scoping.afterBlock);
         else
             nested!statement(Place.inStatement);
     }
@@ -1723,6 +1742,15 @@ package(snakebite.frontends) struct Parser {
 
     // Adds the node of the name at the position, for which no scope is
     // searched; returns the name.
+    // Adds a node for the name `identifier`, which the text does not have.
+    package NodeIndex addPlainName(
+        in IdentifierNumber identifier,
+        in uint position,
+    ) {
+        return _nodes
+            .add(Node.ofPlainName(_syntax.nameOf(identifier)), position);
+    }
+
     package NameIndex plainName() {
         const position = token.start;
         const name = _syntax.nameOf(identifier);

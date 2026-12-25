@@ -450,6 +450,8 @@ private Meaning typeOf(Lookup)(
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type:
             return Meaning.invalid;
+        case module_:
+            scope_.notImplemented(node, "the type of a module");
         case value:
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:

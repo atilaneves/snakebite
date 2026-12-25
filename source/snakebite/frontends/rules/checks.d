@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, ModuleIndex, TemplateIndex;
+    DeclarationIndex, IdentifierNumber, ModuleIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Declaration, Node;
 
@@ -19,6 +19,7 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     in ModuleIndex module_,
 ) {
     import snakebite.frontends.rules.compiletime: staticCondition;
+    import snakebite.frontends.rules.names: isActive;
 
     const scope_ = elaboration.scopeOf(module_);
     // The body of a template can have templates, which are added at the end.
@@ -29,22 +30,27 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
         if (scope_.node(node).kind == Node.Kind.missing)
             elaboration.stopAt(scope_, node);
 
-    foreach (index; scope_.importIndices)
-        if (!scope_.import_(index).isLocal
-                && !elaboration.hasImported(module_, index))
+    foreach (index; scope_.importIndices) {
+        const import_ = scope_.import_(index);
+        const counts = !import_.isLocal
+            && isActive(elaboration, scope_, import_.condition);
+        if (counts && !elaboration.hasImported(module_, index))
             return Validity.invalid;
-    if (hasConflict(scope_))
+    }
+    if (hasConflict(elaboration, scope_))
         return Validity.invalid;
     foreach (index; scope_.declarationIndices) {
         const declaration = scope_.declaration(index);
         // D checks a local one with the template or the function.
-        if (!declaration.isLocal && !isValid(elaboration, scope_, declaration))
+        const counts = !declaration.isLocal
+            && isActive(elaboration, scope_, declaration.condition);
+        if (counts && !isValid(elaboration, scope_, declaration))
             return Validity.invalid;
     }
-    foreach (node; scope_.topLevelNodes) {
-        if (scope_.node(node).kind != Node.Kind.staticAssert)
+    foreach (assert_; scope_.staticAsserts) {
+        if (!isActive(elaboration, scope_, assert_.condition))
             continue;
-        const condition = scope_.firstChild(node);
+        const condition = scope_.firstChild(assert_.node);
         const truth = staticCondition(elaboration, scope_, condition);
         if (truth.isNull || !truth.get)
             return Validity.invalid;
@@ -62,15 +68,23 @@ private bool checkFunctions(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.functions: readNow;
-    import snakebite.frontends.rules.names: moduleMeaning;
+    import snakebite.frontends.rules.names: isActive, moduleMeaning;
     import snakebite.frontends.rules.requests: demandPlain;
     import snakebite.frontends.syntax.representation: Template;
 
     foreach (i; 0 .. scope_.numTemplates) {
         const template_ = TemplateIndex(i);
         const record = scope_.template_(template_);
-        if (record.form != Template.Form.function_ || !record.outer.isNone)
+        const counts = record.form == Template.Form.function_
+            && record.outer.isNone && !record.isDiscarded
+            && isActive(elaboration, scope_, record.condition);
+        if (!counts)
             continue;
+        if (!record.startRole.isNull) {
+            if (!demandStart(elaboration, scope_, template_))
+                return false;
+            continue;
+        }
         const symbol = moduleMeaning(
             elaboration,
             scope_,
@@ -98,21 +112,61 @@ private bool checkFunctions(Lookup)(
 }
 
 
+// Asks for the body of `template_`, a function that the start of the program
+// calls and that has no name in the source. False when it is not valid.
+private bool demandStart(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.functions: demandBody;
+    import snakebite.frontends.rules.meanings: Symbol;
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    const record = scope_.template_(template_);
+    const meaning = plainFunction(
+        elaboration,
+        scope_,
+        record.calledWith,
+        Symbol(scope_.module_, template_, scope_.instance),
+        template_,
+    );
+    if (!meaning.isValid || !demandBody(elaboration, meaning.function_))
+        return false;
+    elaboration.addStart(
+        scope_.module_,
+        record.startRole.get,
+        meaning.function_,
+    );
+    return true;
+}
+
+
 // Whether the name of an import in the module is the one of something else.
 // Each module has the name `object`, and `import a.b;` gives it the name `a`.
-private bool hasConflict(in Scope scope_) @safe {
+private bool hasConflict(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.names: isActive;
+
     foreach (index; scope_.declarationIndices) {
         const declaration = scope_.declaration(index);
-        if (isInTemplate(scope_, declaration))
+        if (isInTemplate(scope_, declaration)
+                || !isActive(elaboration, scope_, declaration.condition))
             continue;
         const isRenaming = namesModule(declaration);
-        const next = declaration.next;
+        // Not `auto`, which is `const` here: it goes to each declaration.
+        DeclarationIndex next = declaration.next;
+        while (!next.isNone && !isActive(
+                elaboration, scope_, scope_.declaration(next).condition))
+            next = scope_.declaration(next).next;
         const isSecond = !next.isNone
             && (isRenaming || namesModule(scope_.declaration(next)));
         const identifier = scope_.identifierOf(declaration.name);
         const isObject = !isRenaming
             && identifier == Identifiers.WellKnown.object_;
-        if (isSecond || isObject || startsImport(scope_, identifier))
+        if (isSecond || isObject || startsImport(elaboration, scope_, identifier))
             return true;
     }
     return false;
@@ -123,7 +177,7 @@ private bool hasConflict(in Scope scope_) @safe {
 private bool namesModule(in Declaration declaration)
     @safe @nogc nothrow pure
 {
-    return declaration.node.isNone && declaration.import_.isNone;
+    return !declaration.import_.isNone && declaration.importedName.isNone;
 }
 
 
@@ -139,13 +193,18 @@ private bool isInTemplate(in Scope scope_, in Declaration declaration)
 
 // Whether an import gives the module the name `identifier`, as the first part
 // of the name of another module.
-private bool startsImport(in Scope scope_, in IdentifierNumber identifier)
-    @safe
-{
+private bool startsImport(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+) {
+    import snakebite.frontends.rules.names: isActive;
+
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
-        if (import_.isOpen && !import_.isLocal
-                && scope_.pathOf(index)[0] == identifier)
+        if (import_.namesModule && !import_.isLocal
+                && scope_.pathOf(index)[0] == identifier
+                && isActive(elaboration, scope_, import_.condition))
             return true;
     }
     return false;
@@ -231,6 +290,25 @@ private bool isValidNow(Lookup)(
                 staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
+}
+
+
+// Whether `parameter` can be the one of `main`: a `string[]`.
+package(snakebite.frontends) bool isMainParameter(Lookup, Parameter)(
+    ref Elaboration!Lookup elaboration,
+    in Parameter parameter,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import snakebite.frontends.syntax.representation: BasicType;
+
+    alias Kind = TypeTable.Kind;
+
+    if (parameter.isRef || elaboration.kindOf(parameter.type)
+            != Kind.dynamicArray)
+        return false;
+    const item = elaboration.nextOf(parameter.type);
+    return elaboration.kindOf(item) == Kind.dynamicArray
+        && elaboration.nextOf(item).isAny(BasicType.char_);
 }
 
 

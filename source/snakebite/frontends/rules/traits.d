@@ -227,7 +227,7 @@ private Nullable!Type typeOfArgument(Lookup)(
             return Nullable!Type(
                 elaboration.variableAt(meaning.variable).type,
             );
-        case none, symbol, sequence, function_:
+        case none, symbol, sequence, function_, module_:
             return Nullable!Type.init;
     }
 }

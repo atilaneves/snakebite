@@ -4,6 +4,7 @@ module snakebite.frontends.rules.meanings;
 private:
 
 
+import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
@@ -57,6 +58,8 @@ package(snakebite.frontends) struct Meaning {
         field,
         // A variable that is not in the frame of a function.
         variable,
+        // A module or a package.
+        module_,
     }
 
     private enum Absence : uint {
@@ -150,6 +153,20 @@ package(snakebite.frontends) struct Meaning {
     in (isVariable)
     {
         return VariableIndex(index);
+    }
+
+    package this(in ModulePath path) @safe @nogc nothrow pure {
+        this(Kind.module_, path.value);
+    }
+
+    package bool isModule() const @safe @nogc nothrow pure {
+        return kind == Kind.module_;
+    }
+
+    package ModulePath modulePath() const @safe @nogc nothrow pure
+    in (isModule)
+    {
+        return ModulePath(index);
     }
 
     package static Meaning ofRuntime(in Type type, in bool hasAddress)

@@ -38,6 +38,19 @@ public abstract class FunctionHandle {
 public alias GateStorage = imported!"snakebite.native.staticstore".Placed;
 
 
+// What the start or the end of a program does with a function of a module.
+public enum StartRole {
+    independentConstructor,
+    sharedConstructor,
+    threadConstructor,
+    sharedDestructor,
+    threadDestructor,
+    unitTest,
+    crtConstructor,
+    crtDestructor,
+}
+
+
 public struct ModuleStart {
     public string name;
     // Whether druntime orders the module: false when it has nothing to
@@ -61,6 +74,36 @@ public struct ModuleStart {
     public GateStorage[] threadGates;
     // The module-level `main` of the module, if it declares one.
     public Nullable!MainStart main;
+
+    // Adds a function of the module, after those that have the same role.
+    public void add(in StartRole role, FunctionHandle handle) {
+        final switch (role) with (StartRole) {
+            case independentConstructor:
+                independentConstructors ~= handle;
+                break;
+            case sharedConstructor:
+                sharedConstructors ~= handle;
+                break;
+            case threadConstructor:
+                threadConstructors ~= handle;
+                break;
+            case sharedDestructor:
+                sharedDestructors ~= handle;
+                break;
+            case threadDestructor:
+                threadDestructors ~= handle;
+                break;
+            case unitTest:
+                unitTests ~= handle;
+                break;
+            case crtConstructor:
+                crtConstructors ~= handle;
+                break;
+            case crtDestructor:
+                crtDestructors ~= handle;
+                break;
+        }
+    }
 
     // Calls `visit` with each function handle of the module.
     public void eachHandle(scope void delegate(FunctionHandle) visit) {
