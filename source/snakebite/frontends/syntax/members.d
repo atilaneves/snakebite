@@ -129,7 +129,7 @@ private void functionOrFields(
     }
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
-        if (head.attributes.isStatic
+        if (head.attributes.isStatic || parser.outerAttributes.isStatic
                 || (isDestructor && parser.peek != Keyword.this_))
             return missingInstead(parser, node, missingMember);
         return lifetimeFunction(parser, node, head);
@@ -153,7 +153,9 @@ private void functionOrFields(
             const FunctionAttributes onlyQualified = {
                 qualifiers: head.attributes.qualifiers,
             };
-            if (head.attributes != onlyQualified || declarationStart != start)
+            // A field with `static` is a variable of the module.
+            if (head.attributes != onlyQualified || declarationStart != start
+                    || parser.outerAttributes.isStatic)
                 return missingInstead(parser, node, missingMember);
             if (head.typeStart == start)
                 return fieldsAfterType(parser, node, start);
@@ -189,8 +191,7 @@ private void group(
 ) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
 
-    // A field with `static` is a variable of the module.
-    if (parser.outerAttributes.isStatic || !visibility.isNull)
+    if (!visibility.isNull)
         parser.missing("this attribute for more than one member");
     if (parser.accept(Token.Kind.colon))
         return;

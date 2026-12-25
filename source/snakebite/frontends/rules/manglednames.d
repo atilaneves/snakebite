@@ -35,7 +35,7 @@ package struct MangledName {
         return _text.items;
     }
 
-    package void put(in char[] text) {
+    package void put(scope const char[] text) {
         const start = _text.length;
         _text.extend(text.length);
         _text.items[start .. $] = text;
@@ -61,7 +61,7 @@ package struct MangledName {
     }
 
     // `text` with its length before it.
-    package void putCounted(in char[] text) {
+    package void putCounted(scope const char[] text) {
         putNumber(text.length);
         put(text);
     }
