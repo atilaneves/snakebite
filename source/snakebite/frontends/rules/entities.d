@@ -177,7 +177,8 @@ package Value valueOf(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.calls: callWithoutParentheses;
-    import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.checking:
+        knownValue, templateInExpression;
     import snakebite.frontends.rules.expressions: checkRunnable;
 
     if (entity.isValue)
@@ -186,8 +187,12 @@ package Value valueOf(Reading)(
     // It can be the start of a declaration, as in `S* p;`.
     if (meaning.isType)
         reading.notImplemented(node, "a type in an expression");
-    if (namesFunction(reading, meaning))
-        return callWithoutParentheses(reading, node, meaning);
+    if (namesFunction(reading, meaning)) {
+        const result = callWithoutParentheses(reading, node, meaning);
+        if (reading.isInvalid && needsInstance(reading, meaning))
+            reading.notImplemented(node, templateInExpression);
+        return result;
+    }
     const value =
         knownValue(*reading.elaboration, reading.source, meaning, node);
     if (!value.isUsable)
@@ -201,13 +206,24 @@ private bool isFunctionSymbol(Reading)(
     ref Reading reading,
     in Meaning meaning,
 ) {
-    if (!meaning.isSymbol)
-        return false;
-    const symbol = reading.elaboration.symbolOf(meaning);
+    return meaning.isSymbol && templateNamed(reading, meaning).isFunction;
+}
+
+
+// Whether only an instance makes the function that `callee` names.
+private bool needsInstance(Reading)(ref Reading reading, in Meaning callee) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    return callee.isSymbol
+        && templateNamed(reading, callee).form != Template.Form.function_;
+}
+
+
+private auto templateNamed(Reading)(ref Reading reading, in Meaning symbol) {
+    const named = reading.elaboration.symbolOf(symbol);
     return reading.elaboration
-        .scopeOf(symbol.module_)
-        .template_(symbol.template_)
-        .isFunction;
+        .scopeOf(named.module_)
+        .template_(named.template_);
 }
 
 

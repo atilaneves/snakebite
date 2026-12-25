@@ -240,6 +240,13 @@ package Meaning readMeaning(Lookup)(
 }
 
 
+// For D a template, a module or a package that stands alone is an expression of
+// the type `void`, which some places take: an arm of a `?:`, the right operand
+// of a `||`.
+package enum templateInExpression =
+    "a template or a module in the place of a value";
+
+
 // What the rules for expressions know of `meaning`, which is what `node`
 // means. It has no value when the meaning is not one.
 package Value knownValue(Lookup)(
@@ -256,8 +263,11 @@ package Value knownValue(Lookup)(
         stopAtRuntime(scope_, node);
     if (meaning.isField)
         scope_.notImplemented(node, fieldAlone);
-    if (!meaning.isValue)
+    if (!meaning.isValue) {
+        if (meaning.isValid && !meaning.isType)
+            scope_.notImplemented(node, templateInExpression);
         return Value.init;
+    }
     const value = elaboration.valueOf(meaning);
     if (value.type.isBasic && value.type.basic.isOfFunctions) {
         // `auto`: it gets the qualifiers.
