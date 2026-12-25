@@ -366,6 +366,13 @@ package(snakebite.frontends) struct Node {
         }
     }
 
+    // Whether the node is a `!`, `&&` or `||`.
+    package(snakebite.frontends) bool isLogical() const
+        @safe @nogc nothrow pure
+    {
+        return kind == Kind.not || kind == Kind.andAnd || kind == Kind.orOr;
+    }
+
     // Whether the node itself assigns to its first child.
     package bool isAssignment() const @safe @nogc nothrow pure {
         return kind == Kind.assign || kind == Kind.prefixStep

@@ -108,15 +108,11 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case string_:
             return stringMeaning(elaboration, scope_, item);
         case not: {
-            if (scope_.reads == Reads.all)
-                return checkedMeaning(elaboration, scope_, node);
             const operand = scope_.firstChild(node);
             const truth = truthOf(elaboration, scope_, operand);
             return truth.isNull ? Meaning.invalid : Meaning.ofBool(!truth.get);
         }
         case andAnd, orOr: {
-            if (scope_.reads == Reads.all)
-                return checkedMeaning(elaboration, scope_, node);
             const truth = logicalTruth!truthOf(elaboration, scope_, node);
             return truth.isNull ? Meaning.invalid : Meaning.ofBool(truth.get);
         }

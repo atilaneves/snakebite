@@ -465,7 +465,9 @@ private Entity memberAt(Reading)(
         const member = memberOf(*elaboration, value.type, name);
         if (member != Meaning.unset)
             return Entity(member);
-        reading.notImplemented(node, "a member of the values of an enum");
+        const values = elaboration.valuesOf(value.type);
+        if (isProperty(reading, value.reinterpreted(values), name, node))
+            reading.notImplemented(node, "a member of the values of an enum");
     }
     if (isProperty(reading, value, name, node))
         return property(reading, value, name, node);
