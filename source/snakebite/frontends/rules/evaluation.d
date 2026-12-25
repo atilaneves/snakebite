@@ -8,7 +8,7 @@ module snakebite.frontends.rules.evaluation;
 private:
 
 
-import snakebite.backends.bytecode.guarded: GuardedFunction;
+import snakebite.backends.bytecode.guarded: GuardedFunction, Run;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
@@ -76,10 +76,16 @@ package Meaning evaluated(Lookup)(
     auto result = facts.size <= small.sizeof
         ? (cast(void[]) small[])[0 .. facts.size]
         : new void[facts.size];
-    if (!elaboration.run(scope_, reading.writer, facts, result))
+    const running = elaboration.running.setUntilEnd(
+        Elaboration!Lookup.Running(scope_, node, value.type),
+    );
+    // `auto`: the run changes it. The result can have addresses in it.
+    auto run = elaboration.newRun;
+    if (!elaboration.execute(run, reading.writer, value.type, result))
         return Meaning.invalid;
     return elaboration.ofValue(valueOfBytes(
         elaboration,
+        run,
         scope_,
         node,
         value.type,
@@ -142,20 +148,135 @@ package(snakebite.frontends) GuardedFunction* guardedFunction(Lookup)(
 }
 
 
-// Stops at the operation at `node` in the function `index`, or in the expression
-// of `running` when there is no function: the run came to it, and the rules do
-// not know if D permits it while the program compiles.
-package(snakebite.frontends) void stopRun(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope running,
-    in FunctionIndex index,
+// The operations that a program can have in a function that runs while the
+// program compiles, and that this frontend does not have there.
+package(snakebite.frontends) enum StoppedOperation : ubyte {
+    unionField,
+    pointerCast,
+    pointerOrder,
+    pointerArithmetic,
+    uninitializedVariable,
+}
+
+
+// Stops a run that comes to the operation `operation` at `node`, whose code is
+// next. The function can still run when the program does.
+package void stopNext(Reading)(
+    ref Reading reading,
     in NodeIndex node,
+    in StoppedOperation operation,
 ) {
-    const scope_ = index.isNone
-        ? running
-        : elaboration.scopeOf(elaboration.functionAt(index).instance);
-    scope_.notImplemented(
-        node,
-        "this operation in a function that runs at compile time",
+    import snakebite.backends.bytecode.guarded: Guard;
+
+    reading.guardNext(Guard.Kind.stop, node.value, operation);
+}
+
+
+// Stops: a run came to the operation `operation` at `node` in the source of
+// `scope_`.
+package(snakebite.frontends) void stopAt(
+    in Scope scope_,
+    in NodeIndex node,
+    in StoppedOperation operation,
+) {
+    static string nameOf(in StoppedOperation operation) {
+        final switch (operation) with (StoppedOperation) {
+            case unionField:
+                return "a field of a `union` at compile time";
+            case pointerCast:
+                return "a cast of a pointer at compile time";
+            case pointerOrder:
+                return "the order of two pointers at compile time";
+            case pointerArithmetic:
+                return "arithmetic on a pointer at compile time";
+            case uninitializedVariable:
+                return "a variable with `= void` at compile time";
+        }
+    }
+
+    scope_.notImplemented(node, nameOf(operation));
+}
+
+
+// Stops: the code of the function `index` in a run, or that of the expression
+// that runs for none, used memory in the way that `construct` names.
+package(snakebite.frontends) void stopIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+    in string construct,
+) {
+    if (index.isNone) {
+        const running = elaboration.running;
+        running.scope_.notImplemented(running.node, construct);
+        return;
+    }
+    const instance = elaboration.functionAt(index).instance;
+    elaboration.scopeOf(instance).notImplemented(
+        elaboration.templateOf(instance).calledWith,
+        construct,
     );
+}
+
+
+// Calls `visit` with each pointer that the value of `type` at `value`, which
+// `run` left, holds: also one in a field, or in an element of an array.
+// `isElement` says that the value is in an element of a slice.
+package(snakebite.frontends) void eachPointer(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    ref const Run run,
+    in Scope scope_,
+    in Type type,
+    const(ubyte)* value,
+    in bool isElement,
+    scope Visit visit,
+) {
+    import snakebite.frontends.rules.layouts: canHoldAddress, factsOf;
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+
+    void eachIn(in Type part, const(ubyte)* place, in bool isElement) {
+        eachPointer(
+            elaboration,
+            run,
+            scope_,
+            part,
+            place,
+            isElement,
+            visit,
+        );
+    }
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case pointer:
+            visit(*cast(const(void)**) value, isElement);
+            return;
+        case dynamicArray: {
+            const element = elaboration.nextOf(type);
+            if (!canHoldAddress(elaboration, element))
+                return;
+            const length = *cast(const(size_t)*) (value + arrayLengthOffset);
+            const start = *cast(const(size_t)*) (value + arrayPointerOffset);
+            const size = factsOf(elaboration, scope_, element).size;
+            const elements = run.bytesAt(start, length * size);
+            foreach (i; 0 .. length)
+                eachIn(element, elements.ptr + i * size, /*isElement*/ true);
+            return;
+        }
+        case staticArray: {
+            const element = elaboration.nextOf(type);
+            if (!canHoldAddress(elaboration, element))
+                return;
+            const size = factsOf(elaboration, scope_, element).size;
+            foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
+                eachIn(element, value + i * size, isElement);
+            return;
+        }
+        case struct_, union_:
+            foreach (index; elaboration.aggregateOf(type).indices) {
+                const field = elaboration.field(index);
+                eachIn(field.type, value + field.offset, isElement);
+            }
+            return;
+        case basic, associativeArray, enum_, functionLiteral, placeholder:
+            return;
+    }
 }

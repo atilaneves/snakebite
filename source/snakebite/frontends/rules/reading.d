@@ -14,6 +14,7 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
+import snakebite.backends.bytecode.vm: NamedStorage;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
@@ -376,14 +377,22 @@ package struct Reading(Lookup, Writer) {
             : value;
     }
 
-    // Writes the address of what is at `place` to `destination`.
-    package void storeAddress(in size_t place, in size_t destination) {
-        // An instruction that adds to an address needs it in the frame.
-        const isWhole = CodeWriter.isAddressInOneStep(place);
-        const address =
-            isWhole ? destination : writer.reserveTemporary(TypeFacts.pointer);
-        writer.loadAddress(address, place);
-        writer.copyValue(destination, address, TypeFacts.pointer.size);
+    // Writes the address of the variable or the other storage that has `value`
+    // to `destination`, for a program that names it.
+    package void storeAddress(in Value value, in size_t destination) {
+        writer.loadAddress(destination, value.place, namedStorageOf(value));
+    }
+
+    private NamedStorage namedStorageOf(in Value value) {
+        import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
+
+        if (!value.isVariable)
+            return NamedStorage.init;
+        const kind = elaboration.kindOf(value.type);
+        return NamedStorage(
+            factsOf(value.type).size,
+            kind.isAggregate || kind == TypeTable.Kind.staticArray,
+        );
     }
 
     // The frame slot that holds the address of what is at `place`.

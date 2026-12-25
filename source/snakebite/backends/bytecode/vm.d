@@ -343,6 +343,9 @@ public struct CallSite {
     @plain package size_t windowScratch;
     @unsaved package size_t windowEnd;
     @plain package uint windowAlignment;
+    // The number by which the compiler that made the call knows the callee, for
+    // a call in a window.
+    @unsaved package uint calleeNumber;
 
     // What `opCall` needs of a `guest` site whose callee is compiled, in
     // one place. The fields other than `state` are valid once `state` is
@@ -1301,6 +1304,10 @@ public struct Vm {
 
     public this(in size_t frameCapacity, TlsSlots* tls = null) {
         _frames = FrameStack(frameCapacity, tls);
+    }
+
+    package inout(FrameStack)* frames() inout return {
+        return &_frames;
     }
 
     // One argument the host hands a guest function: the callee frame
@@ -2636,30 +2643,68 @@ private const(Instruction)* opCallPlain(bool counted = false)(
 
     ubyte* base = *cast(ubyte**) (frame + site.windowSlot);
     auto activation = cast(Activation*) (base + site.windowDisp);
+    static if (counted)
+        countCall(site.fast.callee);
+    return enterActivation(
+        pc,
+        active,
+        state,
+        frame,
+        site.fast.callee,
+        site.fast,
+        activation,
+        base + site.windowScratch,
+    );
+}
+
+// Enters `callee`, which has the call facts `facts`, for the call at `pc` of
+// `active`. Its arguments are in the frame that `activation` gets. A result
+// that nothing reads goes to `scratch`.
+package const(Instruction)* enterActivation(
+    const(Instruction)* pc,
+    Activation* active,
+    DispatchState* state,
+    ubyte* frame,
+    const(Function)* callee,
+    const ref CallSite.FastCall facts,
+    Activation* activation,
+    void* scratch,
+) {
     auto frames = state.frames;
-    const fast = &site.fast;
     const mark = frames.mark;
-    frames.claim(cast(ubyte*) activation + fast.frameBytes,
-        cast(ubyte*) activation + fast.reachBytes);
+    frames.claim(cast(ubyte*) activation + facts.frameBytes,
+        cast(ubyte*) activation + facts.reachBytes);
 
     activation.frameMark = mark;
-    ubyte* calleeFrame = cast(ubyte*) activation + fast.frameOffset;
+    ubyte* calleeFrame = cast(ubyte*) activation + facts.frameOffset;
     activation.frame = calleeFrame;
     void* place = pc.destination == discardResult
-        ? base + site.windowScratch : operandStorage(frame, pc.destination);
+        ? scratch : operandStorage(frame, pc.destination);
     activation.returnPlace = place;
-    *cast(void**) (calleeFrame + fast.placeStore) = place;
-    *cast(ubyte**) (calleeFrame + fast.windowStore) =
-        cast(ubyte*) activation + fast.windowBase;
-    static if (counted)
-        countCall(fast.callee);
-    activation.pc = fast.callee.instructions.ptr;
-    activation.function_ = fast.callee;
+    *cast(void**) (calleeFrame + facts.placeStore) = place;
+    *cast(ubyte**) (calleeFrame + facts.windowStore) =
+        cast(ubyte*) activation + facts.windowBase;
+    activation.pc = callee.instructions.ptr;
+    activation.function_ = callee;
     activation.cleanupMark = frames.cleanupMark;
     activation.parent = active;
     active.resume = pc + 1;
     state.pending = activation;
-    return fast.callee.instructions.ptr;
+    return callee.instructions.ptr;
+}
+
+// Ends all the activations of the dispatch that runs `active`, as if each had
+// returned and with no cleanup. A handler returns the result. The caller of
+// the dispatch knows by itself that its function gave no value.
+package const(Instruction)* endDispatch(
+    Activation* active,
+    DispatchState* state,
+) {
+    while (active.parent !is null)
+        active = active.parent;
+    active.discardCleanups(state.frames);
+    state.pending = active;
+    return null;
 }
 
 private const(Instruction)* runCall(Decoded)(
@@ -4714,7 +4759,7 @@ private const(Instruction)* runLoadBitfield(Decoded)(
 // bytes: the one place this VM turns a frame slot into a value a `ref`
 // binding, a `~=`'s `ref` argument to druntime, or a `ref` return can carry
 // around and dereference later through `opLoadIndirect`/`opStoreIndirect`.
-// The handler does not read `sourceWidth`, which can hold a `NamedStorage`.
+// The handler does not read `sourceWidth`, which holds a `NamedStorage`.
 package alias opFrameAddress =
     execute!(runFrameAddress, OperandKind.storage, OperandKind.storage);
 
@@ -4723,6 +4768,48 @@ private const(Instruction)* runFrameAddress(Decoded)(
 ) {
     *cast(void**) (execution.destination) = execution.source;
     return execution.next;
+}
+
+// What the address that `opFrameAddress` writes is of, for a run while the
+// program compiles: the address of a variable, taken by its name, or another
+// one. dmd has a rule of its own for the first (ADR 0022).
+package(snakebite) struct NamedStorage {
+    // The number of bytes of the variable, and a bit for one that is a `struct`
+    // or a static array. Zero for an address that is not of a whole variable.
+    private size_t _word;
+
+    // The highest bits of an operand have a meaning for other handlers.
+    private enum aggregateBit = size_t(1) << 31;
+
+    package(snakebite) this(in size_t numBytes, in bool isAggregate)
+        @safe @nogc nothrow pure
+    {
+        _word = numBytes | (isAggregate ? aggregateBit : 0);
+    }
+
+    package static NamedStorage of(in Instruction instruction)
+        @safe @nogc nothrow pure
+    {
+        NamedStorage result;
+        result._word = instruction.sourceWidth;
+        return result;
+    }
+
+    package size_t word() const @safe @nogc nothrow pure {
+        return _word;
+    }
+
+    package bool isNone() const @safe @nogc nothrow pure {
+        return _word == 0;
+    }
+
+    package bool isAggregate() const @safe @nogc nothrow pure {
+        return (_word & aggregateBit) != 0;
+    }
+
+    package size_t numBytes() const @safe @nogc nothrow pure {
+        return _word & ~aggregateBit;
+    }
 }
 
 // Reserves the `size_t` bytes held at `execution.source` and writes their
@@ -6142,18 +6229,60 @@ package void specialiseHandlers(Instruction[] instructions) {
     }
 }
 
+// What an instruction does that a program can do when it runs and that D can
+// refuse while the program compiles.
+package enum Hazard : ubyte {
+    none,
+    signedDivision,
+    unsignedDivision,
+    shift,
+    assertion,
+    windowCall,
+    nativeCall,
+    return_,
+    address,
+}
+
+private Hazard hazardOf(in Instruction.Handler general) nothrow @nogc {
+    static foreach (triple; threeAddressNames) {
+        static if (triple.family == "opShift3" || triple.family == "opDivide3")
+            if (general is mixin("&" ~ triple.name)
+                    || general is mixin("&" ~ triple.name ~ "K")) {
+                static if (triple.family == "opShift3")
+                    return Hazard.shift;
+                else
+                    return triple.flag
+                        ? Hazard.signedDivision
+                        : Hazard.unsignedDivision;
+            }
+    }
+    if (general is &opAssert)
+        return Hazard.assertion;
+    if (general is &opCallWindowFrame || general is &opCallWindowIndirect
+            || general is &opCallWindowDiscard)
+        return Hazard.windowCall;
+    if (general is &opCall)
+        return Hazard.nativeCall;
+    if (general is &opReturn || general is &opReturnVoid)
+        return Hazard.return_;
+    if (general is &opFrameAddress)
+        return Hazard.address;
+    return Hazard.none;
+}
+
 // What a handler of a complete function was before `chooseHandlers`.
 package struct HandlerForm {
     package Instruction.Handler handler;
     package Instruction.Handler general;
+    // The one that runs only the instruction: another one than `handler` when
+    // that also runs the return after it, or counts an event for the JIT.
+    package Instruction.Handler plain;
     // The fields that name storage, as a bit mask of `1 << Field`.
     package ubyte storage;
     // Those of them that are indirect and whose bit the handler does not need,
     // so that the instruction does not have it.
     package ubyte cleared;
-    // Whether the handler also runs the return after the instruction, or counts
-    // an event for the JIT.
-    package bool doesMore;
+    package Hazard hazard;
     // Whether the linker gave two handlers with different forms one address.
     package bool isAmbiguous;
 }
@@ -6180,7 +6309,6 @@ package immutable(HandlerForms)* handlerForms() nothrow {
                 // Not `auto`, which is `const` here: it gets the handler.
                 HandlerForm form = *known;
                 form.handler = cast(Instruction.Handler) counted;
-                form.doesMore = true;
                 fresh.add(form);
             }
     auto frozen = cast(immutable(HandlerForms)*) fresh;
@@ -6195,10 +6323,11 @@ private void addForms(
 ) nothrow {
     const storage = entry.aloneStorage
         | maskOf(entry.destination, entry.source, entry.right);
+    const hazard = hazardOf(entry.general);
     void add(
         in Instruction.Handler handler,
         in size_t cleared,
-        in bool doesMore,
+        in Instruction.Handler plain,
     ) {
         if (handler is null)
             return;
@@ -6208,9 +6337,10 @@ private void addForms(
             forms.add(HandlerForm(
                 cast(Instruction.Handler) handler,
                 cast(Instruction.Handler) entry.general,
+                cast(Instruction.Handler) plain,
                 cast(ubyte) storage,
                 cast(ubyte) cleared,
-                doesMore,
+                hazard,
             ));
             return;
         }
@@ -6219,12 +6349,12 @@ private void addForms(
     }
     foreach (frame; entry.handlers)
         foreach (handler; frame)
-            add(handler, /*cleared*/ 0, /*doesMore*/ false);
+            add(handler, /*cleared*/ 0, handler);
     if (entry.masked !is null)
         foreach (index, frame; *entry.masked)
             foreach (handler; frame)
-                add(handler, index + 1, /*doesMore*/ false);
-    add(entry.withReturn, /*cleared*/ 0, /*doesMore*/ true);
+                add(handler, index + 1, handler);
+    add(entry.withReturn, /*cleared*/ 0, entry.general);
 }
 
 // Whether the handler reads an indirect operand in `field`. A handler
@@ -6319,6 +6449,12 @@ static if (jitSupported) {
             function_.instructions[site.instruction].handler = site.counted;
         if (setting.perfMap)
             function_.jitName = name;
+    }
+
+    // Makes no JIT code of `function_`.
+    package void keepInterpreted(ref Function function_) {
+        function_.jitState = JitTier.failed;
+        function_.jitCounts = false;
     }
 
     // For the paths that cannot know at compile time whether the JIT is on.
@@ -6937,7 +7073,7 @@ static if (jitSupported) {
         ref Instruction instruction) nothrow @nogc
     {
         const form = tables.forms.find(instruction.handler);
-        if (form is null || form.doesMore)
+        if (form is null || form.plain !is form.handler)
             return true;
         if (form.isAmbiguous)
             return false;

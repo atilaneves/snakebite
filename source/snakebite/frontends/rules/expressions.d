@@ -12,6 +12,7 @@ import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.layouts: valueOfOtherType;
 import snakebite.frontends.rules.operators:
     binaryValue, operatorOnOther, typedOnly, unaryValue;
@@ -165,15 +166,6 @@ private bool isStatic(Reading)(ref Reading reading, in Type type) {
                 isStatic(reading, elaboration.field(index).type)
             );
     }
-}
-
-
-// It is not known here whether D permits the operation at `node`, whose code
-// comes next, while the program compiles.
-package void guardUnknown(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.backends.bytecode.guarded: Guard;
-
-    reading.guardNext(Guard.Kind.unknown, node.value);
 }
 
 
@@ -438,7 +430,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             .kindOf(type.get) == TypeTable.Kind.pointer) {
         // It says that the memory has values of another type.
         reading.findings.isSafe = false;
-        guardUnknown(reading, node);
+        stopNext(reading, node, StoppedOperation.pointerCast);
         return value.reinterpreted(type.get);
     }
     const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;

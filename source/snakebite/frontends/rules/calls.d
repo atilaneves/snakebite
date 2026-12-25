@@ -549,7 +549,6 @@ private size_t writeCall(Reading)(
     static if (!Reading.hasCode)
         return 0;
     else {
-        import snakebite.backends.bytecode.guarded: Guard;
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.types: factsOf;
@@ -572,23 +571,27 @@ private size_t writeCall(Reading)(
             const operand = inWindow(window, parameter.offset);
             const width = reading.factsOf(parameter).size;
             if (parameter.isRef)
-                reading.storeAddress(value.place, operand);
+                reading.storeAddress(value, operand);
             else
                 reading.store(reading.settledForWindow(value), operand);
             arguments[i] = Arg(operand, parameter.offset, width);
         }
         // `auto`: the code that is written keeps it.
         auto site = CallSite.guest(function_.code, arguments, facts.size);
-        reading.guardNext(Guard.Kind.call, index.value);
         if (!returnsPlace) {
             if (isVoid)
-                reading.callInWindow(site, window, discardResult);
+                reading.callInWindow(
+                    site,
+                    window,
+                    discardResult,
+                    index.value,
+                );
             else
-                reading.callInWindow(site, window);
+                reading.callInWindow(site, window, index.value);
             return 0;
         }
         const address = reading.reserveTemporary(facts);
-        reading.callInWindow(site, window, address);
+        reading.callInWindow(site, window, address, index.value);
         return CodeWriter.placeBehind(address);
     }
 }
@@ -717,7 +720,10 @@ private Value passed(Reading)(
     if (!argument.value.hasAddress || match.get == Match.none)
         return reading.invalid;
     // A variable with a constant cannot change, so a copy of it is as good.
-    return Value.ofPlace(reading.placeOf(argument.value), type);
+    // `auto`: it is the same variable.
+    auto place = Value.ofPlace(reading.placeOf(argument.value), type);
+    place.isVariable = argument.value.isVariable;
+    return place;
 }
 
 

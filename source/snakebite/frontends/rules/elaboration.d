@@ -91,8 +91,9 @@ package(snakebite.frontends) struct Scope {
 //   `newFunction`: a function with no code yet;
 //   `complete(elaboration, function_, writer)`: gives a function its code;
 //   `putBack(writer)`: takes back a writer whose code nothing needs;
-//   `run(elaboration, scope_, writer, facts, result)`: runs the code of an
-//     expression while the program compiles;
+//   `newRun(elaboration)`: what keeps the storage of one execution of the code
+//     of an expression while the program compiles;
+//   `execute(elaboration, run, writer, type, result)`: executes that code;
 //   `guardedCopyOf(elaboration, function_)`: the copy of a function for such a
 //     run;
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
@@ -200,16 +201,29 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _lookup.putBack(writer);
     }
 
-    // Runs the code of `writer`, which gives a value with the layout `facts`,
-    // while the program compiles. The value goes to `result`. False when D
-    // refuses it.
-    package bool run(Writer, Facts)(
-        in Scope scope_,
+    // The expression whose code runs now, while the program compiles.
+    package(snakebite.frontends) struct Running {
+        package(snakebite.frontends) Scope scope_;
+        package(snakebite.frontends) NodeIndex node;
+        package(snakebite.frontends) Type type;
+    }
+
+    package(snakebite.frontends) Running running;
+
+    // What keeps the storage of one execution of the code of an expression.
+    package auto newRun() {
+        return _lookup.newRun(this);
+    }
+
+    // Executes the code of `writer`, which gives a value of `type`, in `run`.
+    // The value goes to `result`. False when D refuses it.
+    package bool execute(Run, Writer)(
+        ref Run run,
         ref Writer writer,
-        in Facts facts,
+        in Type type,
         scope void[] result,
     ) {
-        return _lookup.run(this, scope_, writer, facts, result);
+        return _lookup.execute(this, run, writer, type, result);
     }
 
     // The copy of the compiled function `index` that such a run calls.

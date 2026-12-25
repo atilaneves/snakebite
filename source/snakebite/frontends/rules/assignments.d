@@ -4,6 +4,7 @@ module snakebite.frontends.rules.assignments;
 private:
 
 
+import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
@@ -20,6 +21,7 @@ import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
+import snakebite.language.operators.integral: CompoundRule;
 import std.typecons: nullable, Nullable;
 
 
@@ -281,12 +283,15 @@ package Value compoundAssignment(Reading)(
     const operand = type.basic == BasicType.bool_
         ? reading.settled(converted(reading, parts.value, type))
         : lastOperand(reading, parts.value);
-    const value = timed.finish(reading, operand);
+    const right = timed.finish(reading, operand);
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
 
-    const operationType = commonType(target.basic, value.basic);
+    const operationType = commonType(target.basic, right.basic);
+    const rule = differentRule(operator, target, right, operationType);
+    const value = rule.isNull ? right : reading.settled(right);
+    const start = reading.position;
     // The operation can write the target only when it has the same size.
     const isSameSize = operationType.factsOf.size == target.basic.factsOf.size;
     const destination = isSameSize ? destinationOf(target) : unplaced;
@@ -297,7 +302,6 @@ package Value compoundAssignment(Reading)(
             return Value.init;
         writeCompoundShift(
             reading,
-            node,
             operator,
             target,
             value,
@@ -312,8 +316,66 @@ package Value compoundAssignment(Reading)(
     }
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
+    if (!rule.isNull) {
+        const source = Guard.Operand(
+            value.isConstant,
+            value.isConstant ? value.constant : value.place,
+        );
+        reading.guardCompound(start, rule.get, target.place, source);
+    }
     reading.addEffect;
     return target;
+}
+
+
+// The rule by which dmd computes `target operator= value` at compile time, when
+// it can give another result than the operation at the type `type`.
+private Nullable!CompoundRule differentRule(
+    in Operator operator,
+    in Value target,
+    in Value value,
+    in BasicType type,
+) @safe nothrow pure {
+    import snakebite.frontends.rules.bound: Bound;
+
+    CompoundRule.Operator kind;
+    final switch (operator) with (Operator) {
+        case divide:
+            kind = CompoundRule.Operator.divide;
+            break;
+        case modulo:
+            kind = CompoundRule.Operator.modulo;
+            break;
+        case shiftLeft:
+            kind = CompoundRule.Operator.shiftLeft;
+            break;
+        case shiftRight:
+            kind = CompoundRule.Operator.shiftRight;
+            break;
+        case unsignedShiftRight:
+            kind = CompoundRule.Operator.shiftRightUnsigned;
+            break;
+        // The low bits of the result are those of the operands, for each type.
+        case none, add, subtract, multiply, bitAnd, bitOr, bitXor, lessThan,
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                identical, notIdentical, negate, plus, complement,
+                concatenate:
+            return Nullable!CompoundRule.init;
+    }
+    enum numBitsPerByte = 8;
+    const greatestCount = type.factsOf.size * numBitsPerByte - 1;
+    const isNegative = value.range.least < Bound.zero;
+    // `auto`: a `Nullable` of a `const` value is a different type.
+    auto rule = CompoundRule(
+        kind,
+        CompoundRule.Operand(target.basic.factsOf),
+        CompoundRule.Operand(value.basic.factsOf),
+    );
+    const canDiffer = rule.canDiffer(
+        isNegative,
+        /*isCountSmall*/ !isNegative && value.range.isUpTo(greatestCount),
+    );
+    return canDiffer ? rule.nullable : Nullable!CompoundRule.init;
 }
 
 
@@ -337,18 +399,16 @@ private void writeNarrowed(Reading)(
 }
 
 
-// Writes the shift of `target` by `count` that the assignment at `node` has, at
-// the size of `type`.
+// Writes the shift of `target` by `count` of a compound assignment, at the size
+// of `type`.
 private void writeCompoundShift(Reading)(
     ref Reading reading,
-    in NodeIndex node,
     in Operator operator,
     in Value target,
     in Value count,
     in BasicType type,
     in CodeWriter.Destination destination,
 ) {
-    import snakebite.backends.bytecode.guarded: Guard;
     import snakebite.backends.bytecode.writer: shiftHandler;
     import snakebite.language.operators.integral: ShiftPlan;
     import snakebite.native.value: CastKind;
@@ -369,8 +429,6 @@ private void writeCompoundShift(Reading)(
         operands.left = reading.settled(wide);
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
-    if (!operands.right.isConstant)
-        reading.guardShift(Guard.Kind.compoundShift, node.value);
 }
 
 

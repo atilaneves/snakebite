@@ -8,6 +8,7 @@ module snakebite.frontends.rules.images;
 private:
 
 
+import snakebite.backends.bytecode.guarded: Run;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: textOfBits, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -16,10 +17,11 @@ import snakebite.native.value:
     arrayLengthOffset, arrayPointerOffset, loadUnsigned;
 
 
-// The value of `type` that a run left in `bytes`. The expression at `node` gave
+// The value of `type` that `run` left in `bytes`. The expression at `node` gave
 // it.
 package TypedValue valueOfBytes(Lookup)(
     ref Elaboration!Lookup elaboration,
+    ref const Run run,
     in Scope scope_,
     in NodeIndex node,
     in Type type,
@@ -29,7 +31,7 @@ package TypedValue valueOfBytes(Lookup)(
         return ofImage(elaboration, scope_, type, bytes);
     // `auto`: it gets its bytes.
     auto image = new ubyte[bytes.length];
-    copyImage(elaboration, scope_, node, type, bytes, image);
+    copyImage(elaboration, run, scope_, node, type, bytes, image);
     return ofImage(elaboration, scope_, type, image);
 }
 
@@ -38,6 +40,7 @@ package TypedValue valueOfBytes(Lookup)(
 // are zero. What is between two fields stays zero.
 private void copyImage(Lookup)(
     ref Elaboration!Lookup elaboration,
+    ref const Run run,
     in Scope scope_,
     in NodeIndex node,
     in Type type,
@@ -72,10 +75,11 @@ private void copyImage(Lookup)(
             const size = factsOf(elaboration, scope_, element).size;
             const text = textOf(
                 elaboration,
+                run,
                 scope_,
                 node,
                 element,
-                elementsAt(address, length * size),
+                run.bytesAt(address, length * size),
             );
             writeWord(length, wordAt(image, arrayLengthOffset));
             writeWord(bitsOf(text), wordAt(image, arrayPointerOffset));
@@ -85,6 +89,7 @@ private void copyImage(Lookup)(
             const element = elaboration.nextOf(type);
             return writeElements(
                 elaboration,
+                run,
                 scope_,
                 node,
                 element,
@@ -99,6 +104,7 @@ private void copyImage(Lookup)(
                 const end = start + factsOf(elaboration, scope_, field.type).size;
                 copyImage(
                     elaboration,
+                    run,
                     scope_,
                     node,
                     field.type,
@@ -121,15 +127,6 @@ private void copyImage(Lookup)(
 }
 
 
-// The bytes of the elements of a slice that a run left. They stay there: the
-// slice keeps them.
-private const(ubyte)[] elementsAt(in ulong address, in size_t numBytes)
-    @trusted @nogc nothrow pure
-{
-    return (cast(const(ubyte)*) address)[0 .. numBytes];
-}
-
-
 private inout(ubyte)[] wordAt(
     return scope inout(ubyte)[] image,
     in size_t start,
@@ -141,6 +138,7 @@ private inout(ubyte)[] wordAt(
 // As `copyImage`, for each element of the type `element`.
 private void writeElements(Lookup)(
     ref Elaboration!Lookup elaboration,
+    ref const Run run,
     in Scope scope_,
     in NodeIndex node,
     in Type element,
@@ -157,6 +155,7 @@ private void writeElements(Lookup)(
     for (size_t start = 0; start != bytes.length; start += size)
         copyImage(
             elaboration,
+            run,
             scope_,
             node,
             element,
@@ -169,6 +168,7 @@ private void writeElements(Lookup)(
 // The text that holds the elements of the type `element` in `bytes`.
 private TextIndex textOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    ref const Run run,
     in Scope scope_,
     in NodeIndex node,
     in Type element,
@@ -178,7 +178,7 @@ private TextIndex textOf(Lookup)(
         return elaboration.ofText(cast(const(char)[]) bytes);
     // `auto`: it gets its bytes.
     auto image = new ubyte[bytes.length];
-    writeElements(elaboration, scope_, node, element, bytes, image);
+    writeElements(elaboration, run, scope_, node, element, bytes, image);
     return elaboration.ofText(cast(const(char)[]) image);
 }
 

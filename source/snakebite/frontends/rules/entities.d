@@ -4,9 +4,8 @@ module snakebite.frontends.rules.entities;
 private:
 
 
-import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.expressions: guardUnknown;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.properties: isOfType, isTextOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -211,6 +210,7 @@ private Value localValue(Reading)(
     auto value = Value.ofStorage(place, local.type);
     value.owner = owner;
     value.access = local.isRef ? Access.behindPointer : Access.direct;
+    value.isVariable = !local.isRef;
     if (!local.range.isNull)
         value.range = local.range.get;
     return value;
@@ -378,7 +378,6 @@ private Value behind(Reading)(
         : Access.behindPointer;
     if (value.type.isAny(BasicType.void_))
         reading.notImplemented(node, "a value behind a pointer to `void`");
-    reading.guardNext(Guard.Kind.pointer, /*fact*/ 0, slot);
     checkRunnable(reading, value, node);
     return value;
 }
@@ -407,10 +406,24 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     if (value.isConstant)
         reading.notImplemented(node, "the address of a constant variable");
     reading.findings.isSafe = false;
+    const type = reading.elaboration.pointerTo(value.type);
     // `&*a` is `a`, which can be null.
-    if (reading.node(operandNode).kind == Node.Kind.dereference)
-        reading.dropPointerGuard(value.place);
-    return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
+    if (reading.node(operandNode).kind == Node.Kind.dereference) {
+        // `auto`: it gets the owner.
+        auto pointer = Value.ofPlace(reading.temporary(type), type);
+        reading.copyValue(
+            pointer.place,
+            reading.addressOf(value.place),
+            reading.factsOf(type).size,
+        );
+        pointer.points = value.owner;
+        return pointer;
+    }
+    // dmd takes the address of the elements of an array while it compiles, and
+    // not that of the variable.
+    const isArray = reading.elaboration.kindOf(value.type)
+        == TypeTable.Kind.staticArray;
+    return addressAs(reading, isArray ? value.withoutName : value, type);
 }
 
 
@@ -421,7 +434,7 @@ private Value addressAs(Reading)(
     in Type type,
 ) {
     const place = reading.temporary(type);
-    reading.loadAddress(place, value.place);
+    reading.storeAddress(value, place);
     // `auto`: it gets the owner.
     auto pointer = Value.ofPlace(place, type);
     pointer.points = value.owner;
@@ -587,7 +600,7 @@ private Value fieldValue(Reading)(
     const isUnion = elaboration.kindOf(value.type) == TypeTable.Kind.union_;
     if (isUnion) {
         reading.findings.isSafe = false;
-        guardUnknown(reading, node);
+        stopNext(reading, node, StoppedOperation.unionField);
     }
     // `auto`: it gets the owner.
     auto part = Value.ofStorage(
@@ -761,7 +774,10 @@ private Entity property(Reading)(
         if (!value.hasAddress || value.isConstant)
             reading.notImplemented(node, "`.ptr` of this static array");
         const next = elaboration.nextOf(value.type);
-        return Entity(addressAs(reading, value, elaboration.pointerTo(next)));
+        const elements = value.withoutName;
+        return Entity(
+            addressAs(reading, elements, elaboration.pointerTo(next)),
+        );
     }
     const type = isPointer
         ? elaboration.pointerTo(elaboration.nextOf(value.type))

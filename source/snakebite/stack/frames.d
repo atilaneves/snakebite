@@ -156,12 +156,20 @@ public struct FrameStack {
     // What `_top` is always a multiple of.
     public enum uint topAlignment = 16;
 
-    // Whether `address` is in the part that no frame uses now: that of a
-    // variable of a function that has ended.
-    package(snakebite) bool isReleased(scope const(void)* address) const
+    // Whether `address` is in this stack, in use or not.
+    pragma(inline, true)
+    package(snakebite) bool contains(scope const(void)* address) const
         @trusted @nogc nothrow pure
     {
-        return address >= _top && address < _base + _reservation;
+        // An address before the base wraps around.
+        return cast(size_t) address - cast(size_t) _base < _reservation;
+    }
+
+    // Whether the stack can have bytes up to `end`.
+    package(snakebite) bool hasSpaceTo(scope const(void)* end) const
+        @trusted @nogc nothrow pure
+    {
+        return cast(size_t) end - cast(size_t) _base <= _limit;
     }
 
     public Mark mark() const {
@@ -289,7 +297,7 @@ public struct FrameStack {
 
     // The first byte above everything reserved.
     pragma(inline, true)
-    public ubyte* top() @system {
+    public inout(ubyte)* top() inout @system {
         return _top;
     }
 

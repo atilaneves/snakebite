@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions:
-    converted, expression, guardUnknown;
+    converted, expression;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
@@ -463,7 +464,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         : reading.reserveVariable(reading.factsOf(type));
     if (item.kind == Node.Kind.uninitialized)
         // D refuses a read of it at compile time.
-        guardUnknown(reading, node);
+        stopNext(reading, node, StoppedOperation.uninitializedVariable);
     else
         reading.store(value, place);
     // `auto`: it can get a value.

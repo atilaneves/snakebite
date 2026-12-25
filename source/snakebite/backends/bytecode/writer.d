@@ -20,7 +20,7 @@ import snakebite.failure.report: internalFailure;
 import snakebite.ffi.callplan: CallPlan;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.equality: EqualityPlan;
-import snakebite.language.operators.integral: ShiftPlan;
+import snakebite.language.operators.integral: CompoundRule, ShiftPlan;
 import snakebite.memory.arrays: Arrays;
 import snakebite.native.address: Address, Target;
 import snakebite.native.signature: Signature;
@@ -265,59 +265,39 @@ package(snakebite) struct CodeWriter {
         _guards = guards;
     }
 
-    // Gives the next instruction the check `kind` for a run while the program
-    // compiles: see `Guard`.
+    // Gives the next instruction a guard for a run while the program compiles.
+    // The parameters are fields of `Guard`.
     package(snakebite) void guardNext(
         in Guard.Kind kind,
-        in uint fact = 0,
-        in size_t left = 0,
+        in uint node = 0,
+        in ubyte construct = 0,
     ) {
         Guard guard = {
             kind: kind,
+            construct: construct,
             instruction: cast(uint) numInstructions,
-            fact: fact,
-            left: left,
+            node: node,
         };
         _guards ~= guard;
     }
 
-    // Takes back a check that the next instruction has, of the pointer that
-    // `place` is behind: nothing uses the pointer.
-    package(snakebite) void dropPointerGuard(in size_t place) {
-        if (_guards.data.length == 0)
-            return;
-        const last = _guards.data[$ - 1];
-        if (last.kind == Guard.Kind.pointer && last.left == addressSlotOf(place)
-                && last.instruction == numInstructions)
-            _guards.truncate(_guards.data.length - 1);
-    }
-
-    // Gives the last instruction, a division, its check for such a run. Its
-    // right operand can be a constant.
-    package(snakebite) void guardDivision(
-        in bool isUnsigned,
-        in bool isRightConstant,
+    // Gives the code since `start` a guard: it is a compound assignment to the
+    // storage at `target`, and `rule` can give another result than the code.
+    // `value` is the other operand.
+    package(snakebite) void guardCompound(
+        in Position start,
+        in CompoundRule rule,
+        in size_t target,
+        in Guard.Operand value,
     ) {
+        const first = start._numInstructions;
         Guard guard = {
-            kind: isUnsigned
-                ? Guard.Kind.unsignedDivision
-                : Guard.Kind.signedDivision,
-            isRightConstant: isRightConstant,
-            instruction: cast(uint) numInstructions - 1,
-        };
-        _guards ~= guard;
-    }
-
-    // As above, for a shift by a count that is not constant. `kind` is one of
-    // the two of a shift, which say what `fact` is.
-    package(snakebite) void guardShift(
-        in Guard.Kind kind,
-        in uint fact = 0,
-    ) {
-        Guard guard = {
-            kind: kind,
-            instruction: cast(uint) numInstructions - 1,
-            fact: fact,
+            kind: Guard.Kind.compound,
+            rule: rule,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            target: target,
+            value: value,
         };
         _guards ~= guard;
     }
@@ -696,22 +676,20 @@ package(snakebite) struct CodeWriter {
         return place.isFrameOperand;
     }
 
-    // Writes the address of `place` to the frame at `destination`.
+    // Writes the address of `place` to `destination`. `named` says if it is the
+    // address of a variable that the program takes by the name.
     package(snakebite) void loadAddress(
         in size_t destination,
         in size_t place,
+        in NamedStorage named = NamedStorage.init,
     ) {
-        if (place.isFrameOperand) {
-            emit(&opFrameAddress, destination, place, size_t.sizeof);
-            return;
-        }
-        emit(&opCopy, destination, place.addressSlotOf, size_t.sizeof);
-        const displacement = cast(uint) place;
-        if (displacement != 0) {
-            const offset = reserveTemporary(pointerFacts);
-            loadWord(offset, displacement);
-            emit(&opAdd, destination, offset, size_t.sizeof);
-        }
+        emit(
+            &opFrameAddress,
+            destination,
+            place,
+            size_t.sizeof,
+            named.word,
+        );
     }
 
     // The frame slot that holds the address of `place` already, or null.
@@ -720,14 +698,6 @@ package(snakebite) struct CodeWriter {
     {
         const isWhole = !place.isFrameOperand && cast(uint) place == 0;
         return isWhole ? Destination(place.addressSlotOf) : Destination.init;
-    }
-
-    // Whether `loadAddress` writes the address of `place` with one
-    // instruction, which can write it to any place.
-    package(snakebite) static bool isAddressInOneStep(in size_t place)
-        @safe @nogc nothrow pure
-    {
-        return place.isFrameOperand || !slotWithAddressOf(place).isNull;
     }
 
     package(snakebite) void loadWord(in size_t destination, in long value) {
@@ -1074,14 +1044,17 @@ package(snakebite) struct CodeWriter {
     }
 
     // Calls through `site`, whose arguments are in `window`, and leaves the
-    // result at `destination` or, for `discardResult`, nowhere.
+    // result at `destination` or, for `discardResult`, nowhere. `calleeNumber`
+    // is a field of the site.
     package(snakebite) void callInWindow(
         CallSite site,
         in CallSite.Window window,
         in size_t destination,
+        in uint calleeNumber = 0,
     ) {
         const siteIndex = code.callSites.length;
         site.useWindow(window);
+        site.calleeNumber = calleeNumber;
         code.callSites ~= site;
         emit(windowCallHandler(destination), destination, siteIndex, unused);
         _callsEnd = numInstructions;
@@ -1091,8 +1064,9 @@ package(snakebite) struct CodeWriter {
     package(snakebite) void callInWindow(
         CallSite site,
         in CallSite.Window window,
+        in uint calleeNumber,
     ) {
-        callInWindow(site, window, noPlace);
+        callInWindow(site, window, noPlace, calleeNumber);
         ++_numUnplaced;
     }
 
@@ -1373,7 +1347,7 @@ package(snakebite) struct CodeWriter {
     // on `runner`. The rules wrote each instruction with its final operands,
     // so no pass moves or removes one. `returnFacts` is of the value that it
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
-    // checks of the function for a run while the program compiles.
+    // guards of the function, for a run while the program compiles.
     package(snakebite) Guard[] completeInto(
         Function* function_,
         in TypeFacts returnFacts,
@@ -1387,8 +1361,6 @@ package(snakebite) struct CodeWriter {
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
         endCode;
-        // The next step changes the operands.
-        findGuardedOperands;
         code.chooseHandlers;
         const resultPlace = _returnSlot == size_t.max
             ? ReturnPlace.init
@@ -1425,23 +1397,6 @@ package(snakebite) struct CodeWriter {
         ))
             internalFailure(reason);
         return arrays.guards.keep(_guards);
-    }
-
-    // Copies the operands that the guards check into them.
-    private void findGuardedOperands() @safe @nogc nothrow pure {
-        foreach (ref guard; _guards.data)
-            final switch (guard.kind) with (Guard.Kind) {
-                case signedDivision, unsignedDivision, shift, compoundShift: {
-                    const instruction =
-                        code.instructions.data[guard.instruction];
-                    guard.left = instruction.source;
-                    guard.right = instruction.sourceWidth;
-                    guard.width = instruction.width;
-                    break;
-                }
-                case call, pointer, refused, unknown, compiling:
-                    break;
-            }
     }
 
     // Dispatch tests no end of the code: the last instruction leaves it, and no

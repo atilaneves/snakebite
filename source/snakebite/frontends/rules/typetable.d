@@ -17,7 +17,7 @@ package alias DeclaredIndex = Number!"declared type";
 
 
 // A type. Two types are the same type if they are equal.
-package struct Type {
+package(snakebite.frontends) struct Type {
     private enum uint numQualifierBits = 4;
     private enum uint qualifierMask = (1 << numQualifierBits) - 1;
 

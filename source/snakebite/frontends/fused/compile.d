@@ -47,13 +47,15 @@ package(snakebite) Validity compile(
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.ffi.plan: PlanCache;
-    import snakebite.backends.bytecode.guarded: GuardedFunction, GuardedHost;
+    import snakebite.backends.bytecode.guarded: 
+        Guard, GuardedFunction, GuardedHost, Run;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
     import snakebite.frontends.rules.elaboration: Elaboration, Scope;
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.syntax.column: Column;
     import snakebite.frontends.rules.meanings: FunctionIndex;
+    import snakebite.frontends.rules.typetable: Type;
     import snakebite.frontends.syntax.numbers:
         ModuleIndex, NodeIndex, TextIndex;
     import snakebite.memory.arrays: Arrays;
@@ -87,8 +89,6 @@ private struct Compilation {
     // null.
     private Column!(GuardedFunction*, FunctionIndex) _guardedFunctions;
     private GuardedHost _host;
-    // Where the expression is whose code runs now.
-    private Scope _running;
 
     // The name of the source file of the program as the program sees it.
     private string _fileName;
@@ -212,72 +212,120 @@ private struct Compilation {
         if (known !is null)
             return known;
         const function_ = elaboration.functionAt(index);
-        // `auto`: as above.
-        auto made = GuardedFunction.copyOf(
-            function_.code,
+        const facts = factsForRun(
+            elaboration,
+            index,
             function_.guards,
-            /*key*/ index.value,
-            &_host,
+            function_.returnsPlace ? Type.init : function_.returnType,
         );
+        // `auto`: as above.
+        auto made = GuardedFunction.copyOf(function_.code, facts, &_host);
         _guardedFunctions[index] = made;
         return made;
     }
 
-    // Runs the code of `writer`, which is that of an expression in `scope_`
-    // with a value of the layout `facts`. The value goes to `result`. False
-    // when D refuses it: the run then ended with an exception.
-    package(snakebite.frontends) bool run(
+    // What a run needs to know of the function `index`, or of an expression for
+    // none, that has the guards `guards` and gives a value of `type`.
+    private GuardedFunction.Facts factsForRun(
         ref Elaboration!Compilation elaboration,
-        in Scope scope_,
-        ref CodeWriter writer,
-        in TypeFacts facts,
-        scope void[] result,
+        in FunctionIndex index,
+        const(Guard)[] guards,
+        in Type type,
+    ) {
+        import snakebite.frontends.rules.layouts: canHoldAddress;
+
+        return GuardedFunction.Facts(
+            guards,
+            index.value,
+            canHoldAddress(elaboration, type),
+        );
+    }
+
+    package(snakebite.frontends) Run newRun(
+        ref Elaboration!Compilation elaboration,
     ) {
         if (_host.functionFor is null)
             _host = hostOf(elaboration);
+        return Run(&_host, *_runner);
+    }
+
+    // Executes the code of `writer`, which is that of an expression with a
+    // value of `type`, in `run`. The value goes to `result`. False when D
+    // refuses it.
+    package(snakebite.frontends) bool execute(
+        ref Elaboration!Compilation elaboration,
+        ref Run run,
+        ref CodeWriter writer,
+        in Type type,
+        scope void[] result,
+    ) {
+        import snakebite.frontends.rules.layouts: factsOf;
+
         Function code;
-        // `auto`: the checks go to the guarded function.
-        auto guards = writer.completeInto(
+        const guards = writer.completeInto(
             &code,
-            facts,
-            _program.signatureOf(null),
+            factsOf(elaboration, elaboration.running.scope_, type),
+            _program.signatureOf(/*parameters*/ null),
             HostCallLayout.init,
             *_runner,
             _functionArrays,
         );
         // `auto`: the run changes it.
-        auto guarded =
-            GuardedFunction(code, guards, FunctionIndex.init.value, &_host);
-        // `auto`: it goes back.
-        auto outer = _running;
-        _running = scope_;
-        scope(exit) _running = outer;
-        try
-            _runner.call(guarded.compiled, result.ptr, /*args*/ null);
-        catch (Throwable)
-            // Each error of the called code is one: dmd lets no code of the
-            // program handle a failed `assert`, and prints it.
-            return false;
-        return true;
+        auto guarded = GuardedFunction(
+            code,
+            factsForRun(elaboration, FunctionIndex.init, guards, type),
+            &_host,
+        );
+        return run.execute(guarded, result);
     }
 
     // What a run asks this compile for.
     private GuardedHost hostOf(ref Elaboration!Compilation elaboration)
         return
     {
-        import snakebite.frontends.rules.evaluation: guardedFunction, stopRun;
+        import snakebite.frontends.rules.evaluation:
+            eachPointer, guardedFunction, stopAt, stopIn, StoppedOperation;
 
         // `auto`: the rules change it.
         auto rules = &elaboration;
-        return GuardedHost(
-            (in uint fact) => guardedFunction(*rules, FunctionIndex(fact)),
-            (in uint key, in uint fact) => stopRun(
+        Scope scopeOf(in uint key) {
+            const index = FunctionIndex(key);
+            return index.isNone
+                ? rules.running.scope_
+                : rules.scopeOf(rules.functionAt(index).instance);
+        }
+        GuardedHost host;
+        host.functionFor = (in uint callee) =>
+            guardedFunction(*rules, FunctionIndex(callee));
+        host.stopAt = (in uint key, in uint node, in ubyte operation) {
+            scopeOf(key).stopAt(
+                NodeIndex(node),
+                cast(StoppedOperation) operation,
+            );
+        };
+        host.stop = (in uint key, in string construct) =>
+            stopIn(*rules, FunctionIndex(key), construct);
+        host.eachPointer = (
+            in uint key,
+            ref const Run run,
+            const(ubyte)* value,
+            scope GuardedHost.PointerVisitor visit,
+        ) {
+            const index = FunctionIndex(key);
+            const type = index.isNone
+                ? rules.running.type
+                : rules.functionAt(index).returnType;
+            eachPointer(
                 *rules,
-                _running,
-                FunctionIndex(key),
-                NodeIndex(fact),
-            ),
-        );
+                run,
+                scopeOf(key),
+                type,
+                value,
+                /*isElement*/ false,
+                visit,
+            );
+        };
+        return host;
     }
 
     // The name of the function. It is a copy: the storage of the identifiers
