@@ -89,6 +89,10 @@ package(snakebite.frontends) struct Parser {
     // `__traits(compiles)`, but not in a function literal there.
     private bool _isInTrial;
 
+    // Whether the text is in the condition of a `static if`, of a
+    // `static assert` or of a constraint.
+    private bool _isInCondition;
+
     // `syntax` has the source, and gets what the parser reads.
     package(snakebite.frontends) this(
         Representation* syntax,
@@ -186,6 +190,10 @@ package(snakebite.frontends) struct Parser {
         return _isInTrial;
     }
 
+    package bool isInCondition() const {
+        return _isInCondition;
+    }
+
     package bool isConditional() const {
         return _isConditional;
     }
@@ -203,6 +211,12 @@ package(snakebite.frontends) struct Parser {
     private void trial(alias read)() {
         const outer = _isInTrial.setUntilEnd(true);
         read;
+    }
+
+    // Reads a condition that is known at compile time with `read`.
+    package void conditionWith(alias read)() {
+        const outer = _isInCondition.setUntilEnd(true);
+        __traits(child, this, read);
     }
 
     // Reads the declaration that starts with the token with `read`, which has a

@@ -351,13 +351,20 @@ package void templateParameters(ref Parser parser, ref Template record)
 // The constraint of the template `record`, when it has one. The body does not
 // see the names that the constraint declares.
 package void constraint(ref Parser parser, ref Template record) @safe {
+    import snakebite.frontends.syntax.declarations: conditionInParentheses;
+
     record.constraint = parser.nextNode;
     if (!parser.accept(Keyword.if_))
         return parser.absent;
     const firstSlot = parser.templatePosition.numSlots;
-    parser.expect(Token.Kind.parenOpen);
-    parser.wholeExpression;
-    parser.expect(Token.Kind.parenClose);
+    conditionInParentheses(parser);
+    hideFrom(parser, firstSlot);
+}
+
+
+// The text after the token cannot use the names that a part of the text
+// declared. `firstSlot` is the number of slots before that part.
+package void hideFrom(ref Parser parser, in uint firstSlot) @safe {
     foreach (slot; firstSlot .. parser.templatePosition.numSlots)
         parser.hideSlot(MemberSlot(slot));
 }

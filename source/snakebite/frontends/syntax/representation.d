@@ -983,7 +983,7 @@ package(snakebite.frontends) struct Template {
 
 
 // A name that a template declares, and the slot of it.
-package struct TemplateName {
+package(snakebite.frontends) struct TemplateName {
     package enum Kind : ubyte {
         // A parameter of the template.
         parameter,
@@ -997,7 +997,7 @@ package struct TemplateName {
 
     // None for a parameter with no name.
     package IdentifierNumber identifier;
-    package MemberSlot slot;
+    package(snakebite.frontends) MemberSlot slot;
     // The level of the template.
     package uint level;
     package Kind kind;
@@ -1005,6 +1005,14 @@ package struct TemplateName {
     // the byte `end`.
     package uint start;
     package uint end = uint.max;
+
+    // Whether the text after the template's own text sees the name, and it is
+    // `identifier`.
+    package(snakebite.frontends) bool isVisibleAs(
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return this.identifier == identifier && end == uint.max;
+    }
 }
 
 
@@ -1341,9 +1349,9 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The names that the template declares.
-    package const(TemplateName)[] namesOf(in TemplateIndex index) const
-        @safe @nogc nothrow pure
-    {
+    package(snakebite.frontends) const(TemplateName)[] namesOf(
+        in TemplateIndex index,
+    ) const @safe @nogc nothrow pure {
         const item = _templates[index];
         return _templateNames
             .items[item._firstName .. item._firstName + item._numNames];
@@ -1376,7 +1384,7 @@ package(snakebite.frontends) struct Representation {
         in IdentifierNumber identifier,
     ) const @safe @nogc nothrow pure {
         foreach (name; namesOf(index))
-            if (name.identifier == identifier && name.end == uint.max)
+            if (name.isVisibleAs(identifier))
                 return name.slot;
         return MemberSlot.init;
     }

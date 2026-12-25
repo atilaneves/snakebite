@@ -46,7 +46,7 @@ package(snakebite.frontends) Validity parseCondition(
 
 package void conditionInParentheses(ref Parser parser) @safe {
     parser.expect(Token.Kind.parenOpen);
-    parser.wholeExpression;
+    parser.conditionWith!(Parser.wholeExpression);
     parser.expect(Token.Kind.parenClose);
 }
 
@@ -250,9 +250,12 @@ private IdentifierNumber loopName(ref Parser parser) @safe {
 
 
 private void staticAssert(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.templates: hideFrom;
+
     const staticAssert = openAfterTwoKeywords(parser, Node.Kind.staticAssert);
+    const firstSlot = parser.templatePosition.numSlots;
     parser.expect(Token.Kind.parenOpen);
-    parser.wholeAssignment;
+    parser.conditionWith!(Parser.wholeAssignment);
     parser.close(staticAssert);
     // The message has no meaning: dmd makes it, for a program with an error.
     const messageStart = parser.nextNode;
@@ -260,6 +263,7 @@ private void staticAssert(ref Parser parser) @safe {
             && parser.token != Token.Kind.parenClose)
         parser.wholeAssignment;
     parser.takeBack(messageStart);
+    hideFrom(parser, firstSlot);
     parser.expect(Token.Kind.parenClose);
     parser.expect(Token.Kind.semicolon);
 }
