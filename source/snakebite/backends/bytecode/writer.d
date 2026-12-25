@@ -398,13 +398,14 @@ package(snakebite) struct CodeWriter {
         );
     }
 
-    // Copies a value in the frame, unless it is in its place already.
+    // Copies a value, unless it is in its place in the frame already. A copy to
+    // its own place behind a pointer stays: it fails when the pointer is null.
     package(snakebite) void copyValue(
         in size_t destination,
         in size_t source,
         in size_t width,
     ) {
-        if (destination != source)
+        if (destination != source || !isInFrame(destination))
             emit(&opCopy, destination, source, width);
     }
 
@@ -895,10 +896,23 @@ package(snakebite) struct CodeWriter {
     }
 
     // Gives the result of the last instruction, which waits for it, the place
-    // `destination`.
-    package(snakebite) void placeResult(in size_t destination) {
+    // `destination`. `facts` is of that result.
+    package(snakebite) void placeResult(
+        in size_t destination,
+        in TypeFacts facts,
+    ) {
         if (!_hasUnplacedResult && !_isAbandoned)
             internalFailure("no result waits for a place");
+        // A call takes the address 0 for a result that nothing uses, and a
+        // write through a null pointer has to fail.
+        const isCall =
+            code.instructions.data[$ - 1].handler is &opCallWindowDiscard;
+        if (isCall && !isInFrame(destination)) {
+            const result = reserveTemporary(facts);
+            placeResult(result, facts);
+            copyValue(destination, result, facts.size);
+            return;
+        }
         _hasUnplacedResult = false;
         // `auto`: it gets its destination.
         auto last = &code.instructions.data[$ - 1];
@@ -915,7 +929,7 @@ package(snakebite) struct CodeWriter {
         if (code.instructions.data[$ - 1].handler is &opCallWindowDiscard)
             _hasUnplacedResult = false;
         else
-            placeResult(reserveTemporary(facts));
+            placeResult(reserveTemporary(facts), facts);
     }
 
     // How much code there is, to take back what comes after it.

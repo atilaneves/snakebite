@@ -337,7 +337,7 @@ package struct Reading(Lookup, Writer) {
                 storeFieldTexts(this, value.type, place);
         }
         else if (value.isResult)
-            writer.placeResult(place);
+            writer.placeResult(place, factsOf(value.type));
         else if (value.isUsable)
             writer.copyValue(place, value.place, width);
     }

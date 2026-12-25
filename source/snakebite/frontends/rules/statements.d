@@ -312,9 +312,11 @@ private Type typeOfVariable(Reading)(
 
 // The value of a variable of `type` that the text gives none.
 private Value initialOf(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.properties: initialBits;
+
     // `auto`: it gets the qualifiers.
     auto value = type.isBasic
-        ? Value.ofConstant(/*constant*/ 0, type.basic)
+        ? Value.ofConstant(type.initialBits, type.basic)
         : Value.ofInitial(type);
     value.type = type;
     return value;
