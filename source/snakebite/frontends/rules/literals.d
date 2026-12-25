@@ -22,9 +22,8 @@ package Value structLiteral(Reading)(
     in Type type,
     in CodeWriter.Destination wanted,
 ) {
-    import snakebite.frontends.rules.aggregates: demandFields, memberOf;
+    import snakebite.frontends.rules.aggregates: demandFields;
     import snakebite.frontends.rules.expressions: checkRunnable;
-    import snakebite.frontends.rules.reading: FieldsSet;
     import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.searching: any;
     import std.range: walkLength;
@@ -47,7 +46,6 @@ package Value structLiteral(Reading)(
 
     const isNamed = arguments.save
         .any!(each => reading.node(each).kind == Node.Kind.namedArgument);
-    const start = reading.mark;
     const place = wanted.isNull
         ? reading.reserveVariable(reading.factsOf(type))
         : wanted.get;
@@ -56,11 +54,43 @@ package Value structLiteral(Reading)(
     // `auto`: it gets the owner of what the fields refer to.
     auto result = Value.ofNew(place, type);
     result.isLiteral = true;
+    if (isNamed) {
+        storeNamed(reading, type, arguments, result);
+        return reading.isInvalid ? Value.init : result;
+    }
     // Not `auto`, which is `const` here: it goes from each field to the next.
     uint index = aggregate.first.value;
-    const end = index + aggregate.numFields;
-    FieldsSet given;
-    bool isInOrder = true;
+    foreach (argument; arguments) {
+        const points = storeField(reading, type, index++, argument, place);
+        if (reading.isInvalid)
+            return Value.init;
+        result.points = result.points.joined(points);
+    }
+    return result;
+}
+
+
+// Writes the values of a literal, some of which have the name of a field, to
+// `result`, a value of the struct `type`. D evaluates them in the order of the
+// fields.
+private void storeNamed(Reading)(
+    ref Reading reading,
+    in Type type,
+    imported!"snakebite.frontends.syntax.representation".Children arguments,
+    ref Value result,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const aggregate = elaboration.aggregateOf(type);
+    // The node of the value of each field that has one.
+    enum maxNumFields = 64;
+    NodeIndex[maxNumFields] values;
+    if (aggregate.numFields > maxNumFields)
+        reading.notImplemented(arguments.front, "so many named fields");
+    // A value with no name is for the field after the one before it.
+    size_t number;
     foreach (argument; arguments) {
         // `auto`: a name takes the place of the whole argument.
         auto valueNode = argument;
@@ -69,33 +99,29 @@ package Value structLiteral(Reading)(
             const name = reading.source.identifierAt(parts.name);
             const member =
                 memberOf(*elaboration, type, name, reading.source, argument);
-            if (!member.isField)
-                return reading.invalid;
-            const field = member.field;
-            isInOrder = isInOrder && field.value >= index;
-            index = field.value;
+            if (!member.isField) {
+                reading.invalid;
+                return;
+            }
+            number = member.field.value - aggregate.first.value;
             valueNode = parts.value;
         }
-        if (index == end)
-            return reading.invalid;
-        if (isNamed) {
-            const number = index - aggregate.first.value;
-            if (number >= FieldsSet.maxNumFields)
-                reading.notImplemented(argument, "so many named fields");
-            // D refuses two values for a field.
-            if (given.hasSome(number))
-                return reading.invalid;
-            given.add(number, /*isCertain*/ true);
+        // D refuses two values for a field.
+        if (number == aggregate.numFields || !values[number].isNone) {
+            reading.invalid;
+            return;
         }
-        const points = storeField(reading, type, index++, valueNode, place);
+        values[number++] = valueNode;
+    }
+    foreach (i, value; values[0 .. aggregate.numFields]) {
+        if (value.isNone)
+            continue;
+        const field = cast(uint) (aggregate.first.value + i);
+        const points = storeField(reading, type, field, value, result.place);
         if (reading.isInvalid)
-            return Value.init;
+            return;
         result.points = result.points.joined(points);
     }
-    // D evaluates them in the order of the fields.
-    if (!isInOrder && reading.hasEffectSince(start))
-        reading.notImplemented(node, "named fields in another order");
-    return result;
 }
 
 

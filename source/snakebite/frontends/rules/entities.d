@@ -530,8 +530,12 @@ private Nullable!Value constantField(Reading)(
         return Nullable!Value.init;
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
-    if (hasLifetime(reading, value.type))
-        reading.notImplemented(node, "a field of a literal");
+    if (hasLifetime(reading, value.type)) {
+        if (value.isConstant)
+            reading.notImplemented(node, "a field of an initial value");
+        // dmd gives the literal a variable, and does not fold its fields.
+        return Nullable!Value.init;
+    }
     const type = elaboration
         .qualified(elaboration.fields[index].type, value.type.qualifiers);
     // The value of a field that the text does not have.
