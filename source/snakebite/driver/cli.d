@@ -44,8 +44,8 @@ public int run(string[] args) {
     import snakebite.project.dub: fetchProject;
     import snakebite.driver.execution:
         CheckedProgram, executeBackend, executeBuilt, executeFused,
-        executeLoaded, prepareFused, PreparationReport, prepareSources,
-        runProject, saveProgram;
+        executeLoaded, PreparationReport, prepareSources, runProject,
+        saveProgram;
     import snakebite.failure.report: internalFailure;
     import snakebite.project.loading: EndsProcess;
     import snakebite.backends.bytecode.jitsetting: JitSetting;
@@ -119,12 +119,11 @@ public int run(string[] args) {
             (directory, sources, discovery, enterWorkingDirectory) {
                 const usesFused = parsed.options.frontend == Frontend.fused;
                 if (usesFused) {
-                    // `auto`: the sources in it go to a mutable parameter.
+                    // `auto`: the preparation gets its sources as mutable.
                     auto checked = CheckedProgram(directory, sources);
                     stopAtFrontendOption(parsed.options);
                     // `auto`: a run changes the program.
-                    auto fused = prepareFused(
-                        checked,
+                    auto fused = checked.prepareFused(
                         discovery,
                         JitSetting(!parsed.options.noJit),
                     );

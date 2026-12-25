@@ -655,15 +655,17 @@ private imported!"std.json".JSONValue fileStamps(in string[] paths) {
 
 
 private string fileStamp(in string path) {
-    import core.stdc.errno: errno, ENOENT, ENOTDIR;
-    import std.exception: errnoEnforce;
+    import core.stdc.errno: ENOENT, ENOTDIR;
+    import std.exception: ErrnoException;
     import std.format: format;
 
     const stamp = FileStamp.of(path);
-    if (stamp.isMissing) {
-        const isAbsent = errno == ENOENT || errno == ENOTDIR;
-        errnoEnforce(isAbsent, "Cannot inspect image input " ~ path);
+    if (stamp.error == ENOENT || stamp.error == ENOTDIR)
         return "missing";
-    }
+    if (stamp.isMissing)
+        throw new ErrnoException(
+            "Cannot inspect image input " ~ path,
+            cast(int) stamp.error,
+        );
     return format!"%(%s:%)"([stamp.tupleof]);
 }

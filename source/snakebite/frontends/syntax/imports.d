@@ -14,8 +14,6 @@ import snakebite.frontends.syntax.source: Source;
 // analyse what has that name first, and a condition decides if there is an
 // import at all.
 package(snakebite) struct ImportText {
-    // The name that the module declaration gives, or null with none.
-    package(snakebite) string moduleName;
     // The tokens outside the function bodies, and the import declarations in
     // the function bodies, in the order of the text and with a space after
     // each token.
@@ -51,7 +49,6 @@ private struct ImportReader {
     private Lexer _lexer;
     private Token _token;
     private Token _previous;
-    private Appender!string _moduleName;
     private Appender!string _text;
     private size_t _templateDepth;
     private bool _dependsOnBodies;
@@ -76,7 +73,7 @@ private struct ImportReader {
         }
         if (_hasError)
             return Nullable!ImportText.init;
-        return ImportText(_moduleName[], _text[], _dependsOnBodies).nullable;
+        return ImportText(_text[], _dependsOnBodies).nullable;
     }
 
     // Reads to the byte after the `;` or the block that ends the declaration,
@@ -108,8 +105,6 @@ private struct ImportReader {
                 readGroup;
             } else if (_token == Token.Kind.at_)
                 readAttribute;
-            else if (_token == Keyword.module_)
-                readModuleName;
             else {
                 isInitialised =
                     isInitialised || _token == Token.Kind.assign;
@@ -126,14 +121,6 @@ private struct ImportReader {
         return token == Keyword.struct_ || token == Keyword.class_
             || token == Keyword.union_ || token == Keyword.interface_
             || token == Keyword.enum_ || token == Keyword.template_;
-    }
-
-    private void readModuleName() @safe {
-        take;
-        while (!_hasError && _token != Token.Kind.semicolon) {
-            _moduleName.put(spellingOf(_token));
-            take;
-        }
     }
 
     // Reads the block at the token with the declarations in it.

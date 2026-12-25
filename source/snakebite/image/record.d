@@ -8,7 +8,7 @@ private:
 // What says that a file is unchanged. The change time and the inode show an
 // edit that keeps the size and restores the modification time, and an atomic
 // replacement. The access time is not here: a read must not change the stamp.
-// The stamp of a file that cannot be found has 0 in each field.
+// The stamp of a file that has no status has only `error`.
 public struct FileStamp {
     import std.datetime.systime: SysTime;
 
@@ -19,16 +19,21 @@ public struct FileStamp {
     public long modifiedNanoseconds;
     public long changedSeconds;
     public long changedNanoseconds;
+    // The `errno` that says why the file has no status, or 0.
+    public long error;
 
-    // `errno` says why a file has no stamp.
     public static FileStamp of(in char[] path) @safe nothrow {
+        import core.stdc.errno: errno;
         import core.sys.posix.sys.stat: stat, stat_t;
         import std.string: toStringz;
 
+        const name = path.toStringz;
         stat_t info;
-        const status = (() @trusted => stat(path.toStringz, &info))();
-        if (status != 0)
-            return FileStamp.init;
+        const error = (() @trusted => stat(name, &info) == 0 ? 0 : errno)();
+        if (error != 0) {
+            FileStamp missing = { error: error };
+            return missing;
+        }
         return FileStamp(
             info.st_dev,
             info.st_ino,
@@ -41,7 +46,7 @@ public struct FileStamp {
     }
 
     public bool isMissing() const @safe pure nothrow @nogc {
-        return this == FileStamp.init;
+        return error != 0;
     }
 
     public bool isChangedSince(in SysTime time) const @safe {

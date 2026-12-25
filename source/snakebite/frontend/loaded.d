@@ -12,9 +12,6 @@ import dmd.dmodule: Module;
 // paths are those that dmd used: a relative one is relative to the working
 // directory.
 public struct LoadedFiles {
-    // The names of the modules that are no root modules and that dmd loaded,
-    // or looked for and did not find. Sorted.
-    public string[] moduleNames;
     // The path of each file that dmd read. The root files are not here.
     public string[] fileNames;
     // Each path where dmd looked for a file and found none. When a directory
@@ -24,7 +21,7 @@ public struct LoadedFiles {
     // or through other modules.
     public size_t[] reachedRoots;
     // Whether dmd gives the same declarations again as long as the files, the
-    // places and the reached root files do not change.
+    // places and the reached root files do not change, and gives no output.
     public bool isComplete;
 }
 
@@ -93,8 +90,9 @@ package struct Loading {
     }
 
     // Collects what dmd loaded for the valid program of `rootModules`. The
-    // import paths of the program must still be in effect.
-    package void finish(Module[] rootModules) {
+    // import paths of the program must still be in effect. `isSilent` says
+    // that dmd printed nothing, such as the text of a `pragma(msg)`.
+    package void finish(Module[] rootModules, in bool isSilent) {
         import dmd.astenums: FileType, PKG;
         import dmd.dmodule: Package;
         import std.algorithm.iteration: uniq;
@@ -147,9 +145,8 @@ package struct Loading {
         const fileDependsOnTime = _loaded.fileNames
             .any!(fileName => fileName.textOf.dependsOnTime);
 
-        _loaded.moduleNames = search._moduleNames.sort.uniq.array;
         _loaded.places = search._places.sort.uniq.array;
-        _loaded.isComplete = _isComplete && !search._differs
+        _loaded.isComplete = _isComplete && isSilent && !search._differs
             && !readsUnexplained && !rootDependsOnTime && !fileDependsOnTime;
     }
 }
@@ -165,7 +162,6 @@ package struct Loading {
 private struct Search {
     import dmd.root.filename: FileName;
 
-    private string[] _moduleNames;
     private string[] _places;
     private bool _differs;
 
@@ -189,13 +185,11 @@ private struct Search {
     private const(char)[] moduleFileName(in char[] name) {
         import dmd.globals: global;
         import std.algorithm.iteration: map;
-        import std.array: replace;
         import std.range: chain, only;
 
         static immutable endings =
             [".di", ".d", "/package.di", "/package.d", ".i", ".h", ".c"];
 
-        _moduleNames ~= name.replace("/", ".").idup;
         const(char)[] workingDirectory = null;
         // dmd tries the working directory after the import paths.
         foreach (directory; global.path[]
@@ -281,9 +275,7 @@ private const(char)[] fromC(const(char)* text) nothrow {
 
 // What dmd looks for to find the file of the module or package `package_`: the
 // name of the file with no extension.
-private const(char)[] searchNameOf(
-    imported!"dmd.dmodule".Package package_,
-) {
+private const(char)[] searchNameOf(imported!"dmd.dmodule".Package package_) {
     const(char)[] name = package_.ident.toString;
     for (auto parent = package_.parent; parent; parent = parent.parent)
         name = parent.ident.toString ~ "/" ~ name;

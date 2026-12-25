@@ -50,51 +50,74 @@ package(snakebite) struct Source {
 }
 
 
-// The source in the file `fileName`.
+// The source in the file `fileName`. Ends the process when the frontend does
+// not have what the file needs.
 package(snakebite) Source sourceOf(in string fileName) {
-    import std.stdio: File;
-
-    // `auto`: a read changes it.
-    auto file = File(fileName, "rb");
-    // An index of the representation has 32 bits.
-    if (file.size >= uint.max)
-        notImplemented("a source file of 4 GiB", fileName);
-    // `auto`: it gets the bytes of the file.
-    auto text = new char[cast(size_t) file.size + 1];
-    const read = file.rawRead(text[0 .. $ - 1]);
-    text[read.length .. $] = Source.end;
-    return decoded(fileName, text);
+    const file = SourceFile.read(fileName);
+    if (file.missing.length)
+        notImplemented(file.missing, fileName);
+    return file.source;
 }
 
 
-// The source `fileName` whose text is `text` and not the one of the file.
-package(snakebite) Source sourceOf(in string fileName, in char[] text) {
-    return decoded(fileName, text ~ Source.end);
-}
+// What is in a source file, or why the frontend cannot read it.
+package(snakebite) struct SourceFile {
+    package(snakebite) Source source;
+    // What the frontend does not have, when there is no source; else null.
+    package(snakebite) string missing;
 
+    package(snakebite) static SourceFile read(in string fileName) {
+        import std.stdio: File;
 
-// The source of `text`, which ends with `Source.end`, as dmd decodes it
-// (`processSource` in `dmd.dmodule`). dmd finds UTF-16 and UTF-32 by their
-// byte order mark, or by a zero in the first two bytes.
-private Source decoded(in string fileName, const(char)[] text) {
-    import std.algorithm.comparison: among;
-    import std.algorithm.searching: canFind, skipOver;
-    import std.string: representation;
-
-    static immutable ubyte[] utf8Mark = [0xEF, 0xBB, 0xBF];
-    static immutable ubyte[] littleEndianMark = [0xFF, 0xFE];
-    static immutable ubyte[] bigEndianMark = [0xFE, 0xFF];
-
-    const content = text[0 .. $ - 1].representation;
-    if (content.length >= littleEndianMark.length) {
-        const start = content[0 .. littleEndianMark.length];
-        if (start.among(littleEndianMark, bigEndianMark)
-                || start.canFind(ubyte(0)))
-            notImplemented("a source file in UTF-16 or UTF-32", fileName);
+        // `auto`: a read changes it.
+        auto file = File(fileName, "rb");
+        // An index of the representation has 32 bits.
+        if (file.size >= uint.max)
+            return SourceFile(Source.init, "a source file of 4 GiB");
+        // `auto`: it gets the bytes of the file.
+        auto text = new char[cast(size_t) file.size + 1];
+        const read = file.rawRead(text[0 .. $ - 1]);
+        text[read.length .. $] = Source.end;
+        return decoded(fileName, text);
     }
-    auto bytes = text.representation; // `auto`: `skipOver` changes it
-    bytes.skipOver(utf8Mark);
-    return Source(fileName, cast(const(char)[]) bytes);
+
+    // As if the file `fileName` had the text `text`.
+    package(snakebite) static SourceFile of(
+        in string fileName,
+        in char[] text,
+    ) {
+        return decoded(fileName, text ~ Source.end);
+    }
+
+    // `text` ends with `Source.end`. It is decoded as dmd does it
+    // (`processSource` in `dmd.dmodule`). dmd finds UTF-16 and UTF-32 by
+    // their byte order mark, or by a zero in the first two bytes.
+    private static SourceFile decoded(
+        in string fileName,
+        const(char)[] text,
+    ) {
+        import std.algorithm.comparison: among;
+        import std.algorithm.searching: canFind, skipOver;
+        import std.string: representation;
+
+        static immutable ubyte[] utf8Mark = [0xEF, 0xBB, 0xBF];
+        static immutable ubyte[] littleEndianMark = [0xFF, 0xFE];
+        static immutable ubyte[] bigEndianMark = [0xFE, 0xFF];
+
+        const content = text[0 .. $ - 1].representation;
+        if (content.length >= littleEndianMark.length) {
+            const start = content[0 .. littleEndianMark.length];
+            if (start.among(littleEndianMark, bigEndianMark)
+                    || start.canFind(ubyte(0)))
+                return SourceFile(
+                    Source.init,
+                    "a source file in UTF-16 or UTF-32",
+                );
+        }
+        auto bytes = text.representation; // `auto`: `skipOver` changes it
+        bytes.skipOver(utf8Mark);
+        return SourceFile(Source(fileName, cast(const(char)[]) bytes));
+    }
 }
 
 

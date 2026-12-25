@@ -132,8 +132,7 @@ public string[] filesRead() {
 }
 
 // Runs `load`, which loads one whole program (`parseRootModules`) and throws
-// the errors that dmd finds in it. Gives what dmd loaded for the program. dmd
-// prints nothing.
+// the errors that dmd finds in it. Gives what dmd loaded for the program.
 public imported!"snakebite.frontend.loaded".LoadedFiles filesLoadedBy(Load)(
     scope Load load,
 ) {
@@ -919,8 +918,6 @@ final class Compiler {
         // handler too.
         global.params.v.showGaggedErrors = true;
         scope(exit) global.params.v.showGaggedErrors = false;
-        auto captured = capturedStderr;
-        scope(exit) captured.discard;
         load();
         return loading.loaded;
     }
@@ -1014,7 +1011,7 @@ final class Compiler {
         if (global.errors != 0)
             throw new Exception(diagnosticMessageWithLocations);
         if (_loading)
-            _loading.finish(modules);
+            _loading.finish(modules, captured.isEmpty);
 
         captured.replay;
 
@@ -2009,6 +2006,18 @@ struct CapturedStderr {
 
     private int savedFd = -1;
     private FILE* sink;
+
+    // Whether the captured output is known to be empty.
+    bool isEmpty() const @trusted nothrow @nogc {
+        import core.stdc.stdio: fflush, SEEK_CUR, stderr;
+        import core.sys.posix.unistd: lseek;
+
+        if (savedFd < 0)
+            return false;
+
+        fflush(stderr);
+        return lseek(2, 0, SEEK_CUR) == 0;
+    }
 
     // Restore fd 2, then copy the captured bytes to the original stderr. Used
     // when the parse succeeds so legitimate raw output (e.g. `pragma(msg)`)

@@ -347,6 +347,8 @@ public struct FusedPreparation {
 // compiles only such a program, so an error in an imported module comes before
 // each message about what the fused frontend does not have.
 public struct CheckedProgram {
+    import core.time: Duration;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
     import snakebite.project.dub: SourceSet;
     import std.datetime.stopwatch: StopWatch;
 
@@ -367,79 +369,74 @@ public struct CheckedProgram {
         _hostImportPaths = hostCompiler.hostImportPaths;
         // As the dmd frontend loads the program (`prepareSources`).
         const nativeDependencies = true;
-        SavedCheck(
-            directory,
-            sources,
-            _hostImportPaths,
-            { loadedProject(directory, sources, nativeDependencies); },
-        ).ensure;
+        SavedCheck(directory, sources, _hostImportPaths).ensure({
+            loadedProject(directory, sources, nativeDependencies);
+        });
+    }
+
+    // Compiles the program with the fused frontend. It must be a bare
+    // directory with one source file. The caller lets dmd print the errors of
+    // the program.
+    public FusedPreparation prepareFused(
+        in Duration discovery,
+        in JitSetting jit,
+    ) {
+        import snakebite.failure.report: SnakebiteException;
+        import snakebite.frontend.compiler: compilerPath;
+        import snakebite.frontends.fused.compile: compile;
+        import snakebite.frontends.syntax.parser: Validity;
+        import snakebite.frontends.syntax.source: notImplemented;
+        import snakebite.project.loading: isDubProject, Project;
+        import std.algorithm.iteration: map;
+        import std.algorithm.searching: find;
+        import std.file: exists;
+        import std.path: buildPath;
+
+        if (isDubProject(_directory))
+            notImplemented("a dub project", _directory);
+        if (_sources.files.length != 1)
+            notImplemented(
+                "a program that does not have one source file",
+                _directory,
+            );
+
+        const fileName = _sources.files[0];
+        // `auto`: a range changes when it is read.
+        auto objectFiles = _hostImportPaths
+            .map!(path => path.buildPath("object.d"))
+            .find!exists;
+        if (objectFiles.empty)
+            throw new SnakebiteException(
+                "the import paths have no `object.d`",
+            );
+        // `auto`: the compile and the run change the program.
+        auto made = newProgram(/*image*/ null, jit);
+        scope(failure) made.runner.end;
+        const validity = compile(
+            fileName,
+            compilerPath(fileName, _directory),
+            objectFiles.front,
+            *made.program,
+            *made.runner,
+        );
+
+        FusedPreparation result;
+        result.report = PreparationReport(
+            Project(_directory, _sources),
+            discovery,
+            _stopWatch.peek,
+        );
+        if (validity == Validity.valid)
+            result.program = made;
+        else
+            made.runner.end;
+        return result;
     }
 }
 
 
-// Compiles `checked`, a bare directory with one source file, with the fused
-// frontend. The caller lets dmd print the errors of the program.
-public FusedPreparation prepareFused(
-    CheckedProgram checked,
-    in imported!"core.time".Duration discovery,
-    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
-) {
-    import snakebite.failure.report: SnakebiteException;
-    import snakebite.frontend.compiler: compilerPath;
-    import snakebite.frontends.fused.compile: compile;
-    import snakebite.frontends.syntax.parser: Validity;
-    import snakebite.frontends.syntax.source: notImplemented;
-    import snakebite.project.loading: isDubProject, Project;
-    import std.algorithm.iteration: map;
-    import std.algorithm.searching: find;
-    import std.file: exists;
-    import std.path: buildPath;
-
-    const directory = checked._directory;
-    if (isDubProject(directory))
-        notImplemented("a dub project", directory);
-    if (checked._sources.files.length != 1)
-        notImplemented(
-            "a program that does not have one source file",
-            directory,
-        );
-
-    const fileName = checked._sources.files[0];
-    // `auto`: a range changes when it is read.
-    auto objectFiles = checked._hostImportPaths
-        .map!(path => path.buildPath("object.d"))
-        .find!exists;
-    if (objectFiles.empty)
-        throw new SnakebiteException(
-            "the import paths have no `object.d`",
-        );
-    // `auto`: the compile and the run change the program.
-    auto made = newProgram(/*image*/ null, jit);
-    scope(failure) made.runner.end;
-    const validity = compile(
-        fileName,
-        compilerPath(fileName, directory),
-        objectFiles.front,
-        *made.program,
-        *made.runner,
-    );
-
-    FusedPreparation result;
-    result.report = PreparationReport(
-        Project(directory, checked._sources),
-        discovery,
-        checked._stopWatch.peek,
-    );
-    if (validity == Validity.valid)
-        result.program = made;
-    else
-        made.runner.end;
-    return result;
-}
-
-
-// Runs the program that `prepareFused` made, as `executeLoaded` runs one from
-// a file.
+// Runs the program that `CheckedProgram.prepareFused` made, as `executeLoaded`
+// runs one from a file.
 public ExecutionReport executeFused(
     LoadedProgram program,
     in string[] arguments,

@@ -30,16 +30,35 @@ other.
    to know the text of a mixin, the condition of a `static if` or the range of
    a `static foreach`. If a root module has one of these at module level, the
    hash is of the full text of all root modules.
-3. The record does not hold the order of the imports that dmd reaches through
-   function bodies and template instances. This is a known difference from
-   dmd, which the owner accepted on 2026-12-24. For example, a root module
-   calls a template function with another argument, and the new instance
-   imports the other module of a pair. The record then holds, and the program
-   is not rejected if the new order makes an imported module invalid.
-4. The record names the modules that the check saw. It says nothing about
-   another module, so a program that reaches one needs a new check.
-5. When it is not known if the record would say all that decided the check,
+3. A program for which dmd prints something at compile time, such as the text
+   of a `pragma(msg)`, has no record. dmd runs each time and prints it.
+4. When it is not known if the record would say all that decided the check,
    there is no record.
+
+## Known differences from dmd
+
+In each of these cases the text that the record holds does not change, so the
+program is not rejected, and dmd rejects it.
+
+The owner accepted this one on 2026-12-24: the record does not hold the order
+of the imports that dmd reaches through function bodies and template
+instances.
+
+- A root module calls a template function with another argument, and the new
+  instance imports the other module of a pair first.
+- The condition of a `static if` in a template calls a function, and the
+  instance imports one or the other module of a pair. An edit of only the body
+  of the function changes which one is first. This is so also when the
+  instance is made at module level.
+
+The owner did not decide on these two:
+
+- A declaration at module level uses a function with an inferred return type.
+  dmd then analyses the body of the function at that point. An edit of the
+  body can make dmd analyse another declaration of the imported modules first,
+  with no import in the body.
+- An edit of a function body or a new template instance makes dmd reach a
+  module that it did not reach at the check, and that module has an error.
 
 ## Considered options
 
@@ -51,14 +70,16 @@ other.
   dmd analyses modules, for a program that it does not analyse in that order.
 - The full text of the root modules for each program. Rejected: each edit of a
   function body then makes a slow run.
+- The output of dmd in the record. Rejected: the output of the root modules
+  can come from a function body, which the record does not hold.
 - dmd on each run. Rejected: the time of dmd is the time that the fused
   frontend must remove.
 
 ## Consequences
 
-- The accepted difference needs modules that import each other and whose
-  declarations test each other. It is not known if a real library has such
-  modules.
+- The differences that come from an order need modules that import each other
+  and whose declarations test each other. It is not known if a real library
+  has such modules.
 - A change of a declaration in a root module makes one slow run, also when the
   program stays valid. A change of a function body does not, unless point 2
   applies.
