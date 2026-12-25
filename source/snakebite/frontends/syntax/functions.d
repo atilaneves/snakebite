@@ -604,6 +604,7 @@ package bool startsLiteral(ref Parser parser) @safe {
     auto lexer = parser.lexerAfterToken;
     const first = lexer.next;
     const isPossible = first == Token.Kind.parenClose || first.isName
+        || first == Token.Kind.ellipsis
         || startsType(first) || first == Keyword.ref_
         || first == Keyword.scope_ || first == Keyword.return_
         || first == Keyword.auto_ || first == Keyword.in_
