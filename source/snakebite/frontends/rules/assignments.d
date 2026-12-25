@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castTo, converted, lastOperand;
+    anyOperand, castTo, converted, lastOperand, valueOperand;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -23,8 +23,13 @@ import snakebite.frontends.syntax.representation:
 
 
 // The variable or the element that an assignment to the expression at `node`
-// changes, or no value when D refuses the assignment.
-private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
+// changes, or no value when D refuses the assignment. `assigned` is the value
+// that the target gets, or none for an operator that changes the target.
+private Value targetOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex assigned = NodeIndex.init,
+) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: hasFixedField;
     import std.conv: text;
@@ -49,7 +54,7 @@ private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
             // D puts the operand in the place of `+a`, after it converts it.
             if (item.operator != Operator.plus)
                 break;
-            const target = targetOf(reading, reading.firstChild(node));
+            const target = targetOf(reading, reading.firstChild(node), assigned);
             if (reading.isInvalid)
                 return Value.init;
             if (target.basic == target.basic.promoted)
@@ -64,7 +69,8 @@ private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
                 dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector: {
             reading.target = node;
-            const target = anyOperand(reading, node);
+            reading.assigned = assigned;
+            const target = valueOperand(reading, node);
             if (reading.isInvalid)
                 return Value.init;
             // D permits one to each element of an array that has no address.
@@ -153,7 +159,7 @@ private CodeWriter.Destination destinationOf(in Value target)
 
 package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!AssignParts(node);
-    const target = targetOf(reading, parts.target);
+    const target = targetOf(reading, parts.target, parts.value);
     if (reading.isInvalid)
         return Value.init;
     const value = valueFor(reading, parts.value, target.type, IsInitial.no);

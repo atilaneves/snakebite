@@ -120,7 +120,7 @@ private bool readArguments(Reading)(
     in NodeIndex calleeNode,
     in uint firstCalled,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand, canAssign;
+    import snakebite.frontends.rules.expressions: canAssign, valueOperand;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -134,7 +134,8 @@ private bool readArguments(Reading)(
                     before.kept = reading.owned(before.value);
             }
         const value =
-            reading.readFolded(argument, () => anyOperand(reading, argument));
+            reading
+            .readFolded(argument, () => valueOperand(reading, argument));
         if (reading.isInvalid)
             return false;
         if (value.isAddressUnknown)
@@ -161,9 +162,12 @@ package Value callWithout(Reading)(
     if (!receiver.isNull)
         elaboration
             .addCallArgument(CallArgument(receiver.get, reading.firstChild(node)));
-    if (node == reading.target
-            && canTakeMore(*elaboration, callee, numArguments))
+    if (node == reading.target && !reading.assigned.isNone
+            && canTakeMore(*elaboration, callee, numArguments)
+            && takesAssigned(reading, node, callee, firstCalled))
         reading.notImplemented(node, "an assignment that calls a function");
+    if (reading.isInvalid)
+        return Value.init;
     return callOf(reading, node, callee, elaboration.numHeld, firstCalled);
 }
 
@@ -191,6 +195,59 @@ private bool canTakeMore(Lookup)(
         if (scope_.template_(each).numCalledWith > numArguments)
             return true;
     return false;
+}
+
+
+// Whether a function that `callee` means takes the value of the assignment to
+// the expression at `node` as its last argument. `Elaboration.callArguments`
+// has the other ones from `firstCalled` on.
+private bool takesAssigned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning callee,
+    in uint firstCalled,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: valueOperand;
+    import snakebite.frontends.rules.requests: calledMeaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // The assignment reads the value again: only its type counts here.
+    // `auto`: the rules change it.
+    auto checking = checkingOf(*elaboration, reading.source);
+    const value = valueOperand(checking, reading.assigned);
+    if (checking.isInvalid) {
+        reading.invalid;
+        return false;
+    }
+    const truncated = elaboration.startCallArguments;
+    elaboration.addCallArgument(CallArgument(value, reading.assigned));
+    const called = callee.isFunction
+        ? callee
+        : calledMeaning(
+            *elaboration,
+            reading.source,
+            node,
+            callee,
+            elaboration.numHeld,
+            firstCalled,
+        );
+    if (!called.isFunction)
+        return called.isValid;
+    const function_ = elaboration.functionAt(called.function_);
+    const numGiven = elaboration.callArguments.length - firstCalled;
+    if (function_.numParameters < numGiven)
+        return false;
+    const actual = inoutOf(checking, node, function_, firstCalled);
+    foreach (i; 0 .. numGiven) {
+        const parameter =
+            elaboration.parameters[function_.firstParameter + i];
+        const type = withActual(*elaboration, parameter.type, actual);
+        const argument = elaboration.callArguments[firstCalled + i];
+        passed(checking, argument, type, parameter.isRef);
+    }
+    return !checking.isInvalid;
 }
 
 

@@ -494,6 +494,35 @@ package(snakebite.frontends) struct Node {
         }
     }
 
+    // Whether the text can name a type. It can also be a value.
+    package(snakebite.frontends) bool canBeType() const
+        @safe @nogc nothrow pure
+    {
+        static immutable canBeTypes = answers!canBeTypeKind;
+        return canBeTypes[kind];
+    }
+
+    private static bool canBeTypeKind(in Kind kind) @safe @nogc nothrow pure {
+        final switch (kind) with (Kind) {
+            case name, slot, dot, moduleScope, instance, basicType,
+                    obsoleteType, qualified, pointer, typeof_, slice, index,
+                    vector:
+                return true;
+            case parameter, integer, boolean, absent, break_, continue_,
+                    plainName, null_, otherLiteral, string_, dollar,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    arrayLiteral, is_, traits, alias_, enumConstant, enumType,
+                    enumMember, aggregate, field, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert,
+                    assert_:
+                return false;
+        }
+    }
+
     // What a node is as a condition, or as a part of one.
     package(snakebite.frontends) enum ConditionForm {
         boolean,

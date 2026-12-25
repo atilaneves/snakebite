@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, keptBefore, lastOperand;
+    anyOperand, castRange, castTo, keptBefore, lastOperand, valueOperand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
@@ -53,14 +53,32 @@ package enum BoolOperands {
 // Reads the operands of the operator at `node`.
 package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!OperandParts(node);
-    const left = anyOperand(reading, parts.left);
-    return operandsAfter(reading, left, parts.right);
+    const operator = reading.node(node).operator;
+    const left = operandOf(reading, operator, parts.left);
+    return operandsAfter(reading, operator, left, parts.right);
 }
 
 
-// Reads the right operand, at `right`, after the left one, which is `left`.
+// Reads the operand at `node` of `operator`.
+private Value operandOf(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in NodeIndex node,
+) {
+    const refusesTypes = operator == Operator.equal
+        || operator == Operator.notEqual || operator.isShift
+        || operator == Operator.concatenate;
+    return refusesTypes
+        ? valueOperand(reading, node)
+        : anyOperand(reading, node);
+}
+
+
+// Reads the right operand of `operator`, at `right`, after the left one, which
+// is `left`.
 private Operands operandsAfter(Reading)(
     ref Reading reading,
+    in Operator operator,
     in Value left,
     in NodeIndex right,
 ) {
@@ -73,7 +91,7 @@ private Operands operandsAfter(Reading)(
     operands.left = isInMemory
         ? left
         : keptBefore(reading, left, right);
-    operands.right = reading.settled(anyOperand(reading, right));
+    operands.right = reading.settled(operandOf(reading, operator, right));
     return operands;
 }
 
@@ -115,18 +133,20 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
     // `auto`: each operator is the left operand of the next one.
-    auto value = anyOperand(reading, chain.operand);
+    auto value =
+        operandOf(reading, reading.node(chain.front).operator, chain.operand);
     foreach (each; chain) {
+        const operator = reading.node(each).operator;
         const right = reading.parts!OperandParts(each).right;
-        const operands = operandsAfter(reading, value, right);
+        const operands = operandsAfter(reading, operator, value, right);
         if (reading.isInvalid)
             return Value.init;
         if (!operands.areIntegers) {
             value = resultOfOthers(reading, each, operands);
             continue;
         }
-        value = resultOf(reading, reading.node(each).operator, operands);
-        value = value.withQualifiersOf(reading.node(each).operator, operands);
+        value = resultOf(reading, operator, operands);
+        value = value.withQualifiersOf(operator, operands);
     }
     return value;
 }

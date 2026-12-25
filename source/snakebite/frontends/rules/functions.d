@@ -304,7 +304,8 @@ package(snakebite.frontends) bool readNow(Lookup)(
 }
 
 
-// Whether what the rules know of the function comes from its body.
+// Whether what the rules know of the function comes from its body. D infers
+// nothing for a function that has none.
 package bool isInferred(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
@@ -313,6 +314,8 @@ package bool isInferred(Lookup)(
 
     const instance = elaboration.functionAt(index).instance;
     const template_ = elaboration.templateOf(instance);
+    if (template_.block.isNone)
+        return false;
     return template_.form != Template.Form.function_
         || elaboration.scopeOf(instance).isAbsent(template_.type);
 }

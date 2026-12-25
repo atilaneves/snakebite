@@ -132,6 +132,25 @@ package Value anyOperand(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// As `anyOperand`, where D refuses a type. Some operators take one as a value
+// of that type.
+package Value valueOperand(Reading)(ref Reading reading, in NodeIndex node) {
+    if (!reading.node(node).canBeType)
+        return anyOperand(reading, node);
+    // It is for this expression only, which is no literal.
+    reading.takeWanted;
+    const entity = entityOf(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    const isType = !entity.isValue && entity.meaning.isType;
+    // D takes a type that has no values in more places than another one.
+    if (isType && !entity.meaning.type.isAny(BasicType.noreturn_))
+        return reading.invalid;
+    const value = valueOf(reading, entity, node);
+    return value.isUsable ? value : reading.invalid;
+}
+
+
 // As `anyOperand`, for an operand of an operator on integers.
 package Value operand(Reading)(ref Reading reading, in NodeIndex node) {
     const value = anyOperand(reading, node);
@@ -221,7 +240,7 @@ package Value converted(Reading)(
             return literal.get;
     }
     const value =
-        reading.readFolded(node, () => anyOperand(reading, node));
+        reading.readFolded(node, () => valueOperand(reading, node));
     return implicitlyConverted(reading, value, type, node);
 }
 
@@ -391,7 +410,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         discarded(reading, parts.operand);
         return Value.init;
     }
-    const value = anyOperand(reading, parts.operand);
+    const value = valueOperand(reading, parts.operand);
     if (reading.isInvalid)
         return Value.init;
     if (value.type == type.get) {

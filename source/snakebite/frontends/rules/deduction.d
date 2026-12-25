@@ -688,24 +688,7 @@ private Match ofNext(Lookup)(
 private bool isTable(in Scope scope_, in NodeIndex node)
     @safe @nogc nothrow pure
 {
-    const index = scope_.parts!IndexParts(node).index;
-    final switch (scope_.node(index).kind) with (Node.Kind) {
-        case name, slot, dot, moduleScope, instance, basicType, obsoleteType,
-                qualified, pointer, typeof_, slice, vector:
-        case Node.Kind.index:
-            return true;
-        case parameter, integer, boolean, absent, break_, continue_, plainName,
-                null_, otherLiteral, string_, dollar, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
-            return false;
-    }
+    return scope_.node(scope_.parts!IndexParts(node).index).canBeType;
 }
 
 

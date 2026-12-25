@@ -67,6 +67,8 @@ package struct Reading(Lookup, Writer) {
     // The expression that an assignment changes, or none. When it is a call
     // with no parentheses, D first looks for a function that takes the value.
     package NodeIndex target;
+    // The value that `target` gets, or none for an operator that changes it.
+    package NodeIndex assigned;
     // Where the value of the next expression goes, or null: a literal is made
     // there.
     package CodeWriter.Destination wanted;

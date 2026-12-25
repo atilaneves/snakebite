@@ -513,7 +513,7 @@ private bool declareEach(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.compiletime: itemInExpression, ofSize;
 
     const parts = scope_.parts!StaticForeachParts(node);
     const sequence = meaningOf(elaboration, scope_, parts.sequence);
@@ -530,13 +530,15 @@ private bool declareEach(Lookup)(
             "a `static foreach` over something that is not a sequence",
         );
 
+    checkPart(elaboration, scope_, parts.sequence, sequence);
+
     const form = scope_.node(parts.form).foreachUse;
     const slot = scope_.node(node).memberSlot;
     const indexSlot = MemberSlot(slot.value + 1);
     const length = elaboration.itemsOf(sequence).length;
     foreach (step; 0 .. length) {
         const index = form.isReverse ? length - 1 - step : step;
-        const element = elaboration.itemsOf(sequence)[index];
+        const element = itemInExpression(elaboration, sequence, index);
         elaboration.bind(scope_, slot, element);
         if (form.hasIndex)
             elaboration.bind(scope_, indexSlot, ofSize(elaboration, index));
@@ -544,4 +546,33 @@ private bool declareEach(Lookup)(
             return false;
     }
     return true;
+}
+
+
+// Stops when `sequence`, which the expression at `node` is, is a part of a
+// sequence and dmd reads an item of it in another manner than as an item of
+// `sequence`: see `itemInExpression`.
+private void checkPart(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning sequence,
+) {
+    import snakebite.frontends.rules.typetable: isDeclaredByName;
+    import snakebite.frontends.syntax.representation: Qualifiers;
+    import std.algorithm.searching: all, any;
+
+    if (scope_.node(node).kind != Node.Kind.slice)
+        return;
+    const hasQualified = elaboration.itemsOf(sequence).any!(
+        item => item.isType && item.type.qualifiers != Qualifiers.none
+            && elaboration.kindOf(item.type).isDeclaredByName
+    );
+    if (!hasQualified)
+        return;
+    const whole = meaningOf(elaboration, scope_, scope_.firstChild(node));
+    const isOfTypes = whole.isSequence
+        && elaboration.itemsOf(whole).all!(item => item.isType);
+    if (!isOfTypes)
+        scope_.notImplemented(node, "a part of a sequence with a value");
 }

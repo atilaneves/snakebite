@@ -7,11 +7,12 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    isDeclaredByName, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, IndexParts, IsParts, isOfFunctions, Node,
-    OperandParts, SliceParts, Template;
+    OperandParts, Qualifiers, SliceParts, Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -470,7 +471,9 @@ package Meaning indexed(Lookup)(
             return Meaning.invalid;
         const items = elaboration.itemsOf(base);
         if (place.get < items.length)
-            return items[place.get];
+            return scope_.node(node).isInExpression
+                ? itemInExpression(elaboration, base, place.get)
+                : items[place.get];
         // dmd accepts it, as long as nothing uses it.
         const isAfterType = place.get == items.length
             && (items.empty || items[$ - 1].isType)
@@ -503,6 +506,27 @@ package Meaning indexed(Lookup)(
     if (isTooLarge(elaboration, scope_, node, base.type, length.get))
         return Meaning.invalid;
     return Meaning(elaboration.staticArrayOf(base.type, length.get));
+}
+
+
+// The item `index` of `sequence` where D reads the sequence as an expression.
+// An item that is a type becomes an expression too when another item is no
+// type. dmd then takes a declared type by its declaration, which has no
+// qualifiers.
+package Meaning itemInExpression(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning sequence,
+    in size_t index,
+) {
+    import std.algorithm.searching: all;
+
+    const item = elaboration.itemsOf(sequence)[index];
+    if (!item.isType || item.type.qualifiers == Qualifiers.none
+            || !elaboration.kindOf(item.type).isDeclaredByName)
+        return item;
+    return elaboration.itemsOf(sequence).all!(each => each.isType)
+        ? item
+        : Meaning(item.type.unqualified);
 }
 
 
