@@ -23,12 +23,25 @@ package Meaning memberMeaning(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
-    import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.syntax.representation: DotParts;
 
     const parts = scope_.parts!DotParts(node);
     const name = scope_.identifierAt(parts.name);
+    return memberNamed(elaboration, scope_, node, base, name);
+}
+
+
+// The member `name`, which the node `node` asks for, of `base`.
+package Meaning memberNamed(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning base,
+    in IdentifierNumber name,
+) {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.compiletime: ofSize;
+
     final switch (base.kind) with (Meaning.Kind) {
         case none:
             return Meaning.invalid;
@@ -60,10 +73,37 @@ package Meaning memberMeaning(Lookup)(
                 base.instance,
                 name,
             );
+        case field:
+            return ofField(elaboration, scope_, node, base, name);
         case function_, local, runtime:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
+}
+
+
+// The member `name`, which the node `node` asks for, of the field `field`.
+private Meaning ofField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning field,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.aggregates: typeOfField;
+    import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.layouts: layoutOf;
+
+    if (name == WellKnown.offsetof_) {
+        const owner = elaboration.field(field.field).owner;
+        // The layout gives each field its offset.
+        layoutOf(elaboration, scope_, node, owner);
+        return ofSize(elaboration, elaboration.field(field.field).offset);
+    }
+    if (!isOfType(name))
+        scope_.notImplemented(node, "a member of a field with no value");
+    const type = typeOfField(elaboration, field);
+    return ofType(elaboration, scope_, node, type, name);
 }
 
 
@@ -123,7 +163,7 @@ package Meaning ofType(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldNamed;
+    import snakebite.frontends.rules.aggregates: fieldNamed, fieldsOf;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.enums: memberOf;
     import snakebite.frontends.rules.layouts: layoutOf;
@@ -135,8 +175,11 @@ package Meaning ofType(Lookup)(
         if (member != Meaning.unset)
             return member;
     }
-    if (kind.isAggregate && !fieldNamed(elaboration, type, name).isNone)
-        scope_.notImplemented(node, "a member of a struct");
+    if (kind.isAggregate) {
+        const field = fieldNamed(elaboration, type, name);
+        if (!field.isNone)
+            return Meaning(field, type.qualifiers);
+    }
     if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
         const next = elaboration.nextOf(type);
         if (mayHaveMember(elaboration, scope_, node, next, name))
@@ -182,8 +225,13 @@ package Meaning ofType(Lookup)(
             if (type.isBasic)
                 return Meaning.invalid;
             break;
-        case mangleof_.value, stringof_.value, tupleof_.value,
-                offsetof_.value, classinfo_.value:
+        case tupleof_.value:
+            if (kind.isAggregate)
+                return fieldsOf(elaboration, type);
+            if (type.isBasic)
+                return Meaning.invalid;
+            break;
+        case mangleof_.value, stringof_.value, offsetof_.value, classinfo_.value:
             break;
         default:
             // No other name is a member of a type of the language.

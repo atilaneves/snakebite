@@ -252,6 +252,8 @@ package Value knownValue(Lookup)(
         scope_.notImplemented(node, "a sequence in an expression");
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
         stopAtRuntime(scope_, node);
+    if (meaning.isField)
+        scope_.notImplemented(node, "a field with no value that has it");
     if (!meaning.isValue)
         return Value.init;
     const value = elaboration.valueOf(meaning);

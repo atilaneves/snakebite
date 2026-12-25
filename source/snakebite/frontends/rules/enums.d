@@ -137,6 +137,19 @@ package bool hasValidMembers(Lookup)(
 }
 
 
+// The names of the members of `enum_`.
+package auto namesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+) {
+    import std.algorithm.iteration: map;
+
+    const members = membersOf!EnumTypeParts(elaboration, enum_);
+    const scope_ = members.scope_;
+    return members.nodes.save.map!(node => nameOfMember(scope_, node));
+}
+
+
 private IdentifierNumber nameOfMember(in Scope scope_, in NodeIndex member)
     @safe @nogc nothrow pure
 {

@@ -21,6 +21,8 @@ package Meaning traitsMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.membertraits:
+        declaredName, hasMember, memberNames, memberWithName, parentOf;
     import std.conv: text;
 
     const nameNode = scope_.firstChild(node);
@@ -41,7 +43,30 @@ package Meaning traitsMeaning(Lookup)(
         case getAliasThis_.value:
             return aliasThis(elaboration, scope_, arguments);
         case getMember_.value:
-            return namedMember(elaboration, scope_, node, arguments);
+            return withName!memberWithName(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+            );
+        case hasMember_.value:
+            return withName!hasMember(elaboration, scope_, node, arguments);
+        case allMembers_.value, derivedMembers_.value: {
+            // Only a class has members of another type.
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            return meaning.isValid
+                ? memberNames(elaboration, scope_, node, meaning)
+                : meaning;
+        }
+        case identifier_.value: {
+            // dmd takes the first item of a sequence.
+            const meaning = firstOf(elaboration, scope_, arguments);
+            return declaredName(elaboration, scope_, node, meaning);
+        }
+        case parent_.value: {
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            return parentOf(elaboration, scope_, node, meaning);
+        }
         case isArithmetic_.value:
             return each!isArithmeticType(elaboration, scope_, arguments);
         case isFloating_.value:
@@ -167,6 +192,28 @@ private Meaning onlyOf(Lookup)(
 }
 
 
+// What the one argument in the source means, or its first item when it is a
+// sequence. `Meaning.invalid` when the source has not one argument.
+private Meaning firstOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import std.range: walkLength;
+
+    if (arguments.save.walkLength != 1)
+        return Meaning.invalid;
+    const meaning = meaningOf(elaboration, scope_, arguments.front);
+    if (!meaning.isSequence)
+        return meaning;
+    const items = elaboration.itemsOf(meaning);
+    if (items.length == 0)
+        scope_.notImplemented(arguments.front, "a trait of an empty sequence");
+    return items[0];
+}
+
+
 // The type that is the one argument of a trait, or null.
 private Nullable!Type onlyTypeOf(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -274,7 +321,7 @@ private Meaning attributes(Lookup)(
         return Meaning.invalid;
     const meaning = meaningOf(elaboration, scope_, arguments.front);
     final switch (meaning.kind) with (Meaning.Kind) {
-        case type, symbol, function_, local, container:
+        case type, symbol, function_, local, container, field:
             // The parser stops at each attribute of the program.
             return elaboration.ofSequence(/*items*/ null);
         case value, runtime:
@@ -287,24 +334,23 @@ private Meaning attributes(Lookup)(
 }
 
 
-private Meaning namedMember(Lookup)(
+// What `answer` says of the first argument of the trait at `node` and of the
+// string at compile time that is the second one.
+private Meaning withName(alias answer, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-
-    if (arguments.empty
-            || !meaningOf(elaboration, scope_, arguments.front).isValid)
+    scope held = elaboration.startHolding;
+    const first = held.first;
+    if (!holdArguments(elaboration, scope_, arguments))
         return Meaning.invalid;
-    const names = scope_.childrenAfter(node, arguments.front);
-    if (names.empty || !meaningOf(elaboration, scope_, names.front).isValid)
-        return Meaning.invalid;
-    scope_.notImplemented(
-        node,
-        "a member whose name is a value at compile time",
-    );
+    enum numArguments = 2;
+    const items = elaboration.heldFrom(first);
+    return items.length == numArguments
+        ? answer(elaboration, scope_, node, items[0], items[1])
+        : Meaning.invalid;
 }
 
 
@@ -390,6 +436,8 @@ private Nullable!Type typeOfArgument(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    import snakebite.frontends.rules.aggregates: typeOfField;
+
     final switch (meaning.kind) with (Meaning.Kind) {
         case type:
             return meaning.type.nullable;
@@ -399,6 +447,8 @@ private Nullable!Type typeOfArgument(Lookup)(
             return elaboration.locals[meaning.local].type.nullable;
         case runtime:
             return meaning.runtimeType.nullable;
+        case field:
+            return typeOfField(elaboration, meaning).nullable;
         case none, symbol, sequence, function_, container:
             return Nullable!Type.init;
     }
@@ -431,7 +481,6 @@ private Meaning areSame(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.samevalues: areSameValues;
-    import std.algorithm.searching: any;
 
     // `auto`: it goes to the second argument and past it.
     auto nodes = arguments.save;
@@ -450,44 +499,42 @@ private Meaning areSame(Lookup)(
     const second = meaningOf(elaboration, scope_, secondNode);
     if (!first.isValid || !second.isValid)
         return Meaning.invalid;
-    if (first != second)
-        // D compares the items of a sequence, so one item is the sequence.
+    if (!first.isSequence && !second.isSequence)
         return Meaning.ofBool(
-            isOnlyItem(elaboration, scope_, first, second, secondNode)
-                || isOnlyItem(elaboration, scope_, second, first, firstNode),
+            isSameDeclaration(first, second) && (!first.isValue
+                || areSameValues(elaboration, scope_, firstNode, secondNode)),
         );
-    if (first.isSequence
-            && elaboration.itemsOf(first).any!(item => item.isValue))
-        scope_.notImplemented(
-            secondNode,
-            "`__traits(isSame)` of two sequences with a value",
-        );
-    return Meaning.ofBool(
-        !first.isValue
-            || areSameValues(elaboration, scope_, firstNode, secondNode),
-    );
+
+    // D compares the items of a sequence, so one item is the sequence.
+    scope held = elaboration.startHolding;
+    const start = held.first;
+    elaboration.holdEach(first);
+    const numItems = elaboration.numHeld - start;
+    elaboration.holdEach(second);
+    if (elaboration.numHeld - start != numItems + numItems)
+        return Meaning.ofBool(false);
+    foreach (i; 0 .. numItems) {
+        const item = elaboration.heldFrom(start)[i];
+        const other = elaboration.heldFrom(start)[numItems + i];
+        if (!isSameDeclaration(item, other))
+            return Meaning.ofBool(false);
+        if (item.isValue)
+            scope_.notImplemented(
+                secondNode,
+                "`__traits(isSame)` of a sequence with a value",
+            );
+    }
+    return Meaning.ofBool(true);
 }
 
 
-// Whether `item`, which `node` means, is the only item of `sequence`.
-private bool isOnlyItem(Lookup)(
-    ref const Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in Meaning sequence,
-    in Meaning item,
-    in NodeIndex node,
-) {
-    if (!sequence.isSequence || item.isSequence)
-        return false;
-    const items = elaboration.itemsOf(sequence);
-    if (items.length != 1 || items[0] != item)
-        return false;
-    if (item.isValue)
-        scope_.notImplemented(
-            node,
-            "`__traits(isSame)` of a sequence and a value",
-        );
-    return true;
+// Whether `first` and `second` are the same. The qualifiers that the source
+// names a field with are no part of the field.
+private bool isSameDeclaration(in Meaning first, in Meaning second)
+    @safe @nogc nothrow pure
+{
+    return first == second || (first.isField && second.isField
+        && first.field == second.field);
 }
 
 

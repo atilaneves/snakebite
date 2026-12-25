@@ -173,6 +173,8 @@ package Meaning oneMeaningOf(Lookup)(
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
+    if (meaning.isField)
+        scope_.notImplemented(node, "a field with no value that has it");
     if (meaning.isRuntime)
         scope_.notImplemented(
             node,
@@ -378,6 +380,7 @@ private Meaning typeOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.checking: checkedType;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
@@ -417,7 +420,9 @@ private Meaning typeOf(Lookup)(
         case container:
             return Meaning(Type(BasicType.void_));
         case sequence:
-            scope_.notImplemented(node, "the types of a sequence");
+            return typesOf(elaboration, scope_, node, meaning);
+        case field:
+            return Meaning(typeOfField(elaboration, meaning));
         case function_:
             return Meaning(functionType(elaboration, scope_, node));
         case local:
@@ -425,6 +430,29 @@ private Meaning typeOf(Lookup)(
         case runtime:
             return Meaning(meaning.runtimeType);
     }
+}
+
+
+// The types of the items of `sequence`, which `node` asks for.
+private Meaning typesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning sequence,
+) {
+    import snakebite.frontends.rules.aggregates: typeOfField;
+
+    scope held = elaboration.startHolding;
+    foreach (i; 0 .. elaboration.itemsOf(sequence).length) {
+        const item = elaboration.itemsOf(sequence)[i];
+        if (!item.isValue && !item.isField)
+            scope_.notImplemented(node, "the types of a sequence");
+        const type = item.isValue
+            ? elaboration.valueOf(item).type
+            : typeOfField(elaboration, item);
+        elaboration.hold(Meaning(type));
+    }
+    return elaboration.ofSequence(elaboration.heldFrom(held.first));
 }
 
 

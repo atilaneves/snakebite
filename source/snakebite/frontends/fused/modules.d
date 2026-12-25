@@ -260,6 +260,12 @@ package(snakebite.frontends) struct Modules {
         return _identifiers.spellingOf(identifier);
     }
 
+    package(snakebite.frontends) IdentifierNumber numberOf(
+        in char[] spelling,
+    ) @safe nothrow pure {
+        return _identifiers.numberOf(spelling);
+    }
+
     package(snakebite.frontends) bool isReserved(
         in IdentifierNumber identifier,
     ) const @safe @nogc nothrow pure {

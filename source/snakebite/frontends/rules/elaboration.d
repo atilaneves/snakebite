@@ -414,6 +414,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _held.put(meaning);
     }
 
+    // Makes `meaning` what is held at the place `index`.
+    package void replaceHeld(in uint index, in Meaning meaning)
+        @safe @nogc nothrow pure
+    {
+        _held[index] = meaning;
+    }
+
     // Holds `meaning`, or each item of it when it is a sequence.
     package void holdEach(in Meaning meaning) @safe nothrow pure {
         if (!meaning.isSequence)
@@ -585,6 +592,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package const(char)[] spellingOf(in IdentifierNumber identifier) const {
         return _lookup.spellingOf(identifier);
+    }
+
+    package IdentifierNumber numberOf(in char[] spelling) {
+        return _lookup.numberOf(spelling);
     }
 
     package bool isReserved(in IdentifierNumber identifier) const {

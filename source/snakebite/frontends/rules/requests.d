@@ -12,7 +12,7 @@ import snakebite.frontends.rules.overloads: Arguments;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Node, Template, TemplateParameterParts;
+    Node, Qualifiers, Template, TemplateParameterParts;
 import std.typecons: Nullable;
 
 
@@ -192,6 +192,8 @@ package Meaning holdArguments(Lookup)(
         scope_.notImplemented(templateNode, "a sequence as a template");
     if (!symbol.isSymbol)
         return Meaning.invalid;
+    const first = elaboration.numHeld;
+    bool areFields;
     foreach (argument; scope_.childrenAfter(node, templateNode)) {
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
@@ -202,8 +204,43 @@ package Meaning holdArguments(Lookup)(
                 "an argument of a template that is a part of a function",
             );
         elaboration.holdEach(meaning);
+        areFields |= meaning.isField || meaning.isSequence;
     }
+    if (areFields)
+        holdFields(elaboration, scope_, node, first);
     return symbol;
+}
+
+
+// Makes each field that is held from `first` on the declaration alone, which
+// has no qualifiers. dmd refuses an instance with fields of two structs in some
+// cases.
+private void holdFields(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in uint first,
+) {
+    import snakebite.frontends.rules.typetable: Type;
+
+    // `auto`: each field gives it a value.
+    auto owner = Nullable!Type.init;
+    foreach (i; 0 .. elaboration.numHeld - first) {
+        const held = elaboration.heldFrom(first)[i];
+        if (!held.isField)
+            continue;
+        const own = elaboration.field(held.field).owner;
+        if (!owner.isNull && owner.get != own)
+            scope_.notImplemented(
+                node,
+                "an instance with the fields of two structs",
+            );
+        owner = own;
+        elaboration.replaceHeld(
+            first + i,
+            Meaning(held.field, Qualifiers.none),
+        );
+    }
 }
 
 

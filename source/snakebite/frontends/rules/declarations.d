@@ -117,6 +117,8 @@ package Meaning aliasedMeaning(Lookup)(
     if (!meaning.isValue)
         return meaning;
     const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.traits)
+        scope_.notImplemented(node, "an alias of a value that a trait gives");
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral

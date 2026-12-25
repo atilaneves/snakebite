@@ -9,7 +9,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ModuleIndex, Number, TemplateIndex;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
 // The place of an instance in `Instances`.
@@ -45,6 +45,8 @@ package(snakebite.frontends) struct Meaning {
         // Something that only has members with names: an instance of a
         // template that has no member with its own name.
         container,
+        // A field of a struct or of a union, with no value that has it.
+        field,
     }
 
     private enum Absence : uint {
@@ -136,6 +138,36 @@ package(snakebite.frontends) struct Meaning {
 
     package bool isContainer() const @safe @nogc nothrow pure {
         return kind == Kind.container;
+    }
+
+    package this(
+        in imported!"snakebite.frontends.rules.aggregates".FieldIndex field,
+        in Qualifiers qualifiers,
+    ) @safe @nogc nothrow pure {
+        this(Kind.field, field.value << numQualifierBits | qualifiers);
+    }
+
+    private enum numQualifierBits = 4;
+    static assert(Qualifiers.max < 1 << numQualifierBits);
+
+    package bool isField() const @safe @nogc nothrow pure {
+        return kind == Kind.field;
+    }
+
+    package auto field() const @safe @nogc nothrow pure
+    in (isField)
+    {
+        import snakebite.frontends.rules.aggregates: FieldIndex;
+
+        return FieldIndex(index >> numQualifierBits);
+    }
+
+    // The qualifiers of the struct or the union that the source names the
+    // field with.
+    package Qualifiers fieldQualifiers() const @safe @nogc nothrow pure
+    in (isField)
+    {
+        return cast(Qualifiers) (index & ((1 << numQualifierBits) - 1));
     }
 
     // The instance that the container is.
