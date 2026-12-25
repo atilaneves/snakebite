@@ -11,7 +11,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Addressable, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AssignParts, BasicType, Node, Qualifiers;
+    AssignParts, BasicType, Node, Qualifiers, SliceParts;
 import std.typecons: Flag, nullable, Nullable;
 
 
@@ -130,19 +130,94 @@ private ElementsTarget startElements(Reading)(
     import snakebite.frontends.rules.order: isOrderSeen;
 
     const parts = reading.parts!AssignParts(node);
-    if (!isOrderSeen(reading, parts.target, parts.value)) {
-        const slice = reading.settled(sliceToAssign(reading, parts.target));
-        return ElementsTarget(slice, parts.target);
+    const target = sliceOf(reading, parts.target);
+    const isFill = changesFirst(reading, target)
+        && isFillOf(reading, target, parts.value);
+    if (reading.isInvalid)
+        return ElementsTarget.init;
+    if (!isFill && !isOrderSeen(reading, target, parts.value)) {
+        const slice = reading.settled(sliceToAssign(reading, target));
+        return ElementsTarget(slice, target);
     }
     const start = reading.mark;
     scope safety = reading.keepSafety;
     // `auto`: the target keeps it and changes it.
-    auto filled = filledSlice(reading, parts.target);
+    auto filled = filledSlice(reading, target, isFill);
     return ElementsTarget(
         filled.slice,
-        parts.target,
+        target,
         reading.runsOnceSince(start),
         filled.nullable,
+    );
+}
+
+
+// The slice that dmd assigns to for the one at `node`: it drops the last `[]`
+// of `a[b .. c][]` and of `(a = b)[]`.
+private NodeIndex sliceOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.entities: hasBounds;
+
+    if (hasBounds(reading, node))
+        return node;
+    const base = reading.firstChild(node);
+    const kind = reading.node(base).kind;
+    if (kind == Node.Kind.slice)
+        return sliceOf(reading, base);
+    if (kind == Node.Kind.assign && isSlice(reading, base))
+        reading.notImplemented(
+            node,
+            "an assignment to an expression that is no variable",
+        );
+    return node;
+}
+
+
+// Whether the expression at `node` is a slice. It gets no code.
+private bool isSlice(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    const start = reading.mark;
+    const value = anyOperand(reading, node);
+    reading.discardSince(start);
+    return !reading.isInvalid && reading.elaboration.kindOf(value.type)
+        == TypeTable.Kind.dynamicArray;
+}
+
+
+// Whether the second bound of the slice at `node` can change the first one.
+private bool changesFirst(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.entities: hasBounds;
+    import snakebite.frontends.rules.order: canAssign;
+
+    if (!Reading.hasCode || !hasBounds(reading, node))
+        return false;
+    const parts = reading.parts!SliceParts(node);
+    return reading.node(parts.first).kind != Node.Kind.integer
+        && canAssign(reading, parts.end);
+}
+
+
+// Whether each element of the slice at `targetNode` gets the whole value at
+// `valueNode`. The two get no code.
+private bool isFillOf(Reading)(
+    ref Reading reading,
+    in NodeIndex targetNode,
+    in NodeIndex valueNode,
+) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    if (reading.node(valueNode).kind == Node.Kind.arrayLiteral)
+        return false;
+    const start = reading.mark;
+    const target = sliceToAssign(reading, targetNode);
+    if (reading.isInvalid)
+        return false;
+    const value = anyOperand(reading, valueNode);
+    reading.discardSince(start);
+    return !reading.isInvalid && isElement(
+        reading,
+        value,
+        reading.elaboration.nextOf(target.type),
     );
 }
 

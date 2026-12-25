@@ -1029,10 +1029,11 @@ private Value slicedArray(Reading)(
 }
 
 
-// The slice at `node`, whose elements get a value that can change what the slice
-// depends on. A fill (`visitAssign`, `cdmemsetn` of `cod2.d`) finds the number
-// of elements before it makes the value. It finds the first element after that,
-// and reads again each part of it that has no effect.
+// The slice at `node`, whose elements get a value. A bound or the value can
+// change what the slice depends on. A fill (`visitAssign`, `cdmemsetn` of
+// `cod2.d`) finds the number of elements before it makes the value. It finds
+// the first element after that, and reads again each part of it that has no
+// effect.
 package struct FilledSlice {
     // The slice before the value.
     package Value slice;
@@ -1081,9 +1082,12 @@ package struct FilledSlice {
 }
 
 
+// `isFill` says that each element gets the whole value, if the rules know it
+// before they read the value.
 package FilledSlice filledSlice(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in bool isFill,
 ) {
     const start = reading.mark;
     const array = arrayAt(reading, reading.parts!SliceParts(node).base);
@@ -1103,6 +1107,11 @@ package FilledSlice filledSlice(Reading)(
     auto operands = sliceOperands(reading, array, node, isSeen, start);
     if (reading.isInvalid)
         return FilledSlice.init;
+    // A fill also reads the first bound again when it has the end.
+    if (isFill && !operands.isFirstOnce) {
+        const first = reading.parts!SliceParts(node).first;
+        operands.first = boundAt(reading, operands.length, first);
+    }
     operands.slice = kept(reading, operands.slice);
     operands.length = kept(reading, operands.length);
     operands.first = kept(reading, operands.first);
