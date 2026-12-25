@@ -20,9 +20,9 @@ import snakebite.ffi.argumentplan: ArgumentPlan, Linkage, Register;
 // - `bool isTriviallyCopyable` of an aggregate: whether it has no copy
 //   constructor, postblit or destructor, and no field that has one.
 //
-// `snakebite.ffi.dmdtype` has the one of dmd. This module does not dispatch a call itself: that moved to the assembly
-// stub in `snakebite.ffi.sysv`, replayed by `snakebite.ffi.plan` (ADR-0001,
-// issue #334).
+// `snakebite.ffi.dmdtype` has the one of dmd. This module makes no call: the
+// assembly stub in `snakebite.ffi.sysv` does, and `snakebite.ffi.plan` gives
+// it the plan (ADR-0001, issue #334).
 
 // The classes an eightbyte takes while `classify` walks a value.
 private enum ValueClass {

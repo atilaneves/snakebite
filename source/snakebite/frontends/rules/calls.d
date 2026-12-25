@@ -717,9 +717,9 @@ private Value invoked(Reading)(
         return reading.invalid;
     static if (Reading.hasCode) {
         if (!function_.notRunnable.isNone)
-            reading.notImplemented(
-                node,
-                "a call of a function that cannot run",
+            elaboration.scopeOf(function_.instance).notImplemented(
+                function_.notRunnable,
+                "a call of a function with this parameter or result",
             );
     }
     const actual = inoutOf(reading, node, function_, firstCalled);
