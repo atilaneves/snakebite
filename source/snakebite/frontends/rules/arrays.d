@@ -73,12 +73,16 @@ package Value elementsAssignment(Reading)(
 ) {
     import snakebite.frontends.rules.assignments: canChange;
     import snakebite.frontends.rules.order: heldBefore;
+    import snakebite.frontends.rules.touches:
+        checkOrder, nextTouch, noteChangeBehind;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssignParts(node);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const start = nextTouch(reading);
     const target = sliceToAssign(reading, parts.target);
+    const middle = nextTouch(reading);
     if (reading.isInvalid)
         return Value.init;
     if (elaboration.kindOf(target.type) != TypeTable.Kind.dynamicArray)
@@ -91,6 +95,8 @@ package Value elementsAssignment(Reading)(
     assignElements(reading, slice, parts.value, node);
     if (reading.isInvalid)
         return Value.init;
+    checkOrder(reading, start, middle, node);
+    noteChangeBehind(reading);
     reading.addEffect;
     // `auto`: it gets what D knows of the assignment.
     auto result = slice.reinterpreted(slice.type);

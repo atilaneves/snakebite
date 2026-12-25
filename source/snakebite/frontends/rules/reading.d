@@ -89,6 +89,8 @@ package struct Reading(Lookup, Writer) {
     private bool _isUnfolded;
     // How many operations such parts have that dmd refuses when it folds them.
     private size_t _numUnfoldable;
+    // The first one of this code in `Elaboration.touches`.
+    package uint firstTouch;
 
     package this(
         Elaboration!Lookup* elaboration,
@@ -98,6 +100,7 @@ package struct Reading(Lookup, Writer) {
         _elaboration = elaboration;
         this.source = source;
         this.writer = writer;
+        firstTouch = elaboration.touches.length;
     }
 
     package Elaboration!Lookup* elaboration() {

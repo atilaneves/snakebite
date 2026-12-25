@@ -343,6 +343,7 @@ private void compile(Lookup)(
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
+    const truncated = elaboration.touches.truncatedAtEnd;
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
     reading.beginFrame(elaboration.functionAt(index).frame);

@@ -640,6 +640,16 @@ package(snakebite) struct CodeWriter {
         }
     }
 
+    // The frame slot whose address `place` is at or after, or null for a place
+    // in the frame.
+    package(snakebite) static Destination slotOfAddress(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        return place.isFrameOperand
+            ? Destination.init
+            : Destination(place.addressSlotOf);
+    }
+
     // The frame slot that holds the address of `place` already, or null.
     package(snakebite) static Destination slotWithAddressOf(in size_t place)
         @safe @nogc nothrow pure

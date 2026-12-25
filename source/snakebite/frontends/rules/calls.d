@@ -150,7 +150,8 @@ private void keepBefore(Reading)(
     in uint index,
     in NodeIndex later,
 ) {
-    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+    import snakebite.frontends.rules.order:
+        heldBefore, heldForCall, placedBefore;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -164,7 +165,7 @@ private void keepBefore(Reading)(
     final switch (taken) with (Taken) {
         case value:
             elaboration.callArguments[index].value =
-                heldBefore(reading, argument.value, later);
+                heldForCall(reading, argument.value, later);
             break;
         case place:
             elaboration.callArguments[index].value =
@@ -489,6 +490,7 @@ private size_t writeCall(Reading)(
     else {
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
+        import snakebite.frontends.rules.layouts: canHoldAddress;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
 
@@ -500,6 +502,8 @@ private size_t writeCall(Reading)(
         const returnsPlace = function_.returnsPlace && !isVoid;
         const facts = returnsPlace ? TypeFacts.pointer : valueFacts;
         const window = reading.windowOf(function_.frame, facts);
+        const givesAddress = returnsPlace
+            || (!isVoid && canHoldAddress(*elaboration, type));
         // `auto`: the loop sets them.
         auto arguments = elaboration.arguments(function_.numParameters);
         foreach (i; 0 .. function_.numParameters) {
@@ -512,6 +516,7 @@ private size_t writeCall(Reading)(
                 reading.storeAddress(value.place, operand);
             else
                 reading.store(reading.settledForWindow(value), operand);
+            noteArgument(reading, value, parameter, givesAddress);
             arguments[i] = Arg(operand, parameter.offset, width);
         }
         // `auto`: the code that is written keeps it.
@@ -527,6 +532,37 @@ private size_t writeCall(Reading)(
         reading.callInWindow(site, window, address);
         return CodeWriter.placeBehind(address);
     }
+}
+
+
+// Notes what a call can change through `value`, which `parameter` gets.
+// `givesAddress` says that the result of the call can refer to an argument.
+private void noteArgument(Reading)(
+    ref Reading reading,
+    in Value value,
+    in DeclaredFunction.Parameter parameter,
+    in bool givesAddress,
+) {
+    import snakebite.frontends.rules.layouts: canHoldAddress, innermost;
+    import snakebite.frontends.rules.touches:
+        canChangeThrough, noteAddress, noteChange, noteChangeBehind,
+        noteReadByCall;
+    import snakebite.frontends.syntax.representation: Qualifiers;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const inner = innermost(elaboration.types, parameter.type);
+    if (parameter.isRef || canHoldAddress(*elaboration, inner))
+        noteReadByCall(reading);
+    if (canChangeThrough(reading, parameter.type))
+        noteChangeBehind(reading);
+    if (!parameter.isRef)
+        return;
+    if (givesAddress)
+        noteAddress(reading, value);
+    enum constant = Qualifiers.const_ | Qualifiers.immutable_;
+    if ((parameter.type.qualifiers & constant) == 0)
+        noteChange(reading, value);
 }
 
 
