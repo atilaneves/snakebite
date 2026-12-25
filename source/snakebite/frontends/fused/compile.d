@@ -130,10 +130,13 @@ private struct Compilation {
     }
 
     private Validity compileProgram() {
-        import snakebite.frontends.rules.checks: checkModule;
+        import snakebite.frontends.rules.checks: checkImports, checkModule;
 
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
+        foreach (root; modules.roots)
+            if (checkImports(elaboration, root) == Validity.invalid)
+                return Validity.invalid;
         foreach (root; modules.roots)
             if (checkModule(elaboration, root) == Validity.invalid)
                 return Validity.invalid;

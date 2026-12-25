@@ -1299,6 +1299,10 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isScope;
     package(snakebite.frontends) bool isReturn;
     package(snakebite.frontends) bool isReturnScope;
+    // Whether the C runtime calls the function: before druntime starts, or
+    // after it ends. The text around a declaration does not give it these.
+    package(snakebite.frontends) bool isCrtConstructor;
+    package(snakebite.frontends) bool isCrtDestructor;
     // The calling convention, or `default_` when the text names none: it is
     // that of D then.
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
@@ -2252,6 +2256,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The children of the node at `parent`, in their order.
+    pragma(inline, true)
     package(snakebite.frontends) Children children(in NodeIndex parent) const
         return @safe @nogc nothrow pure
     {
@@ -2351,6 +2356,8 @@ package(snakebite.frontends) struct Children {
     private NodeIndex _child;
     private NodeIndex _end;
 
+    // Of the functions here with this pragma: a call costs more than the work.
+    pragma(inline, true)
     public bool empty() const scope @safe @nogc nothrow pure {
         return _child == _end;
     }
@@ -2360,12 +2367,14 @@ package(snakebite.frontends) struct Children {
         return Children(_syntax, _child, _end);
     }
 
+    pragma(inline, true)
     public NodeIndex front() const scope
         @safe @nogc nothrow pure
     {
         return _child;
     }
 
+    pragma(inline, true)
     public void popFront() scope @safe @nogc nothrow pure {
         _child = _syntax.after(_child);
     }

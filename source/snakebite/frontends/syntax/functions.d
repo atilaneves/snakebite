@@ -214,6 +214,7 @@ private void applyToOthers(
 ) @safe {
     parser.takeBack(node);
     if (attributes.isRef || attributes.isAuto
+            || attributes.isCrtConstructor || attributes.isCrtDestructor
             || !attributes.symbolName.isNone)
         parser.missing("this attribute for this declaration");
     parser.outerAttributes = attributes.within(parser.outerAttributes);
@@ -362,6 +363,10 @@ package TemplateIndex functionAfterName(
     const template_ =
         addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
+    const isCrt =
+        head.attributes.isCrtConstructor || head.attributes.isCrtDestructor;
+    if (isCrt && (isTemplate || parser.isInTemplate))
+        parser.missing("a function of the C runtime that is not in the module");
     const outer = parser.enterTemplate(template_);
     // Not `auto`, which is `const` here: it gets what the text says. The names
     // of the function go into it at the end.
@@ -838,6 +843,14 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
         case inline_.value:
             readInline(parser);
             break;
+        case crt_constructor_.value:
+            attributes.isCrtConstructor = true;
+            endCrt(parser);
+            break;
+        case crt_destructor_.value:
+            attributes.isCrtDestructor = true;
+            endCrt(parser);
+            break;
         // D asks for a linkage and for parameters that the function must have
         // with them. They give messages that `bin/sb` does not print.
         case printf_.value, scanf_.value:
@@ -849,6 +862,14 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
             parser.missing("this `pragma`");
     }
     parser.expect(Token.Kind.parenClose);
+}
+
+
+// The rest of a `pragma` of the C runtime, up to its `)`.
+private void endCrt(ref Parser parser) @safe {
+    parser.advance;
+    if (parser.token == Token.Kind.comma)
+        parser.missing("an argument of this `pragma`");
 }
 
 

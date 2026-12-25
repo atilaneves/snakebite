@@ -12,6 +12,27 @@ import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Declaration, Node;
 
 
+// Whether there is a module for each import of a module of the program. This
+// comes before `checkModule` for all modules of the program, because the check
+// of one can go through the imports of another one.
+package(snakebite.frontends) Validity checkImports(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex module_,
+) {
+    import snakebite.frontends.rules.names: isActive;
+
+    const scope_ = elaboration.scopeOf(module_);
+    foreach (index; scope_.importIndices) {
+        const import_ = scope_.import_(index);
+        const counts = !import_.isLocal
+            && isActive(elaboration, scope_, import_.condition);
+        if (counts && !elaboration.hasImported(module_, index))
+            return Validity.invalid;
+    }
+    return Validity.valid;
+}
+
+
 // Checks a module of the program: D checks each declaration of one, also when
 // nothing uses it, and the syntax of each template.
 package(snakebite.frontends) Validity checkModule(Lookup)(
@@ -30,13 +51,6 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
         if (scope_.node(node).kind == Node.Kind.missing)
             elaboration.stopAt(scope_, node);
 
-    foreach (index; scope_.importIndices) {
-        const import_ = scope_.import_(index);
-        const counts = !import_.isLocal
-            && isActive(elaboration, scope_, import_.condition);
-        if (counts && !elaboration.hasImported(module_, index))
-            return Validity.invalid;
-    }
     if (hasConflict(elaboration, scope_))
         return Validity.invalid;
     foreach (index; scope_.declarationIndices) {
@@ -103,7 +117,8 @@ private bool checkFunctions(Lookup)(
                 record.nameNode,
                 "an alias and a function with one name",
             );
-        if (!demandPlain(elaboration, scope_, symbol, template_))
+        if (!demandPlain(elaboration, scope_, symbol, template_)
+                || !addCrtFunction(elaboration, scope_, symbol, template_))
             return false;
     }
     while (true) {
@@ -113,6 +128,48 @@ private bool checkFunctions(Lookup)(
         if (!readNow(elaboration, next))
             return false;
     }
+}
+
+
+// Adds `template_`, a function that `symbol` can mean and whose body is asked
+// for, to what the C runtime calls if a `pragma` says so. False when it is not
+// a function for that.
+private bool addCrtFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in imported!"snakebite.frontends.rules.meanings".Meaning symbol,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.syntax.representation: BasicType;
+    import snakebite.start.data: StartRole;
+
+    const record = scope_.template_(template_);
+    const attributes = record.attributes;
+    if (!attributes.isCrtConstructor && !attributes.isCrtDestructor)
+        return true;
+    const set = elaboration.symbolOf(symbol);
+    const node = record.calledWith;
+    const function_ =
+        plainFunction(elaboration, scope_, node, set, template_).function_;
+    const isVoid = elaboration
+        .functionAt(function_).returnType.isAny(BasicType.void_);
+    if (!isVoid || record.numCalledWith != 0)
+        return false;
+    if (record.block.isNone)
+        scope_.notImplemented(
+            node,
+            "a function of the C runtime with no body",
+        );
+    const position = scope_.positionOf(node);
+    void add(in StartRole role) {
+        elaboration.addStart(scope_.module_, role, function_, position);
+    }
+    if (attributes.isCrtConstructor)
+        add(StartRole.crtConstructor);
+    if (attributes.isCrtDestructor)
+        add(StartRole.crtDestructor);
+    return true;
 }
 
 
