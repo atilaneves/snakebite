@@ -62,8 +62,8 @@ package Value heldBefore(Reading)(
 
 
 // Whether the program can show which of the expressions at `first` and `later`
-// runs first. The code uses a variable and a number where they are, but the name
-// of a variable can mean a function in a `with`.
+// runs first. The code uses a variable and a number where they are, but the
+// name of a variable can mean a function in a `with`.
 package bool isOrderSeen(Reading)(
     ref Reading reading,
     in NodeIndex first,

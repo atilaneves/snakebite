@@ -144,7 +144,7 @@ package Meaning functionMeaning(Lookup)(
             ? 0
             : elaboration.numInProgress,
     };
-    // The qualifiers are those of a `this`, which such a function does not have.
+    // The qualifiers are those of `this`, and such a function has none.
     if (attributes.isStatic && attributes.qualifiers != Qualifiers.none)
         return Meaning.invalid;
     enum maxOfProperty = 2;

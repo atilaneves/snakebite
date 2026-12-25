@@ -789,8 +789,8 @@ private Value invoked(Reading)(
         return ofPlaceReturned(place, type, owners.ofAll);
     // `auto`: it gets the owner of what it refers to.
     auto result = reading.lastResult(type);
-    // Outside a `@safe` function, D lets a function return what a parameter that
-    // takes a value refers to.
+    // Outside a `@safe` function, D lets a function return what a parameter
+    // that takes a value refers to.
     const isInSafe = reading.promises.safety == Safety.safe;
     const owner = isInSafe ? owners.ofAll : owners.ofPlaces;
     if (owner != Owner.other && canReturnAddress(*elaboration, index, type)) {

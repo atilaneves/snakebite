@@ -258,7 +258,7 @@ private void functionOrFields(
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
-            return missingInstead(parser, node, "an unknown member of a struct");
+            return missingInstead(parser, node, "an unknown struct member");
         if (head.attributes.isStatic)
             return missingInstead(
                 parser,
@@ -349,7 +349,7 @@ private string missingAt(in Token token) @safe @nogc nothrow pure {
             default:
                 break;
         }
-    return "an unknown member of a struct";
+    return "an unknown struct member";
 }
 
 
