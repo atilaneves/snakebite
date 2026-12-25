@@ -66,7 +66,8 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
             node,
             "a value for this field on some paths of a constructor",
         );
-    const isCertain = reading.numBranches == 0 && !reading.isConditional;
+    const isCertain = reading.numBranches == 0 && !reading.hasLabel
+        && !reading.isConditional;
     reading.fieldsSet.add(number, isCertain);
     return true;
 }
@@ -145,7 +146,8 @@ package Meaning constructorOfThis(Reading)(
         && reading.isOfConstructor && isThis(reading, node);
     if (!isOfThis)
         return Meaning.unset;
-    if (reading.numBranches != 0 || reading.isConditional
+    if (reading.numBranches != 0 || reading.hasLabel
+            || reading.isConditional
             || !reading.fieldsSet.isEmpty)
         reading.notImplemented(
             node,

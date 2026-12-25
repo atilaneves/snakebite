@@ -139,6 +139,9 @@ package struct Reading(Lookup, Writer) {
     // How many statements around the position have a part that the program can
     // skip.
     package uint numBranches;
+    // Whether the function has a label up to now: another path can come to each
+    // statement after it.
+    package bool hasLabel;
     // The fields that the constructor gave a value.
     package FieldsSet fieldsSet;
     // How many operations with a side effect the code has: an assignment or a

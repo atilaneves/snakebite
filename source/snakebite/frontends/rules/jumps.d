@@ -239,8 +239,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
             );
         reading.resolve(forward.jump, place);
     }
-    // A path comes here from another place of the function.
-    ++reading.numBranches;
+    reading.hasLabel = true;
 
     // `auto`: the statement changes it.
     auto result = Flow(Exits(falls: true), Exits(falls: true));
