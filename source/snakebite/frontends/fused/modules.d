@@ -95,11 +95,15 @@ package struct Modules {
     }
 
     package(snakebite.frontends) ModuleIndex objectModule() {
+        import snakebite.failure.report: SnakebiteException;
+
         if (_object.isNone) {
             const IdentifierNumber[1] path = [Identifiers.WellKnown.object_];
             _object = moduleWithName(path);
             if (_object.isNone)
-                throw new Exception("the import paths have no `object.d`");
+                throw new SnakebiteException(
+                    "the import paths have no `object.d`",
+                );
         }
         return _object;
     }

@@ -39,7 +39,7 @@ package struct TemplateScope {
     // Goes out of each template, and then into `template_`, whose names
     // `syntax` has, and into the templates around it.
     package void moveInto(
-        in Representation* syntax,
+        scope const Representation* syntax,
         in TemplateIndex template_,
     ) {
         _names.truncate(0);
@@ -48,7 +48,7 @@ package struct TemplateScope {
     }
 
     private void enter(
-        in Representation* syntax,
+        scope const Representation* syntax,
         in TemplateIndex template_,
     ) {
         if (template_.isNone)

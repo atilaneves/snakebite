@@ -165,7 +165,7 @@ package struct Instances {
     package RequestIndex addRequest(
         in uint hash,
         in Meaning symbol,
-        in Meaning[] arguments,
+        scope const Meaning[] arguments,
         in InstanceIndex instance = InstanceIndex.init,
     ) {
         const first = _arguments.length;
