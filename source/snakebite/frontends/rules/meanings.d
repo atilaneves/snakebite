@@ -225,8 +225,8 @@ private struct Sequences {
     @safe nothrow pure:
 
     private static struct Extent {
-        private uint start;
-        private uint length;
+        private uint _start;
+        private uint _length;
     }
 
     private alias Index = Number!"sequence";
@@ -244,7 +244,7 @@ private struct Sequences {
 
     private const(Meaning)[] opIndex(in uint index) const @nogc return {
         const extent = _extents[Index(index)];
-        return _items.items[extent.start .. extent.start + extent.length];
+        return _items.items[extent._start .. extent._start + extent._length];
     }
 
     private uint intern(in Meaning[] items) {

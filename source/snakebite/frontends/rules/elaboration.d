@@ -101,7 +101,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         private Column!(Meaning, NameIndex) _meanings;
         // Whether a lookup in the public imports of the module is not done
         // yet.
-        private bool isSearched;
+        private bool _isSearched;
 
         private Meaning meaningOf(in NameIndex name) const
             @safe @nogc nothrow pure
@@ -278,15 +278,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             hold(item);
     }
 
+    // What a rule holds from now on belongs to the result.
+    package Held!Lookup startHolding() return {
+        return Held!Lookup(&this, _held.length);
+    }
+
     // They stay where they are only until a rule holds more.
     package const(Meaning)[] heldFrom(in uint first) const return
         @safe @nogc nothrow pure
     {
         return _held.items[first .. $];
-    }
-
-    package void releaseFrom(in uint first) @safe @nogc nothrow pure {
-        _held.truncate(first);
     }
 
     // The names of modules.
@@ -322,8 +323,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     {
         // `auto`: it changes.
         auto names = namesOf(module_);
-        const before = names.isSearched;
-        names.isSearched = isSearched;
+        const before = names._isSearched;
+        names._isSearched = isSearched;
         return before;
     }
 
@@ -446,4 +447,19 @@ package struct DeclaredType {
     package NodeIndex node;
     // Whether the rules are reading the fields of the aggregate or its layout.
     private bool _isBeingRead;
+}
+
+
+// The meanings that a rule holds while it is at work. The end of this object
+// releases them.
+private struct Held(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    // The place of the first one: see `Elaboration.heldFrom`.
+    package uint first;
+
+    @disable this(this);
+
+    package ~this() @safe @nogc nothrow pure {
+        _elaboration._held.truncate(first);
+    }
 }

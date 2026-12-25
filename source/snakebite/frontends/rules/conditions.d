@@ -35,7 +35,10 @@ package struct Condition {
 }
 
 
-package Value negation(Lookup, Writer)(ref Reading!(Lookup, Writer) reading, in NodeIndex node) {
+package Value negation(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     const operand = reading.firstChild(node);
     const value = lastOperand(reading, operand);
     checkCondition(reading, value);
@@ -376,7 +379,10 @@ private Condition branchOnComparison(Lookup, Writer)(
 
 
 // The value of `a && b` or `a || b`.
-package Value logical(Lookup, Writer)(ref Reading!(Lookup, Writer) reading, in NodeIndex node) {
+package Value logical(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     if (reading.reads == Reads.whatDecides)
         return decided(reading, node);
     const deciding = decidingValueOf(reading.node(node).kind);

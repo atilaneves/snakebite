@@ -524,19 +524,19 @@ private Match ofParameter(Lookup)(
 
     // `auto`: a static array changes the qualifiers that stay.
     auto own = without(outer, type.qualifiers);
-    if (own.match == Match.none)
-        return own.match;
+    if (own._match == Match.none)
+        return own._match;
     // dmd does not take `shared` from the elements of a static array.
     if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
-        own.rest = combined(
-            own.rest,
+        own._rest = combined(
+            own._rest,
             cast(Qualifiers) (type.qualifiers & Qualifiers.shared_),
         );
-    const found = elaboration.qualified(type.unqualified, own.rest);
+    const found = elaboration.qualified(type.unqualified, own._rest);
     const known = elaboration.meaningIn(scope_, slot);
     if (known == Meaning.open) {
         elaboration.bind(scope_, slot, Meaning(found));
-        return own.match;
+        return own._match;
     }
     return known == Meaning(found) || isArrayOf(elaboration, known, found)
         ? Match.exact
@@ -564,8 +564,8 @@ private bool isArrayOf(Lookup)(
 // How a type matches a parameter that has qualifiers in the pattern, and the
 // qualifiers that the type of the parameter gets.
 private struct Unwrapped {
-    private Match match;
-    private Qualifiers rest;
+    private Match _match;
+    private Qualifiers _rest;
 }
 
 

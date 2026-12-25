@@ -9,7 +9,10 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 
 
-package Value callValue(Lookup, Writer)(ref Reading!(Lookup, Writer) reading, in NodeIndex node) {
+package Value callValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
     import snakebite.backends.bytecode.writer: inWindow;
     import snakebite.frontends.rules.expressions: converted;

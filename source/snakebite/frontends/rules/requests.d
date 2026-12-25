@@ -20,8 +20,8 @@ package Meaning instanceMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return symbol;
@@ -76,8 +76,8 @@ package InstanceIndex knownInstance(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return InstanceIndex.init;
@@ -179,8 +179,8 @@ private InstanceIndex sameInstance(Lookup)(
 ) {
     const scope_ = elaboration.scopeOf(chosen);
     const template_ = elaboration.templateOf(chosen);
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     foreach (slot; 0 .. template_.numParameters)
         elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     const set = elaboration.symbolOf(symbol);

@@ -20,20 +20,20 @@ import std.typecons: nullable, Nullable;
 // Arguments that the elaboration holds.
 private struct Arguments {
     // The first one of those that are held.
-    private uint first;
-    private uint numArguments;
+    private uint _first;
+    private uint _numArguments;
     // A bit for each argument: see `Argument.isAny`.
-    private ulong any;
+    private ulong _any;
 
     private enum bitsPerByte = 8;
-    private enum maxNumAny = bitsPerByte * any.sizeof;
+    private enum maxNumAny = bitsPerByte * _any.sizeof;
 
     private Argument at(Lookup)(
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        const isAny = index < maxNumAny && (any >> index & 1) != 0;
-        return Argument(elaboration.heldFrom(first)[index], isAny);
+        const isAny = index < maxNumAny && (_any >> index & 1) != 0;
+        return Argument(elaboration.heldFrom(_first)[index], isAny);
     }
 }
 
@@ -133,7 +133,7 @@ private Nullable!Match matched(Lookup)(
     const scope_ = elaboration.scopeOf(instance);
     const index = elaboration.instance(instance).template_;
     const template_ = scope_.template_(index);
-    const numArguments = arguments.numArguments;
+    const numArguments = arguments._numArguments;
     if (numArguments > template_.numParameters && !template_.isVariadic)
         return Match.none.nullable;
 
@@ -148,7 +148,7 @@ private Nullable!Match matched(Lookup)(
         const place = numDone++;
         const use = scope_.node(node).parameterUse;
         if (use.kind == ParameterUse.Kind.sequence) {
-            const rest = elaboration.heldFrom(arguments.first)
+            const rest = elaboration.heldFrom(arguments._first)
                 [min(place, numArguments) .. numArguments];
             elaboration.bind(scope_, use.slot, elaboration.ofSequence(rest));
             if (!isDependent(parameters, use.slot))
@@ -187,13 +187,13 @@ private Match asSpecial(Lookup)(
     in TemplateIndex other,
 ) {
     const set = elaboration.symbolOf(symbol);
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const own = newInstance(elaboration, symbol, set, scope_, template_);
     const any = holdAny(elaboration, elaboration.scopeOf(own), template_);
     const arguments = Arguments(first, elaboration.numHeld - first, any);
 
-    checkDefaults(scope_, other, arguments.numArguments);
+    checkDefaults(scope_, other, arguments._numArguments);
     const taker = newInstance(elaboration, symbol, set, scope_, other);
     const match = matched(elaboration, taker, arguments, WithConstraint.no);
     if (match.isNull)

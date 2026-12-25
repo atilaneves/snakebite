@@ -79,10 +79,10 @@ private struct Skimmer {
 
     // What the text around a declaration says of it.
     private static struct Context {
-        private Visibility visibility;
-        private ConditionIndex condition;
+        private Visibility _visibility;
+        private ConditionIndex _condition;
         // An import is private unless the source says `public`.
-        private bool isPublicImport;
+        private bool _isPublicImport;
     }
 
     // Reads the declaration at the start of the text, and moves `lexer` after
@@ -135,8 +135,8 @@ private struct Skimmer {
             if (!acceptAttribute(own))
                 break;
             if (accept(Token.Kind.colon)) {
-                context.visibility = own.visibility;
-                context.isPublicImport = own.isPublicImport;
+                context._visibility = own._visibility;
+                context._isPublicImport = own._isPublicImport;
                 return;
             }
             // `static` is an attribute too, but not of a declaration that
@@ -214,21 +214,21 @@ private struct Skimmer {
             return false;
         with (Keyword) switch (token.keyword) {
             case public_, export_:
-                context.visibility = Visibility.public_;
-                context.isPublicImport = true;
+                context._visibility = Visibility.public_;
+                context._isPublicImport = true;
                 advance;
                 return true;
             case private_, protected_:
-                context.visibility = Visibility.private_;
-                context.isPublicImport = false;
+                context._visibility = Visibility.private_;
+                context._isPublicImport = false;
                 advance;
                 return true;
             case package_:
                 advance;
-                context.visibility = token == Token.Kind.parenOpen
+                context._visibility = token == Token.Kind.parenOpen
                     ? Visibility.namedPackage
                     : Visibility.package_;
-                context.isPublicImport = false;
+                context._isPublicImport = false;
                 skipOptionalParentheses;
                 return true;
             case extern_, align_, deprecated_, pragma_:
@@ -311,13 +311,13 @@ private struct Skimmer {
         advance;
         const start = token.start;
         skipParentheses;
-        const outer = context.condition;
-        context.condition =
+        const outer = context._condition;
+        context._condition =
             addCondition(Condition(start, /*isElse*/ false, outer));
         blockOrDeclaration(context);
         if (!accept(Keyword.else_))
             return;
-        context.condition =
+        context._condition =
             addCondition(Condition(start, /*isElse*/ true, outer));
         blockOrDeclaration(context);
     }
@@ -339,10 +339,10 @@ private struct Skimmer {
         // `auto`: the loop below gives it its parts.
         auto import_ = Import(
             start: token.start,
-            isPublic: context.isPublicImport,
+            isPublic: context._isPublicImport,
             isOpen: true,
             isLocal: _isLocal,
-            condition: context.condition,
+            condition: context._condition,
         );
         void addPart(in IdentifierNumber part) {
             const numBefore = addPathPart(part);
@@ -386,7 +386,7 @@ private struct Skimmer {
                 visibility: isPublic ? Visibility.public_ : Visibility.private_,
                 name: nameOf(name.identifier),
                 start: name.start,
-                condition: context.condition,
+                condition: context._condition,
                 import_: import_,
                 importedName: nameOf(importedName),
             );
@@ -406,10 +406,10 @@ private struct Skimmer {
         if (_isDiscarded)
             return;
         const declaration = Declaration(
-            visibility: context.visibility,
+            visibility: context._visibility,
             name: nameOf(identifier),
             start: start,
-            condition: context.condition,
+            condition: context._condition,
         );
         declare(declaration);
     }

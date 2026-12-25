@@ -980,21 +980,21 @@ package(snakebite.frontends) struct Parser {
 
     // An operator cannot come after a type.
     private void failIfType(in NodeIndex first) {
-        if (_possibleType.isType && first == _possibleType.first)
+        if (_possibleType._isType && first == _possibleType._first)
             fail;
     }
 
     // The nodes from `first` on are an expression, not a type.
     private void noteExpression(in NodeIndex first) {
-        if (first == _possibleType.first)
+        if (first == _possibleType._first)
             _possibleType = PossibleType.init;
     }
 
     // The nodes from `first` on are a type, not an expression.
     private void noteType(in NodeIndex first) {
-        if (first != _possibleType.first)
+        if (first != _possibleType._first)
             return fail;
-        _possibleType.isType = true;
+        _possibleType._isType = true;
     }
 
     // Whether the `*` makes a pointer type of what is before it: then the
@@ -1096,7 +1096,7 @@ package(snakebite.frontends) struct Parser {
                     isAfterName = true;
                     continue;
                 case bracketOpen:
-                    if (first == _possibleType.first)
+                    if (first == _possibleType._first)
                         bracketSuffix(this, first);
                     else
                         bracketSuffix!(Parser.wholeAssignment)(this, first);
@@ -1275,13 +1275,13 @@ package(snakebite.frontends) struct Parser {
                 || token == Token.Kind.at_ || token == Keyword.pure_
                 || token == Keyword.nothrow_)
             missing(functionLiteralText);
-        if (_possibleType.isType && token == Token.Kind.parenOpen)
+        if (_possibleType._isType && token == Token.Kind.parenOpen)
             missing("a call of a type in parentheses");
         const isStep = token == Token.Kind.increment
             || token == Token.Kind.decrement;
-        if (_possibleType.isType && isStep)
+        if (_possibleType._isType && isStep)
             missing("a `++` or a `--` after a type");
-        if (_possibleType.isType && token != Token.Kind.dot)
+        if (_possibleType._isType && token != Token.Kind.dot)
             fail;
     }
 
@@ -1312,11 +1312,11 @@ package(snakebite.frontends) struct Parser {
         auto lexer = lexerAfterToken;
         lexer.next;
         const end = lexer.next;
-        const isEnd = _possibleType.isInParentheses
+        const isEnd = _possibleType._isInParentheses
             ? end == Token.Kind.parenClose && lexer.next == Token.Kind.dot
             : end == Token.Kind.parenClose || end == Token.Kind.bracketClose
                 || end == Token.Kind.comma || end == Token.Kind.semicolon;
-        if (first == _possibleType.first && isEnd)
+        if (first == _possibleType._first && isEnd)
             return fail;
         noteExpression(first);
     }
@@ -1366,10 +1366,10 @@ package(snakebite.frontends) struct Parser {
 // default one can only be an expression.
 private struct PossibleType {
     // The first node of the text.
-    private NodeIndex first;
-    private bool isInParentheses;
+    private NodeIndex _first;
+    private bool _isInParentheses;
     // Whether what was read has a qualifier or a `*` of a type.
-    private bool isType;
+    private bool _isType;
 }
 
 

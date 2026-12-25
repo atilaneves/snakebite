@@ -65,19 +65,46 @@ private Meaning declared(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.failure.report: internalFailure;
+    import std.conv: text;
+
     const kind = scope_.node(node).kind;
-    if (kind == Node.Kind.template_) {
-        const template_ = templateOf(scope_, node);
-        return elaboration.ofSymbol(
-            Symbol(scope_.module_, template_, scope_.instance),
-        );
+    final switch (kind) with (Node.Kind) {
+        case template_:
+            return elaboration.ofSymbol(
+                Symbol(
+                    scope_.module_,
+                    templateOf(scope_, node),
+                    scope_.instance,
+                ),
+            );
+        case alias_: {
+            const value = scope_.parts!AliasParts(node).value;
+            return aliasedMeaning(elaboration, scope_, value);
+        }
+        case enumConstant: {
+            const parts = scope_.parts!EnumConstantParts(node);
+            return constantMeaning(
+                elaboration,
+                scope_,
+                parts.type,
+                parts.value,
+            );
+        }
+        case basicType, name, parameter, block, integer, boolean, local,
+                absent, break_, continue_, slot, plainName, null_,
+                otherLiteral, dollar, obsoleteType, typeKeyword,
+                templateRecord, importedName, functionLiteral, foreachForm,
+                missing, function_, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                typeof_, vector, is_, traits, enumType, enumMember, aggregate,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert:
+            internalFailure(text(kind, " is not a name of a meaning"));
     }
-    if (kind == Node.Kind.alias_) {
-        const value = scope_.parts!AliasParts(node).value;
-        return aliasedMeaning(elaboration, scope_, value);
-    }
-    const parts = scope_.parts!EnumConstantParts(node);
-    return constantMeaning(elaboration, scope_, parts.type, parts.value);
 }
 
 
@@ -294,7 +321,9 @@ package bool hasValidParameters(Lookup)(
     import snakebite.frontends.rules.instances: Instance;
 
     const template_ = templateOf(scope_, node);
-    // The uses of names in the parameters are at the level of the template.
+    // A use of a name in a parameter says how many templates are between it and
+    // the declaration of the name, and this template is the first one. So the
+    // search for the name starts in an instance of it, as for each other use.
     const made = Instance(
         module_: scope_.module_,
         template_: template_,

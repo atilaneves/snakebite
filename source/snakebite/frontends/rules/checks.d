@@ -41,7 +41,8 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     foreach (node; scope_.topLevelNodes) {
         if (scope_.node(node).kind != Node.Kind.staticAssert)
             continue;
-        const truth = staticCondition(elaboration, scope_, scope_.firstChild(node));
+        const condition = scope_.firstChild(node);
+        const truth = staticCondition(elaboration, scope_, condition);
         if (truth.isNull || !truth.get)
             return Validity.invalid;
     }

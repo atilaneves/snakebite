@@ -77,8 +77,9 @@ package BasicType commonType(in BasicType left, in BasicType right)
 package ulong normalised(in ulong value, in BasicType type)
     @safe @nogc nothrow pure
 {
+    import snakebite.failure.report: internalFailure;
+
     final switch (type) with (BasicType) {
-        case void_: return 0;
         case bool_: return value != 0;
         case byte_: return cast(byte) value;
         case ubyte_: return cast(ubyte) value;
@@ -90,7 +91,7 @@ package ulong normalised(in ulong value, in BasicType type)
         case char_: return cast(char) value;
         case wchar_: return cast(wchar) value;
         case dchar_: return cast(dchar) value;
-        // The rules for expressions have no value of these types.
-        case float_, double_, real_, null_, noreturn_: return 0;
+        case void_, float_, double_, real_, null_, noreturn_:
+            internalFailure("the bits of a value that is not an integer");
     }
 }

@@ -199,8 +199,8 @@ private Meaning matches(Lookup)(
 
     // The slots keep what they mean now for the answer no: another `is()` can
     // have the same names.
-    const outer = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(outer);
+    scope held = elaboration.startHolding;
+    const outer = held.first;
     if (!nameSlot.isNone)
         open(elaboration, scope_, nameSlot);
     foreach (parameter; parameters.nodes.save)

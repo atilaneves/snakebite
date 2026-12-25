@@ -72,5 +72,8 @@ private void checkBefore(
         index = NodeIndex(index.value + 1);
     }
     if (!isDeclared)
-        parser.syntax.notImplemented(first, "an assignment to a name that is no alias");
+        parser.syntax.notImplemented(
+            first,
+            "an assignment to a name that is no alias",
+        );
 }

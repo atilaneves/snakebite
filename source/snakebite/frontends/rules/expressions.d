@@ -90,7 +90,10 @@ package Value expression(Lookup, Writer)(
 
 
 // As `expression`, for an operand: an expression with no value is an error.
-package Value operand(Lookup, Writer)(ref Reading!(Lookup, Writer) reading, in NodeIndex node) {
+package Value operand(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     const value = expression(reading, node);
     return value.isUsable ? value : reading.invalid;
 }

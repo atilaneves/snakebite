@@ -12,9 +12,9 @@ package struct HashIndex(Index) {
     @disable this(this);
 
     private static struct Slot {
-        private uint hash;
+        private uint _hash;
         // None for a free slot.
-        private Index index;
+        private Index _index;
     }
 
     // At most half of the slots are in use, so that a search is short.
@@ -41,10 +41,10 @@ package struct HashIndex(Index) {
         const mask = _slots.length - 1;
         // `auto`: it goes from slot to slot.
         auto place = hash & mask;
-        while (!_slots[place].index.isNone) {
+        while (!_slots[place]._index.isNone) {
             const slot = _slots[place];
-            if (slot.hash == hash && isWanted(slot.index))
-                return slot.index;
+            if (slot._hash == hash && isWanted(slot._index))
+                return slot._index;
             place = (place + 1) & mask;
         }
         return Index.init;
@@ -61,8 +61,8 @@ package struct HashIndex(Index) {
     private void put(in Slot slot) @nogc {
         const mask = _slots.length - 1;
         // `auto`: it goes from slot to slot.
-        auto place = slot.hash & mask;
-        while (!_slots[place].index.isNone)
+        auto place = slot._hash & mask;
+        while (!_slots[place]._index.isNone)
             place = (place + 1) & mask;
         _slots[place] = slot;
     }
@@ -73,7 +73,7 @@ package struct HashIndex(Index) {
         const old = _slots;
         _slots = new Slot[growthFactor * old.length];
         foreach (slot; old)
-            if (!slot.index.isNone)
+            if (!slot._index.isNone)
                 put(slot);
     }
 }

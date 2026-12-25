@@ -281,6 +281,9 @@ private void aliasAssign(ref Parser parser) @safe {
         parser.missing("an assignment to a name of another scope");
     parser.setMemberSlot(aliasAssign, slot);
     parser.advance;
+    // For dmd such a text is an expression, and not a type.
+    if (parser.token == Token.Kind.parenOpen)
+        parser.missing("an assignment that starts with a parenthesis");
     parser.typeOrAssignment;
     parser.expect(Token.Kind.semicolon);
     parser.close(aliasAssign);

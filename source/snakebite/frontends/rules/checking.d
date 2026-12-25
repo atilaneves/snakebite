@@ -25,13 +25,13 @@ package Meaning checkedMeaning(Lookup)(
     const checked = checkedValue(elaboration, scope_, node);
     if (checked.isNull)
         return Meaning.invalid;
-    return checked.get.lacksValue
+    return checked.get._lacksValue
         ? Meaning.invalid
         : ofChecked(
             elaboration,
             scope_,
-            checked.get.value,
-            Type(checked.get.value.type),
+            checked.get._value,
+            Type(checked.get._value.type),
             node,
         );
 }
@@ -48,7 +48,7 @@ package Nullable!Type checkedType(Lookup)(
     const checked = checkedValue(elaboration, scope_, node);
     if (checked.isNull)
         return Nullable!Type.init;
-    const value = checked.get.value;
+    const value = checked.get._value;
     if (!value.isConstant)
         scope_.notImplemented(node, "the type of this expression");
     return Type(value.type).nullable;
@@ -57,9 +57,9 @@ package Nullable!Type checkedType(Lookup)(
 
 // What the rules know of an expression that nothing runs.
 private struct Checked {
-    private Value value;
+    private Value _value;
     // Whether D cannot fold it, as `1 / 0`.
-    private bool lacksValue;
+    private bool _lacksValue;
 }
 
 
@@ -77,11 +77,11 @@ private Nullable!Checked checkedValue(Lookup)(
     auto operands = Operands!Lookup(&elaboration, scope_);
     auto reading = checkingOf(operands);
     Checked checked;
-    checked.lacksValue =
-        reading.readDropped(() { checked.value = expression(reading, node); });
+    checked._lacksValue =
+        reading.readDropped(() { checked._value = expression(reading, node); });
     if (reading.isInvalid)
         return Nullable!Checked.init;
-    if (operands.areQualified && keepsType(scope_.node(node)))
+    if (operands._areQualified && keepsType(scope_.node(node)))
         scope_.notImplemented(node, "an operator on a value that is `const`");
     return checked.nullable;
 }
@@ -225,7 +225,7 @@ private struct Operands(Lookup) {
     private Scope _scope;
     // Whether one of them has a type with a qualifier. The result of an
     // operator can keep the qualifier, and this frontend does not know when.
-    private bool areQualified;
+    private bool _areQualified;
 
     package Value valueAt(in NodeIndex node) {
         import snakebite.frontends.rules.compiletime: checkOperand, meaningOf;
@@ -234,7 +234,7 @@ private struct Operands(Lookup) {
         if (meaning.isType)
             checkOperand(*_elaboration, _scope, meaning.type, node);
         if (meaning.isValue)
-            areQualified = areQualified || _elaboration
+            _areQualified = _areQualified || _elaboration
                 .valueOf(meaning).type.qualifiers != Qualifiers.none;
         return knownValue(*_elaboration, _scope, meaning, node);
     }

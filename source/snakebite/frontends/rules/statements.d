@@ -100,7 +100,10 @@ private Flow flowSince(Lookup, Writer)(
 
 
 // Reads the statement at `node` and writes its code.
-package Flow statement(Lookup, Writer)(ref Reading!(Lookup, Writer) reading, in NodeIndex node) {
+package Flow statement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 

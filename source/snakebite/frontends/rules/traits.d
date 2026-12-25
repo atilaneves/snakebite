@@ -91,12 +91,12 @@ private Meaning onlyOf(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     if (!holdArguments(elaboration, scope_, arguments))
         return Meaning.invalid;
-    const held = elaboration.heldFrom(first);
-    return held.length == 1 ? held[0] : Meaning.invalid;
+    const items = elaboration.heldFrom(first);
+    return items.length == 1 ? items[0] : Meaning.invalid;
 }
 
 
@@ -180,8 +180,8 @@ private Meaning each(alias isOne, Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     if (!holdArguments(elaboration, scope_, arguments))
         return Meaning.invalid;
     const numArguments = elaboration.heldFrom(first).length;

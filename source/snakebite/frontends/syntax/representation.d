@@ -317,21 +317,25 @@ package(snakebite.frontends) struct Node {
         return Node(kind, operator, /*operand*/ 0);
     }
 
-    // Every walk over the nodes asks this for each node, so it is a table that
-    // the compiler makes: a `switch` cost 4% of the instructions of a compile.
+    // Every walk over the nodes asks this for each node: see `answers`.
     package(snakebite.frontends) bool isParent() const
         @safe @nogc nothrow pure
     {
-        static immutable areParents = parentKinds;
+        static immutable areParents = answers!isParentKind;
         return areParents[kind];
     }
 
-    private static bool[Kind.max + 1] parentKinds() @safe @nogc nothrow pure {
+    // What `question` says for each kind. The compiler makes such a table of a
+    // question that the walks ask for each node: a `switch` cost 4% of the
+    // instructions of a compile.
+    private static bool[Kind.max + 1] answers(alias question)()
+        @safe @nogc nothrow pure
+    {
         import std.traits: EnumMembers;
 
         bool[Kind.max + 1] result;
         foreach (kind; EnumMembers!Kind)
-            result[kind] = isParentKind(kind);
+            result[kind] = question(kind);
         return result;
     }
 
@@ -452,9 +456,30 @@ package(snakebite.frontends) struct Node {
     package(snakebite.frontends) bool isOperator() const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.binary || kind == Kind.unary
-            || kind == Kind.conditional || kind == Kind.cast_
-            || kind == Kind.andAnd || kind == Kind.orOr || kind == Kind.not;
+        static immutable areOperators = answers!isOperatorKind;
+        return areOperators[kind];
+    }
+
+    private static bool isOperatorKind(in Kind kind)
+        @safe @nogc nothrow pure
+    {
+        final switch (kind) with (Kind) {
+            case binary, unary, conditional, cast_, andAnd, orOr, not:
+                return true;
+            case basicType, name, parameter, block, integer, boolean, local,
+                    absent, break_, continue_, slot, plainName, null_,
+                    otherLiteral, dollar, obsoleteType, typeKeyword,
+                    templateRecord, importedName, functionLiteral, foreachForm,
+                    missing, function_, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, return_, comma, assign,
+                    prefixStep, postfixStep, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, typeof_, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert:
+                return false;
+        }
     }
 
     // What a node is as a condition, or as a part of one.
@@ -512,8 +537,30 @@ package(snakebite.frontends) struct Node {
     package(snakebite.frontends) bool declaresMember() const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.alias_ || kind == Kind.enumConstant
-            || kind == Kind.template_ || kind == Kind.importedName;
+        static immutable declareMembers = answers!declaresMemberKind;
+        return declareMembers[kind];
+    }
+
+    private static bool declaresMemberKind(in Kind kind)
+        @safe @nogc nothrow pure
+    {
+        final switch (kind) with (Kind) {
+            case alias_, enumConstant, template_, importedName:
+                return true;
+            case basicType, name, parameter, block, integer, boolean, local,
+                    absent, break_, continue_, slot, plainName, null_,
+                    otherLiteral, dollar, obsoleteType, typeKeyword,
+                    templateRecord, functionLiteral, foreachForm, missing,
+                    function_, variable, uninitialized, compound, expression,
+                    if_, while_, do_, for_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, typeof_, vector, is_, traits, enumType,
+                    enumMember, aggregate, field, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert:
+                return false;
+        }
     }
 
     package(snakebite.frontends) MemberSlot memberSlot() const

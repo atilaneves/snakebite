@@ -128,16 +128,16 @@ package struct TypeTable {
     }
 
     private static struct Entry {
-        private Kind kind;
+        private Kind _kind;
         // The type of the elements, of what a pointer points to, or of the
         // values of an enum.
-        private Type next;
+        private Type _next;
         // Of an associative array.
-        private Type key;
+        private Type _key;
         // Of a type that a source declares.
-        private DeclaredIndex declaration;
+        private DeclaredIndex _declaration;
         // Of a static array. For a placeholder it is the number of it.
-        private ulong length;
+        private ulong _length;
     }
 
     @disable this(this);
@@ -160,7 +160,7 @@ package struct TypeTable {
     }
 
     package Kind kindOf(in Type type) const @nogc {
-        return type.isBasic ? Kind.basic : _entries[type.index].kind;
+        return type.isBasic ? Kind.basic : _entries[type.index]._kind;
     }
 
     // The type of the elements, or of what a pointer points to: a qualifier
@@ -168,9 +168,9 @@ package struct TypeTable {
     // values.
     package Type nextOf(in Type type) {
         const entry = _entries[type.index];
-        return entry.kind == Kind.enum_
-            ? entry.next
-            : qualified(entry.next, type.qualifiers);
+        return entry._kind == Kind.enum_
+            ? entry._next
+            : qualified(entry._next, type.qualifiers);
     }
 
     // `type`, or the type of its values when it is an enum. The values of an
@@ -186,19 +186,19 @@ package struct TypeTable {
     package ulong lengthOf(in Type type) const @nogc
     in (kindOf(type) == Kind.staticArray)
     {
-        return _entries[type.index].length;
+        return _entries[type.index]._length;
     }
 
     package Type keyOf(in Type type) const @nogc
     in (kindOf(type) == Kind.associativeArray)
     {
-        return _entries[type.index].key;
+        return _entries[type.index]._key;
     }
 
     package DeclaredIndex declarationOf(in Type type) const @nogc
     in (isDeclared(kindOf(type)))
     {
-        return _entries[type.index].declaration;
+        return _entries[type.index]._declaration;
     }
 
     // `type` with `qualifiers` and those that it has.
@@ -208,45 +208,45 @@ package struct TypeTable {
             return type;
         // `auto`: what is in it gets the qualifiers.
         auto entry = _entries[type.index];
-        final switch (entry.kind) with (Kind) {
+        final switch (entry._kind) with (Kind) {
             case basic, enum_, struct_, union_, functionLiteral, placeholder:
                 return Type(type.index, all);
             case pointer, dynamicArray, associativeArray:
-                entry.next = qualified(entry.next, all);
+                entry._next = qualified(entry._next, all);
                 return Type(intern(entry), all);
             case staticArray:
                 return staticArrayOf(
                     qualified(nextOf(type), all),
-                    entry.length,
+                    entry._length,
                 );
         }
     }
 
     package Type pointerTo(in Type next) {
-        const entry = Entry(kind: Kind.pointer, next: next);
+        const entry = Entry(_kind: Kind.pointer, _next: next);
         return Type(intern(entry), Qualifiers.none);
     }
 
     package Type arrayOf(in Type next) {
-        const entry = Entry(kind: Kind.dynamicArray, next: next);
+        const entry = Entry(_kind: Kind.dynamicArray, _next: next);
         return Type(intern(entry), Qualifiers.none);
     }
 
     // The qualifiers of the elements are those of the array.
     package Type staticArrayOf(in Type next, in ulong length) {
         const entry = Entry(
-            kind: Kind.staticArray,
-            next: next.unqualified,
-            length: length,
+            _kind: Kind.staticArray,
+            _next: next.unqualified,
+            _length: length,
         );
         return Type(intern(entry), next.qualifiers);
     }
 
     package Type associativeArrayOf(in Type value, in Type key) {
         const entry = Entry(
-            kind: Kind.associativeArray,
-            next: value,
-            key: storedKeyOf(key),
+            _kind: Kind.associativeArray,
+            _next: value,
+            _key: storedKeyOf(key),
         );
         return Type(intern(entry), Qualifiers.none);
     }
@@ -286,7 +286,7 @@ package struct TypeTable {
     )
     in (isDeclared(kind))
     {
-        const entry = Entry(kind: kind, next: base, declaration: declaration);
+        const entry = Entry(_kind: kind, _next: base, _declaration: declaration);
         return Type(intern(entry), Qualifiers.none);
     }
 
@@ -296,7 +296,7 @@ package struct TypeTable {
 
     // Two placeholders are the same type when their numbers are equal.
     package Type placeholder(in uint number) {
-        const entry = Entry(kind: Kind.placeholder, length: number);
+        const entry = Entry(_kind: Kind.placeholder, _length: number);
         return Type(intern(entry), Qualifiers.none);
     }
 

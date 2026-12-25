@@ -27,13 +27,21 @@ package struct Modules {
     @disable this(this);
 
     private static struct Loaded {
-        private Representation* syntax;
-        alias syntax this;
-        private Parser parser;
+        private Representation* _syntax;
+        alias _syntax this;
+        private Parser _parser;
         // The parts of its name.
-        private const(IdentifierNumber)[] path;
+        private const(IdentifierNumber)[] _path;
         // The module of each import that something asked for.
-        private NumberTable!(ImportIndex, ModuleIndex) imported;
+        private NumberTable!(ImportIndex, ModuleIndex) _imported;
+
+        private Validity parseModule() {
+            return _parser.parseModule;
+        }
+
+        private Validity parseBody(in BlockIndex block) {
+            return _parser.parseBody(block);
+        }
     }
 
     private Identifiers* _identifiers;
@@ -87,11 +95,11 @@ package struct Modules {
 
         // `auto`: it changes.
         auto program = _modules[root];
-        const validity = program.parser.parseModule;
+        const validity = program.parseModule;
         // `auto`: a range.
         auto declared = program.moduleName;
         if (!declared.empty)
-            program.path = declared
+            program._path = declared
                 .map!(node => program.identifierOf(program.node(node).name))
                 .array;
         return validity;
@@ -99,7 +107,7 @@ package struct Modules {
 
     // Reads the function body `block` of the program.
     package Validity parseBody(in BlockIndex block) {
-        return _modules[root].parser.parseBody(block);
+        return _modules[root].parseBody(block);
     }
 
     // What the rules ask: see `Elaboration`.
@@ -107,7 +115,7 @@ package struct Modules {
     package(snakebite.frontends) Representation* syntaxOf(
         in ModuleIndex module_,
     ) @safe @nogc nothrow pure {
-        return _modules[module_].syntax;
+        return _modules[module_]._syntax;
     }
 
     package(snakebite.frontends) ModuleIndex objectModule() {
@@ -129,7 +137,7 @@ package struct Modules {
     ) {
         // `auto`: it gets the module.
         auto importer = _modules[module_];
-        const known = importer.imported.find(import_);
+        const known = importer._imported.find(import_);
         if (!known.isNone)
             return known;
         const imported = moduleWithName(importer.pathOf(import_));
@@ -138,7 +146,7 @@ package struct Modules {
                 importer.import_(import_).start,
                 "an import of a module that the import paths do not have",
             );
-        importer.imported.add(import_, imported);
+        importer._imported.add(import_, imported);
         return imported;
     }
 
@@ -157,7 +165,7 @@ package struct Modules {
         @safe @nogc nothrow pure
     {
         foreach (index; _modules.indices)
-            if (_modules[index].path == path)
+            if (_modules[index]._path == path)
                 return index;
         return ModuleIndex.init;
     }
@@ -205,8 +213,8 @@ package struct Modules {
         in ModuleIndex first,
         in ModuleIndex second,
     ) const @safe @nogc nothrow pure {
-        const a = _modules[first].path;
-        const b = _modules[second].path;
+        const a = _modules[first]._path;
+        const b = _modules[second]._path;
         // A module with one part in its name is in no package.
         return a.length > 1 && b.length > 1 && a[0 .. $ - 1] == b[0 .. $ - 1];
     }
@@ -227,7 +235,7 @@ package struct Modules {
         in IdentifierNumber identifier,
     ) const @safe {
         foreach (loaded; _modules.items) {
-            if (loaded.path[0] == identifier)
+            if (loaded._path[0] == identifier)
                 return true;
             foreach (index; loaded.importIndices)
                 if (loaded.pathOf(index)[0] == identifier)
@@ -247,9 +255,9 @@ package struct Modules {
         const declaration = loaded.declaration(index);
         if (declaration.node.isNone)
             mustBeValid(
-                *loaded.syntax,
+                *loaded._syntax,
                 declaration.start,
-                parseDeclaration(loaded.parser, index),
+                parseDeclaration(loaded._parser, index),
             );
     }
 
@@ -264,9 +272,9 @@ package struct Modules {
         const condition = loaded.condition(index);
         if (condition.node.isNone)
             mustBeValid(
-                *loaded.syntax,
+                *loaded._syntax,
                 condition.start,
-                parseCondition(loaded.parser, index),
+                parseCondition(loaded._parser, index),
             );
     }
 
@@ -295,7 +303,7 @@ package struct Modules {
             || !loaded.bodyOf(index).isNone;
         return isRead
             ? Validity.valid
-            : parseTemplateBody(loaded.parser, index);
+            : parseTemplateBody(loaded._parser, index);
     }
 
     // The files of the compiler have no error, so this frontend does not know

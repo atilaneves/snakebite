@@ -243,8 +243,8 @@ package TemplateIndex templateDeclaration(
     parser.expect(Token.Kind.parenOpen);
     const list = parameters!parameterSlot(parser);
     parser.expect(Token.Kind.parenClose);
-    record.numParameters = list.numParameters;
-    record.isVariadic = list.isVariadic;
+    record.numParameters = list._numParameters;
+    record.isVariadic = list._isVariadic;
 
     record.constraint = parser.nextNode;
     // The short forms of `alias` and `enum` have no constraint.
@@ -252,7 +252,7 @@ package TemplateIndex templateDeclaration(
         conditionInParentheses(parser);
         // The block does not see the names that the constraint declares.
         const numSlots = parser.templatePosition.numSlots;
-        foreach (slot; list.numParameters .. numSlots)
+        foreach (slot; list._numParameters .. numSlots)
             parser.hideSlot(MemberSlot(slot));
     } else
         parser.absent;
@@ -330,9 +330,9 @@ private BlockIndex templateBlock(ref Parser parser) @safe {
 
 // What a list of parameters is besides its nodes.
 private struct ParameterList {
-    private uint numParameters;
+    private uint _numParameters;
     // Whether the last one takes the rest of the arguments.
-    private bool isVariadic;
+    private bool _isVariadic;
 }
 
 
@@ -343,13 +343,13 @@ package ParameterList parameters(alias slotOf)(ref Parser parser) @safe {
     ParameterList result;
     while (parser.token != Token.Kind.parenClose) {
         // Nothing can follow the parameter that takes the rest.
-        if (result.isVariadic)
+        if (result._isVariadic)
             parser.fail;
         if (parser.isInvalid)
             break;
         const use = parameter!slotOf(parser, first);
-        ++result.numParameters;
-        result.isVariadic = use.kind == ParameterUse.Kind.sequence;
+        ++result._numParameters;
+        result._isVariadic = use.kind == ParameterUse.Kind.sequence;
         if (parser.token != Token.Kind.parenClose)
             parser.expect(Token.Kind.comma);
     }

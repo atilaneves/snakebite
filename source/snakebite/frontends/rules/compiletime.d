@@ -9,7 +9,8 @@ import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, IndexParts, IsParts, Node, OperandParts, SliceParts;
+    BasicType, ConditionalParts, IndexParts, IsParts, Node, OperandParts,
+    SliceParts;
 import std.typecons: nullable, Nullable;
 
 
