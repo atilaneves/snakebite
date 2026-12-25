@@ -93,8 +93,7 @@ private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
     const owner = reading.isOwn(meaning.local) ? ownerOfOwn : Owner.other;
     if (!local.constant.isNull) {
         // `auto`: it gets what D knows of the variable.
-        auto constant =
-            Value.ofConstant(local.constant.get, local.type.basic);
+        auto constant = Value.ofConstant(local.constant.get, local.type.basic);
         constant.type = local.type;
         constant.addressable = Addressable.yes;
         constant.owner = owner;
@@ -437,8 +436,7 @@ private Entity property(Reading)(
         ? elaboration.pointerTo(elaboration.nextOf(value.type))
         : Type(BasicType.ulong_);
     const offset = isPointer ? arrayPointerOffset : arrayLengthOffset;
-    const place =
-        CodeWriter.placeAfter(reading.placeOf(value), offset);
+    const place = CodeWriter.placeAfter(reading.placeOf(value), offset);
     // `auto`: an assignment to it is one that this frontend does not have.
     auto part = value.isShared
         ? Value.ofStorage(place, type)
@@ -621,8 +619,7 @@ private size_t elementPlace(Reading)(
         import snakebite.backends.bytecode.vm: IndexBase;
         import snakebite.native.value: TypeFacts;
 
-        const stride =
-            reading.factsOf(elaboration.nextOf(array.type)).size;
+        const stride = reading.factsOf(elaboration.nextOf(array.type)).size;
         if (!isSlice && index.isConstant)
             return CodeWriter
                 .placeAfter(array.place, stride * index.constant);

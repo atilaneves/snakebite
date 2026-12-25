@@ -165,8 +165,7 @@ package Meaning holdRequest(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const symbol =
-        templateAt(elaboration, scope_, scope_.firstChild(node));
+    const symbol = templateAt(elaboration, scope_, scope_.firstChild(node));
     return holdArguments(elaboration, scope_, node, symbol);
 }
 
@@ -231,8 +230,7 @@ private Meaning templateAt(Lookup)(
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
         const base = meaningOf(elaboration, scope_, scope_.firstChild(node));
-        if (base.isValue || base.isLocal || base.isRuntime
-                || base.isFunction)
+        if (base.isValue || base.isLocal || base.isRuntime || base.isFunction)
             scope_.notImplemented(
                 node,
                 "a member of a value, with arguments for a template",

@@ -252,8 +252,7 @@ private Value invoked(Reading)(
     if (!function_.findings.isNothrow && index != reading.function_)
         reading.addThrow;
 
-    const type =
-        withActual(*elaboration, function_.returnType, actual);
+    const type = withActual(*elaboration, function_.returnType, actual);
     const place = writeCall(reading, function_, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;
@@ -332,8 +331,7 @@ private bool passArguments(Reading)(
         // An array becomes a slice of itself for a parameter that is a slice.
         const isOwn = argument.value.owner != Owner.other
             && (parameter.isRef || argument.value.type != type);
-        isOfOwn =
-            isOfOwn || isOwn || argument.value.points != Owner.other;
+        isOfOwn = isOfOwn || isOwn || argument.value.points != Owner.other;
         const value = passed(reading, argument, type, parameter.isRef);
         if (reading.isInvalid)
             return false;
@@ -445,8 +443,7 @@ private bool isReady(Reading)(
     // The body says what the type or the attributes of the function are.
     const saysAttributes =
         reading.needsAttributes && isInferred(*elaboration, index);
-    const hasNoType =
-        elaboration.functionAt(index).findings.returnType.isNull;
+    const hasNoType = elaboration.functionAt(index).findings.returnType.isNull;
     if (saysAttributes || hasNoType) {
         if (!readNow(*elaboration, index))
             return false;
@@ -577,8 +574,7 @@ package bool takesArgument(Lookup)(
     import snakebite.frontends.rules.reading: Reading;
 
     // `auto`: the rules change it.
-    auto reading =
-        Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    auto reading = Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
     passed(reading, argument, parameter.type, parameter.isRef);
     return !reading.isInvalid;
 }

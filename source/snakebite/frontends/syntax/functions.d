@@ -32,8 +32,7 @@ package void functionDeclaration(ref Parser parser) @safe {
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, "a variable of a module");
     const typeStart = parser.token.start;
-    const hasType =
-        !parser.token.isName || parser.peek != Token.Kind.parenOpen;
+    const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
         if (!startsDeclaration(parser))
             return parser.fail;
@@ -96,8 +95,7 @@ private void functionAfterName(
 ) @safe {
     // `auto`: `skipGroup` moves it.
     auto lexer = parser.lexerAfterToken;
-    const isTemplate = lexer.skipGroup
-        && lexer.next == Token.Kind.parenOpen;
+    const isTemplate = lexer.skipGroup && lexer.next == Token.Kind.parenOpen;
     const form = isTemplate
         ? Template.Form.functionTemplate
         : Template.Form.function_;

@@ -444,8 +444,7 @@ package(snakebite.frontends) struct Parser {
         const branch = open(Node.Kind.compound);
         const outer = _isConditional.setUntilEnd(true);
         if (accept(Token.Kind.braceOpen)) {
-            while (token != Token.Kind.braceClose
-                    && token != Token.Kind.end)
+            while (token != Token.Kind.braceClose && token != Token.Kind.end)
                 nested!statement(Place.inBlock);
             expect(Token.Kind.braceClose);
         } else if (token == Token.Kind.semicolon)
@@ -788,8 +787,7 @@ package(snakebite.frontends) struct Parser {
             absent;
         accept(Token.Kind.comma);
         expect(Token.Kind.parenClose);
-        if (token != Token.Kind.semicolon
-                && !isInvalid)
+        if (token != Token.Kind.semicolon && !isInvalid)
             missing("an `assert` in an expression");
         expect(Token.Kind.semicolon);
         _nodes.close(assert_);
@@ -902,8 +900,7 @@ package(snakebite.frontends) struct Parser {
         if (token != Token.Kind.comma)
             return false;
         while (token == Token.Kind.comma) {
-            const comma =
-                _nodes.startLate(first, Node.ofKind(Node.Kind.comma));
+            const comma = _nodes.startLate(first, Node.ofKind(Node.Kind.comma));
             advance;
             assignment;
             _nodes.endLate(comma);
@@ -1020,8 +1017,7 @@ package(snakebite.frontends) struct Parser {
             _nodes.endLate(parent);
             noteExpression(first);
             // `a & b < c` needs parentheses.
-            if (level < Level.comparison
-                    && (isComparison || isRightComparison))
+            if (level < Level.comparison && (isComparison || isRightComparison))
                 fail;
             isComparison = level == Level.comparison;
         }

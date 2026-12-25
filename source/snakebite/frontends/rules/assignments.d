@@ -162,8 +162,7 @@ package Value compoundAssignment(Reading)(
 
     const operationType = commonType(target.basic, value.basic);
     // The operation can write the target only when it has the same size.
-    const isSameSize =
-        operationType.factsOf.size == target.basic.factsOf.size;
+    const isSameSize = operationType.factsOf.size == target.basic.factsOf.size;
     const destination = isSameSize ? destinationOf(target) : unplaced;
     if (operator.isShift) {
         if (!isCount(value, operationType))

@@ -90,8 +90,7 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.compiletime: checkOperand, meaningOf;
 
-    const meaning =
-        meaningOf(*reading.elaboration, reading.source, node);
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
     checkOperand(reading.source, meaning, node);
     const value = knownValue(
         *reading.elaboration,
@@ -151,8 +150,7 @@ package Value converted(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    const value =
-        reading.readFolded(node, () => anyOperand(reading, node));
+    const value = reading.readFolded(node, () => anyOperand(reading, node));
     return implicitlyConverted(reading, value, type, node);
 }
 
@@ -321,8 +319,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         same.addressable = value.addressable.doubted;
         return same;
     }
-    const isInteger =
-        type.get.isBasic && type.get.basic.isOfFunctions;
+    const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;
     if (!value.isInteger || !isInteger)
         reading.notImplemented(node, "a cast that is not one of integers");
     // `auto`: it gets the qualifiers.

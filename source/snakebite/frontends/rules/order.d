@@ -73,8 +73,7 @@ private bool isPartOfArray(Reading)(ref Reading reading, in NodeIndex node) {
         return false;
     if (reading.node(parts.base).kind != Node.Kind.slot)
         return false;
-    const base =
-        meaningOf(*reading.elaboration, reading.source, parts.base);
+    const base = meaningOf(*reading.elaboration, reading.source, parts.base);
     if (!base.isLocal)
         return false;
     const kind = reading.elaboration

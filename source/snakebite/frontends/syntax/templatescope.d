@@ -182,8 +182,7 @@ package struct TemplateScope {
     // have its end after the text of this parse.
     private bool isVisible(in Place place) const @nogc {
         const end = _names[place].end;
-        return end == uint.max
-            || (place.value < _numEntered && end > _start);
+        return end == uint.max || (place.value < _numEntered && end > _start);
     }
 
     // The slot that `identifier` has in the template that the text is in, or

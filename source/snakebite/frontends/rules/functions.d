@@ -136,8 +136,7 @@ package Meaning functionMeaning(Lookup)(
     result.findings.isNothrow = attributes.isNothrow;
     result.findings.isNogc = attributes.isNogc;
 
-    result.firstParameter =
-        elaboration.addParameters(template_.numCalledWith);
+    result.firstParameter = elaboration.addParameters(template_.numCalledWith);
     bool hasInoutParameter;
     foreach (node; scope_.calledWith(
         elaboration.instance(instance).template_,
@@ -294,8 +293,7 @@ package(snakebite.frontends) bool readNow(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    if (elaboration.functionAt(index).state
-            == DeclaredFunction.State.unread)
+    if (elaboration.functionAt(index).state == DeclaredFunction.State.unread)
         compile(elaboration, index);
     return elaboration.functionAt(index).state
         != DeclaredFunction.State.invalid;

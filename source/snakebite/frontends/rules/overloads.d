@@ -340,8 +340,7 @@ private Nullable!Match matchedCall(Lookup)(
                 return match;
             result = min(result, match.get);
         }
-        const local =
-            elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
+        const local = elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
         elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
     }
     return result.nullable;

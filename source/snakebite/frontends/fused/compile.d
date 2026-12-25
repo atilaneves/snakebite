@@ -238,8 +238,7 @@ private struct Compilation {
             // `auto`: it gets the bytes of the name, and then a zero.
             auto copy = _program.store.newString(name.length + 1);
             copy[0 .. name.length] = cast(const(ubyte)[]) name;
-            _fileNames[module_] =
-                Address(Target.Kind.adoptedString, copy.ptr);
+            _fileNames[module_] = Address(Target.Kind.adoptedString, copy.ptr);
         }
         return _fileNames[module_];
     }
