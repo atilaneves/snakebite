@@ -10,7 +10,7 @@ import snakebite.frontends.rules.members: membersOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, EnumMemberParts, EnumTypeParts, Node;
+    BasicType, Children, EnumMemberParts, EnumTypeParts, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
 
 
@@ -23,6 +23,9 @@ package Meaning enumType(Lookup)(
     const base = baseOf(elaboration, scope_, node);
     if (base.isNull)
         return Meaning.invalid;
+    // dmd refuses some of these.
+    if (base.get.qualifiers & Qualifiers.shared_)
+        scope_.notImplemented(node, "an enum of a `shared` type");
     const declaration = elaboration.addDeclaredType(scope_, node);
     return Meaning(
         elaboration.declared(TypeTable.Kind.enum_, declaration, base.get),
@@ -180,8 +183,11 @@ private Meaning valueWhere(Lookup, IsWanted)(
                 member,
                 "an enum member whose value does not follow from another one",
             );
-        if (isWanted(nameOfMember(scope_, member)))
-            return elaboration.ofValue(TypedValue(enum_, next.get));
+        if (isWanted(nameOfMember(scope_, member))) {
+            const type =
+                elaboration.qualified(enum_.unqualified, base.qualifiers);
+            return elaboration.ofValue(TypedValue(type, next.get));
+        }
         next = following(base, next.get);
     }
     return Meaning.unset;
@@ -216,11 +222,12 @@ private bool startsAtZero(Lookup)(
 private Nullable!ulong following(in Type type, in ulong bits)
     @safe @nogc nothrow pure
 {
-    import snakebite.frontends.rules.types: normalised;
+    import snakebite.frontends.rules.properties: limitsOf;
     import snakebite.frontends.syntax.representation: isOfFunctions;
 
     if (!type.isBasic || !type.basic.isOfFunctions)
         return Nullable!ulong.init;
-    const next = (bits + 1).normalised(type.basic);
-    return next == bits + 1 ? Nullable!ulong(next) : Nullable!ulong.init;
+    return bits == limitsOf(type.basic).greatest
+        ? Nullable!ulong.init
+        : Nullable!ulong(bits + 1);
 }

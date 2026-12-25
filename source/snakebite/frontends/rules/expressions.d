@@ -88,13 +88,17 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
 // gives.
 private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.checking: knownValue;
-    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.compiletime: checkOperand, meaningOf;
 
     const meaning =
         meaningOf(*reading.elaboration, reading.source, node);
-    // D permits it as an operand of some operators.
     if (meaning.isType)
-        reading.notImplemented(node, "a type in an expression");
+        checkOperand(
+            *reading.elaboration,
+            reading.source,
+            meaning.type,
+            node,
+        );
     const value = knownValue(
         *reading.elaboration,
         reading.source,

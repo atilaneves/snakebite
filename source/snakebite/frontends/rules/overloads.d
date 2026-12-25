@@ -27,7 +27,7 @@ package struct Arguments {
     // does. The elaboration holds one more item before those arguments.
     package Nullable!uint numCalled;
     // A bit for each argument: see `Argument.isAny`.
-    private ulong any;
+    private ulong _any;
 
     // The argument `index` of the call.
     private Meaning calledAt(Lookup)(
@@ -38,13 +38,13 @@ package struct Arguments {
     }
 
     private enum bitsPerByte = 8;
-    private enum maxNumAny = bitsPerByte * any.sizeof;
+    private enum maxNumAny = bitsPerByte * _any.sizeof;
 
     private Argument at(Lookup)(
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        const isAny = index < maxNumAny && (any >> index & 1) != 0;
+        const isAny = index < maxNumAny && (_any >> index & 1) != 0;
         return Argument(elaboration.heldFrom(first)[index], isAny);
     }
 }
@@ -85,15 +85,15 @@ package InstanceIndex choose(Lookup)(
             );
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
-            const isNew =
+            const newMatch =
                 asSpecial(elaboration, symbol, module_, template_, old);
-            const isOld =
+            const oldMatch =
                 asSpecial(elaboration, symbol, module_, old, template_);
-            if (isNew == isOld) {
+            if (newMatch == oldMatch) {
                 isAmbiguous = true;
                 continue;
             }
-            if (isOld > isNew) {
+            if (oldMatch > newMatch) {
                 isAmbiguous = false;
                 continue;
             }
@@ -141,7 +141,7 @@ private Nullable!Match matched(Lookup)(
     in WithConstraint withConstraint,
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
-    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.compiletime: staticCondition;
 
     const scope_ = elaboration.scopeOf(instance);
     const index = elaboration.instance(instance).template_;
@@ -193,7 +193,7 @@ private Nullable!Match matched(Lookup)(
     }
     if (!withConstraint || scope_.isAbsent(template_.constraint))
         return result.nullable;
-    const truth = truthOf(elaboration, scope_, template_.constraint);
+    const truth = staticCondition(elaboration, scope_, template_.constraint);
     if (truth.isNull)
         return Nullable!Match.init;
     return (truth.get ? result : Match.none).nullable;
@@ -435,14 +435,14 @@ private Match asSpecial(Lookup)(
     in TemplateIndex other,
 ) {
     const set = elaboration.symbolOf(symbol);
-    const first = elaboration.numHeld;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const own = newInstance(elaboration, symbol, set, scope_, template_);
     const any = holdAny(elaboration, elaboration.scopeOf(own), template_);
     const Arguments arguments = {
         first: first,
         numArguments: elaboration.numHeld - first,
-        any: any,
+        _any: any,
     };
 
     checkDefaults(scope_, other, arguments.numArguments);

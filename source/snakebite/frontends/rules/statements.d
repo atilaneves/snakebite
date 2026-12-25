@@ -198,11 +198,11 @@ private Flow staticIfStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.compiletime: staticCondition;
 
     const parts = reading.parts!StaticIfParts(node);
     const truth =
-        truthOf(*reading.elaboration, reading.source, parts.condition);
+        staticCondition(*reading.elaboration, reading.source, parts.condition);
     if (truth.isNull) {
         reading.invalid;
         return Flow.init;

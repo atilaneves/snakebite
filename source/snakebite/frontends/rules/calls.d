@@ -23,8 +23,8 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
     const truncated = elaboration.callArguments.truncatedAtEnd;
-    const firstHeld = elaboration.numHeld;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
+    const firstHeld = held.first;
 
     if (reading.node(calleeNode).kind == Node.Kind.functionLiteral)
         return callOfLiteral(reading, node, calleeNode);

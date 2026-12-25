@@ -24,6 +24,14 @@ package enum orderOfAnalysis =
     "a compile-time test that depends on the order of analysis";
 
 
+// Whether D reads both operands of `&&` and `||`. In the condition of a `static
+// if`, for example, it does not read the right one when the left one decides.
+package enum Reads : bool {
+    all,
+    whatDecides,
+}
+
+
 // Where the source of a node is, for the rules: the names in it mean what
 // they mean in this module and this instance.
 package(snakebite.frontends) struct Scope {
@@ -33,6 +41,12 @@ package(snakebite.frontends) struct Scope {
     package ModuleIndex module_;
     // None at the level of the module.
     package InstanceIndex instance;
+    package Reads reads;
+
+    // The same place, in a part of the source where D reads what `reads` says.
+    package Scope reading(in Reads reads) const @safe @nogc nothrow pure {
+        return Scope(syntax, module_, instance, reads);
+    }
 
     // The identifier that the name at `index` is.
     package IdentifierNumber identifierAt(in NodeIndex index) const
@@ -120,7 +134,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         private Column!(Meaning, NameIndex) _meanings;
         // Whether a lookup in the public imports of the module is not done
         // yet.
-        private bool isSearched;
+        private bool _isSearched;
 
         private Meaning meaningOf(in NameIndex name) const
             @safe @nogc nothrow pure
@@ -378,16 +392,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             hold(item);
     }
 
+    // What a rule holds from now on belongs to the result.
+    package Held!Lookup startHolding() return {
+        return Held!Lookup(&this, _held.length);
+    }
+
     // They stay where they are only until a rule holds more.
     package const(Meaning)[] heldFrom(in uint first) const return
         @safe @nogc nothrow pure
     {
         return _held.items[first .. $];
-    }
-
-    // Holds only what it holds now when the result goes.
-    package auto releasedAtEnd() @safe @nogc nothrow pure {
-        return _held.truncatedAtEnd;
     }
 
     // The functions that the rules are reading.
@@ -433,8 +447,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     {
         // `auto`: it changes.
         auto names = namesOf(module_);
-        const before = names.isSearched;
-        names.isSearched = isSearched;
+        const before = names._isSearched;
+        names._isSearched = isSearched;
         return before;
     }
 
@@ -584,4 +598,19 @@ package struct CallArgument {
     package imported!"std.typecons".Nullable!(
         imported!"snakebite.frontends.rules.value".Value
     ) kept;
+}
+
+
+// The meanings that a rule holds while it is at work. The end of this object
+// releases them.
+private struct Held(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    // The place of the first one: see `Elaboration.heldFrom`.
+    package uint first;
+
+    @disable this(this);
+
+    package ~this() @safe @nogc nothrow pure {
+        _elaboration._held.truncate(first);
+    }
 }

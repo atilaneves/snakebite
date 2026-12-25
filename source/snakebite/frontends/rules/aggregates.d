@@ -8,9 +8,10 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.members: membersOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AggregateParts, FieldParts, Node, TypeKeyword;
+    AggregateParts, BasicType, FieldParts, Node, TypeKeyword;
 
 
 // The type that the declaration of a struct or a union at `node` makes.
@@ -35,6 +36,41 @@ package void checkFields(Lookup)(
     in Type aggregate,
 ) {
     fieldTypes(elaboration, aggregate);
+}
+
+
+// Whether the fields of `aggregate` have valid types, and names that D permits.
+package bool hasValidFields(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type aggregate,
+) {
+    import snakebite.frontends.syntax.numbertable: NumberTable;
+    import std.algorithm.searching: any;
+
+    const areInvalid = fieldTypes(elaboration, aggregate).any!(
+        type => type.isAny(BasicType.void_) || elaboration.hasInout(type),
+    );
+    if (areInvalid)
+        return false;
+    // `auto`: a loop goes over the nodes.
+    auto members = membersOf!AggregateParts(elaboration, aggregate);
+    const scope_ = members.scope_;
+    NumberTable!(IdentifierNumber, NodeIndex) fieldOfName;
+    foreach (member; members.nodes) {
+        const node = scope_.parts!FieldParts(member).name;
+        const name = scope_.identifierAt(node);
+        with (Identifiers.WellKnown) {
+            const isProperty =
+                name == sizeof_ || name == alignof_ || name == mangleof_;
+            if (isProperty || !fieldOfName.find(name).isNone)
+                return false;
+        }
+        // Such as `__ctor`.
+        if (elaboration.isReserved(name))
+            scope_.notImplemented(node, "a field with a name that D reserves");
+        fieldOfName.add(name, member);
+    }
+    return true;
 }
 
 

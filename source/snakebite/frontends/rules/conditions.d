@@ -8,6 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
+import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     castRange, castTo, expression, lastOperand, operand;
 import snakebite.frontends.rules.operators:
@@ -175,6 +176,8 @@ private Condition branchOnLogical(Reading)(
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
+    if (reading.source.reads == Reads.whatDecides)
+        return Condition.of(decided(reading, node));
     if (jumpWhen == decidingValueOf(reading.node(node).kind)) {
         const start = logicalStart(reading, jumps);
         const left = branchOnLeft(reading, node, jumps);
@@ -197,6 +200,36 @@ private Condition branchOnLogical(Reading)(
         branchOnRight(reading, node, start, left, jumpWhen, skips, jumps);
     reading.resolveHere(skips);
     return result;
+}
+
+
+// The value of the `&&` or `||` at `node`, of which D does not read the operands
+// after the one that decides. It folds each of the others at once.
+private Value decided(Reading)(ref Reading reading, in NodeIndex node) {
+    Value truthAt(in NodeIndex operandNode) {
+        const value = operand(reading, operandNode);
+        checkCondition(reading, value);
+        return castTo(reading, value, BasicType.bool_);
+    }
+    const deciding = decidingValueOf(reading.node(node).kind);
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    const first = chain.operand;
+    // `auto`: each operand can change it.
+    auto value = reading.readFolded(first, () => truthAt(first));
+    foreach (each; chain) {
+        if (reading.isInvalid)
+            return Value.init;
+        if (!value.isConstant)
+            reading.notImplemented(node, "this expression at compile time");
+        if (value.constant == deciding)
+            break;
+        const right = reading.parts!OperandParts(each).right;
+        value = each == node
+            ? truthAt(right)
+            : reading.readFolded(right, () => truthAt(right));
+    }
+    return value;
 }
 
 
@@ -339,6 +372,8 @@ private Condition branchOnComparison(Reading)(
 
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.source.reads == Reads.whatDecides)
+        return decided(reading, node);
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
     const decided = Value.ofConstant(deciding, BasicType.bool_);
@@ -591,10 +626,11 @@ private Conversions armConversions(in Value arm, in BasicType type)
 {
     if (arm.basic == type)
         return conversionsOf(arm);
-    // `auto`: it gets what D knows of `arm`.
+    // `auto`: it gets what D knows of `arm`. No code reads it, so each place is
+    // as good as another one.
     auto result = arm.isConstant
         ? Value.ofConstant(arm.constant, type)
-        : Value.unused(type);
+        : Value.ofPlace(/*place*/ 0, type);
     if (!arm.isConstant)
         result.range = castRange(arm, type);
     result.isChoice = arm.isChoice;

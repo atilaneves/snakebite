@@ -18,13 +18,24 @@ package void traitsExpression(ref Parser parser) @safe {
     parser.expect(Token.Kind.parenOpen);
     const name = parser.identifierOf(parser.plainName);
     const isTrial = name == Identifiers.WellKnown.compiles_;
+    const isComparison = name == Identifiers.WellKnown.isSame_;
     while (parser.accept(Token.Kind.comma)) {
         if (parser.token == Token.Kind.parenClose)
             break;
+        const isInParentheses = parser.token == Token.Kind.parenOpen;
+        const argument = parser.nextNode;
         if (isTrial)
             parser.compilesOperand;
         else
             parser.typeOrAssignment;
+        // For D it is then an expression, and not the thing that it names.
+        // The nodes have no parentheses.
+        const isLoneName = isInParentheses
+            && parser.nextNode.value == argument.value + 1;
+        if (isComparison && isLoneName)
+            parser.missing(
+                "`__traits(isSame)` of an expression in parentheses",
+            );
     }
     parser.expect(Token.Kind.parenClose);
     parser.close(traits);

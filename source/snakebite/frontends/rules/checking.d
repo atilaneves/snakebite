@@ -11,7 +11,8 @@ import snakebite.frontends.rules.reading: Reading;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
+import snakebite.frontends.syntax.representation:
+    BasicType, isOfFunctions, Node;
 import std.typecons: nullable, Nullable;
 
 
@@ -24,9 +25,9 @@ package Meaning checkedMeaning(Lookup)(
     const checked = checkedValue(elaboration, scope_, node);
     if (checked.isNull)
         return Meaning.invalid;
-    return checked.get.lacksValue
+    return checked.get._lacksValue
         ? Meaning.invalid
-        : ofValue(elaboration, checked.get.value);
+        : ofValue(elaboration, checked.get._value);
 }
 
 
@@ -41,16 +42,16 @@ package Nullable!Type checkedType(Lookup)(
     const checked = checkedValue(elaboration, scope_, node);
     if (checked.isNull)
         return Nullable!Type.init;
-    const value = checked.get.value;
+    const value = checked.get._value;
     return Nullable!Type(value.type);
 }
 
 
 // What the rules know of an expression that nothing runs.
 private struct Checked {
-    private Value value;
+    private Value _value;
     // Whether D cannot fold it, as `1 / 0`.
-    private bool lacksValue;
+    private bool _lacksValue;
 }
 
 
@@ -67,8 +68,8 @@ private Nullable!Checked checkedValue(Lookup)(
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     Checked checked;
-    checked.lacksValue =
-        reading.readDropped(() { checked.value = expression(reading, node); });
+    checked._lacksValue =
+        reading.readDropped(() { checked._value = expression(reading, node); });
     checkPromises(reading, node);
     return reading.isInvalid ? Nullable!Checked.init : checked.nullable;
 }
@@ -117,6 +118,39 @@ package Meaning convertedMeaning(Lookup)(
     );
     if (reading.isInvalid)
         return Meaning.invalid;
+    return ofValue(elaboration, value);
+}
+
+
+// What the expression at `node` means as a value of `type`, when D converts it
+// with no cast. dmd converts the expression as it is written: `cast(ubyte) 200`
+// converts to `byte`, and 200 does not.
+package Meaning convertedMeaningAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.expressions: converted;
+
+    const item = scope_.node(node);
+    // A `&&`, `||` or `!` converts as its value does.
+    const isWritten = item.conditionForm == Node.ConditionForm.other
+        && item.isOperator && type.isBasic
+        && type.basic.isOfFunctions && type.basic != BasicType.void_;
+    if (!isWritten) {
+        const meaning = oneMeaningOf(elaboration, scope_, node);
+        return convertedMeaning(elaboration, scope_, meaning, type, node);
+    }
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const value = converted(reading, node, type);
+    checkPromises(reading, node);
+    if (reading.isInvalid)
+        return Meaning.invalid;
+    if (!value.isConstant)
+        stopAtRuntime(scope_, node);
     return ofValue(elaboration, value);
 }
 

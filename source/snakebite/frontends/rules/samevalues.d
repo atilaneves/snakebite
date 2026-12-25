@@ -20,9 +20,9 @@ private struct Named {
 
     // The constant that `declaration` declares in `instance`. The declaration
     // is none when the instance is the constant, and a module has no instance.
-    private ModuleIndex module_;
-    private InstanceIndex instance;
-    private NodeIndex declaration;
+    private ModuleIndex _module_;
+    private InstanceIndex _instance;
+    private NodeIndex _declaration;
 }
 
 

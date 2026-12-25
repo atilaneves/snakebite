@@ -425,7 +425,7 @@ private Match withType(Lookup)(
                     ? Match.exact
                     : Match.none;
             // The values of the enum are what can match.
-            const base = valuesOf(elaboration, type);
+            const base = elaboration.valuesOf(type);
             const isAlike = elaboration.kindOf(base) == wantedKind
                 && (!base.isBasic || base.basic == wanted.basic);
             if (!isAlike)
@@ -471,19 +471,6 @@ private Match withType(Lookup)(
 }
 
 
-// The type of the values of `enum_`, which is not an enum itself.
-private Type valuesOf(ref TypeTable types, in Type enum_)
-    @safe nothrow pure
-{
-    // Not `auto`, which is `const` here: an enum can be the type of the values
-    // of another one.
-    Type type = enum_;
-    while (types.kindOf(type) == TypeTable.Kind.enum_)
-        type = types.nextOf(type);
-    return types.qualified(type, enum_.qualifiers);
-}
-
-
 // Matches `type` with the pattern at `node`, which is `a*`, `a[]`, `a[b]`,
 // `a!b` or `__vector(a)`.
 private Match ofParts(Lookup)(
@@ -497,7 +484,7 @@ private Match ofParts(Lookup)(
     checkArgument(elaboration, scope_, node, type);
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.enum_) {
-        const base = valuesOf(elaboration, type);
+        const base = elaboration.valuesOf(type);
         const match = ofParts(elaboration, parameters, node, outer, base);
         // An array of an enum converts to a slice only as a value.
         if (elaboration.kindOf(base) == TypeTable.Kind.staticArray
@@ -552,14 +539,16 @@ private Match ofNext(Lookup)(
     in Qualifiers outer,
     in Type type,
 ) {
+    import snakebite.frontends.rules.mergedtypes: isMerged;
+
     const scope_ = parameters.scope_;
-    return deduced(
-        elaboration,
-        parameters,
-        scope_.firstChild(node),
-        outer,
-        elaboration.nextOf(type),
-    );
+    const child = scope_.firstChild(node);
+    const next = elaboration.nextOf(type);
+    const isWhole =
+        outer != Qualifiers.none && isMerged(scope_, child, outer);
+    return isWhole
+        ? ofType(elaboration, scope_, child, outer, next)
+        : deduced(elaboration, parameters, child, outer, next);
 }
 
 
@@ -696,19 +685,19 @@ private Match ofParameter(Lookup)(
 
     // `auto`: a static array changes the qualifiers that stay.
     auto own = without(outer, type.qualifiers);
-    if (own.match == Match.none)
-        return own.match;
+    if (own._match == Match.none)
+        return own._match;
     // dmd does not take `shared` from the elements of a static array.
     if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
-        own.rest = combined(
-            own.rest,
+        own._rest = combined(
+            own._rest,
             cast(Qualifiers) (type.qualifiers & Qualifiers.shared_),
         );
-    const found = elaboration.qualified(type.unqualified, own.rest);
+    const found = elaboration.qualified(type.unqualified, own._rest);
     const known = elaboration.meaningIn(scope_, slot);
     if (known == Meaning.open) {
         elaboration.bind(scope_, slot, Meaning(found));
-        return own.match;
+        return own._match;
     }
     return known == Meaning(found) || isArrayOf(elaboration, known, found)
         ? Match.exact
@@ -736,8 +725,8 @@ private bool isArrayOf(Lookup)(
 // How a type matches a parameter that has qualifiers in the pattern, and the
 // qualifiers that the type of the parameter gets.
 private struct Unwrapped {
-    private Match match;
-    private Qualifiers rest;
+    private Match _match;
+    private Qualifiers _rest;
 }
 
 

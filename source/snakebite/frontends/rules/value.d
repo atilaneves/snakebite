@@ -163,10 +163,11 @@ package(snakebite.frontends) struct Value {
     }
 
     // The bits of a constant, as `normalised` gives them, the storage operand
-    // of a stored value, or the instruction that makes a result. For a constant of a type that is not an
-    // integer it is 0, and the value is the initial one of the type. The rules
-    // copy a value for each operand, so this is no `SumType`: such a field
-    // makes D assign the whole value field by field and not as one block.
+    // of a stored value, or the instruction that makes a result. For a constant
+    // of a type that is not an integer it is 0, and the value is the initial
+    // one of the type. The rules copy a value for each operand, so this is no
+    // `SumType`: such a field makes D assign the whole value field by field and
+    // not as one block.
     private ulong _payload;
     package Type type;
     // Whether an assignment can change the value and `ref` can refer to it.

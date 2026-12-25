@@ -23,8 +23,8 @@ package(snakebite.frontends) uint mixed(in uint hash, in uint number)
 // never text.
 package(snakebite.frontends) struct NumberTable(Key, Value) {
     private struct Slot {
-        private Key key;
-        private Value value;
+        private Key _key;
+        private Value _value;
     }
 
     private Slot[] _slots;
@@ -35,7 +35,7 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     package(snakebite.frontends) Value find(in Key key) const
         @safe @nogc nothrow pure
     {
-        return _slots.length == 0 ? Value.init : _slots[slotOf(key)].value;
+        return _slots.length == 0 ? Value.init : _slots[slotOf(key)]._value;
     }
 
     // Adds `key`, which the table does not have.
@@ -64,7 +64,7 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
         const mask = _slots.length - 1;
         // `auto`: it goes from slot to slot.
         auto index = (key.value * multiplier >> numWeakBits) & mask;
-        while (!_slots[index].key.isNone && _slots[index].key != key)
+        while (!_slots[index]._key.isNone && _slots[index]._key != key)
             index = (index + 1) & mask;
         return index;
     }
@@ -77,7 +77,7 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
         _slots = new Slot[
             old.length == 0 ? firstCapacity : old.length * growthFactor];
         foreach (slot; old)
-            if (!slot.key.isNone)
-                _slots[slotOf(slot.key)] = slot;
+            if (!slot._key.isNone)
+                _slots[slotOf(slot._key)] = slot;
     }
 }

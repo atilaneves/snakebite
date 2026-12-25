@@ -25,8 +25,8 @@ package Meaning instanceMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.functions: demandBody;
 
-    const first = elaboration.numHeld;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return symbol;
@@ -59,7 +59,7 @@ package Meaning calledMeaning(Lookup)(
 ) {
     const numExplicit = elaboration.numHeld - first;
     const numCalled = elaboration.callArguments.length - firstCalled;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
     // It comes after the arguments of the template.
     elaboration.hold(Meaning.open);
     foreach (i; 0 .. numCalled) {
@@ -195,8 +195,8 @@ package InstanceIndex knownInstance(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const first = elaboration.numHeld;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return InstanceIndex.init;
@@ -315,8 +315,8 @@ private InstanceIndex sameInstance(Lookup)(
 
     const scope_ = elaboration.scopeOf(chosen);
     const template_ = elaboration.templateOf(chosen);
-    const first = elaboration.numHeld;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
+    const first = held.first;
     foreach (slot; 0 .. template_.numParameters)
         elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     // An `auto ref` parameter makes two functions of one template.

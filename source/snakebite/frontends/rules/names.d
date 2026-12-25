@@ -210,7 +210,7 @@ private bool isActive(Lookup)(
     in Scope scope_,
     in ConditionIndex condition,
 ) {
-    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.compiletime: staticCondition;
 
     if (condition.isNone)
         return true;
@@ -218,7 +218,7 @@ private bool isActive(Lookup)(
         return false;
     elaboration.demandCondition(scope_.module_, condition);
     const item = scope_.condition(condition);
-    const truth = truthOf(elaboration, scope_, item.node);
+    const truth = staticCondition(elaboration, scope_, item.node);
     if (truth.isNull)
         scope_.notImplementedAt(
             item.start,
@@ -323,6 +323,9 @@ private bool isVisible(Lookup)(
     in Scope from,
     in Declaration declaration,
 ) {
+    // A module can import itself.
+    if (user == from.module_)
+        return true;
     final switch (declaration.visibility) with (Visibility) {
         case public_:
             return true;

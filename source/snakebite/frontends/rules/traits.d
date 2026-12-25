@@ -4,7 +4,7 @@ module snakebite.frontends.rules.traits;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
@@ -79,8 +79,9 @@ private Meaning compiles(Lookup)(
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
+    const inside = scope_.reading(Reads.all);
     foreach (argument; arguments.save)
-        if (!meaningOf(elaboration, scope_, argument).isValid)
+        if (!meaningOf(elaboration, inside, argument).isValid)
             return Meaning.ofBool(false);
     return Meaning.ofBool(!arguments.empty);
 }
@@ -93,12 +94,12 @@ private Meaning onlyOf(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    const first = elaboration.numHeld;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
+    const first = held.first;
     if (!holdArguments(elaboration, scope_, arguments))
         return Meaning.invalid;
-    const held = elaboration.heldFrom(first);
-    return held.length == 1 ? held[0] : Meaning.invalid;
+    const items = elaboration.heldFrom(first);
+    return items.length == 1 ? items[0] : Meaning.invalid;
 }
 
 
@@ -182,8 +183,8 @@ private Meaning each(alias isOne, Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    const first = elaboration.numHeld;
-    const released = elaboration.releasedAtEnd;
+    scope held = elaboration.startHolding;
+    const first = held.first;
     if (!holdArguments(elaboration, scope_, arguments))
         return Meaning.invalid;
     const numArguments = elaboration.heldFrom(first).length;
@@ -192,12 +193,7 @@ private Meaning each(alias isOne, Lookup)(
         const own = typeOfArgument(elaboration, meaning);
         if (own.isNull)
             return Meaning.ofBool(false);
-        // Not `auto`, which is `const` here: an enum becomes the type of its
-        // values.
-        Type type = own.get;
-        while (elaboration.kindOf(type) == TypeTable.Kind.enum_)
-            type = elaboration.nextOf(type);
-        if (!isOne(elaboration, type))
+        if (!isOne(elaboration, elaboration.valuesOf(own.get)))
             return Meaning.ofBool(false);
     }
     return Meaning.ofBool(numArguments != 0);

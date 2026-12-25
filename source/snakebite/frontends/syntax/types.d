@@ -81,7 +81,7 @@ package void type(ref Parser parser) @safe {
     const isName = parser.token.isName || parser.token == Token.Kind.dot;
     const isTypeof = parser.token == Keyword.typeof_;
     if (isName || parser.token == Keyword.__traits_)
-        parser.singleArgument;
+        parser.primaryOfType;
     else if (startsType(parser.token))
         basicPart(parser);
     else if (parser.token.isKeyword
@@ -102,15 +102,18 @@ package bool hasBareQualifier(ref Parser parser) @safe {
 
 
 // The `*` and the `[a]` after a basic type. The nodes of the type start at
-// `first`.
-package void basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
+// `first`. Returns whether the last one is an `[a]`.
+package bool basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
+    // `auto`: it is the kind of the last suffix.
+    auto kind = Node.Kind.basicType;
     while (true) {
-        if (parser.token == Token.Kind.star)
+        if (parser.token == Token.Kind.star) {
             pointerSuffix(parser, first);
-        else if (parser.token == Token.Kind.bracketOpen)
-            bracketSuffix(parser, first);
+            kind = Node.Kind.pointer;
+        } else if (parser.token == Token.Kind.bracketOpen)
+            kind = bracketSuffix(parser, first);
         else
-            return;
+            return kind == Node.Kind.index;
     }
 }
 
@@ -141,9 +144,8 @@ private void suffixes(
                 hasMembers = false;
                 break;
             case bracketOpen:
-                bracketSuffix(parser, first);
+                const kind = bracketSuffix(parser, first);
                 // It can be an item of a sequence, but `a[]` is an array.
-                const kind = parser.node(first).kind;
                 hasMembers = hasMembers && kind == Node.Kind.index;
                 break;
             case dot:
@@ -231,8 +233,12 @@ package void aliased(ref Parser parser) @safe {
 }
 
 
-// `[]`, `[a .. b]` or `[a]`.
-package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
+// `[]`, `[a .. b]` or `[a]`. `readFirst` reads the `a`. Returns the kind
+// of the node.
+package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
+    ref Parser parser,
+    in NodeIndex first,
+) @safe {
     parser.advance;
     // `auto`: a `..` changes it.
     auto kind = Node.Kind.index;
@@ -243,17 +249,17 @@ package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
     } else {
         const outer = parser.enterBrackets;
         scope(exit) parser.leaveBrackets(outer);
-        if (parser.typeOrAssignment)
-            parser.missing("the type of an associative array");
+        __traits(child, parser, readFirst);
         if (parser.accept(Token.Kind.range)) {
             kind = Node.Kind.slice;
-            parser.typeOrAssignment;
+            parser.wholeAssignment;
         }
         if (parser.token == Token.Kind.comma)
             parser.missing("an index with more than one part");
     }
     parser.expect(Token.Kind.bracketClose);
     parser.wrap(first, kind);
+    return kind;
 }
 
 
