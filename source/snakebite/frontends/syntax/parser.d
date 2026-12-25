@@ -940,6 +940,7 @@ package(snakebite.frontends) struct Parser {
         // `a ? b : c = d` needs parentheses.
         if (isBareConditional)
             return fail;
+        failIfType(first);
         const assign = _nodes.startLate(
             first,
             Node.ofKind(Node.Kind.assign, operator.get),
