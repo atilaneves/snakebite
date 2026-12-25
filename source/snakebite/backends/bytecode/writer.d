@@ -712,6 +712,29 @@ package(snakebite) struct CodeWriter {
         emit(&opCall, discardResult, code.callSites.length - 1, 0);
     }
 
+    // Calls the native code that `plan` is of. `arguments` are places in the
+    // frame. The result of `returnWidth` bytes goes to `destination`, which is
+    // `discardResult` for a function that gives none.
+    package(snakebite) void callNative(
+        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
+        Arg[] arguments,
+        in size_t returnWidth,
+        in size_t destination,
+    ) {
+        code.callSites ~= CallSite.native(plan, arguments, returnWidth);
+        emit(&opCall, destination, code.callSites.length - 1, unused);
+    }
+
+    // As above, for a result that waits for its place.
+    package(snakebite) void callNative(
+        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
+        Arg[] arguments,
+        in size_t returnWidth,
+    ) {
+        callNative(plan, arguments, returnWidth, noPlace);
+        ++_numUnplaced;
+    }
+
     // A jump to `target`, or to where `patchTarget` says later. Returns the
     // index of the instruction.
     package(snakebite) size_t jump(in size_t target = 0) {

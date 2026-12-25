@@ -36,6 +36,8 @@ package void members(ref Parser parser, in IsStatic isStatic) @safe {
     parser.add(Node.ofRecord(template_), start);
     // Not `auto`, which is `const` here: it gets what is known.
     Template record = parser.template_(template_);
+    const outerAttributes = parser.outerAttributes;
+    parser.outerAttributes = outerAttributes.ofMembers;
     record.attributes.isStatic = isStatic;
     record.block = parser.addBlock(Block(start));
     parser.setTemplate(template_, record);
@@ -48,6 +50,7 @@ package void members(ref Parser parser, in IsStatic isStatic) @safe {
     declarationsUntilClose(parser);
     parser.close(body_);
     parser.areMembersPrivate = isPrivate;
+    parser.outerAttributes = outerAttributes;
     if (!parser.isInvalid)
         bindLaterNames(parser, body_, parser.nextNode, /*depth*/ 0);
     finish(parser);

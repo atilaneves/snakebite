@@ -273,8 +273,12 @@ package bool isNewOverload(Lookup)(
             elaboration.functionAt(other.function_),
         ))
             continue;
-        if (scope_.template_(index).attributes
-                != scope_.template_(template_).attributes)
+        const isOther = scope_.template_(index).attributes
+                != scope_.template_(template_).attributes
+            || scope_.template_(index).variadic
+                != scope_.template_(template_).variadic
+            || hasStorage(scope_, index) || hasStorage(scope_, template_);
+        if (isOther)
             scope_.notImplementedAt(
                 scope_.positionOf(scope_.template_(template_).calledWith),
                 "two functions with the same parameters",
@@ -282,6 +286,17 @@ package bool isNewOverload(Lookup)(
         return false;
     }
     return true;
+}
+
+
+// Whether a parameter of the function has more storage classes than `ref`.
+private bool hasStorage(in Scope scope_, in TemplateIndex index)
+    @safe @nogc nothrow pure
+{
+    foreach (node; scope_.calledWith(index))
+        if (scope_.node(node).passedAs.hasStorage)
+            return true;
+    return false;
 }
 
 
@@ -426,7 +441,7 @@ private Nullable!Match matchedCall(Lookup)(
     import snakebite.frontends.rules.functions: typeOfThis;
     import snakebite.frontends.syntax.identifiers: Identifiers;
     import snakebite.frontends.syntax.representation:
-        ParameterParts, TemplateParameterParts;
+        ParameterParts, Template, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
 
     const scope_ = parameters.scope_;
@@ -465,6 +480,11 @@ private Nullable!Match matchedCall(Lookup)(
     }
     if (!arguments.numCalled.isNull) {
         const numCalled = arguments.numCalled.get;
+        if (template_.variadic != Template.Variadic.no && hasOthers)
+            scope_.notImplementedAt(
+                scope_.positionOf(template_.calledWith),
+                "the choice of a variadic function",
+            );
         uint numDone;
         foreach (node; scope_.calledWith(index)) {
             const number = numDone++;
@@ -510,7 +530,8 @@ private Nullable!Match matchedCall(Lookup)(
                 return Nullable!Match(match);
             result = min(result, match);
         }
-        if (numCalled > template_.numCalledWith)
+        if (numCalled > template_.numCalledWith
+                && template_.variadic == Template.Variadic.no)
             return Match.none.nullable;
     }
     uint place;

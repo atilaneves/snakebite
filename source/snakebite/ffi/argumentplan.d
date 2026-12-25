@@ -8,12 +8,12 @@ private:
 // AMD64 registers (`Register`, `ArgumentPlan`), the host-compiler switches
 // a plan reads to interpret that shape, and the calling convention
 // (`Linkage`). This module imports no part of the dmd frontend, so code that
-// executes a plan needs nothing from it. `snakebite.ffi.abi` classifies dmd
-// types into these shapes.
+// executes a plan needs nothing from it. `snakebite.ffi.abi` classifies
+// the types of a frontend into these shapes.
 
 // The calling convention of a function, as far as a plan cares. It has one
 // member for each member of dmd's `LINK`;
-// `snakebite.ffi.abi.linkageOf` converts one.
+// `snakebite.ffi.dmdtype.linkageOf` converts one.
 public enum Linkage {
     default_,
     d,

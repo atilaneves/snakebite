@@ -25,6 +25,46 @@ public enum Definition {
 }
 
 
+// The one decision of where a declaration is defined. A function literal and
+// what a template instance holds are defined by the root modules and possibly
+// elsewhere. The exception is an instance whose body no backend executes: the
+// dependency image holds it (ADR-0009, decision 1). What is nested in a
+// function (its static locals and nested functions) is defined where that
+// function is: in the archive for a function of a dependency that is not in a
+// template instance. A declaration that a dependency module declares is never
+// `rootOwned`, even when it is nested in a root function (a dependency
+// template instance with a lambda that captures a local): another object can
+// define it too. The answer comes from the declaration alone, never from a
+// loaded image, so a compile with no image gives the same answer.
+//
+// Each frontend has declarations of its own. `declaration` answers these
+// questions, and this asks only those that it needs:
+// - `isWithoutBody`: whether it is a function that has no body;
+// - `isExtern`: whether its storage is `extern`;
+// - `isInRootModule`: whether a root module declares it;
+// - `definitionOfOuter`: where the function around it is defined, or null when
+//   it is in none;
+// - `isLiteral`: whether it is a function literal;
+// - `isInstantiated`: whether it is in a template instance;
+// - `isExecuted`: whether a backend can execute it.
+public Definition definitionOf(Declaration)(Declaration declaration) {
+    if (declaration.isWithoutBody || declaration.isExtern)
+        return Definition.definedElsewhere;
+    if (declaration.isInRootModule)
+        return Definition.rootOwned;
+    const outer = declaration.definitionOfOuter;
+    if (!outer.isNull)
+        return outer.get == Definition.rootOwned
+            ? Definition.rootOrElsewhere
+            : outer.get;
+    if (declaration.isLiteral)
+        return Definition.rootOrElsewhere;
+    return declaration.isInstantiated && declaration.isExecuted
+        ? Definition.rootOrElsewhere
+        : Definition.definedElsewhere;
+}
+
+
 // How a compile to an SBC file defines the symbol of a declaration that is
 // defined as `where` says: a strong definition (`No.weak`) for `rootOwned`, a
 // weak one (`Yes.weak`) for `rootOrElsewhere`, as the glossary says, and none

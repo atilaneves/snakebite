@@ -7,10 +7,11 @@ private:
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.lexer: Lexer;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, IdentifierNumber, ImportIndex;
+    ConditionIndex, GroupIndex, IdentifierNumber, ImportIndex;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation:
-    Condition, Declaration, Import, Representation, Visibility;
+    AttributeGroup, Condition, Declaration, Import, Representation,
+    Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
 
@@ -83,7 +84,10 @@ private struct Skimmer {
         private ConditionIndex _condition;
         // An import is private unless the source says `public`.
         private bool _isPublicImport;
-        // Whether there is an attribute that is not a visibility.
+        // The attributes that the text around the declaration has, or none.
+        private GroupIndex _group;
+        // Whether the declaration itself has an attribute that is not a
+        // visibility.
         private bool _hasAttributes;
     }
 
@@ -134,23 +138,23 @@ private struct Skimmer {
         const functionStart = token.start;
         // `auto`: the attributes of the declaration change it.
         auto own = context;
-        // Those of the text around it are not a part of its text.
-        own._hasAttributes = false;
         while (true) {
             const attribute = token;
+            const hadAttributes = own._hasAttributes;
             if (!acceptAttribute(own))
                 break;
             if (accept(Token.Kind.colon)) {
                 context._visibility = own._visibility;
                 context._isPublicImport = own._isPublicImport;
-                context._hasAttributes =
-                    context._hasAttributes || own._hasAttributes;
+                context._group = grouped(own, functionStart)._group;
                 return;
             }
             // `static` is an attribute too, but not of a declaration that
             // the compile runs.
+            if (attribute == Keyword.static_)
+                own._hasAttributes = hadAttributes || token != Keyword.if_;
             if (attribute == Keyword.static_ && token == Keyword.if_)
-                return staticIf(own);
+                return staticIf(grouped(own, functionStart));
             if (attribute == Keyword.static_ && (token == Keyword.foreach_
                     || token == Keyword.foreach_reverse_)) {
                 hideNames;
@@ -161,11 +165,8 @@ private struct Skimmer {
             if (token == Token.Kind.semicolon)
                 return advance;
         }
-        if (token == Token.Kind.braceOpen) {
-            own._hasAttributes = context._hasAttributes || own._hasAttributes;
-            return block(own);
-        }
-        own._hasAttributes = context._hasAttributes;
+        if (token == Token.Kind.braceOpen)
+            return block(grouped(own, functionStart));
         if (!token.isKeyword)
             return functionOrVariables(own, functionStart);
 
@@ -174,13 +175,16 @@ private struct Skimmer {
             case import_:
                 return importDeclaration(own);
             case version_:
-                return versionDeclaration(own);
+                return versionDeclaration(grouped(own, functionStart));
             case debug_:
                 advance;
                 skipOptionalParentheses;
                 if (accept(Token.Kind.assign))
                     return skipTo(Token.Kind.semicolon);
-                return branches(own, /*isTaken*/ false);
+                return branches(
+                    grouped(own, functionStart),
+                    /*isTaken*/ false,
+                );
             case alias_:
                 return aliasDeclaration(own);
             case enum_:
@@ -188,17 +192,26 @@ private struct Skimmer {
             case mixin_:
                 advance;
                 if (token == template_)
-                    return named(own, start);
+                    return named(grouped(own, functionStart), start);
                 hideNames;
                 return skipTo(Token.Kind.semicolon);
             case template_, struct_, class_, union_, interface_:
-                return named(own, start);
+                return named(grouped(own, functionStart), start);
             case unittest_:
                 advance;
                 return token == Token.Kind.braceOpen ? skipBlock : fail;
             default:
                 return functionOrVariables(own, functionStart);
         }
+    }
+
+    // `own` for what the text with the attributes of `own` has: they start at
+    // the byte `start`.
+    private Context grouped(Context own, in uint start) {
+        if (own._hasAttributes && !_isDiscarded && !isInvalid)
+            own._group = addGroup(AttributeGroup(start, own._group));
+        own._hasAttributes = false;
+        return own;
     }
 
     // The declaration can declare names that nothing knows.
@@ -444,7 +457,7 @@ private struct Skimmer {
             name: nameOf(identifier),
             start: start,
             condition: context._condition,
-            hasOuterAttributes: context._hasAttributes,
+            group: context._group,
         );
         declare(declaration);
     }

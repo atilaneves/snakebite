@@ -111,6 +111,19 @@ package(snakebite.frontends) struct Modules {
         return _modules[module_]._syntax;
     }
 
+    // The parts of the name of the module.
+    package(snakebite.frontends) const(IdentifierNumber)[] nameOf(
+        in ModuleIndex module_,
+    ) const @safe @nogc nothrow pure {
+        return _modules[module_]._path;
+    }
+
+    package(snakebite.frontends) bool isRoot(in ModuleIndex module_) const
+        @safe @nogc nothrow pure
+    {
+        return module_ == root;
+    }
+
     // The line of the byte at `position`. A function can have many checks that
     // fail with their line, so the lines are found one time for a module.
     package(snakebite.frontends) size_t lineOf(

@@ -217,6 +217,23 @@ private bool canHoldAddress(Lookup)(
 }
 
 
+// As above, for each type: `hasPointers` of dmd.
+package bool hasPointers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const kind = elaboration.kindOf(type);
+    if (kind == TypeTable.Kind.staticArray)
+        return elaboration.lengthOf(type) != 0
+            && hasPointers(elaboration, elaboration.nextOf(type));
+    if (kind.isAggregate) {
+        demandFields(elaboration, type);
+        measure(elaboration, type);
+    }
+    return canHoldAddress(elaboration, type);
+}
+
+
 // Whether the rules for functions have values of `type`.
 package bool isOfFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,

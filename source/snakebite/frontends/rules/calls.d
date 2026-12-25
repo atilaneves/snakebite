@@ -691,7 +691,12 @@ private Value invoked(Reading)(
     in uint firstCalled,
     in HasReceiver hasReceiver,
 ) {
+    import snakebite.frontends.rules.formats: checkFormat;
     import snakebite.frontends.rules.functions: isInferred;
+    import snakebite.frontends.rules.nativecalls:
+        isUntypedVariadicOfC, promoted, writeNativeCall;
+    import snakebite.frontends.syntax.representation: Template;
+    import std.algorithm.comparison: max;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -706,10 +711,13 @@ private Value invoked(Reading)(
     if (hasReceiver && !function_.hasThis)
         dropReceiver(reading, node, firstCalled);
     const numGiven = elaboration.callArguments.length - firstCalled;
-    if (function_.numParameters < numGiven)
+    const isVariadic = isUntypedVariadicOfC(*template_);
+    if (template_.variadic != Template.Variadic.no && !isVariadic)
+        reading.notImplemented(node, "a call of this variadic function");
+    if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
     static if (Reading.hasCode) {
-        if (!function_.notRunnable.isNone || template_.block.isNone)
+        if (!function_.notRunnable.isNone)
             reading.notImplemented(
                 node,
                 "a call of a function that cannot run",
@@ -724,8 +732,17 @@ private Value invoked(Reading)(
     }
 
     const isOfOwn = passArguments(reading, function_, actual, firstCalled);
+    foreach (i; function_.numParameters .. numGiven) {
+        if (reading.isInvalid)
+            return Value.init;
+        const argument = elaboration.callArguments[firstCalled + i];
+        elaboration.callArguments[firstCalled + i].value =
+            promoted(reading, argument);
+    }
     if (reading.isInvalid)
         return Value.init;
+    if (template_.attributes.takesFormat)
+        checkFormat(reading, node, firstCalled + function_.numParameters);
     const canBePure = isInferred(*elaboration, index)
         || (function_.findings.isPure && function_.findings.isNothrow);
     if (canBePure)
@@ -738,6 +755,22 @@ private Value invoked(Reading)(
 
     const type =
         withActual(*elaboration, function_.returnType, actual);
+    static if (Reading.hasCode) {
+        if (function_.isElsewhere) {
+            const result = writeNativeCall(
+                reading,
+                index,
+                type,
+                firstCalled,
+                max(function_.numParameters, numGiven),
+            );
+            if (type.isAny(BasicType.void_))
+                return Value.init;
+            return function_.returnsPlace
+                ? ofPlaceReturned(result.place, type, isOfOwn)
+                : made(reading, result);
+        }
+    }
     const place = writeCall(reading, function_, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;

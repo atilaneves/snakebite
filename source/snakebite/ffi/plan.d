@@ -426,12 +426,13 @@ private bool hasResultStore(
     import snakebite.frontend.ast: nextOf;
     import snakebite.ffi.abi: needsHiddenReturnPointer, returnPlanOf;
     import snakebite.ffi.argumentplan: Register;
+    import snakebite.ffi.dmdtype: DmdType;
 
     if (type.isRef || type.nextOf is null
-            || needsHiddenReturnPointer(type.nextOf))
+            || needsHiddenReturnPointer(DmdType(type.nextOf)))
         return true;
 
-    const result = returnPlanOf(type.nextOf);
+    const result = returnPlanOf(DmdType(type.nextOf));
     foreach (register; result.registers[0 .. result.count])
         if (register.kind != Register.Kind.x87
                 && !hasStoreWidth(register.size))
@@ -582,11 +583,10 @@ private NativeSignature signatureOf(
     scope imported!"snakebite.frontend.ast".Type[] extraArgumentTypes,
     in bool isVariadicCall,
 ) {
-    import snakebite.ffi.abi:
-        argumentPlanOf, linkageOf, needsHiddenReturnPointer, returnPlanOf;
-    import snakebite.ffi.argumentplan: ArgumentPlan, Register, supported;
-    import snakebite.frontend.ast: LINK, nextOf, STC, Tdelegate, VarArg;
-    import snakebite.frontend.typefacts: baseType;
+    import snakebite.ffi.abi: parameterOf, setResult;
+    import snakebite.ffi.argumentplan: supported;
+    import snakebite.ffi.dmdtype: DmdType, linkageOf;
+    import snakebite.frontend.ast: LINK, nextOf, STC, VarArg;
     import std.conv: text;
 
     static if (!supported)
@@ -681,11 +681,7 @@ private NativeSignature signatureOf(
         // The caller gets the address and reads the value through it -
         // the call adapter in `ffi.call` applies this same convention to
         // interpreted and native callees.
-        signature.returnsRef = type.isRef != 0;
-        signature.hiddenReturnPointer = !signature.returnsRef
-            && needsHiddenReturnPointer(type.nextOf);
-        if (!signature.returnsRef && !signature.hiddenReturnPointer)
-            signature.result = returnPlanOf(type.nextOf);
+        setResult(signature, DmdType(type.nextOf), type.isRef != 0);
 
         foreach (i; 0 .. type.parameterList.length) {
             // A `ref` parameter occupies a pointer slot in the caller's
@@ -697,29 +693,11 @@ private NativeSignature signatureOf(
             // `parameterList[i].type` - the *pointee* type - would
             // classify as.
             const storageClass = type.parameterList[i].storageClass;
-            const isRef = (storageClass & (STC.ref_ | STC.out_)) != 0;
-            auto parameterType = type.parameterList[i].type.baseType;
-            auto pointer = parameterType.isTypePointer;
-            const isFunctionPointer =
-                pointer !is null && pointer.nextOf.isTypeFunction !is null;
-            const isDelegate = parameterType.ty == Tdelegate
-                || (storageClass & STC.lazy_) != 0;
-            NativeSignature.Parameter parameter;
-            parameter.indirect = isRef;
-            parameter.isCallback = isFunctionPointer || isDelegate;
-            parameter.isDelegate = isDelegate;
-            if (!isRef)
-                parameter.shape = storageClass & STC.lazy_
-                    ? ArgumentPlan(
-                        [
-                            Register(Register.Kind.pointer, 8),
-                            Register(Register.Kind.pointer, 8),
-                        ],
-                        2,
-                        false,
-                    )
-                    : argumentPlanOf(type.parameterList[i].type);
-            signature.parameters ~= parameter;
+            signature.parameters ~= parameterOf(
+                DmdType(type.parameterList[i].type),
+                (storageClass & (STC.ref_ | STC.out_)) != 0,
+                (storageClass & STC.lazy_) != 0,
+            );
         }
 
         // A variadic call site's own extra arguments classify exactly
@@ -729,18 +707,12 @@ private NativeSignature signatureOf(
         // pool-entry swap (`callWithCallbacks`) a declared parameter of
         // that shape gets: its type is known at this call site, which is
         // all the swap needs.
-        foreach (extraType; extraArgumentTypes) {
-            auto base = extraType.baseType;
-            auto pointer = base.isTypePointer;
-            const isFunctionPointer =
-                pointer !is null && pointer.nextOf.isTypeFunction !is null;
-            const isDelegate = base.ty == Tdelegate;
-            NativeSignature.Parameter parameter;
-            parameter.isCallback = isFunctionPointer || isDelegate;
-            parameter.isDelegate = isDelegate;
-            parameter.shape = argumentPlanOf(extraType);
-            signature.parameters ~= parameter;
-        }
+        foreach (extraType; extraArgumentTypes)
+            signature.parameters ~= parameterOf(
+                DmdType(extraType),
+                /*isIndirect*/ false,
+                /*isLazy*/ false,
+            );
 
         return signature;
     }

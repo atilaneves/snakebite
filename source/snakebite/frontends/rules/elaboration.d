@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.lifetimes: Live;
+import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
@@ -69,7 +70,9 @@ package(snakebite.frontends) struct Scope {
 //   `objectModule`: the module that each module imports;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
-//   `spellingOf(identifier)`: the text of an identifier, for a message;
+//   `spellingOf(identifier)`: the text of an identifier;
+//   `nameOf(module_)`: the identifiers of the name of a module;
+//   `isRoot(module_)`: whether the module is one of the program;
 //   `isReserved(identifier)`: whether D keeps it for the compiler;
 //   `startsModuleName(identifier)`: whether it is the first part of the name
 //     of a module that the compile read or that such a module imports;
@@ -89,6 +92,8 @@ package(snakebite.frontends) struct Scope {
 //     sets;
 //   `arguments(numArguments)`: storage for the arguments of a call;
 //   `planOf(hook)`: how to call a hook of druntime;
+//   `planOf(signature, symbol, declaredBy)`: how to call the compiled function
+//     that the linker knows as `symbol`; `declaredBy` is for a message;
 //   `fileNameOf(module_)`: the name of a source file as the program sees it;
 //   `fileNameAddress(module_)`: the address of that name;
 //   `lineOf(module_, position)`: the line of a byte of a source file.
@@ -131,6 +136,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // only a test reads has to keep them, but not in a `typeof`.
     package FunctionAttributes promises;
     package bool isInTypeof;
+    // The linker symbol that a rule is writing.
+    package MangledName mangledName;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
@@ -199,6 +206,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in imported!"snakebite.language.call.druntimehook".DruntimeHook hook,
     ) {
         return _lookup.planOf(hook);
+    }
+
+    package auto planOf(
+        imported!"snakebite.ffi.callplan".NativeSignature signature,
+        in char[] symbol,
+        in char[] declaredBy,
+    ) {
+        return _lookup.planOf(signature, symbol, declaredBy);
     }
 
     package auto fileNameAddress(in ModuleIndex module_) {
@@ -586,6 +601,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package const(char)[] spellingOf(in IdentifierNumber identifier) const {
         return _lookup.spellingOf(identifier);
+    }
+
+    package const(IdentifierNumber)[] nameOf(in ModuleIndex module_) const {
+        return _lookup.nameOf(module_);
+    }
+
+    package bool isRoot(in ModuleIndex module_) const {
+        return _lookup.isRoot(module_);
     }
 
     package bool isReserved(in IdentifierNumber identifier) const {

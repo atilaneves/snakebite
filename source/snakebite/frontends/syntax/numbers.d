@@ -39,3 +39,6 @@ package(snakebite.frontends) alias DeclarationIndex = Number!"declaration";
 package(snakebite.frontends) alias ConditionIndex = Number!"condition";
 package(snakebite.frontends) alias ImportIndex = Number!"import";
 package(snakebite.frontends) alias ModuleIndex = Number!"module";
+package(snakebite.frontends) alias GroupIndex = Number!"attribute group";
+// The bits of a `ParameterStorage`.
+package(snakebite.frontends) alias StorageBits = Number!"parameter storage";

@@ -90,6 +90,11 @@ package(snakebite.frontends) struct DeclaredFunction {
     // runs, or none. An expression that nothing runs can call the function.
     package NodeIndex notRunnable;
     package bool isQueued;
+    // Whether another object has the code: a call goes to the symbol of the
+    // function.
+    package(snakebite.frontends) bool isElsewhere;
+    // How to call it then. Null until a call needs it.
+    package const(imported!"snakebite.ffi.callplan".CallPlan)* plan;
     // Whether something took the body for a valid one before all of it was
     // read.
     package bool isAssumedValid;
@@ -123,6 +128,7 @@ package Meaning functionMeaning(Lookup)(
     in ulong refs,
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.syntax.representation: Template;
     import snakebite.native.value: TypeFacts;
@@ -135,6 +141,7 @@ package Meaning functionMeaning(Lookup)(
     DeclaredFunction result = {
         instance: instance,
         returnsPlace: attributes.isRef,
+        isElsewhere: isDefinedElsewhere(elaboration, instance),
         // D does not count around a function that is no template.
         numAround: template_.form == Template.Form.function_
             ? 0
@@ -189,7 +196,10 @@ package Meaning functionMeaning(Lookup)(
         if (!isDefaultValid(elaboration, scope_, parameter.get))
             return Meaning.invalid;
         const type = scope_.parts!ParameterParts(node).type;
-        if (!elaboration.isOfFunctions(parameter.get.type))
+        const storage = scope_.storageOf(node);
+        if (storage.isOut && !canBeOut(elaboration, parameter.get.type))
+            return Meaning.invalid;
+        if (storage.isLazy || !elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {
             const facts = factsOf(elaboration, parameter.get);
@@ -219,6 +229,23 @@ package Meaning functionMeaning(Lookup)(
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
+}
+
+
+// Whether a function can give a value of `type` to an `out` parameter: first it
+// gets the initial value.
+private bool canBeOut(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    enum fixed =
+        Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
+    return !(type.qualifiers & fixed)
+        && (!elaboration.kindOf(type).isAggregate
+            || hasDefault(elaboration, type));
 }
 
 
@@ -312,7 +339,7 @@ package bool demandBody(Lookup)(
 ) {
     // `auto`: its state changes.
     auto function_ = &elaboration.functionAt(index);
-    if (elaboration.templateOf(function_.instance).block.isNone)
+    if (function_.isElsewhere)
         return true;
     if (elaboration.numTests == 0
             && function_.state == DeclaredFunction.State.unread) {
@@ -359,6 +386,7 @@ private void compile(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const instance = elaboration.functionAt(index).instance;
@@ -369,8 +397,9 @@ private void compile(Lookup)(
     elaboration.checkStack(scope_, start);
     if (scope_.template_(template_).block.isNone)
         scope_.notImplemented(start, "a function with no body");
+    const isElsewhere = elaboration.functionAt(index).isElsewhere;
     const notRunnable = elaboration.functionAt(index).notRunnable;
-    if (!notRunnable.isNone)
+    if (!notRunnable.isNone && !isElsewhere)
         scope_.notImplemented(notRunnable, "a value of this type in a body");
 
     // The instances that the body asks for are in this one.
@@ -379,8 +408,29 @@ private void compile(Lookup)(
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
+    // Only what the body says of the function counts when another object has
+    // the code.
+    if (isElsewhere)
+        compileWith(elaboration, index, NoCode.init);
+    else
+        compileWith(elaboration, index, elaboration.newWriter);
+}
+
+
+// Reads the body of the function, whose code goes to `writer`.
+private void compileWith(Lookup, Writer)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+    Writer writer,
+) {
+    const instance = elaboration.functionAt(index).instance;
+    const scope_ = elaboration.scopeOf(instance);
+    const template_ =
+        scope_.template_(elaboration.instance(instance).template_);
+    const attributes = template_.attributes;
+    const start = template_.calledWith;
     // `auto`: the reading moves the writer.
-    auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
+    auto reading = readingOf(elaboration, scope_, writer);
     reading.beginFrame(elaboration.functionAt(index).frame);
     const isValid = readBody(reading, index);
 
@@ -405,7 +455,8 @@ private void compile(Lookup)(
     function_.findings.returnType = reading.findings.returnType;
     if (isInferred(elaboration, index))
         function_.findings = withPromises(reading.findings, attributes);
-    elaboration.complete(index, reading.writer);
+    static if (reading.hasCode)
+        elaboration.complete(index, reading.writer);
 }
 
 
@@ -479,6 +530,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
                 reading.source.template_(template_).calledWith,
             );
     }
+    beginOut(reading, function_);
     reading.body_ = reading.source.bodyOf(template_);
     reading.isOfConstructor = isInConstructor(reading);
 
@@ -504,6 +556,30 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         reading.returnVoid;
     }
     return !reading.isInvalid;
+}
+
+
+// Gives each `out` parameter its first value.
+private void beginOut(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
+
+    const first = function_.firstParameter + function_.hasThis;
+    uint numDone;
+    foreach (node; reading.source.calledWith(
+        reading.elaboration.instance(function_.instance).template_,
+    )) {
+        const parameter =
+            reading.elaboration.parameters[first + numDone++];
+        if (!reading.source.storageOf(node).isOut)
+            continue;
+        reading.store(
+            Value.ofInitial(parameter.type),
+            CodeWriter.placeBehind(parameter.offset),
+        );
+    }
 }
 
 
