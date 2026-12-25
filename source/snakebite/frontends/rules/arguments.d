@@ -4,7 +4,8 @@ module snakebite.frontends.rules.arguments;
 private:
 
 
-import snakebite.frontends.rules.deduction: Parameters, specialised;
+import snakebite.frontends.rules.deduction:
+    checkOnce, Parameters, specialised;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
@@ -113,6 +114,8 @@ private Nullable!Match ownMatch(Lookup)(
 package bool isDependent(in Parameters parameters, in MemberSlot slot)
     @safe @nogc nothrow pure
 {
+    if (parameters.areOfTest)
+        return false;
     const scope_ = parameters.scope_;
     foreach (node; parameters.nodes.save) {
         const use = scope_.node(node).parameterUse;
@@ -164,8 +167,11 @@ private Match typeMatch(Lookup)(
         elaboration.bind(scope_, slot, argument.meaning);
     // `T : T*` gives `T` the type that the pointer points to. When also
     // another parameter has `T` in it, `T` has to be the argument.
-    else if (known != argument.meaning && isDependent(parameters, slot))
-        return Match.none;
+    else if (isDependent(parameters, slot)) {
+        if (known != argument.meaning)
+            return Match.none;
+        checkOnce(elaboration, scope_, node, type);
+    }
     return match;
 }
 
@@ -190,8 +196,11 @@ private Match boundTo(Lookup)(
 ) {
     const slot = scope_.node(node).parameterUse.slot;
     const known = elaboration.meaningIn(scope_, slot);
-    if (known != Meaning.open)
+    if (known != Meaning.open) {
+        if (known == meaning && meaning.isType)
+            checkOnce(elaboration, scope_, node, meaning.type);
         return known == meaning ? match : Match.none;
+    }
     elaboration.bind(scope_, slot, meaning);
     return match;
 }
