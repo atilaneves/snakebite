@@ -535,7 +535,7 @@ package Nullable!Match matchOf(Lookup)(
     in bool isRef,
 ) {
     import snakebite.frontends.rules.typeconversions: conversionOf;
-
+    import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.comparison: min;
 
     if (from == to)
@@ -557,9 +557,12 @@ package Nullable!Match matchOf(Lookup)(
             : Nullable!Match.init;
     }
     // A value can fit in a narrower type, and a new value can become
-    // `immutable`.
-    const isCertain = match != Match.none
-        || elaboration.kindOf(from) != elaboration.kindOf(to);
+    // `immutable`, also when it is an array that converts to a slice.
+    const kind = elaboration.kindOf(from);
+    const wanted = elaboration.kindOf(to);
+    const isSliced = kind == TypeTable.Kind.staticArray
+        && wanted == TypeTable.Kind.dynamicArray;
+    const isCertain = match != Match.none || (kind != wanted && !isSliced);
     return isCertain ? Nullable!Match(match) : Nullable!Match.init;
 }
 

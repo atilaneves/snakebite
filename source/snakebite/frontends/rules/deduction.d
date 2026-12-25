@@ -127,13 +127,18 @@ package Match deducedArgument(Lookup)(
     const own = isRef ? type : elaboration.ofCopy(type);
     if (item.isInout && hasInnerInout(scope_, node))
         scope_.notImplemented(node, "an `inout` inside another one");
-    if (item.isInout)
+    if (item.isInout) {
+        const isOwnInout = (own.qualifiers & Qualifiers.inout_) != 0;
+        const replaced = isOwnInout
+            ? Qualifiers.inout_
+            : own.qualifiers & (Qualifiers.const_ | Qualifiers.immutable_);
         return deduced(
             elaboration,
             parameters,
             scope_.firstChild(node),
-            own.unqualified,
+            elaboration.without(own, cast(Qualifiers) replaced),
         );
+    }
     if (own.isAny(BasicType.null_) && item.kind == Node.Kind.slice)
         scope_.notImplemented(node, "`null` for a parameter that is a slice");
     const kind = elaboration.kindOf(own);

@@ -234,7 +234,8 @@ private Value otherConverted(Reading)(
         // and a slice with a known length a static array.
         const isUnknown = from == to || to == TypeTable.Kind.enum_
             || to == TypeTable.Kind.struct_ || to == TypeTable.Kind.union_
-            || to == TypeTable.Kind.staticArray;
+            || to == TypeTable.Kind.staticArray
+            || (from == TypeTable.Kind.staticArray && !value.hasAddress);
         if (isUnknown && !value.type.isAny(BasicType.void_))
             reading.notImplemented(node, "this conversion of a value");
         return reading.invalid;

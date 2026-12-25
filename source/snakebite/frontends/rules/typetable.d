@@ -315,6 +315,29 @@ package(snakebite.frontends) struct TypeTable {
         }
     }
 
+    // `type` without the qualifiers `removed`, also in what it is made of with
+    // `[]` or `*`.
+    package Type without(in Type type, in Qualifiers removed) {
+        if (removed == Qualifiers.none)
+            return type;
+        const own = cast(Qualifiers) (type.qualifiers & ~removed);
+        final switch (kindOf(type)) with (Kind) {
+            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+                return Type(type.index, own);
+            case pointer:
+                const next = without(nextOf(type), removed);
+                return qualified(pointerTo(next), own);
+            case dynamicArray:
+                return qualified(arrayOf(without(nextOf(type), removed)), own);
+            case staticArray:
+                const next = without(nextOf(type), removed);
+                return staticArrayOf(next, lengthOf(type));
+            case associativeArray:
+                const value = without(nextOf(type), removed);
+                return qualified(associativeArrayOf(value, keyOf(type)), own);
+        }
+    }
+
     // `type` as D gives it to a copy of a value: a copy of a pointer or of a
     // slice can change, but not what it refers to.
     package Type ofCopy(in Type type) const @nogc {
