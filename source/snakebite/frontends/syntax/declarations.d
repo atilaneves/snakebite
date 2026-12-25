@@ -573,8 +573,9 @@ private void aggregate(ref Parser parser) @safe {
     }
     parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
-    fieldsUntilClose(parser);
+    // The fields can use the name, as in `S* next;`.
     setSlot(parser, aggregate, name);
+    fieldsUntilClose(parser);
     parser.close(aggregate);
 }
 

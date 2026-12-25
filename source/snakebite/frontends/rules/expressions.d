@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.arrays: elementsAssignment, literalOf;
 import snakebite.frontends.rules.assignments:
-    compoundAssignment, Kept, step, usedAssignment;
+    assignment, compoundAssignment, Kept, step, usedAssignment;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
@@ -40,14 +40,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
-        case assign: {
-            if (item.operator != Operator.none)
-                return compoundAssignment(reading, node);
-            const target = reading.node(reading.firstChild(node));
-            return target.kind == slice
-                ? elementsAssignment(reading, node)
-                : usedAssignment(reading, node);
-        }
+        case assign:
+            return assigned(reading, node, Kept.newValue);
         case conditional, andAnd, orOr: {
             const value = item.kind == conditional
                 ? conditionalValue(reading, node)
@@ -94,6 +88,23 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// Writes the assignment at `node` and gives the value that `kept` says.
+package Value assigned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    if (reading.node(node).operator != Operator.none)
+        return compoundAssignment(reading, node, kept);
+    const target = reading.node(reading.firstChild(node));
+    if (target.kind == Node.Kind.slice)
+        return elementsAssignment(reading, node);
+    return kept == Kept.none
+        ? assignment(reading, node, kept)
+        : usedAssignment(reading, node);
 }
 
 

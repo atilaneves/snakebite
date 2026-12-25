@@ -25,6 +25,15 @@ package struct Loop {
 }
 
 
+// The code of one part of an expression.
+package struct Code {
+    package CodeWriter.Part place;
+    alias place this;
+    // Whether it has an effect: see `Reading.runsOnceSince`.
+    package bool runsOnce;
+}
+
+
 // What the rules give an instruction for the place of a result that
 // `Reading.store` places later.
 package enum unplaced = CodeWriter.Destination.init;
@@ -90,8 +99,9 @@ package struct Reading(Lookup, Writer) {
     // How many calls the code has that dmd takes as able to throw. It takes a
     // call of a function in its own body as one that cannot.
     private size_t _numThrowing;
-    // How many checks the code has that call a hook when they fail.
-    private size_t _numChecks;
+    // How many operations the code has for which dmd makes a call or an
+    // assignment that the source does not show.
+    private size_t _numHidden;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -215,7 +225,7 @@ package struct Reading(Lookup, Writer) {
         private size_t _numEffects;
         private size_t _numPureCalls;
         private size_t _numThrowing;
-        private size_t _numChecks;
+        private size_t _numHidden;
     }
 
     package Mark mark() {
@@ -224,7 +234,7 @@ package struct Reading(Lookup, Writer) {
             _numEffects,
             _numPureCalls,
             _numThrowing,
-            _numChecks,
+            _numHidden,
         );
     }
 
@@ -234,23 +244,32 @@ package struct Reading(Lookup, Writer) {
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
-        _numChecks = mark._numChecks;
+        _numHidden = mark._numHidden;
     }
 
     // The code since `mark`.
-    package CodeWriter.Part codeSince(in Mark mark) const
-        @safe @nogc nothrow pure
-    {
-        return CodeWriter.Part(mark._code.position, writer.position);
+    package Code codeSince(in Mark mark) const @safe @nogc nothrow pure {
+        const place = CodeWriter.Part(mark._code.position, writer.position);
+        return Code(place, runsOnceSince(mark));
+    }
+
+    // Writes `code` again, for a second evaluation of its expression.
+    package void repeat(in Code code) {
+        import snakebite.failure.report: internalFailure;
+
+        if (code.runsOnce)
+            internalFailure("an expression with an effect runs again");
+        writer.repeat(code.place);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd
-    // evaluates one time, before its first use: it has an assignment, a call or
-    // a check of a range. dmd evaluates another expression at each use.
+    // evaluates one time, before its first use: it has an assignment or a call,
+    // also one that the source does not show (`addHidden`). dmd evaluates
+    // another expression at each use.
     package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
         return _numEffects != mark._numEffects
             || _numPureCalls != mark._numPureCalls
-            || _numChecks != mark._numChecks;
+            || _numHidden != mark._numHidden;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -284,9 +303,11 @@ package struct Reading(Lookup, Writer) {
         ++_numThrowing;
     }
 
-    // The code gets a check that calls a hook when it fails.
-    package void addCheck() @safe @nogc nothrow pure {
-        ++_numChecks;
+    // The code gets an operation for which dmd makes a call or an assignment
+    // that the source does not show: a check calls a hook when it fails, and a
+    // comparison of memory calls `memcmp`.
+    package void addHidden() @safe @nogc nothrow pure {
+        ++_numHidden;
     }
 
     // The code gets an operation with a side effect.
