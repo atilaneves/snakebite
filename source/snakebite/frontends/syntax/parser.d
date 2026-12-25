@@ -4,6 +4,7 @@ module snakebite.frontends.syntax.parser;
 private:
 
 
+import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
@@ -119,11 +120,12 @@ package(snakebite.frontends) struct Parser {
     package Nullable!Visibility outerVisibility;
     package ConditionIndex outerCondition;
     package bool isDiscarded;
-    // Whether the module is one of a library: another compile accepted it.
-    package(snakebite.frontends) bool isTrusted;
     // The visibility among the attributes of the declaration that the parser
     // reads, or null.
     package Nullable!Visibility ownVisibility;
+    // Where the attributes start that the source gives the `unittest` that the
+    // parser reads, after the `@` of each.
+    package Column!uint sourceAttributes;
 
     // The attributes that the text around the position gives each function.
     package FunctionAttributes outerAttributes;
@@ -134,7 +136,7 @@ package(snakebite.frontends) struct Parser {
 
     // Whether the text is one of a module that the program imports: it has no
     // error.
-    package bool isImported;
+    package(snakebite.frontends) bool isImported;
 
     // What the modules of this package that read a part of the text use.
 
@@ -881,7 +883,7 @@ package(snakebite.frontends) struct Parser {
         if (isInvalid)
             return;
         // The file of a library has no error.
-        if (!isTrusted)
+        if (!isImported)
             foreach (index; first.value .. nextNode.value) {
                 const place = NodeIndex(index);
                 if (_syntax.node(place).kind == Node.Kind.missing)

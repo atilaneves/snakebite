@@ -18,7 +18,7 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex module_,
 ) {
-    import snakebite.frontends.rules.compiletime: staticCondition;
+    import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
     import snakebite.frontends.rules.names: isActive;
 
     const scope_ = elaboration.scopeOf(module_);
@@ -55,6 +55,10 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
         if (truth.isNull || !truth.get)
             return Validity.invalid;
     }
+    foreach (attribute; scope_.sourceAttributes)
+        if (isActive(elaboration, scope_, attribute.condition)
+                && !meaningOf(elaboration, scope_, attribute.node).isValid)
+            return Validity.invalid;
     return checkFunctions(elaboration, scope_)
         ? Validity.valid
         : Validity.invalid;

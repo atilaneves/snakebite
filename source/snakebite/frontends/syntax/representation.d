@@ -1518,8 +1518,8 @@ package(snakebite.frontends) enum Visibility : ubyte {
 }
 
 
-// A `static assert` of a module.
-package(snakebite.frontends) struct StaticAssert {
+// A node of a module that can be in a `static if`.
+package(snakebite.frontends) struct ConditionalNode {
     package(snakebite.frontends) NodeIndex node;
     // The innermost condition around it, or none.
     package(snakebite.frontends) ConditionIndex condition;
@@ -1631,7 +1631,9 @@ package(snakebite.frontends) struct Representation {
     private Column!char _text;
     private Column!(Block, BlockIndex) _blocks;
     private Column!(Declaration, DeclarationIndex) _declarations;
-    private Column!StaticAssert _staticAsserts;
+    private Column!ConditionalNode _staticAsserts;
+    // The attributes that the source gives the `unittest` blocks.
+    private Column!ConditionalNode _sourceAttributes;
     // The first declaration of the module with each name.
     private NumberTable!(NameIndex, DeclarationIndex) _members;
     private NumberTable!(IdentifierNumber, NameIndex) _nameOf;
@@ -2263,11 +2265,23 @@ package(snakebite.frontends) struct Representation {
         return Children(&this, first, _nodes.next);
     }
 
-    package void addStaticAssert(in StaticAssert assert_) @safe nothrow pure {
+    package void addStaticAssert(in ConditionalNode assert_) @safe nothrow pure {
         _staticAsserts.put(assert_);
     }
 
-    package(snakebite.frontends) const(StaticAssert)[] staticAsserts() const
+    package void addSourceAttribute(in ConditionalNode attribute)
+        @safe nothrow pure
+    {
+        _sourceAttributes.put(attribute);
+    }
+
+    package(snakebite.frontends) const(ConditionalNode)[] sourceAttributes()
+        const return @safe @nogc nothrow pure
+    {
+        return _sourceAttributes.items;
+    }
+
+    package(snakebite.frontends) const(ConditionalNode)[] staticAsserts() const
         return @safe @nogc nothrow pure
     {
         return _staticAsserts.items;

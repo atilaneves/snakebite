@@ -927,13 +927,84 @@ private Attribute readNamedAttribute(
             // Only `__traits(getAttributes)` can see such an attribute, and
             // this frontend stops at that trait. When it reads the trait, it
             // must not go past the attributes of an imported module here.
-            if (!parser.isImported)
-                parser.missing("this attribute of a function");
+            if (!parser.isImported) {
+                if (parser.isInTemplate || !isBeforeUnitTest(parser))
+                    parser.missing("this attribute of a function");
+                parser.sourceAttributes.put(parser.token.start);
+            }
             skipSourceAttribute(parser);
             return Attribute.storageClass;
     }
     parser.advance;
     return Attribute.storageClass;
+}
+
+
+// Whether only attributes are between the `@` before the position and a
+// `unittest`.
+private bool isBeforeUnitTest(ref Parser parser) @safe {
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    // Not `auto`, which is `const` here: it goes over the attributes.
+    Token next = parser.token;
+    // What is after a `@`, up to the next attribute.
+    bool skipAttribute() {
+        if (next.isName)
+            next = lexer.next;
+        if (next == Token.Kind.bang) {
+            next = lexer.next;
+            if (next != Token.Kind.parenOpen)
+                next = lexer.next;
+        }
+        if (next != Token.Kind.parenOpen)
+            return true;
+        if (!lexer.skipGroup)
+            return false;
+        next = lexer.next;
+        return true;
+    }
+    if (!skipAttribute)
+        return false;
+    while (true) {
+        if (next == Keyword.unittest_)
+            return true;
+        const isPlain = next == Keyword.pure_ || next == Keyword.nothrow_;
+        if (!isPlain && next != Token.Kind.at_)
+            return false;
+        next = lexer.next;
+        if (!isPlain && !skipAttribute)
+            return false;
+    }
+}
+
+
+// Reads the attribute of a `unittest` whose text after the `@` is at the byte
+// `start`. D evaluates it also when nothing asks for it.
+package void sourceAttribute(ref Parser parser, in uint start) @safe {
+    parser.moveTo(start);
+    const isList = parser.token == Token.Kind.parenOpen;
+    if (!isList)
+        return addSourceAttribute(parser);
+    parser.advance;
+    if (parser.token == Token.Kind.parenClose)
+        return parser.fail;
+    while (!parser.isInvalid && parser.token != Token.Kind.parenClose) {
+        addSourceAttribute(parser);
+        if (parser.token != Token.Kind.parenClose)
+            parser.expect(Token.Kind.comma);
+    }
+}
+
+
+private void addSourceAttribute(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.representation: ConditionalNode;
+
+    const node = parser.nextNode;
+    parser.wholeAssignment;
+    if (!parser.isInvalid && !parser.isDiscarded)
+        parser.addSourceAttribute(
+            ConditionalNode(node, parser.outerCondition),
+        );
 }
 
 

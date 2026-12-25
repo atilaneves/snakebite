@@ -12,8 +12,8 @@ import snakebite.frontends.syntax.numbers:
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Condition, Declaration, EnumConstantParts, ForeachUse, FunctionAttributes,
-    Node, StaticAssert, StaticVariableParts, Template, TemplateParts,
+    Condition, ConditionalNode, Declaration, EnumConstantParts, ForeachUse, FunctionAttributes,
+    Node, StaticVariableParts, Template, TemplateParts,
     TypeKeyword, Visibility;
 import snakebite.frontends.syntax.templates:
     declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
@@ -28,7 +28,6 @@ package(snakebite.frontends) Validity parseDeclaration(
     in DeclarationIndex index,
 ) @safe {
     const start = parser.declaration(index).start;
-    parser.isImported = true;
     parser.outerAttributes =
         attributesOf(parser, parser.declaration(index).group);
     parser.moveTo(start);
@@ -94,6 +93,7 @@ package void conditionInParentheses(ref Parser parser) @safe {
 // Reads a declaration of a module of the program, or attributes and the
 // declarations in the `{}` after them.
 package void moduleDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: sourceAttribute;
     import snakebite.frontends.syntax.skimmer: readImport;
 
     if (startsImport(parser)) {
@@ -111,7 +111,7 @@ package void moduleDeclaration(ref Parser parser) @safe {
         if (next == Keyword.assert_) {
             staticAssert(parser);
             if (!parser.isDiscarded && !parser.isInvalid)
-                parser.addStaticAssert(StaticAssert(node, parser.outerCondition));
+                parser.addStaticAssert(ConditionalNode(node, parser.outerCondition));
             return;
         }
         if (next == Keyword.if_)
@@ -123,6 +123,7 @@ package void moduleDeclaration(ref Parser parser) @safe {
     const outer = parser.outerAttributes;
     const outerVisibility = parser.outerVisibility;
     parser.ownVisibility.nullify;
+    parser.sourceAttributes.truncate(0);
     const of = moduleMember(parser);
     const visibility = parser.ownVisibility.isNull
         ? outerVisibility
@@ -136,6 +137,15 @@ package void moduleDeclaration(ref Parser parser) @safe {
         parser.expect(Token.Kind.braceClose);
         parser.outerAttributes = outer;
         parser.outerVisibility = outerVisibility;
+        return;
+    }
+    if (parser.sourceAttributes.length != 0 && !parser.isInvalid) {
+        const next = parser.token.start;
+        foreach (attribute; parser.sourceAttributes.items)
+            sourceAttribute(parser, attribute);
+        if (!parser.isInvalid)
+            parser.moveTo(next);
+        // Only a `unittest` has them.
         return;
     }
     if (parser.isInvalid || parser.isDiscarded)
