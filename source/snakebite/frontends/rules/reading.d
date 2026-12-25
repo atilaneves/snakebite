@@ -405,9 +405,11 @@ package struct Reading(Lookup, Writer) {
         _numChecks = mark._numChecks;
     }
 
-    // Whether there is an instruction since `mark`.
-    package bool hasCodeSince(in Mark mark) const @safe @nogc nothrow pure {
-        return writer.numInstructions != mark._code.numInstructions;
+    // The code since `mark`.
+    package CodeWriter.Part codeSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return CodeWriter.Part(mark._code.position, writer.position);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd

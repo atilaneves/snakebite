@@ -1063,12 +1063,21 @@ package(snakebite.frontends) struct FunctionAttributes {
     // `scope` and `return`, as for a parameter: they are for `this`.
     package(snakebite.frontends) bool isScope;
     package(snakebite.frontends) bool isReturn;
+    // Whether that is a `return scope`: the result can have the addresses in
+    // the object, and not the one of the object.
     package(snakebite.frontends) bool isReturnScope;
     // The calling convention, or `default_` when the text names none: it is
     // that of D then.
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
     // The name that the text gives the symbol of the function, or none.
     package(snakebite.frontends) NameIndex symbolName;
+
+    // Whether the result can have the address of the object.
+    package(snakebite.frontends) bool givesObject() const
+        @safe @nogc nothrow pure
+    {
+        return isReturn && !isReturnScope;
+    }
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const

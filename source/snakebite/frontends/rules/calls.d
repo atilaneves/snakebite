@@ -12,14 +12,16 @@ import snakebite.frontends.rules.lifetimes:
     addUnowned, argumentOf, hasLifetime, kept;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.nativecalls: GivenArguments;
 import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.reading: Effects, Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
-import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Access, Owner, Value;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Access, joined, Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
+import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, Node, Qualifiers, Safety;
 import std.typecons: nullable, Nullable;
 
 
@@ -578,7 +580,6 @@ private Taken takenBy(Lookup)(
     in uint index,
     in Value argument,
 ) {
-    import snakebite.frontends.rules.typetable: TypeTable;
     import std.range: dropExactly, walkLength;
 
     const isArray =
@@ -733,7 +734,7 @@ private Value invoked(Reading)(
 ) {
     import snakebite.frontends.rules.functions: isInferred;
     import snakebite.frontends.rules.nativecalls:
-        GivenArguments, isUntypedVariadicOfC, promoted, writeNativeCall;
+        isUntypedVariadicOfC, promoted;
     import snakebite.frontends.syntax.representation: Template;
     import std.algorithm.comparison: max;
 
@@ -747,6 +748,11 @@ private Value invoked(Reading)(
         return reading.invalid;
     if (function_.hasThis && !hasReceiver)
         return reading.invalid;
+    if (keepsPlace(*elaboration, function_))
+        reading.notImplemented(
+            node,
+            "a constructor that is `return` or has such a `ref` parameter",
+        );
     if (hasReceiver && !function_.hasThis)
         dropReceiver(reading, node, firstCalled);
     const numGiven = elaboration.callArguments.length - firstCalled;
@@ -771,7 +777,7 @@ private Value invoked(Reading)(
         elaboration.addCallArgument(default_);
     }
 
-    const isOfOwn = passArguments(reading, function_, actual, firstCalled);
+    const owners = passArguments(reading, function_, actual, firstCalled);
     foreach (i; function_.numParameters .. numGiven) {
         if (reading.isInvalid)
             return Value.init;
@@ -792,33 +798,118 @@ private Value invoked(Reading)(
         reading.addThrow;
 
     const type = withActual(*elaboration, function_.returnType, actual);
-    static if (Reading.hasCode) {
-        if (function_.isCompiled) {
-            const result = writeNativeCall(
-                reading,
-                index,
-                type,
-                GivenArguments(
-                    firstCalled,
-                    max(function_.numParameters, numGiven),
-                ),
-            );
-            if (type.isAny(BasicType.void_))
-                return Value.init;
-            if (function_.returnsPlace)
-                return ofPlaceReturned(result.place, type, isOfOwn);
-            addUnowned(reading, result, node);
-            return result;
-        }
-    }
-    const place = writeCall(reading, function_, type, firstCalled);
+    const given = GivenArguments(
+        firstCalled,
+        max(function_.numParameters, numGiven),
+    );
+    // `auto`: it gets the owner of what it refers to.
+    auto result = resultOfCall(reading, index, type, given);
     if (type.isAny(BasicType.void_))
         return Value.init;
     if (function_.returnsPlace)
-        return ofPlaceReturned(place, type, isOfOwn);
-    const result = reading.lastResult(type);
+        return ofPlaceReturned(result.place, type, owners.ofAll);
+    // Outside a `@safe` function, D lets a function return what a parameter
+    // that takes a value refers to.
+    const isInSafe = reading.promises.safety == Safety.safe;
+    const owner = isInSafe ? owners.ofAll : owners.ofPlaces;
+    if (owner != Owner.other && canReturnAddress(*elaboration, index, type)) {
+        // What the caller has can go back to it, but not from a `@safe`
+        // function.
+        if (owner == Owner.caller && !isInSafe)
+            reading.findings.givesAddress = true;
+        else
+            result.points = Owner.unknown;
+    }
     addUnowned(reading, result, node);
     return result;
+}
+
+
+// Writes the call of the function `index`, which returns `type`, with the
+// values that `passArguments` made. Gives the result, or the place that the
+// function returns.
+private Value resultOfCall(Reading)(
+    ref Reading reading,
+    in FunctionIndex index,
+    in Type type,
+    in GivenArguments given,
+) {
+    import snakebite.frontends.rules.nativecalls: writeNativeCall;
+
+    // `auto`: a call can give it a plan.
+    auto function_ = &reading.elaboration.functionAt(index);
+    static if (Reading.hasCode)
+        if (function_.isCompiled)
+            return writeNativeCall(reading, index, type, given);
+    const place = writeCall(reading, *function_, type, given.first);
+    return function_.returnsPlace
+        ? Value.ofStorage(place, type)
+        : reading.lastResult(type);
+}
+
+
+// Whether `function_` is a constructor whose value can have the address of its
+// own place or of an argument. D says so with `return`.
+private bool keepsPlace(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref const(DeclaredFunction) function_,
+) {
+    import snakebite.frontends.rules.constructors: isConstructor;
+    import std.algorithm.searching: any;
+    import std.range: dropOne;
+
+    const scope_ = elaboration.scopeOf(function_.instance);
+    const template_ = elaboration.instance(function_.instance).template_;
+    const attributes = &scope_.template_(template_).attributes;
+    if (!attributes.givesObject && !saysWhere(scope_, template_))
+        return false;
+    const isOne = isConstructor(scope_, template_);
+    return isOne && (attributes.givesObject || elaboration
+        .parametersOf(function_).dropOne.any!(each => each.isRef));
+}
+
+
+// Whether a parameter of the function says where the address in its argument
+// can go.
+private bool saysWhere(in Scope scope_, in TemplateIndex function_)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.searching: any;
+
+    return scope_.calledWith(function_).any!((node) {
+        const storage = scope_.storageOf(node);
+        return storage.isScope || storage.isReturn;
+    });
+}
+
+
+// Whether the result of the function `index`, which has the type `type`, can
+// have the address of an argument. The body says it when D infers the
+// attributes of the function.
+private bool canReturnAddress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+    in Type type,
+) {
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+    import snakebite.frontends.rules.layouts: canHoldAddress, innermost;
+
+    if (!canHoldAddress(elaboration, innermost(elaboration.types, type)))
+        return false;
+    const instance = elaboration.functionAt(index).instance;
+    const scope_ = elaboration.scopeOf(instance);
+    const template_ = elaboration.instance(instance).template_;
+    if (scope_.template_(template_).attributes.givesObject
+            || saysWhere(scope_, template_))
+        return true;
+    if (!isInferred(elaboration, index))
+        return false;
+    // A body that is not complete does not say it yet.
+    if (elaboration.functionAt(index).state
+            == DeclaredFunction.State.inProgress)
+        return true;
+    return readNow(elaboration, index)
+        && elaboration.functionAt(index).findings.givesAddress;
 }
 
 
@@ -839,16 +930,16 @@ private void dropReceiver(Reading)(
 }
 
 
-// What a function that returns `ref` gives. `isOfOwn` says that the place can
-// be one of a variable of the function that has the call.
+// What a function that returns `ref` gives. `owner` is that
+// of the storage that the function can get the address of.
 private Value ofPlaceReturned(
     in size_t place,
     in Type type,
-    in bool isOfOwn,
+    in Owner owner,
 ) @safe @nogc nothrow pure {
     // `auto`: it gets the owner.
     auto value = Value.ofStorage(place, type);
-    value.owner = isOfOwn ? Owner.unknown : Owner.other;
+    value.owner = owner == Owner.other ? Owner.other : Owner.unknown;
     value.isOfCall = true;
     return value;
 }
@@ -901,10 +992,17 @@ private Type withActual(Lookup)(
 }
 
 
+// Whose storage a function can get the address of from its arguments.
+private struct ArgumentOwners {
+    private Owner ofAll;
+    // Only from the `ref` parameters and `this`.
+    private Owner ofPlaces;
+}
+
+
 // Makes each argument of the call the value that the parameter of `function_`
-// gets. The result says whether the function can get the address of a variable
-// of the function that has the call.
-private bool passArguments(Reading)(
+// gets.
+private ArgumentOwners passArguments(Reading)(
     ref Reading reading,
     ref const(DeclaredFunction) function_,
     in Nullable!Qualifiers actual,
@@ -912,22 +1010,29 @@ private bool passArguments(Reading)(
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    bool isOfOwn;
+    ArgumentOwners owners;
     foreach (i, ref parameter; elaboration.parametersOf(function_)) {
         const type = withActual(*elaboration, parameter.type, actual);
         const place = firstCalled + cast(uint) i;
         const argument = &elaboration.callArguments[place];
         // An array becomes a slice of itself for a parameter that is a slice.
-        const isOwn = argument.value.owner != Owner.other
-            && (parameter.isRef || argument.value.type != type);
-        isOfOwn = isOfOwn || isOwn || argument.value.points != Owner.other;
+        const isSliced = argument.value.type != type && elaboration
+            .kindOf(argument.value.type) == TypeTable.Kind.staticArray;
+        if (parameter.isRef || isSliced) {
+            const isNew = !argument.value.hasAddress;
+            const ofPlace = isNew ? Owner.function_ : argument.value.owner;
+            owners.ofAll = owners.ofAll.joined(ofPlace);
+            if (parameter.isRef)
+                owners.ofPlaces = owners.ofPlaces.joined(ofPlace);
+        }
+        owners.ofAll = owners.ofAll.joined(argument.value.points);
         const isThis = function_.hasThis && i == 0;
         const value = passed(reading, *argument, type, parameter.isRef, isThis);
         if (reading.isInvalid)
-            return false;
+            return ArgumentOwners.init;
         elaboration.callArguments[place].value = value;
     }
-    return isOfOwn;
+    return owners;
 }
 
 
@@ -1115,7 +1220,6 @@ private Value passed(Reading)(
     in bool isThis = false,
 ) {
     import snakebite.frontends.rules.expressions: implicitlyConverted;
-    import snakebite.frontends.rules.typetable: TypeTable;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -1161,7 +1265,6 @@ package Nullable!Match matchOf(Lookup)(
 ) {
     import snakebite.frontends.rules.strings: isCharacter;
     import snakebite.frontends.rules.typeconversions: conversionOf;
-    import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.comparison: min;
 
     if (from == to)
@@ -1254,6 +1357,6 @@ private Value callOfLiteral(Reading)(
     if (called.type.isAny(BasicType.void_))
         return Value.init;
     return called.returnsPlace
-        ? ofPlaceReturned(/*place*/ 0, called.type, /*isOfOwn*/ true)
+        ? ofPlaceReturned(/*place*/ 0, called.type, Owner.unknown)
         : reading.lastResult(called.type);
 }
