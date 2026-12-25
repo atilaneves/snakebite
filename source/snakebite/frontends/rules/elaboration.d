@@ -4,12 +4,13 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
-import snakebite.frontends.rules.aggregates: Aggregate, Field, FieldIndex;
+import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
-    FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings, Symbol;
+    FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
+    Symbol;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -124,15 +125,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The functions whose body D checks after what asked for them.
     private Column!FunctionIndex _queue;
     private uint _numDone;
+    // See `noteImportedTwice`.
+    private Column!Meaning _importedTwice;
     // The parameters and the variables of the functions that the rules are
     // reading, the innermost last.
     package Column!(Local, LocalIndex) locals;
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
-    // What the code of the functions that the rules are reading reads and
-    // changes, the innermost function last.
-    package Column!(imported!"snakebite.frontends.rules.touches".Touch) touches;
     // The attributes of the function or the function literal that the rules are
     // reading, or none for an instance that is not in it. An expression that
     // only a test reads has to keep them, but not in a `typeof`.
@@ -144,9 +144,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Meaning indexedSequence;
     // How many instances are being made.
     package uint numInProgress;
-    // Whether a template made instances that are in each other until the limit
-    // of D. D then refuses the program, whatever asked for the first of them.
-    package(snakebite.frontends) bool hasEndlessTemplate;
     // The address of the stack where the compile started.
     private size_t _stackStart;
 
@@ -247,14 +244,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return isOfFunctions(this, type);
     }
 
-    // The address of the constant `value`.
-    package Address constantOf(in Value value) {
+    // The address of the constant `value` in the function of `scope_`.
+    package Address constantOf(in Scope scope_, in Value value) {
         import snakebite.frontends.rules.initials: writeImage, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.meanings: TypedValue;
 
         return _lookup.constant(
-            factsOf(this, value.type),
+            factsOf(this, scope_, value.type),
             (scope ubyte[] bytes) {
                 // Most constants are integers, so they get the short way.
                 if (value.isInteger)
@@ -262,6 +259,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
                 else
                     writeImage(
                         this,
+                        scope_,
                         TypedValue(value.type, value.constant),
                         bytes,
                     );
@@ -271,7 +269,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The address of the text of the string constant `value`.
     package auto addressOfText(
-        in imported!"snakebite.frontends.rules.value".Value value,
+        in Value value,
     ) {
         return _lookup.textAddress(value.text, textAt(value.text));
     }
@@ -355,6 +353,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         );
     }
 
+    // Whether `symbol` stands for all the templates of its name and there is
+    // only one.
+    package bool hasOneTemplate(in Symbol symbol) {
+        const first = scopeOf(symbol.module_).template_(symbol.template_);
+        return !symbol.isAlone && first.nextOverload.isNone;
+    }
+
     // The instance that has the slot of `use` in `scope_`.
     package InstanceIndex ownerOf(in Scope scope_, in SlotUse use) const
         @safe @nogc nothrow pure
@@ -423,6 +428,47 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     ) @safe nothrow pure {
         return _instances
             .addRequest(hash, symbol, heldFrom(first), instance);
+    }
+
+    // The use at `node` of the template `symbol` needs a new instance. Ends the
+    // compile at the limit of dmd for the number of instances that are in each
+    // other. dmd does the same, whatever asked for the first of them.
+    package void checkDepth(
+        in Scope scope_,
+        in NodeIndex node,
+        in Meaning symbol,
+    ) {
+        import std.conv: text;
+
+        enum maxNested = 500;
+        if (numInProgress < maxNested)
+            return;
+        const template_ = symbolOf(symbol);
+        const owner = scopeOf(template_.module_);
+        const name = owner.template_(template_.template_).name;
+        scope_.refuse(
+            node,
+            text(
+                "template instance of `",
+                spellingOf(owner.identifierOf(name)),
+                "` recursive expansion exceeded allowed nesting limit",
+            ),
+        );
+    }
+
+    // Two imports of one module give the same name to the template `symbol`.
+    // For dmd the name is then a set of overloads, which has a size, and which
+    // is not the same as the template.
+    package void noteImportedTwice(in Meaning symbol) @safe nothrow pure {
+        _importedTwice.put(symbol);
+    }
+
+    package bool isImportedTwice(in Meaning meaning) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind;
+
+        return _importedTwice.items.canFind(meaning);
     }
 
     // Something asks at `node` for a new instance, for which the rules can ask

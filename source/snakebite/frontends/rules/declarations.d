@@ -8,6 +8,7 @@ import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
+import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -119,6 +120,10 @@ package Meaning aliasedMeaning(Lookup)(
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.traits)
         scope_.notImplemented(node, "an alias of a value that a trait gives");
+    // D permits it when the item is the name of a constant. The rules do not
+    // know of an item if it was a name.
+    if (kind == Node.Kind.index)
+        scope_.notImplemented(node, "an alias of a value in a sequence");
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
@@ -156,10 +161,14 @@ package Meaning constantMeaning(Lookup)(
                 valueNode,
                 "a constant with no value in a module that has a test",
             );
+        if (!value.isValue)
+            return Meaning.invalid;
+        const type = elaboration.valueOf(value).type;
+        // A trait does not see such a constant as a function.
+        if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+            scope_.notImplemented(valueNode, "a constant that is a function");
         // Only a parameter or a variable of a function can be `inout`.
-        const isInvalid = !value.isValue
-            || elaboration.hasInout(elaboration.valueOf(value).type);
-        return isInvalid ? Meaning.invalid : value;
+        return elaboration.hasInout(type) ? Meaning.invalid : value;
     }
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull || elaboration.hasInout(type.get))
@@ -299,7 +308,7 @@ package bool isValidFunction(Lookup)(
 ) {
     import snakebite.frontends.rules.functions: demandBody;
     import snakebite.frontends.rules.meanings: Symbol;
-    import snakebite.frontends.rules.plainfunctions: checkOthers;
+    import snakebite.frontends.rules.plainfunctions: isRepeated;
     import snakebite.frontends.rules.requests: plainFunction;
     import snakebite.frontends.syntax.representation: Template;
 
@@ -310,7 +319,8 @@ package bool isValidFunction(Lookup)(
         plainFunction(elaboration, scope_, node, set, template_);
     if (!meaning.isValid)
         return false;
-    checkOthers(elaboration, scope_, set, meaning.function_);
+    if (isRepeated(elaboration, scope_, set, meaning.function_))
+        return false;
     return demandBody(elaboration, meaning.function_);
 }
 
@@ -354,9 +364,12 @@ private bool declareMember(Lookup)(
         return true;
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
-        scope_.notImplemented(node, "a second declaration of this name");
+        scope_.notImplemented(node, secondDeclaration);
     return false;
 }
+
+
+package enum secondDeclaration = "a second declaration of this name";
 
 
 // Stops when an instance can be without one of the overloads of the template
@@ -447,9 +460,9 @@ private bool isValidParameter(Lookup)(
             checkParameterType(parameters, parts.type);
             return true;
         case alias_:
-            const special = parts.specialisation;
-            return scope_.isAbsent(special) || parameters.areIn(special)
-                || meaningOf(elaboration, scope_, special).isValid;
+            const pattern = parts.specialisation;
+            return scope_.isAbsent(pattern) || parameters.areIn(pattern)
+                || meaningOf(elaboration, scope_, pattern).isValid;
         case sequence:
             return true;
     }
@@ -482,15 +495,18 @@ private void checkParameterType(in Parameters parameters, in NodeIndex node)
         const use = scope_.node(parameter).parameterUse;
         if (use.kind != ParameterUse.Kind.type
                 && parameters.isIn(use.slot, node))
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
     }
     foreach (item; scope_.tree(node))
         if (item.kind != Node.Kind.slot && item.kind != Node.Kind.qualified
                 && item.kind != Node.Kind.pointer
                 && item.kind != Node.Kind.slice
                 && item.kind != Node.Kind.absent)
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
 }
+
+
+private enum typeOfValueParameter = "this type of a value parameter";
 
 
 // Gives the slot of the declaration at `node` its meaning.

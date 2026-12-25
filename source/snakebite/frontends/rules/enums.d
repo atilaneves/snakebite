@@ -8,6 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.members: membersOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.declarations: emptyEnum;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, EnumMemberParts, EnumTypeParts, Node, Qualifiers;
@@ -45,7 +46,7 @@ private Nullable!Type baseOf(Lookup)(
     const typeNode = scope_.parts!EnumTypeParts(node).type;
     const members = scope_.childrenAfter(node, typeNode);
     if (members.empty)
-        scope_.notImplemented(node, "an enum with no members");
+        scope_.notImplemented(node, emptyEnum);
     if (!scope_.isAbsent(typeNode)) {
         const type = typeAt(elaboration, scope_, typeNode);
         // dmd: "enum base type must not be `void`".

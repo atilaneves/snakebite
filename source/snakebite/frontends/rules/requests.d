@@ -199,7 +199,14 @@ private Meaning requested(Lookup)(
     if (known.isNone) {
         const request = elaboration.addRequest(hash, symbol, first);
         elaboration.checkStack(scope_, node);
-        return newMeaning(elaboration, symbol, request, arguments);
+        return newMeaning(
+            elaboration,
+            scope_,
+            node,
+            symbol,
+            request,
+            arguments,
+        );
     }
     const instance = elaboration.instanceOf(known);
     if (instance.isNone)
@@ -236,7 +243,7 @@ package Meaning holdArguments(Lookup)(
     if (!symbol.isSymbol)
         return Meaning.invalid;
     const first = elaboration.numHeld;
-    bool areFields;
+    bool canHaveFields;
     foreach (argument; scope_.childrenAfter(node, templateNode)) {
         const meaning = argumentMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
@@ -247,9 +254,9 @@ package Meaning holdArguments(Lookup)(
                 "an argument of a template that is a part of a function",
             );
         elaboration.holdEach(meaning);
-        areFields |= meaning.isField || meaning.isSequence;
+        canHaveFields |= meaning.isField || meaning.isSequence;
     }
-    if (areFields)
+    if (canHaveFields)
         holdFields(elaboration, scope_, node, first);
     return symbol;
 }
@@ -377,6 +384,8 @@ private Meaning unfinished(Lookup)(
 // `symbol`, with `arguments`.
 private Meaning newMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Meaning symbol,
     in RequestIndex request,
     in Arguments arguments,
@@ -385,18 +394,14 @@ private Meaning newMeaning(Lookup)(
     import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
-    // D stops the compile at this number of instances that are in each other.
-    enum maxNested = 500;
-
     // An instance is not in the function that asks for it.
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     const chosen = choose(elaboration, symbol, arguments);
-    const isTooDeep = elaboration.numInProgress == maxNested;
-    if (isTooDeep)
-        elaboration.hasEndlessTemplate = true;
-    if (chosen.isNone || isTooDeep) {
+    if (!chosen.isNone)
+        elaboration.checkDepth(scope_, node, symbol);
+    if (chosen.isNone) {
         // The instance only keeps the answer.
         const failed = Instance(symbol: symbol, result: Meaning.invalid);
         const index = elaboration.addInstance(failed, /*numSlots*/ 0);
@@ -445,7 +450,7 @@ private InstanceIndex sameInstance(Lookup)(
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
     const isOnly =
-        !template_.isOverloaded && !hasSpecialisation(scope_, index);
+        elaboration.hasOneTemplate(set) && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;

@@ -210,7 +210,14 @@ package struct TemplateScope {
         in uint start,
     ) {
         const slot = MemberSlot(_position.numSlots++);
-        put(TemplateName(identifier, slot, _position.level, kind, start));
+        const TemplateName name = {
+            identifier: identifier,
+            slot: slot,
+            level: _position.level,
+            kind: kind,
+            start: start,
+        };
+        put(name);
         return slot;
     }
 

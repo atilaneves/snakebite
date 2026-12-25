@@ -26,11 +26,11 @@ package TypedValue valueOfBytes(Lookup)(
     in ubyte[] bytes,
 ) {
     if (type.isBasic)
-        return ofImage(elaboration, type, bytes);
+        return ofImage(elaboration, scope_, type, bytes);
     // `auto`: it gets its bytes.
     auto image = new ubyte[bytes.length];
     copyImage(elaboration, scope_, node, type, bytes, image);
-    return ofImage(elaboration, type, image);
+    return ofImage(elaboration, scope_, type, image);
 }
 
 
@@ -69,7 +69,7 @@ private void copyImage(Lookup)(
             const length =
                 loadUnsigned(start + arrayLengthOffset, size_t.sizeof);
             const element = elaboration.nextOf(type);
-            const size = factsOf(elaboration, element).size;
+            const size = factsOf(elaboration, scope_, element).size;
             const text = textOf(
                 elaboration,
                 scope_,
@@ -96,7 +96,7 @@ private void copyImage(Lookup)(
             foreach (index; elaboration.aggregateOf(type).indices) {
                 const field = elaboration.field(index);
                 const start = cast(size_t) field.offset;
-                const end = start + factsOf(elaboration, field.type).size;
+                const end = start + factsOf(elaboration, scope_, field.type).size;
                 copyImage(
                     elaboration,
                     scope_,
@@ -153,7 +153,7 @@ private void writeElements(Lookup)(
         image[] = bytes;
         return;
     }
-    const size = factsOf(elaboration, element).size;
+    const size = factsOf(elaboration, scope_, element).size;
     for (size_t start = 0; start != bytes.length; start += size)
         copyImage(
             elaboration,
@@ -186,13 +186,14 @@ private TextIndex textOf(Lookup)(
 // The array of `type` whose elements have the images in `image`.
 package TypedValue ofElements(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
     in ubyte[] image,
 ) {
     import snakebite.frontends.rules.meanings: bitsOf;
 
     if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
-        return ofImage(elaboration, type, image);
+        return ofImage(elaboration, scope_, type, image);
     // An empty literal is `null`.
     if (image.length == 0)
         return TypedValue(type);
@@ -204,6 +205,7 @@ package TypedValue ofElements(Lookup)(
 // The value of `type` whose image is `image`.
 private TypedValue ofImage(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
     in ubyte[] image,
 ) {
@@ -225,7 +227,7 @@ private TypedValue ofImage(Lookup)(
         }
         case staticArray, struct_, union_: {
             // A value has only one form.
-            const text = isInitial(elaboration, type, image)
+            const text = isInitial(elaboration, scope_, type, image)
                 ? TextIndex.init
                 : elaboration.ofText(cast(const(char)[]) image);
             return TypedValue(type, bitsOf(text));
@@ -239,6 +241,7 @@ private TypedValue ofImage(Lookup)(
 
 private bool isInitial(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
     in ubyte[] image,
 ) {
@@ -246,7 +249,7 @@ private bool isInitial(Lookup)(
 
     // `auto`: it gets its bytes.
     auto initial = new ubyte[image.length];
-    writeInitial(elaboration, type, initial);
+    writeInitial(elaboration, scope_, type, initial);
     return image == initial;
 }
 
@@ -255,6 +258,7 @@ private bool isInitial(Lookup)(
 // byte `start`: a field or an element.
 package TypedValue partOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in TypedValue whole,
     in Type type,
     in size_t start,
@@ -262,19 +266,19 @@ package TypedValue partOf(Lookup)(
     import snakebite.frontends.rules.initials: writeImage;
     import snakebite.frontends.rules.layouts: factsOf;
 
-    const end = start + factsOf(elaboration, type).size;
+    const end = start + factsOf(elaboration, scope_, type).size;
     const isSlice =
         elaboration.kindOf(whole.type) == TypeTable.Kind.dynamicArray;
     if (isSlice) {
         const image = cast(const(ubyte)[])
             elaboration.textAt(textOfBits(whole.bits))[start .. end];
         // A new text can move the others.
-        return ofImage(elaboration, type, type.isBasic ? image : image.dup);
+        return ofImage(elaboration, scope_, type, type.isBasic ? image : image.dup);
     }
     // `auto`: it gets its bytes.
-    auto image = new ubyte[factsOf(elaboration, whole.type).size];
-    writeImage(elaboration, whole, image);
-    return ofImage(elaboration, type, image[start .. end]);
+    auto image = new ubyte[factsOf(elaboration, scope_, whole.type).size];
+    writeImage(elaboration, scope_, whole, image);
+    return ofImage(elaboration, scope_, type, image[start .. end]);
 }
 
 

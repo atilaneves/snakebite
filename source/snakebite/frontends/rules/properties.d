@@ -53,7 +53,10 @@ package Meaning memberNamed(Lookup)(
         case symbol:
             // D can call a function with no `()`, and gives each template a
             // name.
-            if (isTextOf(name) || isFunctionTemplate(elaboration, base))
+            const isHard = isTextOf(name)
+                || isFunctionTemplate(elaboration, base)
+                || elaboration.isImportedTwice(base);
+            if (isHard)
                 scope_.notImplemented(node, "a member of a template");
             return Meaning.invalid;
         case container:
@@ -93,18 +96,32 @@ private Meaning ofModule(Lookup)(
     in Meaning module_,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
     import snakebite.frontends.rules.names: publicMeaning;
 
     if (isOfType(name))
         return Meaning.invalid;
     if (isOfEachType(name))
         scope_.notImplemented(node, "this property of a module");
-    const meaning =
-        publicMeaning(elaboration, scope_.module_, module_.module_, name);
-    if (meaning == Meaning.inProgress)
+    return demanded(
+        scope_,
+        node,
+        publicMeaning(elaboration, scope_.module_, module_.module_, name),
+    );
+}
+
+
+// The `member` that the node `node` asks for, which is invalid when there is
+// none.
+private Meaning demanded(
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning member,
+) @safe {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
+
+    if (member == Meaning.inProgress)
         scope_.notImplemented(node, orderOfAnalysis);
-    return meaning == Meaning.unset ? Meaning.invalid : meaning;
+    return member == Meaning.unset ? Meaning.invalid : member;
 }
 
 
@@ -141,17 +158,17 @@ private Meaning memberOfInstance(Lookup)(
     in InstanceIndex index,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
     import snakebite.frontends.rules.names: declaredIn;
 
     if (isOfType(name))
         return Meaning.invalid;
     if (isOfEachType(name))
         scope_.notImplemented(node, "this property of an instance");
-    const meaning = declaredIn(elaboration, scope_, node, index, name);
-    if (meaning == Meaning.inProgress)
-        scope_.notImplemented(node, orderOfAnalysis);
-    return meaning == Meaning.unset ? Meaning.invalid : meaning;
+    return demanded(
+        scope_,
+        node,
+        declaredIn(elaboration, scope_, node, index, name),
+    );
 }
 
 

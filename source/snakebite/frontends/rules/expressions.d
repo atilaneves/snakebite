@@ -12,9 +12,10 @@ import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
-import snakebite.frontends.rules.operators: binaryValue, unaryValue;
+import snakebite.frontends.rules.layouts: valueOfOtherType;
+import snakebite.frontends.rules.operators:
+    binaryValue, operatorOnOther, typedOnly, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
-import snakebite.frontends.rules.touches: noteAddress;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: doubted, Value;
@@ -123,7 +124,7 @@ package void checkRunnable(Reading)(
 ) {
     if (Reading.hasCode && !value.type.isAny(BasicType.null_)
             && !reading.elaboration.isOfFunctions(value.type))
-        reading.notImplemented(node, "a value of this type in a function");
+        reading.notImplemented(node, valueOfOtherType);
 }
 
 
@@ -206,10 +207,7 @@ package Value valueOperand(Reading)(ref Reading reading, in NodeIndex node) {
 package Value operand(Reading)(ref Reading reading, in NodeIndex node) {
     const value = anyOperand(reading, node);
     if (!reading.isInvalid && !value.isInteger)
-        reading.notImplemented(
-            node,
-            "an operator on a value that is not an integer",
-        );
+        reading.notImplemented(node, operatorOnOther);
     return value;
 }
 
@@ -257,16 +255,16 @@ package Value implicitlyConverted(Reading)(
     const isInteger = type.isBasic && type.basic.isOfFunctions
         && !type.isAny(BasicType.void_);
     // D knows the value of a constant of an enum, as of any other constant.
-    const values = reading.elaboration.valuesOf(value.type);
-    const isMember = isInteger && value.isConstant && values != value.type
-        && values.isBasic && values.basic.isOfFunctions;
-    if (isMember)
-        return implicitlyConverted(
-            reading,
-            Value.ofConstant(value.constant, values.basic),
-            type,
-            node,
-        );
+    if (isInteger && value.isConstant && !value.type.isBasic) {
+        const values = reading.elaboration.valuesOf(value.type);
+        if (values.isBasic && values.basic.isOfFunctions)
+            return implicitlyConverted(
+                reading,
+                Value.ofConstant(value.constant, values.basic),
+                type,
+                node,
+            );
+    }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
     final switch (implicitConversion(value, type.basic))
@@ -324,7 +322,7 @@ private Value otherConverted(Reading)(
                     == withNoQualifiers(*elaboration, type))
             || (from == TypeTable.Kind.staticArray && !value.hasAddress)));
         if (isUnknown && !value.type.isAny(BasicType.void_))
-            reading.notImplemented(node, "this conversion of a value");
+            reading.notImplemented(node, otherConversion);
         return reading.invalid;
     }
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
@@ -335,17 +333,19 @@ private Value otherConverted(Reading)(
             && to == TypeTable.Kind.dynamicArray) {
         if (elaboration.nextOf(type).isAny(BasicType.void_))
             reading.notImplemented(node, "a conversion to `void[]`");
-        noteAddress(reading, value);
         return sliceOfArray(reading, value, node).reinterpreted(type);
     }
     static if (!Reading.hasCode)
         if (!value.isConstant)
-            return Value.ofPlace(reading.temporary(type), type);
+            return typedOnly(reading, type);
     if (from != to || (to == TypeTable.Kind.dynamicArray
             && elaboration.nextOf(type).isAny(BasicType.void_)))
-        reading.notImplemented(node, "this conversion of a value");
+        reading.notImplemented(node, otherConversion);
     return value.reinterpreted(type);
 }
+
+
+private enum otherConversion = "this conversion of a value";
 
 
 // The value `value` as one of `type`, which is not `void`.
@@ -443,10 +443,13 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     }
     const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;
     if (!value.isInteger || !isInteger)
-        reading.notImplemented(node, "a cast that is not one of integers");
+        reading.notImplemented(node, castOfOther);
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, type.get.basic);
     result.type = type.get;
     result.addressable = value.addressable.doubted;
     return result;
 }
+
+
+package enum castOfOther = "a cast that is not one of integers";

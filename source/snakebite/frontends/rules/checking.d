@@ -4,6 +4,7 @@ module snakebite.frontends.rules.checking;
 private:
 
 
+import snakebite.frontends.rules.compiletime: fieldAlone;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.nocode: NoCode;
@@ -279,7 +280,7 @@ package Value knownValue(Lookup)(
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
         stopAtRuntime(scope_, node);
     if (meaning.isField)
-        scope_.notImplemented(node, "a field with no value that has it");
+        scope_.notImplemented(node, fieldAlone);
     if (!meaning.isValue)
         return Value.init;
     const value = elaboration.valueOf(meaning);

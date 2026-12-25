@@ -453,6 +453,11 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         value = initialOf(reading, type);
 
     const item = reading.node(node);
+    // D permits it in `@safe` code only when each value of the memory is a
+    // value of the type.
+    if (item.kind == Node.Kind.uninitialized
+            && !isArithmeticOnly(*reading.elaboration, type))
+        reading.findings.isSafe = false;
     const place = value.isNew
         ? value.place
         : reading.reserveVariable(reading.factsOf(type));
@@ -475,6 +480,21 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const local = reading.elaboration.addLocal(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
+}
+
+
+// Whether `type` is a number, or an array of static size of numbers.
+private bool isArithmeticOnly(ref TypeTable types, in Type type)
+    @safe nothrow pure
+{
+    import snakebite.frontends.rules.typeconversions: isArithmetic;
+
+    // Not `auto`, which is `const` here: the loop goes to the elements.
+    Type element = type;
+    while (types.kindOf(element) == TypeTable.Kind.staticArray)
+        element = types.nextOf(element);
+    return element.isBasic && element.basic.isArithmetic
+        && element.basic != BasicType.bool_;
 }
 
 

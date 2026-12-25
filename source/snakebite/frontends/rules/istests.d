@@ -4,6 +4,7 @@ module snakebite.frontends.rules.istests;
 private:
 
 
+import snakebite.frontends.rules.declarations: secondDeclaration;
 import snakebite.frontends.rules.deduction: deduced, Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
@@ -40,7 +41,7 @@ package Meaning isMeaning(Lookup)(
     }
 
     if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
-        scope_.notImplemented(node, "a test of the type of a function");
+        scope_.notImplemented(node, testOfFunctionType);
     const isEqual = scope_.node(node).operator == Operator.equal;
     const pattern = scope_.node(parts.pattern);
     if (pattern.kind == Node.Kind.typeKeyword) {
@@ -75,6 +76,9 @@ package Meaning isMeaning(Lookup)(
 }
 
 
+package enum testOfFunctionType = "a test of the type of a function";
+
+
 // What the type at `node` that an `is()` tests means. An error in it is an
 // answer.
 private Meaning testedMeaning(Lookup)(
@@ -100,7 +104,47 @@ private void declareName(Lookup)(
     const slot = scope_.node(node).slotUse.slot;
     const before = elaboration.meaningIn(scope_, slot);
     checkIsNew(elaboration, scope_, node, slot, before);
+    checkReadAgain(elaboration, scope_, node, meaning);
     elaboration.bind(scope_, slot, meaning);
+}
+
+
+// Stops at the name at `node`, which an `is()` declares for `meaning`, when it
+// can get another type than the one that `is()` found. dmd reads the type of an
+// array again for the name, and the keys in the elements lose a `shared` then.
+private void checkReadAgain(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
+    if (!meaning.isType)
+        return;
+    // `auto`: the loop goes to the inner types.
+    auto part = meaning.type;
+    const outer = elaboration.kindOf(part);
+    if (outer != TypeTable.Kind.staticArray
+            && outer != TypeTable.Kind.dynamicArray)
+        return;
+    while (true) {
+        final switch (elaboration.kindOf(part)) with (TypeTable.Kind) {
+            case associativeArray: {
+                const key = elaboration.keyOf(part);
+                if (elaboration.kindOf(key) == staticArray
+                        && key.qualifiers & Qualifiers.shared_)
+                    scope_.notImplemented(
+                        node,
+                        "a name for an array with such keys in it",
+                    );
+                goto case;
+            }
+            case pointer, dynamicArray, staticArray:
+                part = elaboration.nextOf(part);
+                break;
+            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+                return;
+        }
+    }
 }
 
 
@@ -117,7 +161,7 @@ private void checkIsNew(Lookup)(
     import snakebite.frontends.rules.declarations: hasMember;
 
     if (before != Meaning.unset || hasMember(elaboration, scope_, slot))
-        scope_.notImplemented(node, "a second declaration of this name");
+        scope_.notImplemented(node, secondDeclaration);
 }
 
 
@@ -212,6 +256,7 @@ private Meaning matches(Lookup)(
         scope_,
         scope_.childrenAfter(node, parts.pattern),
         nameSlot,
+        /*areOfTest*/ true,
     );
 
     // The slots keep what they mean now for the answer no: another `is()` can
@@ -227,10 +272,10 @@ private Meaning matches(Lookup)(
     if (isMatch.isNull)
         return Meaning.invalid;
     if (isMatch.get) {
-        checkNames(elaboration, parameters, parts, outer);
         if (!nameSlot.isNone
                 && elaboration.meaningIn(scope_, nameSlot) == Meaning.open)
             elaboration.bind(scope_, nameSlot, Meaning(type));
+        checkNames(elaboration, parameters, parts, outer);
         return Meaning.ofBool(true);
     }
 
@@ -255,22 +300,16 @@ private void checkNames(Lookup)(
     const scope_ = parameters.scope_;
     const saved = elaboration.heldFrom(first);
     size_t numDone;
+    void check(in NodeIndex node, in MemberSlot slot) {
+        checkIsNew(elaboration, scope_, node, slot, saved[numDone++]);
+        const meaning = elaboration.meaningIn(scope_, slot);
+        checkReadAgain(elaboration, scope_, node, meaning);
+    }
+
     if (!parameters.name.isNone)
-        checkIsNew(
-            elaboration,
-            scope_,
-            parts.name,
-            parameters.name,
-            saved[numDone++],
-        );
+        check(parts.name, parameters.name);
     foreach (parameter; parameters.nodes.save)
-        checkIsNew(
-            elaboration,
-            scope_,
-            parameter,
-            slotAt(scope_, parameter),
-            saved[numDone++],
-        );
+        check(parameter, slotAt(scope_, parameter));
 }
 
 

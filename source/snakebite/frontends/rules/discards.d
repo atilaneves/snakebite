@@ -9,7 +9,9 @@ import snakebite.frontends.rules.assignments: assignment, Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
-import snakebite.frontends.rules.expressions: castTo, expression;
+import snakebite.frontends.rules.expressions: castOfOther, castTo, expression;
+import snakebite.frontends.rules.operators: operatorOnOther;
+import snakebite.frontends.rules.reading: callWithNoEffect;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -103,10 +105,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 return Discarded(Value.init, Use.accepted);
             if (!isIntegerOrVoid(operand.value)
                     || !type.get.isBasic || !type.get.basic.isOfFunctions)
-                reading.notImplemented(
-                    node,
-                    "a cast that is not one of integers",
-                );
+                reading.notImplemented(node, castOfOther);
             return discardedCast(reading, operand, type.get.basic);
         }
         case unary: {
@@ -114,10 +113,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 return dropped(Use.useless);
             const operand = discarded(reading, reading.firstChild(node));
             if (!isIntegerOrVoid(operand.value))
-                reading.notImplemented(
-                    node,
-                    "an operator on a value that is not an integer",
-                );
+                reading.notImplemented(node, operatorOnOther);
             const type = operand.value.basic.promoted;
             return discardedCast(reading, operand, type);
         }
@@ -287,10 +283,7 @@ private Discarded discardedConditional(Reading)(
         || secondArm.use == Use.effect
         || (firstArm.use != Use.useless && secondArm.use != Use.useless);
     if (!isUseful && (firstArm.use == Use.call || secondArm.use == Use.call))
-        reading.notImplemented(
-            node,
-            "a call that can have no side effect in this expression",
-        );
+        reading.notImplemented(node, callWithNoEffect);
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {
         // `auto`: it gets what D knows of the arms.

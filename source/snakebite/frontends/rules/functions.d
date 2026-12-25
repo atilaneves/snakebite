@@ -7,6 +7,7 @@ private:
 import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
+import snakebite.frontends.rules.layouts: valueOfOtherType;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
@@ -127,6 +128,9 @@ package Meaning functionMeaning(Lookup)(
             ? 0
             : elaboration.numInProgress,
     };
+    enum maxOfProperty = 2;
+    if (attributes.isProperty && template_.numCalledWith > maxOfProperty)
+        return Meaning.invalid;
     if (attributes.isRef && attributes.isAuto)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
@@ -150,16 +154,21 @@ package Meaning functionMeaning(Lookup)(
             return Meaning.invalid;
         const number = result.numParameters++;
         const passedAs = scope_.node(node).passedAs;
-        if (passedAs.isAuto && template_.form == Template.Form.function_)
+        if (passedAs.isAuto && template_.form == Template.Form.function_) {
+            // The default says then whether it is a `ref`.
+            if (!scope_.isAbsent(parameter.get.default_))
+                scope_.notImplemented(node, "a default of an `auto ref`");
             return Meaning.invalid;
+        }
         parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
         if (!isDefaultValid(elaboration, scope_, parameter.get))
             return Meaning.invalid;
         const type = scope_.parts!ParameterParts(node).type;
-        if (!elaboration.isOfFunctions(parameter.get.type))
+        if (!elaboration.isOfFunctions(parameter.get.type)) {
+            checkIsData(elaboration, scope_, type, parameter.get.type);
             result.notRunnable = type;
-        else {
-            const facts = factsOf(elaboration, parameter.get);
+        } else {
+            const facts = factsOf(elaboration, scope_, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
         hasInoutParameter = hasInoutParameter
@@ -168,26 +177,58 @@ package Meaning functionMeaning(Lookup)(
             .setParameter(result.firstParameter + number, parameter.get);
     }
 
+    // Such a function has no object. D permits a `return` that has no effect.
+    const needsObject =
+        attributes.isReturn && template_.form != Template.Form.literal;
     if (!scope_.isAbsent(template_.type)) {
         if (attributes.isAuto && !attributes.isRef)
             return Meaning.invalid;
         const type = typeAt(elaboration, scope_, template_.type);
         if (type.isNull)
             return Meaning.invalid;
+        if (needsObject && (attributes.isRef
+                || holdsAddress(elaboration, scope_, type.get)))
+            return Meaning.invalid;
         if (!type.get.isAny(BasicType.void_)
-                && !elaboration.isOfFunctions(type.get))
+                && !elaboration.isOfFunctions(type.get)) {
+            checkIsData(elaboration, scope_, template_.type, type.get);
             result.notRunnable = template_.type;
-        checkIsData(elaboration, scope_, template_.type, type.get);
+        }
         result.findings.returnType = type;
         // Nothing says what the `inout` stands for then.
         if (elaboration.hasInout(type.get) && !hasInoutParameter)
             return Meaning.invalid;
-    } else if (attributes.isRef)
+    } else if (needsObject)
+        return Meaning.invalid;
+    else if (attributes.isRef)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
+}
+
+
+// Whether a value of `type`, which the function of `scope_` returns, can have
+// an address.
+private bool holdsAddress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+) {
+    import snakebite.frontends.rules.layouts: stopAtValue;
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return false;
+        case pointer, dynamicArray, associativeArray:
+            return true;
+        case staticArray:
+            return holdsAddress(elaboration, scope_, elaboration.nextOf(type));
+        case enum_, struct_, union_, functionLiteral, placeholder:
+            stopAtValue(elaboration, scope_);
+    }
 }
 
 
@@ -204,7 +245,6 @@ private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     const type = typeAt(elaboration, scope_, parts.type);
     if (type.isNull || type.get.isAny(BasicType.void_))
         return Nullable!(DeclaredFunction.Parameter).init;
-    checkIsData(elaboration, scope_, parts.type, type.get);
     DeclaredFunction.Parameter parameter = {
         type: type.get,
         slot: scope_.node(node).memberSlot,
@@ -269,7 +309,7 @@ package void checkType(Lookup)(
     in Type type,
 ) {
     if (!elaboration.isOfFunctions(type))
-        scope_.notImplemented(node, "a value of this type in a function");
+        scope_.notImplemented(node, valueOfOtherType);
 }
 
 
@@ -334,9 +374,10 @@ package bool isInferred(Lookup)(
     const template_ = elaboration.templateOf(instance);
     if (template_.block.isNone)
         return false;
+    if (template_.form != Template.Form.function_)
+        return true;
     const scope_ = elaboration.scopeOf(instance);
-    if (template_.form != Template.Form.function_
-            || scope_.isAbsent(template_.type))
+    if (scope_.isAbsent(template_.type))
         return true;
     // Of the functions in a template, dmd infers the one with its name.
     if (template_.outer.isNone)
@@ -372,7 +413,6 @@ private void compile(Lookup)(
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
-    const truncated = elaboration.touches.truncatedAtEnd;
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
     reading.beginFrame(elaboration.functionAt(index).frame);

@@ -68,7 +68,7 @@ package bool eachElement(Lookup, Visit)(
         const index = use.isReverse ? length - 1 - step : step;
         const element = isOfSequence
             ? itemInExpression(elaboration, sequence, index)
-            : elementOf(elaboration, sequence, index);
+            : elementOf(elaboration, scope_, sequence, index);
         if (!visitElement(element, index))
             return false;
     }
@@ -102,7 +102,7 @@ private size_t lengthOf(Lookup)(
             return text.isNone
                 ? 0
                 : elaboration.textAt(text).length
-                    / factsOf(elaboration, next).size;
+                    / factsOf(elaboration, scope_, next).size;
         }
     }
     scope_.notImplemented(
@@ -114,6 +114,7 @@ private size_t lengthOf(Lookup)(
 
 private Meaning elementOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Meaning array,
     in size_t index,
 ) {
@@ -122,8 +123,8 @@ private Meaning elementOf(Lookup)(
 
     const value = elaboration.valueOf(array);
     const type = elaboration.nextOf(value.type);
-    const start = index * factsOf(elaboration, type).size;
-    return elaboration.ofValue(partOf(elaboration, value, type, start));
+    const start = index * factsOf(elaboration, scope_, type).size;
+    return elaboration.ofValue(partOf(elaboration, scope_, value, type, start));
 }
 
 
@@ -172,6 +173,14 @@ private bool eachNumber(Lookup, Visit)(
         ? from >= to
         : cast(long) from >= cast(long) to;
     const length = isEmpty ? 0 : to - from;
+    // dmd makes an array of all the numbers first. If it can do so depends on
+    // the memory of the machine.
+    enum maxNumbers = 1 << 24;
+    if (length > maxNumbers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over so many numbers",
+        );
     foreach (step; 0 .. length) {
         const bits = form.isReverse ? to - 1 - step : from + step;
         const value = TypedValue(Type(type), bits.normalised(type));

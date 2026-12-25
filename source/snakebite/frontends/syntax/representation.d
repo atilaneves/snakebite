@@ -1015,6 +1015,19 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isNogc;
     // Whether the type of the function is the one of its result: `@property`.
     package(snakebite.frontends) bool isProperty;
+    // The result can have the address of the object of a member function.
+    package(snakebite.frontends) bool isReturn;
+    // Whether the text has a `static`, or a `scope` or a `return` at a
+    // parameter. Only the test for two equal functions needs to know of them.
+    package(snakebite.frontends) bool hasMore;
+
+    // Whether the function has the same promises as one with `other`.
+    package(snakebite.frontends) bool isSamePromise(
+        in FunctionAttributes other,
+    ) const @safe @nogc nothrow pure {
+        return safety == other.safety && isPure == other.isPure
+            && isNothrow == other.isNothrow && isNogc == other.isNogc;
+    }
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const
@@ -1060,9 +1073,6 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) TemplateIndex outer;
     // The next template with the same name in the same scope, or none.
     package(snakebite.frontends) TemplateIndex nextOverload;
-    // Whether it is one of several templates with the same name in the same
-    // scope.
-    package(snakebite.frontends) bool isOverloaded;
     // The node of the first parameter. The others follow it up to
     // `parametersEnd`, and then what is below.
     package(snakebite.frontends) NodeIndex parameters;
@@ -1128,12 +1138,12 @@ package(snakebite.frontends) struct TemplateName {
     // The level of the template.
     package uint level;
     package Kind kind;
+    // Whether another module cannot use it as a member of an instance.
+    package(snakebite.frontends) bool isPrivate;
     // The part of the text that can use the name: from the byte `start` up to
     // the byte `end`.
     package uint start;
     package uint end = uint.max;
-    // Whether another module cannot use it as a member of an instance.
-    package(snakebite.frontends) bool isPrivate;
 
     package(snakebite.frontends) bool isParameter() const
         @safe @nogc nothrow pure
@@ -1479,7 +1489,6 @@ package(snakebite.frontends) struct Representation {
         in TemplateIndex next,
     ) @safe @nogc nothrow pure {
         _templates[index].nextOverload = next;
-        _templates[index].isOverloaded = _templates[next].isOverloaded = true;
     }
 
     // Makes `index` the overload after the last template before it that has its
@@ -1827,6 +1836,14 @@ package(snakebite.frontends) struct Representation {
         in char[] construct,
     ) const @safe {
         source.notImplemented(position, construct);
+    }
+
+    // Stops the compile at the error `message` in the program at `node`.
+    package(snakebite.frontends) noreturn refuse(
+        in NodeIndex node,
+        in char[] message,
+    ) const @safe {
+        source.refuse(positionOf(node), message);
     }
 }
 

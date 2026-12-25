@@ -84,7 +84,7 @@ package Meaning arrayMeaningAs(Lookup)(
             "an array literal with another length than its static array",
         );
     const element = elaboration.nextOf(type);
-    const size = factsOf(elaboration, element).size;
+    const size = factsOf(elaboration, scope_, element).size;
     // `auto`: it gets its bytes.
     auto image = new ubyte[length * size];
     size_t start;
@@ -94,8 +94,13 @@ package Meaning arrayMeaningAs(Lookup)(
         if (!meaning.isValue)
             return Meaning.invalid;
         const value = elaboration.valueOf(meaning);
-        writeImage(elaboration, value, image[start .. start + size]);
+        writeImage(
+            elaboration,
+            scope_,
+            value,
+            image[start .. start + size],
+        );
         start += size;
     }
-    return elaboration.ofValue(ofElements(elaboration, type, image));
+    return elaboration.ofValue(ofElements(elaboration, scope_, type, image));
 }

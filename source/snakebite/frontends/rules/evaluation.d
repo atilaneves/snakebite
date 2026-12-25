@@ -44,7 +44,6 @@ package Meaning evaluated(Lookup)(
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
-    const touches = elaboration.touches.truncatedAtEnd;
     // `auto`: the reading moves the writer.
     auto reading = Reading!(Lookup, CodeWriter)(
         &elaboration,

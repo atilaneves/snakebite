@@ -22,7 +22,7 @@ package Meaning traitsMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.membertraits:
-        declaredName, hasMember, memberNames, parentOf;
+        declaredName, memberNames, parentOf;
     import snakebite.frontends.rules.checking: readMeaning;
     import std.conv: text;
 
@@ -46,7 +46,7 @@ package Meaning traitsMeaning(Lookup)(
         case getMember_.value:
             return readMeaning(elaboration, scope_, node);
         case hasMember_.value:
-            return withName!hasMember(elaboration, scope_, node, arguments);
+            return hasNamed(elaboration, scope_, node, arguments);
         case allMembers_.value, derivedMembers_.value: {
             // Only a class has members of another type.
             const meaning = onlyOf(elaboration, scope_, arguments);
@@ -64,35 +64,37 @@ package Meaning traitsMeaning(Lookup)(
             return parentOf(elaboration, scope_, node, meaning);
         }
         case isArithmetic_.value:
-            return each!isArithmeticType(elaboration, scope_, arguments);
+            return each!isArithmeticType(elaboration, scope_, node, arguments);
         case isFloating_.value:
-            return each!isFloatingType(elaboration, scope_, arguments);
+            return each!isFloatingType(elaboration, scope_, node, arguments);
         case isIntegral_.value:
-            return each!isIntegralType(elaboration, scope_, arguments);
+            return each!isIntegralType(elaboration, scope_, node, arguments);
         case isUnsigned_.value:
-            return each!isUnsignedType(elaboration, scope_, arguments);
+            return each!isUnsignedType(elaboration, scope_, node, arguments);
         case isScalar_.value:
-            return each!isScalarType(elaboration, scope_, arguments);
+            return each!isScalarType(elaboration, scope_, node, arguments);
         case isStaticArray_.value:
-            return each!isStaticArray(elaboration, scope_, arguments);
+            return each!isStaticArray(elaboration, scope_, node, arguments);
         case isAssociativeArray_.value:
-            return each!isAssociativeArray(elaboration, scope_, arguments);
+            return each!isAssociativeArray(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+            );
         case isAbstractClass_.value, isFinalClass_.value:
             // No type that the rules have is a class.
             return each!((ref const types, in type) => false)(
                 elaboration,
                 scope_,
+                node,
                 arguments,
             );
+        // No function that the rules have is a member of a class, and the
+        // parser stops at `@disable`.
         case isAbstractFunction_.value, isFinalFunction_.value,
                 isOverrideFunction_.value, isVirtualFunction_.value,
-                isVirtualMethod_.value: {
-            // No function that the rules have is a member of a class.
-            const meaning = onlyOf(elaboration, scope_, arguments);
-            return meaning.isValid ? Meaning.ofBool(false) : meaning;
-        }
-        case isDisabled_.value: {
-            // The parser stops at `@disable`.
+                isVirtualMethod_.value, isDisabled_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             return meaning.isValid ? Meaning.ofBool(false) : meaning;
         }
@@ -275,11 +277,24 @@ private bool isFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    if (isLiteral(elaboration, meaning))
+        return true;
     if (!meaning.isSymbol)
         return meaning.isFunction;
     const symbol = elaboration.symbolOf(meaning);
     return elaboration.scopeOf(symbol.module_).template_(symbol.template_)
         .form == Template.Form.function_;
+}
+
+
+// Whether `meaning` is a function literal.
+private bool isLiteral(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    return meaning.isValue && elaboration.kindOf(
+        elaboration.valueOf(meaning).type,
+    ) == TypeTable.Kind.functionLiteral;
 }
 
 
@@ -291,23 +306,43 @@ private bool isAggregate(Lookup)(
 }
 
 
-// Whether the function or the aggregate `meaning` can use the variables of a
-// function around it. None is in a function, but an argument of an instance
-// around it can be from one.
+// Whether the function or the aggregate `meaning` uses, or can use, the
+// variables of a function around it. Only a literal can be in a function, but
+// an argument of an instance around another one can be from one.
 private bool isNested(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Meaning meaning,
 ) {
-    const instance = meaning.isType
-        ? elaboration.declaredType(meaning.type).instance
-        : meaning.isSymbol
-            ? elaboration.symbolOf(meaning).instance
-            : InstanceIndex.init;
-    if (!instance.isNone || meaning.isFunction)
+    import snakebite.frontends.rules.arguments: instanceAround;
+
+    if (isLiteral(elaboration, meaning)) {
+        const type = elaboration.valueOf(meaning).type;
+        checkIsNoDelegate(elaboration, scope_, node, type);
+        return false;
+    }
+    if (!instanceAround(elaboration, meaning).isNone || meaning.isFunction)
         scope_.notImplemented(node, "this trait of what is in a template");
     return false;
+}
+
+
+// Stops when the function literal that has `type` is in a function: it is a
+// delegate when it uses a variable of that function.
+private void checkIsNoDelegate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    // Not `auto`, which is `const` here: the loop goes out.
+    InstanceIndex around = elaboration.declaredType(type).instance;
+    while (!around.isNone) {
+        if (elaboration.templateOf(around).isFunction)
+            scope_.notImplemented(node, "this trait of a function literal");
+        around = elaboration.instance(around).outer;
+    }
 }
 
 
@@ -339,14 +374,16 @@ private Meaning attributes(Lookup)(
 }
 
 
-// What `answer` says of the first argument of the trait at `node` and of the
-// string at compile time that is the second one.
-private Meaning withName(alias answer, Lookup)(
+// Whether the first argument of the trait at `node` has the member whose name
+// is the string that is the second one.
+private Meaning hasNamed(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Children arguments,
 ) {
+    import snakebite.frontends.rules.membertraits: hasMember;
+
     scope held = elaboration.startHolding;
     const first = held.first;
     if (!holdArguments(elaboration, scope_, arguments))
@@ -354,7 +391,7 @@ private Meaning withName(alias answer, Lookup)(
     enum numArguments = 2;
     const items = elaboration.heldFrom(first);
     return items.length == numArguments
-        ? answer(elaboration, scope_, node, items[0], items[1])
+        ? hasMember(elaboration, scope_, node, items[0], items[1])
         : Meaning.invalid;
 }
 
@@ -392,8 +429,10 @@ private bool isUnsignedType(ref const TypeTable types, in Type type)
 private bool isScalarType(ref const TypeTable types, in Type type)
     @safe @nogc nothrow pure
 {
-    return isArithmeticType(types, type)
-        || types.kindOf(type) == TypeTable.Kind.pointer;
+    // The type of a function literal is a pointer.
+    const kind = types.kindOf(type);
+    return isArithmeticType(types, type) || kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.functionLiteral;
 }
 
 
@@ -416,6 +455,7 @@ private bool isAssociativeArray(ref const TypeTable types, in Type type)
 private Meaning each(alias isOne, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
+    in NodeIndex node,
     in Children arguments,
 ) {
     scope held = elaboration.startHolding;
@@ -428,8 +468,11 @@ private Meaning each(alias isOne, Lookup)(
         const own = typeOfArgument(elaboration, meaning);
         if (own.isNull)
             return Meaning.ofBool(false);
-        if (!isOne(elaboration, elaboration.valuesOf(own.get)))
+        const type = elaboration.valuesOf(own.get);
+        if (!isOne(elaboration, type))
             return Meaning.ofBool(false);
+        if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+            checkIsNoDelegate(elaboration, scope_, node, type);
     }
     return Meaning.ofBool(numArguments != 0);
 }
@@ -504,6 +547,12 @@ private Meaning areSame(Lookup)(
     const second = meaningOf(elaboration, scope_, secondNode);
     if (!first.isValid || !second.isValid)
         return Meaning.invalid;
+    if (elaboration.isImportedTwice(first)
+            || elaboration.isImportedTwice(second))
+        scope_.notImplemented(
+            firstNode,
+            "`__traits(isSame)` of a template that two imports name",
+        );
     if (!first.isSequence && !second.isSequence)
         return Meaning.ofBool(
             isSameDeclaration(first, second) && (!first.isValue
@@ -584,9 +633,9 @@ private bool startsAsZero(Lookup)(
         case staticArray: {
             // dmd reads an enum in an array as the type of its values, also
             // when the first member of the enum is not zero.
-            // Not `auto`, which is `const` here: the loop goes to the
+            // `auto`: the loop goes to the
             // innermost element.
-            Type element = elaboration.nextOf(type);
+            auto element = elaboration.nextOf(type);
             while (elaboration.kindOf(element) == staticArray
                     || elaboration.kindOf(element) == enum_)
                 element = elaboration.nextOf(element);
