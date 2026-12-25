@@ -616,7 +616,7 @@ private Value elementOf(Reading)(
             : elementOperands(reading, base, node);
         return reading.isInvalid
             ? Value.init
-            : element(reading, operands.array, operands.index, node);
+            : element(reading, operands, node);
     }
     const indexNode = reading.parts!IndexParts(node).index;
     const pointer = heldBefore(reading, base, indexNode, Division.first);
@@ -675,6 +675,9 @@ private bool isArray(Reading)(
 private struct ElementOperands {
     private Value array;
     private Value index;
+    // Whether the code has the check of the index already. dmd does not check
+    // the value that an index gets when it runs again.
+    private bool isChecked;
 }
 
 
@@ -745,6 +748,7 @@ private ElementOperands elementOperandsInOrder(Reading)(
     static if (Reading.hasCode)
         checkIndex(reading, checked, lengthOf(reading, operands.array), node);
     reading.repeat(CodeWriter.Part(arrayCode.first, boundary));
+    operands.isChecked = true;
     return operands;
 }
 
@@ -770,16 +774,17 @@ private bool isInside(Reading)(
 }
 
 
-// The element `index` of `array`, for the expression at `node`.
+// The element that `operands` give, for the expression at `node`.
 private Value element(Reading)(
     ref Reading reading,
-    in Value array,
-    in Value index,
+    in ElementOperands operands,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.strings: characterOf;
 
+    const array = operands.array;
+    const index = operands.index;
     const isSlice = isSliceValue(reading, array);
     if (!isSlice && !array.hasAddress && Reading.hasCode)
         reading.notImplemented(
@@ -794,7 +799,7 @@ private Value element(Reading)(
     }
 
     const type = reading.elaboration.nextOf(array.type);
-    const place = elementPlace(reading, array, index, node);
+    const place = elementPlace(reading, operands, node);
     // `auto`: it is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
     checkRunnable(reading, result, node);
@@ -863,14 +868,15 @@ private Value boundAt(Reading)(
 }
 
 
-// The place of the element `index` of `array`, a slice or a static array. The
-// program ends with an error when the array does not have it.
+// The place of the element that `operands` give. The program ends with an error
+// when the array does not have it.
 private size_t elementPlace(Reading)(
     ref Reading reading,
-    in Value array,
-    in Value index,
+    in ElementOperands operands,
     in NodeIndex node,
 ) {
+    const array = operands.array;
+    const index = operands.index;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const isSlice =
@@ -897,7 +903,8 @@ private size_t elementPlace(Reading)(
         if (!isSlice && index.isConstant)
             return CodeWriter
                 .placeAfter(array.place, stride * index.constant);
-        checkIndex(reading, index, lengthOf(reading, array), node);
+        if (!operands.isChecked)
+            checkIndex(reading, index, lengthOf(reading, array), node);
         const address = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadElementAddress(
             address,
