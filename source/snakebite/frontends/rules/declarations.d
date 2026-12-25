@@ -103,7 +103,9 @@ private Meaning declared(Lookup)(
                 typeof_, vector, is_, traits, enumType, enumMember, aggregate,
                 field, templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert:
-            internalFailure(text(kind, " is not a name of a meaning"));
+            internalFailure(
+                text(kind, " declares no alias, constant or template"),
+            );
     }
 }
 
