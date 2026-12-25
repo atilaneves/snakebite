@@ -721,7 +721,9 @@ private Value chosenArm(Reading)(
 
     const takesFirst = truth == Truth.alwaysTrue;
     const beforeArms = reading.fieldsSet;
-    reading.wanted = wantedOfArm(wanted);
+    // The arm takes the place of the expression in a `return`.
+    const isReturned = wanted.taker == Wanted.Taker.caller;
+    reading.wanted = isReturned ? wanted : wantedOfArm(wanted);
     const chosen = reading.settled(
         expression(reading, takesFirst ? parts.first : parts.second),
     );

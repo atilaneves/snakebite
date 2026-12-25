@@ -122,29 +122,6 @@ package CodeWriter.Destination placeAt(in size_t offset)
 }
 
 
-// How many effects the code up to a place has.
-package struct Effects {
-    private size_t _numEffects;
-    private size_t _numPureCalls;
-    private size_t _numThrowing;
-
-    package bool canThrowMoreThan(in Effects before) const
-        @safe @nogc nothrow pure
-    {
-        return _numThrowing != before._numThrowing;
-    }
-
-    // Whether there is an operation with an effect, or a call that can be
-    // one, that `before` does not have.
-    package bool hasMoreThan(in Effects before) const
-        @safe @nogc nothrow pure
-    {
-        return _numEffects != before._numEffects
-            || _numPureCalls != before._numPureCalls;
-    }
-}
-
-
 // Where the value of an expression goes.
 package struct Wanted {
     // What takes the value.
@@ -319,6 +296,22 @@ package struct Reading(Lookup, Writer) {
                 return true;
             }
         return false;
+    }
+
+    // The number of values to destroy that the code had at `mark`.
+    package uint numLivesAt(in Mark mark) const @safe @nogc nothrow pure {
+        return mark._numLives;
+    }
+
+    // Puts the `num` values to destroy from the one with the number `first` on
+    // after the others. Returns the number that the first one has now.
+    package uint exchangeLives(in uint first, in uint num) {
+        import std.algorithm.mutation: bringToFront;
+
+        // `auto`: the values change their places.
+        auto lives = elaboration.lives.items[first .. $];
+        bringToFront(lives[0 .. num], lives[num .. $]);
+        return numLives - num;
     }
 
     // Whether the full expression up to now has values to destroy.
@@ -497,11 +490,6 @@ package struct Reading(Lookup, Writer) {
     package void addPureCall(in NodeIndex node) @safe @nogc nothrow pure {
         ++_numPureCalls;
         _pureCall = node;
-    }
-
-    // How many effects the code has now, to compare with later.
-    package Effects effects() const @safe @nogc nothrow pure {
-        return Effects(_numEffects, _numPureCalls, _numThrowing);
     }
 
     // Whether dmd says that the code since `mark` can throw.

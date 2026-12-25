@@ -10,7 +10,7 @@ import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.elaboration: Local;
 import snakebite.frontends.rules.lifetimes:
-    begin, beginExpression, construct, endExpression, endScope, leave,
+    begin, beginExpression, checkEnd, construct, endExpression, endScope, leave,
     StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop, Wanted;
@@ -321,8 +321,10 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isInitial && item.kind != Node.Kind.uninitialized)
         giveContexts(reading, variable);
     endExpression(reading, reading.firstTemporary, node);
-    if (isResult)
+    if (isResult) {
         reading.returnedSlot = item.memberSlot;
+        checkEnd(reading, variable);
+    }
     else
         begin(reading, variable);
     // `auto`: it can get a value.

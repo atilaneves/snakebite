@@ -420,6 +420,29 @@ private void destroy(Reading)(ref Reading reading, in StoredValue value) {
 }
 
 
+// Whether dmd takes the end of `value` as code that can throw.
+package bool canEndThrow(Reading)(ref Reading reading, in StoredValue value) {
+    bool result;
+    const start = reading.mark;
+    // Only the question whether it can throw counts here.
+    const findings = reading.findings;
+    reading.readUnreachable({
+        destroy(reading, value);
+        result = reading.canThrowSince(start);
+    });
+    reading.findings = findings;
+    return result;
+}
+
+
+// The code has the end of `value` on a path that the rules know the program
+// never takes: dmd checks the attributes of the function for it also then.
+package void checkEnd(Reading)(ref Reading reading, in StoredValue value) {
+    if (!reading.isInvalid && isDestroyed(reading, value.type))
+        reading.readUnreachable({ destroy(reading, value); });
+}
+
+
 // Calls the function `name`, which has no parameters, on the struct `value`, if
 // the struct itself has such a function.
 private void callOwn(Reading)(

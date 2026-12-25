@@ -640,14 +640,15 @@ private Nullable!Value constantField(Reading)(
     import snakebite.frontends.rules.aggregates: initialOf;
     import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.expressions: converted;
-    import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import snakebite.frontends.rules.lifetimes: hasLifetime, isDestroyed;
+    import snakebite.frontends.rules.order: canBeSeen;
     import std.range: drop;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (hasLifetime(reading, value.type)) {
-        if (value.isConstant)
-            reading.notImplemented(node, "a field of an initial value");
+    if (value.isConstant && hasLifetime(reading, value.type))
+        reading.notImplemented(node, "a field of an initial value");
+    if (isDestroyed(reading, value.type)) {
         // dmd gives the literal a variable, and does not fold its fields.
         return Nullable!Value.init;
     }
@@ -680,6 +681,15 @@ private Nullable!Value constantField(Reading)(
         if (reading.node(argument).kind == Node.Kind.namedArgument)
             reading.notImplemented(node, "a field of a literal with names");
     const first = elaboration.aggregateOf(value.type).first;
+    // dmd puts the value of the field in the place of the expression, and the
+    // code of the other fields is gone (`visitDotVar` in `optimize.d`).
+    // Not `auto`, which is `const` here: it goes from each field to the next.
+    uint other = first.value;
+    foreach (argument; arguments.save)
+        if (other++ != index.value && canBeSeen(reading, argument))
+            reading.notImplemented(node, "a field of a literal with effects");
+    if (hasLifetime(reading, value.type))
+        reading.notImplemented(node, "a field of a literal with a postblit");
     arguments = arguments.drop(index.value - first.value);
     if (arguments.empty)
         return initial;

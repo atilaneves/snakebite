@@ -72,9 +72,15 @@ package bool isOrderSeen(Reading)(
     const kind = reading.node(first).kind;
     const isCode = kind != Node.Kind.integer
         && (kind != Node.Kind.slot || meansFunction(reading, first));
-    return Reading.hasCode && isCode
-        && (canAssign(reading, later)
-            || canStop(reading, later, Division.inOrder));
+    return isCode && canBeSeen(reading, later);
+}
+
+
+// Whether the program can show that the code of the expression at `node` runs.
+package bool canBeSeen(Reading)(ref Reading reading, in NodeIndex node) {
+    return Reading.hasCode
+        && (canAssign(reading, node)
+            || canStop(reading, node, Division.inOrder));
 }
 
 
