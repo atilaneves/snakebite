@@ -231,10 +231,18 @@ private Value otherConverted(Reading)(
     const from = elaboration.kindOf(value.type);
     const to = elaboration.kindOf(type);
     const match = conversionOf(*elaboration, value.type, type);
+    if (match != Match.none && from == TypeTable.Kind.enum_
+            && value.type.unqualified != type.unqualified) {
+        const plain =
+            value.reinterpreted(elaboration.nextOf(value.type));
+        return implicitlyConverted(reading, plain, type, node);
+    }
     if (match == Match.none) {
-        // A new value can become `immutable`, a constant can become an enum,
-        // and a slice with a known length a static array.
-        const isUnknown = to == TypeTable.Kind.enum_
+        // A new value can become `immutable`, dmd looks for an enum in the
+        // operands of an expression, and a slice with a known length can become
+        // a static array.
+        const isUnknown = (to == TypeTable.Kind.enum_
+                && canHaveEnum(reading.node(node)))
             || to == TypeTable.Kind.staticArray
             || (from == to
                 && withNoQualifiers(*elaboration, value.type)
@@ -261,6 +269,23 @@ private Value otherConverted(Reading)(
 }
 
 
+// Whether dmd can convert the expression `item`, which has not the type of an
+// enum, to one because of its operands, as in `E e = cast(int) E.a;`.
+private bool canHaveEnum(in Node item) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.operators: isBitwise;
+
+    switch (item.kind) with (Node.Kind) {
+        case integer, boolean, slot, name, dot, call, index, string_, null_,
+                otherLiteral:
+            return false;
+        case binary:
+            return item.operator.isBitwise;
+        default:
+            return true;
+    }
+}
+
+
 // The value `value` as one of `type`, which is not `void`.
 package Value castTo(Reading)(
     ref Reading reading,
@@ -270,8 +295,12 @@ package Value castTo(Reading)(
     import snakebite.language.operators.integral: integralCast;
     import snakebite.native.value: CastKind;
 
-    if (!value.isUsable || value.basic == type)
+    if (!value.isUsable)
         return value;
+    if (value.basic == type)
+        return value.type.isBasic
+            ? value
+            : value.reinterpreted(value.type.plain);
     if (value.isConstant) {
         // `auto`: it gets what D knows of `value`.
         auto constant = Value.ofConstant(value.constant, type);
@@ -371,12 +400,11 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         reading.findings.isSafe = false;
         return value.reinterpreted(type.get);
     }
-    const isInteger =
-        type.get.isBasic && type.get.basic.isOfFunctions;
-    if (!value.isInteger || !isInteger)
+    const basic = type.get.basicOfValues;
+    if (!value.isInteger || !basic.isOfFunctions)
         reading.notImplemented(node, "a cast that is not one of integers");
     // `auto`: it gets the qualifiers.
-    auto result = castTo(reading, value, type.get.basic);
+    auto result = castTo(reading, value, basic);
     result.type = type.get;
     result.hasAddress = false;
     return result;

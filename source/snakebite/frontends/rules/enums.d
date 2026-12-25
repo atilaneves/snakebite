@@ -98,7 +98,7 @@ package Meaning memberOf(Lookup)(
     return valueWhere(
         elaboration,
         enum_,
-        (in IdentifierNumber name) => name == identifier,
+        (in IdentifierNumber name, in ulong bits) => name == identifier,
     );
 }
 
@@ -107,7 +107,50 @@ package Meaning firstValueOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
 ) {
-    return valueWhere(elaboration, enum_, (in IdentifierNumber name) => true);
+    return valueWhere(
+        elaboration,
+        enum_,
+        (in IdentifierNumber name, in ulong bits) => true,
+    );
+}
+
+
+// `E.max` when `isGreatest`, and else `E.min`, at `node` in `scope_`, for the
+// enum `enum_` that has no member with that name.
+package Meaning limitOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+    in bool isGreatest,
+    in NodeIndex node,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.types: factsOf;
+    import snakebite.frontends.syntax.representation: isOfFunctions;
+
+    const basic = enum_.basicOfValues;
+    if (!basic.isOfFunctions)
+        scope_.notImplemented(node, "a limit of an enum of this type");
+    const isUnsigned = basic.factsOf.isUnsigned;
+    bool isBefore(in ulong left, in ulong right) {
+        return isUnsigned ? left < right : cast(long) left < cast(long) right;
+    }
+    // `auto`: each member can change it.
+    auto limit = Nullable!ulong.init;
+    const last = valueWhere(
+        elaboration,
+        enum_,
+        (in IdentifierNumber name, in ulong bits) {
+            const isBetter = limit.isNull || (isGreatest
+                ? isBefore(limit.get, bits)
+                : isBefore(bits, limit.get));
+            if (isBetter)
+                limit = bits;
+            return false;
+        },
+    );
+    return last == Meaning.invalid
+        ? last
+        : elaboration.ofValue(TypedValue(enum_, limit.get));
 }
 
 
@@ -131,7 +174,7 @@ package bool hasValidMembers(Lookup)(
     const none = valueWhere(
         elaboration,
         enum_,
-        (in IdentifierNumber name) => false,
+        (in IdentifierNumber name, in ulong bits) => false,
     );
     return none != Meaning.invalid;
 }
@@ -144,7 +187,7 @@ private IdentifierNumber nameOfMember(in Scope scope_, in NodeIndex member)
 }
 
 
-// The value of the first member whose name `isWanted` says yes to.
+// The value of the first member for whose name and bits `isWanted` says yes.
 private Meaning valueWhere(Lookup, IsWanted)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
@@ -188,7 +231,7 @@ private Meaning valueWhere(Lookup, IsWanted)(
                 member,
                 "an enum member whose value does not follow from another one",
             );
-        if (isWanted(nameOfMember(scope_, member))) {
+        if (isWanted(nameOfMember(scope_, member), next.get)) {
             const type = elaboration.qualified(enum_.unqualified, qualifiers);
             return elaboration.ofValue(TypedValue(type, next.get));
         }

@@ -37,7 +37,9 @@ private struct NativeType(Lookup) {
                 return ValueKind.staticArray;
             case struct_, union_:
                 return ValueKind.aggregate;
-            case enum_, functionLiteral, placeholder:
+            case enum_:
+                return NativeType(_elaboration, _elaboration.nextOf(_type)).kind;
+            case functionLiteral, placeholder:
                 internalFailure("no function has a value of this type");
         }
     }
@@ -136,7 +138,9 @@ package Value promoted(Reading)(
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
-    const value = reading.settled(argument.kept.get(argument.value));
+    const value = reading.withoutEnum(
+        reading.settled(argument.kept.get(argument.value)),
+    );
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {

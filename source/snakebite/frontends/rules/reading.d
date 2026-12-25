@@ -481,15 +481,24 @@ package struct Reading(Lookup, Writer) {
             writer.copyValue(place, value.place, width);
     }
 
+    // `value` as one of the type that the values of its enum have, or `value`
+    // when it is not of an enum.
+    package Value withoutEnum(in Value value) {
+        const type = elaboration.valuesOf(value.type);
+        return type == value.type ? value : value.reinterpreted(type);
+    }
+
     private bool isSlice(in Type type) {
         import snakebite.frontends.rules.typetable: TypeTable;
 
-        return elaboration.kindOf(type) == TypeTable.Kind.dynamicArray;
+        return elaboration.kindOf(elaboration.valuesOf(type))
+            == TypeTable.Kind.dynamicArray;
     }
 
     // The number of characters of the string constant `value`.
     package size_t lengthOfText(in Value value) {
-        const size = factsOf(elaboration.nextOf(value.type)).size;
+        const slice = elaboration.valuesOf(value.type);
+        const size = factsOf(elaboration.nextOf(slice)).size;
         return elaboration.textAt(value.text).length / size;
     }
 

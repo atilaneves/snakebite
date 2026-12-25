@@ -9,6 +9,7 @@ import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: TextIndex;
+import snakebite.frontends.syntax.representation: isOfFunctions;
 
 
 // Writes the constant `value`, of a type that the rules for functions have, to
@@ -36,7 +37,8 @@ package void writeInitial(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.layouts: factsOf;
-    import snakebite.frontends.rules.properties: initialBits;
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.properties: initialBits, initialValue;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
@@ -53,7 +55,12 @@ package void writeInitial(Lookup)(
         }
         case struct_, union_:
             return writeFields(elaboration, type, bytes);
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case enum_: {
+            const first = initialValue(elaboration, type);
+            const value = valueOfTyped(elaboration.valueOf(first));
+            return writeConstant(elaboration, value, bytes);
+        }
+        case associativeArray, functionLiteral, placeholder:
             internalFailure("a function has no value of this type");
     }
 }
@@ -73,7 +80,7 @@ private void writeFields(Lookup)(
         const offset = cast(size_t) field.offset;
         const end = offset + factsOf(elaboration, field.type).size;
         const text = initialText(elaboration, field.type, initial);
-        if (field.type.isBasic && initial.isValue)
+        if (field.type.basicOfValues.isOfFunctions && initial.isValue)
             writeWord(elaboration.valueOf(initial).bits, bytes[offset .. end]);
         else if (!text.isNone)
             writeText(elaboration, text, field.type, bytes[offset .. end]);
@@ -95,7 +102,7 @@ private TextIndex initialText(Lookup)(
 ) {
     import snakebite.frontends.rules.meanings: textOfBits;
 
-    return initial.isValue && !type.isBasic
+    return initial.isValue && !type.basicOfValues.isOfFunctions
         ? textOfBits(elaboration.valueOf(initial).bits)
         : TextIndex.init;
 }

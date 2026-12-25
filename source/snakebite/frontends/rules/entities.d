@@ -169,7 +169,7 @@ private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
     if (!local.constant.isNull) {
         // `auto`: it gets what D knows of the variable.
         auto constant =
-            Value.ofConstant(local.constant.get, local.type.basic);
+            Value.ofConstant(local.constant.get, local.type.basicOfValues);
         constant.type = local.type;
         constant.hasAddress = true;
         constant.owner = Owner.function_;
@@ -491,7 +491,7 @@ private Entity memberAt(Reading)(
         ));
     }
     if (isProperty(reading, value, name, node))
-        return property(reading, value, name, node);
+        return property(reading, reading.withoutEnum(value), name, node);
     return Entity(callWithout(
         reading,
         node,
@@ -694,7 +694,8 @@ private bool isProperty(Reading)(
 ) {
     alias WellKnown = Identifiers.WellKnown;
 
-    const kind = reading.elaboration.kindOf(value.type);
+    const kind = reading.elaboration
+        .kindOf(reading.elaboration.valuesOf(value.type));
     const isArray = kind == TypeTable.Kind.dynamicArray
         || kind == TypeTable.Kind.staticArray;
     // The names of the source are not a closed set.

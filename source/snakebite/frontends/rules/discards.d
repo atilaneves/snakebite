@@ -97,12 +97,12 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             if (type.get.isAny(BasicType.void_))
                 return Discarded(Value.init, Use.accepted);
             if (!isIntegerOrVoid(operand.value)
-                    || !type.get.isBasic || !type.get.basic.isOfFunctions)
+                    || !type.get.basicOfValues.isOfFunctions)
                 reading.notImplemented(
                     node,
                     "a cast that is not one of integers",
                 );
-            return discardedCast(reading, operand, type.get.basic);
+            return discardedCast(reading, operand, type.get.basicOfValues);
         }
         case unary: {
             if (item.operator != Operator.plus)
@@ -135,7 +135,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private bool isIntegerOrVoid(in Value value) @safe @nogc nothrow pure {
-    return value.type.isBasic && value.basic.isOfFunctions;
+    return value.basic.isOfFunctions;
 }
 
 

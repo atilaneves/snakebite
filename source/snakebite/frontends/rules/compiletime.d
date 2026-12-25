@@ -220,7 +220,7 @@ package Nullable!bool truthOf(Lookup)(
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
-    if (!value.type.isBasic || value.type.basic > BasicType.dchar_)
+    if (value.type.basicOfValues > BasicType.dchar_)
         scope_.notImplemented(node, "a condition that is not an integer");
     return nullable(value.bits != 0);
 }
@@ -346,8 +346,8 @@ private bool isValidDropped(Lookup)(
     const type = checkedType(elaboration, scope_, node);
     if (type.isNull)
         return false;
-    if (!type.get.isBasic || !type.get.basic.isOfFunctions
-            || type.get.basic == BasicType.void_)
+    const basic = type.get.basicOfValues;
+    if (!basic.isOfFunctions || basic == BasicType.void_)
         scope_.notImplemented(node, "a condition that is not an integer");
     return true;
 }

@@ -425,8 +425,15 @@ package bool hasInitial(Lookup)(
 
 // The value of a variable of `type` that the text gives none.
 private Value initialOf(Reading)(ref Reading reading, in Type type) {
-    import snakebite.frontends.rules.properties: initialBits;
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.properties: initialBits, initialValue;
 
+    if (reading.elaboration.kindOf(type) == TypeTable.Kind.enum_) {
+        const first = initialValue(*reading.elaboration, type);
+        return first.isValue
+            ? valueOfTyped(reading.elaboration.valueOf(first))
+            : reading.invalid;
+    }
     // `auto`: it gets the qualifiers.
     auto value = type.isBasic
         ? Value.ofConstant(type.initialBits, type.basic)

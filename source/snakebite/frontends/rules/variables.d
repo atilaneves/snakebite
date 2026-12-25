@@ -308,8 +308,7 @@ package Value variableValue(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const variable = elaboration.variableAt(index);
-    const isInteger =
-        variable.type.isBasic && variable.type.basic.isOfFunctions;
+    const isInteger = variable.type.basicOfValues.isOfFunctions;
     // D reads a string for its text only where it needs a constant.
     const isText = !Reading.hasCode && reading.function_.isNone
         && isOfCharacters(elaboration.types, variable.type);

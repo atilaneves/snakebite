@@ -272,9 +272,10 @@ package Value knownValue(Lookup)(
 package Value valueOfTyped(in TypedValue value) @safe @nogc nothrow pure {
     import snakebite.frontends.rules.meanings: textOfBits;
 
-    if (value.type.isBasic && value.type.basic.isOfFunctions) {
+    const basic = value.type.basicOfValues;
+    if (basic.isOfFunctions) {
         // `auto`: it gets the qualifiers.
-        auto result = Value.ofConstant(value.bits, value.type.basic);
+        auto result = Value.ofConstant(value.bits, basic);
         result.type = value.type;
         return result;
     }

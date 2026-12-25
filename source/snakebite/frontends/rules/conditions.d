@@ -17,8 +17,9 @@ import snakebite.frontends.rules.operators:
     operandsOf, unified, wordsOf;
 import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
-import snakebite.frontends.rules.types: commonTypeOfArms, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.types:
+    commonTypeOfArms, factsOf, isCharacter, promoted;
+import snakebite.frontends.rules.typetable: Type, withMerged;
 import snakebite.frontends.rules.value:
     Assignment, Conversions, Owner, Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -747,6 +748,15 @@ private Type choiceType(Reading)(
         return first.type;
     if (first.basic != second.basic)
         return Type(commonTypeOfArms(first.basic, second.basic));
+    if (!first.type.isBasic || !second.type.isBasic) {
+        if (first.type.unqualified == second.type.unqualified)
+            return first.type.withMerged(second.type.qualifiers);
+        // The common type of an enum and another type is no enum.
+        const isKept = first.basic == first.basic.promoted
+            || first.basic == BasicType.bool_ || first.basic.isCharacter;
+        if (first.type.plain == second.type.plain)
+            return isKept ? first.type.plain : Type(first.basic.promoted);
+    }
     final switch (first.basic) with (BasicType) {
         case bool_:
             return Type(bool_);

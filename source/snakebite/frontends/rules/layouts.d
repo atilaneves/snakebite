@@ -261,7 +261,9 @@ package bool isOfFunctions(Lookup)(
             return readFields(elaboration, type) == Aggregate.State.known
                 && measure(elaboration, type) == Aggregate.LayoutState.known
                 && elaboration.aggregateOf(type).isOfFunctions;
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case enum_:
+            return isOfFunctions(elaboration, elaboration.nextOf(type));
+        case associativeArray, functionLiteral, placeholder:
             return false;
     }
 }
@@ -321,7 +323,9 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
             };
             return facts;
         }
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case enum_:
+            return .factsOf(elaboration, elaboration.nextOf(type));
+        case associativeArray, functionLiteral, placeholder:
             internalFailure("a function has no value of this type");
             return TypeFacts.init;
     }

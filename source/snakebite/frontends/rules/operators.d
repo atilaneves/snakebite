@@ -12,7 +12,7 @@ import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
     commonType, factsOf, normalised, promoted;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable, withMerged;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -125,6 +125,9 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
         const operands = operandsAfter(reading, value, each);
         if (reading.isInvalid)
             return Value.init;
+        if (operands.left.type != operands.right.type
+                && !areComparable(reading, each, operands))
+            return reading.invalid;
         if (!operands.areIntegers) {
             value = resultOfOthers(reading, each, operands);
             continue;
@@ -133,6 +136,27 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
         value = value.withQualifiersOf(reading.node(each).operator, operands);
     }
     return value;
+}
+
+
+// Whether the operator at `node` can compare `operands`: D refuses `==` for
+// values of two enums. The other operators are always right.
+private bool areComparable(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    const left = operands.left.type.unqualified;
+    const right = operands.right.type.unqualified;
+    if (left.isBasic || right.isBasic || left == right)
+        return true;
+    const operator = reading.node(node).operator;
+    if (operator != Operator.equal && operator != Operator.notEqual)
+        return true;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    return elaboration.kindOf(left) != TypeTable.Kind.enum_
+        || elaboration.kindOf(right) != TypeTable.Kind.enum_;
 }
 
 
@@ -147,10 +171,16 @@ private Value withQualifiersOf(
     // Not `auto`, which is `const` here: it gets the type.
     Value result = value;
     const left = operands.left.type;
+    const right = operands.right.type;
     if (operator.isComparison || value.basic != operands.left.basic)
         return result;
-    if (operator.isShift || operands.right.type == left)
+    if (operator.isShift || right == left)
         result.type = left;
+    else if (left.unqualified == right.unqualified && !left.isBasic)
+        result.type = left.withMerged(right.qualifiers);
+    else if (left.plain == right.plain)
+        // The result of an enum and another type is no enum.
+        result.type = left.plain;
     return result;
 }
 
@@ -205,6 +235,13 @@ private Value resultOfOthers(Reading)(
     import snakebite.frontends.rules.pointers: pointerArithmetic;
 
     const operator = reading.node(node).operator;
+    if (hasEnum(reading, operands)) {
+        const plain = Operands(
+            reading.withoutEnum(operands.left),
+            reading.withoutEnum(operands.right),
+        );
+        return resultOfOthers(reading, node, plain);
+    }
     final switch (operator.familyOf) with (Family) {
         case Family.arithmetic:
             return pointerArithmetic(reading, node, operands);
@@ -232,6 +269,16 @@ private Value resultOfOthers(Reading)(
             internalFailure("this operator does not have two operands");
             return Value.init;
     }
+}
+
+
+// Whether an operand is of an enum whose values are no integers.
+private bool hasEnum(Reading)(ref Reading reading, in Operands operands) {
+    bool isOfEnum(in Value value) {
+        return !value.isInteger && reading.elaboration.kindOf(value.type)
+            == TypeTable.Kind.enum_;
+    }
+    return isOfEnum(operands.left) || isOfEnum(operands.right);
 }
 
 

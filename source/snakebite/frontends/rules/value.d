@@ -222,11 +222,11 @@ package(snakebite.frontends) struct Value {
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
 
-    // The type without its qualifiers, for the rules of the operators. They
-    // have no value of the type of `null`, and it stands for each type that is
-    // not a basic one.
+    // The type without its qualifiers, for the rules of the operators: that of
+    // the values of an enum. They have no value of the type of `null`, and it
+    // stands for each type that is not a basic one.
     package BasicType basic() const {
-        return type.isBasic ? type.basic : BasicType.null_;
+        return type.basicOfValues;
     }
 
     // Whether the operators on integers take the value.
@@ -267,7 +267,7 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool isText() const {
-        return isConstant && !type.isBasic && _payload != 0;
+        return isConstant && !basic.isOfFunctions && _payload != 0;
     }
 
     // The place of the text of a string constant.
@@ -320,8 +320,9 @@ package(snakebite.frontends) struct Value {
     }
 
     private static Range rangeOf(in Type type) {
-        return type.isBasic && type.basic.isOfFunctions
-            ? Range.of(type.basic)
+        const basic = type.basicOfValues;
+        return basic.isOfFunctions
+            ? Range.of(basic)
             : Range.of(BasicType.ulong_);
     }
 

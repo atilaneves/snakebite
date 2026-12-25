@@ -132,6 +132,14 @@ package Meaning ofType(Lookup)(
             .memberOf(elaboration, type, name);
         if (member != Meaning.unset)
             return member;
+        if (name == WellKnown.min_ || name == WellKnown.max_)
+            return snakebite.frontends.rules.enums.limitOf(
+                elaboration,
+                type,
+                /*isGreatest*/ name == WellKnown.max_,
+                node,
+                scope_,
+            );
     }
     if (kind.isAggregate) {
         const member = memberOf(elaboration, type, name, scope_, node);

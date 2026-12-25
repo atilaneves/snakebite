@@ -204,8 +204,10 @@ private bool isMemory(Lookup)(
             return demandFields(elaboration, inner).indices.all!(
                 index => isMemory(elaboration, elaboration.field(index).type)
             );
-        case dynamicArray, staticArray, associativeArray, enum_,
-                functionLiteral, placeholder:
+        case enum_:
+            return isMemory(elaboration, elaboration.nextOf(inner));
+        case dynamicArray, staticArray, associativeArray, functionLiteral,
+                placeholder:
             return false;
     }
 }
