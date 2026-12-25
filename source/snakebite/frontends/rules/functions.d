@@ -128,6 +128,8 @@ package Meaning functionMeaning(Lookup)(
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
+    if (isForbiddenDefault(scope_, elaboration.instance(instance).template_))
+        return Meaning.invalid;
     const attributes = template_.attributes;
     DeclaredFunction result = {
         instance: instance,
@@ -137,6 +139,10 @@ package Meaning functionMeaning(Lookup)(
             ? 0
             : elaboration.numInProgress,
     };
+    // `auto` says that the body gives the type.
+    if (attributes.isAuto && !attributes.isRef
+            && !scope_.isAbsent(template_.type))
+        return Meaning.invalid;
     if (attributes.isRef && attributes.isAuto)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
@@ -452,6 +458,28 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         reading.returnVoid;
     }
     return !reading.isInvalid;
+}
+
+
+// Whether the template is a constructor that a call with no argument can call.
+// `S()` is the initial value in D, so only `@disable this();` can have no
+// parameter. D accepts a constructor that is a template.
+private bool isForbiddenDefault(
+    in Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".TemplateIndex index,
+) @safe @nogc nothrow pure {
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.frontends.syntax.representation: Template;
+
+    const template_ = scope_.template_(index);
+    if (template_.form != Template.Form.function_ || template_.name.isNone
+            || scope_.identifierOf(template_.name)
+                != Identifiers.WellKnown.__ctor_)
+        return false;
+    if (template_.numCalledWith == 0)
+        return !template_.attributes.isDisabled || !template_.block.isNone;
+    const first = scope_.parts!ParameterParts(template_.calledWith);
+    return !scope_.isAbsent(first.default_);
 }
 
 

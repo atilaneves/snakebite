@@ -339,8 +339,7 @@ private bool readAttribute(
             addAttribute(parser, attributes.isRef);
             break;
         case auto_:
-            // `auto ref`, or a function with no type.
-            attributes.isAuto = parser.peek == ref_;
+            attributes.isAuto = true;
             break;
         case static_:
             attributes.isStatic = true;

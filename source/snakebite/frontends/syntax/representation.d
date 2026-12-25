@@ -867,7 +867,8 @@ package(snakebite.frontends) struct ForeachUse {
 package(snakebite.frontends) struct FunctionAttributes {
     // Whether a call gives the place of a value and no copy.
     package(snakebite.frontends) bool isRef;
-    // Whether a call gives a place only when the body does: `auto ref`.
+    // Whether it has `auto`. With `isRef`, a call gives a place only when the
+    // body does.
     package(snakebite.frontends) bool isAuto;
     // Each of these is a promise that D checks.
     package(snakebite.frontends) bool isSafe;
