@@ -156,6 +156,14 @@ public struct FrameStack {
     // What `_top` is always a multiple of.
     public enum uint topAlignment = 16;
 
+    // Whether `address` is in the part that no frame uses now: that of a
+    // variable of a function that has ended.
+    package(snakebite) bool isReleased(scope const(void)* address) const
+        @trusted @nogc nothrow pure
+    {
+        return address >= _top && address < _base + _reservation;
+    }
+
     public Mark mark() const {
         return used;
     }

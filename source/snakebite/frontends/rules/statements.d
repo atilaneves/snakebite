@@ -840,18 +840,18 @@ private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         return;
     }
     if (isInferred) {
-        const value = expression(reading, operand);
+        // `auto`: it gets the type of the function.
+        auto value = expression(reading, operand);
         if (reading.isInvalid)
             return;
+        if (!returned.isNull && value.type != returned.get)
+            value = asReturned(reading, node, value, returned.get);
         const type = value.type;
         if (returned.isNull) {
             reading.infersType = true;
             returned = type;
             reading.findings.returnType = returned;
         }
-        // D can find one type for two others.
-        if (type != returned.get)
-            reading.notImplemented(node, "the type of this function");
         if (type.isAny(BasicType.void_)) {
             reading.returnVoid;
             return;
@@ -864,6 +864,34 @@ private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.returnsPlace)
         return returnValue(reading, node, anyOperand(reading, operand));
     returnValue(reading, node, converted(reading, operand, returned.get));
+}
+
+
+// `value`, which the `return` at `node` has, as one of `returned`: the type
+// that the `return` statements before it gave the function.
+private Value asReturned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+    in Type returned,
+) {
+    import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.syntax.representation: isOfFunctions;
+
+    static bool isNumber(in Type type) {
+        return type.isBasic && type.basic.isOfFunctions
+            && type.basic != BasicType.void_;
+    }
+
+    const isKept = isNumber(value.type) && isNumber(returned)
+        && conversionOf(*reading.elaboration, value.type, returned)
+            != Match.none;
+    // D can give the function the type of the later value: the code before this
+    // has the first type.
+    if (!isKept)
+        reading.notImplemented(node, "the type of this function");
+    return implicitlyConverted(reading, value, returned, node);
 }
 
 

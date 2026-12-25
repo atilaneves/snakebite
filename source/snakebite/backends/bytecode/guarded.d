@@ -10,6 +10,7 @@ private:
 
 import snakebite.backends.bytecode.vm;
 import snakebite.native.value: loadSigned, loadUnsigned;
+import snakebite.stack.frames: FrameStack;
 
 
 // A check before one instruction of a function, for a run while the program
@@ -28,7 +29,9 @@ package(snakebite) struct Guard {
         // the instruction does not give. `fact` says which part of the source
         // it is.
         compoundShift,
-        // The instruction can use the pointer in the frame slot `left`.
+        // The instruction can use the pointer in the frame slot `left`. D
+        // refuses one that is null or has the address of a variable of a
+        // function that has ended.
         pointer,
         // D refuses the operation.
         refused,
@@ -146,6 +149,7 @@ package(snakebite) struct GuardedFunction {
     private Instruction.Handler checked(
         const(Instruction)* pc,
         Activation* active,
+        const(FrameStack)* frames,
         ubyte* frame,
     ) {
         // The position of a throw.
@@ -155,7 +159,7 @@ package(snakebite) struct GuardedFunction {
         foreach (guard; _guards[first .. $]) {
             if (guard.instruction != index)
                 break;
-            check(guard, pc, active, frame);
+            check(guard, pc, active, frames, frame);
         }
         return _guards[first]._handler;
     }
@@ -179,6 +183,7 @@ package(snakebite) struct GuardedFunction {
         in Guard guard,
         const(Instruction)* pc,
         const(Activation)* active,
+        const(FrameStack)* frames,
         ubyte* frame,
     ) {
         final switch (guard.kind) with (Guard.Kind) {
@@ -203,7 +208,8 @@ package(snakebite) struct GuardedFunction {
                     _host.stop(_key, guard.fact);
                 return;
             case pointer:
-                if (*cast(const(void)**) (frame + guard.left) is null)
+                const pointer = *cast(const(void)**) (frame + guard.left);
+                if (pointer is null || frames.isReleased(pointer))
                     refuse;
                 return;
             case refused:
@@ -303,6 +309,6 @@ private const(Instruction)* checkThenRun(
 ) {
     // `auto`: the check of a call changes the function.
     auto function_ = cast(GuardedFunction*) active.function_;
-    const handler = function_.checked(pc, active, frame);
+    const handler = function_.checked(pc, active, state.frames, frame);
     return handler(pc, active, state, frame, r0, fp0);
 }
