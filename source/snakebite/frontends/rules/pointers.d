@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.expressions: castTo;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators:
     Operands, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
@@ -74,8 +75,10 @@ package Value moved(Reading)(
     in Value pointer,
     in Value index,
 ) {
-    // D has the range of a memory access to check in `@safe` code.
-    reading.findings.isSafe = false;
+    // `@safe` code cannot go to memory that nothing says the size of.
+    const isMoved = !index.isConstant || index.constant != 0;
+    if (isMoved)
+        reading.findings.safe = Finding.broken;
     const offset = byteOffset(
         reading,
         index,
@@ -210,4 +213,42 @@ package Value asCondition(Reading)(
     auto result = reading.lastResult(Type(BasicType.ulong_));
     result.assignment = value.assignment;
     return result;
+}
+
+
+// Whether a cast of a pointer of the type `from`, or of `null`, to the pointer
+// type `to` can be in `@safe` code: `isSafeCast` of dmd.
+package bool isSafeCast(Reading)(
+    ref Reading reading,
+    in Type from,
+    in Type to,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (conversionOf(*elaboration, from, to) != Match.none)
+        return true;
+    const target = elaboration.nextOf(to);
+    if (target.isAny(BasicType.void_))
+        return true;
+    const source = elaboration.nextOf(from);
+    enum fixed = Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.inout_;
+    const isMutable = (target.qualifiers & fixed) == Qualifiers.none;
+    const isOfVoid = source.isAny(BasicType.void_);
+    // What the pointer points to can be a pointer, and the program could then
+    // write an integer to it or read one from it.
+    if (hasPointers(*elaboration, target)
+            || (isMutable && (isOfVoid || hasPointers(*elaboration, source))))
+        return false;
+    // `void` has the size of one byte.
+    const size = isOfVoid ? byte.sizeof : reading.factsOf(source).size;
+    const qualified = elaboration.pointerTo(
+        elaboration.qualified(target.unqualified, source.qualifiers),
+    );
+    return reading.factsOf(target).size <= size
+        && conversionOf(*elaboration, qualified, to) != Match.none;
 }

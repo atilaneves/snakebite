@@ -156,7 +156,10 @@ package bool isNewOverload(Lookup)(
         const other = plainFunction(elaboration, scope_, node, set, each);
         if (!own.isFunction || !other.isFunction)
             return false;
-        if (!haveSameParameters(
+        // D permits a declaration with no body beside any other one.
+        const isOnlyDeclared = scope_.template_(each).block.isNone
+            || scope_.template_(template_).block.isNone;
+        if (isOnlyDeclared || !haveSameParameters(
             elaboration,
             elaboration.functionAt(own.function_),
             elaboration.functionAt(other.function_),
@@ -173,6 +176,41 @@ package bool isNewOverload(Lookup)(
 }
 
 
+// Whether `one` and `other`, two of the functions of `set` that a call can
+// mean, are declarations of one function: at least one of them has no body.
+package bool isRepeated(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Symbol set,
+    in TemplateIndex one,
+    in TemplateIndex other,
+) {
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    const isOnlyDeclared = scope_.template_(one).block.isNone
+        || scope_.template_(other).block.isNone;
+    if (!isOnlyDeclared || !isPlain(scope_, one) || !isPlain(scope_, other))
+        return false;
+    const node = scope_.template_(one).calledWith;
+    const own = plainFunction(elaboration, scope_, node, set, one);
+    const second = plainFunction(elaboration, scope_, node, set, other);
+    if (own.isFunction && second.isFunction) {
+        const function_ = elaboration.functionAt(own.function_);
+        const known = elaboration.functionAt(second.function_);
+        const isSame = haveSameParameters(elaboration, function_, known)
+            && function_.findings.returnType == known.findings.returnType
+            && !canDiffer(scope_, one, other);
+        if (isSame)
+            return true;
+    }
+    scope_.notImplementedAt(
+        scope_.positionOf(node),
+        "the choice between two declarations that both match",
+    );
+    return false;
+}
+
+
 // Whether D can take two functions with one name and the same types of
 // parameters for different ones, or for one function with one body.
 private bool canDiffer(
@@ -183,15 +221,27 @@ private bool canDiffer(
     import std.algorithm.searching: any;
     import std.range: only;
 
-    const attributes = scope_.template_(first).attributes;
+    const own = &scope_.template_(first);
+    const other = &scope_.template_(second);
     // D infers the attributes of a function that has no type.
-    return attributes != scope_.template_(second).attributes
+    return own.attributes != other.attributes
+        || own.extraArguments != other.extraArguments
         || only(first, second).any!((index) {
             const function_ = &scope_.template_(index);
-            return function_.block.isNone || function_.attributes.isStatic
-                || function_.attributes.saysWhere
+            return function_.attributes.isStatic || hasStorage(scope_, index)
                 || scope_.isAbsent(function_.type);
         });
+}
+
+
+// Whether a parameter of the function has more storage classes than `ref`.
+private bool hasStorage(in Scope scope_, in TemplateIndex index)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.searching: any;
+
+    return scope_.calledWith(index)
+        .any!(node => scope_.node(node).passedAs.hasStorage);
 }
 
 

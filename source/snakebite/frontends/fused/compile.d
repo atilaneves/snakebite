@@ -46,6 +46,7 @@ package(snakebite) Validity compile(
 // not have itself, the modules answer.
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
+    import snakebite.ffi.callplan: NativeSignature;
     import snakebite.ffi.plan: PlanCache;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
@@ -136,6 +137,15 @@ private struct Compilation {
         static import snakebite.language.call.druntimehook;
 
         return snakebite.language.call.druntimehook.planOf(_plans, hook);
+    }
+
+    // How to call the compiled function with the linker symbol `symbol`.
+    package(snakebite.frontends) auto planOf(
+        NativeSignature signature,
+        in char[] symbol,
+        in char[] declaredBy,
+    ) {
+        return _plans.store.planOfSymbol(signature, symbol, declaredBy);
     }
 
     // Gives `function_` the code of `writer`.
@@ -264,6 +274,7 @@ private struct Compilation {
     private Validity addStartData(ref Elaboration!Compilation elaboration) {
         import snakebite.backends.bytecode.runner: StartFunction;
         import snakebite.frontends.rules.checks: mainOf;
+        import snakebite.frontends.rules.mangling: hasPlainSymbol;
         import snakebite.frontends.syntax.representation: BasicType;
         import snakebite.start.data: MainStart;
 
@@ -286,27 +297,25 @@ private struct Compilation {
         if (function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
+        if (function_.isCompiled)
+            modules.syntaxOf(Modules.root)
+                .notImplementedAt(/*position*/ 0, "a `main` with no body");
+        const linkage =
+            elaboration.templateOf(function_.instance).attributes.linkage;
         _module.start.main = MainStart(
+            cLinkage: hasPlainSymbol(linkage),
             returnsVoid: isVoid,
             function_: new StartFunction(_runner, function_.code),
         );
         return Validity.valid;
     }
 
-    // The name that the module declares, or the one of its file.
     private string moduleName() {
         import std.array: join;
         import std.algorithm.iteration: map;
-        import std.path: baseName, stripExtension;
 
-        const root = modules.syntaxOf(Modules.root);
-        const declared = root.moduleName
-            .map!(node => modules.spellingOf(
-                root.identifierOf(root.node(node).name),
-            ).idup)
+        return modules.nameOf(Modules.root)
+            .map!(part => modules.spellingOf(part).idup)
             .join(".");
-        return declared.length
-            ? declared
-            : root.fileName.baseName.stripExtension;
     }
 }

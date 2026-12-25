@@ -9,9 +9,10 @@ import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.elaboration: Local;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
-    begin, beginExpression, construct, endExpression, endScope, leave,
-    StoredValue;
+    addEndOfResult, begin, beginExpression, construct, endExpression,
+    endScope, leave, StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop, Wanted;
 import snakebite.frontends.rules.returns:
@@ -23,7 +24,18 @@ import snakebite.frontends.syntax.representation:
     AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, Node,
     OperandParts, Operator, Qualifiers, StaticIfParts, VariableParts,
     WhileParts;
+import std.algorithm.comparison: max;
 import std.typecons: Nullable;
+
+
+// How control leaves the function from a statement. A later member has the
+// ways of those before it.
+private enum Leaving : ubyte {
+    never,
+    // With a `return`, or out of the program.
+    returns,
+    throws,
+}
 
 
 // The ways that control can take out of a statement.
@@ -32,15 +44,13 @@ package struct Exits {
     package bool falls;
     package bool breaks;
     package bool continues;
-    // Out of the function, with a `return` or an exception, or out of the
-    // program.
-    package bool leaves;
+    package Leaving leaves;
 
     private void add(in Exits other) @safe @nogc nothrow pure {
         falls = falls || other.falls;
         breaks = breaks || other.breaks;
         continues = continues || other.continues;
-        leaves = leaves || other.leaves;
+        leaves = max(leaves, other.leaves);
     }
 
     // These are the exits of the statements up to now. Another one, with the
@@ -59,6 +69,11 @@ package struct Exits {
             falls: truth != Truth.alwaysTrue || breaks,
             leaves: leaves,
         );
+    }
+
+    // Whether one of them is an exception.
+    package bool canThrow() const @safe @nogc nothrow pure {
+        return leaves == Leaving.throws;
     }
 }
 
@@ -86,9 +101,19 @@ package struct Flow {
     }
 
     // An expression of the statement can throw.
-    private void addThrow() @safe @nogc nothrow pure {
-        possible.leaves = true;
-        assumed.leaves = true;
+    package void addThrow() @safe @nogc nothrow pure {
+        possible.leaves = assumed.leaves = Leaving.throws;
+    }
+
+    // The code since `start` ends what the statement declared.
+    package void addEnd(Reading)(
+        ref const Reading reading,
+        in Reading.Mark start,
+    ) {
+        // When dmd differs on whether control gets to the end, no rule says
+        // what it counts.
+        if (possible.falls == assumed.falls && reading.canThrowSince(start))
+            addThrow;
     }
 }
 
@@ -124,13 +149,15 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     final switch (kind) with (Node.Kind) {
         case compound: {
             const first = reading.numLives;
-            const flow = compoundStatement(reading, node);
+            // `auto`: the end of the variables can throw.
+            auto flow = compoundStatement(reading, node);
+            const end = reading.mark;
             endScope(reading, first, flow.possible.falls);
+            flow.addEnd(reading, end);
             return flow;
         }
         case variable, uninitialized:
-            declareVariable(reading, node);
-            return flowSince(reading, start);
+            return declareVariable(reading, node);
         case assert_:
             return assertStatement(reading, node);
         case staticIf:
@@ -160,8 +187,12 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return forStatement(reading, node);
         case return_:
             returnStatement(reading, node);
-            enum leaving = Exits(leaves: true);
-            return Flow.of(leaving);
+            enum leaving = Exits(leaves: Leaving.returns);
+            // `auto`: what the statement returns can throw.
+            auto flow = Flow.of(leaving);
+            if (reading.canThrowSince(start))
+                flow.addThrow;
+            return flow;
         case break_, continue_: {
             if (!reading.loop.isNull)
                 leave(reading, reading.loop.get.firstLive);
@@ -175,7 +206,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 breaks: kind == break_,
                 continues: kind == continue_,
             );
-            return Flow.of(exits);
+            // `auto`: the end of the variables can throw.
+            auto flow = Flow.of(exits);
+            if (reading.canThrowSince(start))
+                flow.addThrow;
+            return flow;
         }
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
@@ -241,13 +276,15 @@ private Flow inSameScope(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
+private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.aggregates: hasDefault;
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
+    import snakebite.frontends.rules.layouts: hasPointers;
 
+    const start = reading.mark;
     const parts = reading.parts!VariableParts(node);
     // D takes the type of the value when the text has no type.
     const qualifiers = qualifiersOfInferred(reading, parts.type);
@@ -257,7 +294,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         ? Type(BasicType.void_)
         : typeOfVariable(reading, parts.type);
     if (reading.isInvalid)
-        return;
+        return Flow.init;
     const isInitial = reading.isAbsent(parts.initializer);
     const isBraced = reading.node(parts.initializer).kind == Node.Kind.call
         && reading.isAbsent(reading.firstChild(parts.initializer));
@@ -272,7 +309,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isInferred) {
         if (isInitial) {
             reading.invalid;
-            return;
+            return Flow.init;
         }
         if (isBraced)
             reading.notImplemented(node, "`{ a: b }` with no type");
@@ -285,21 +322,25 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         value = valueFor(reading, parts.initializer, type, IsInitial.yes);
     reading.wanted = Wanted.init;
     if (reading.isInvalid)
-        return;
+        return Flow.init;
     checkType(*reading.elaboration, reading.source, node, type);
     if (reading.elaboration.hasInout(type)) {
         if (reading.function_.isNone)
             reading.notImplemented(node, "an `inout` variable");
         if (!hasInoutParameter(*reading.elaboration, reading.function_)) {
             reading.invalid;
-            return;
+            return Flow.init;
         }
     }
+    // `@safe` code cannot read a pointer that has no value.
+    if (item.kind == Node.Kind.uninitialized
+            && hasPointers(*reading.elaboration, type))
+        reading.findings.safe = Finding.broken;
     if (isInitial) {
         if (item.kind != Node.Kind.uninitialized
                 && !hasDefault(*reading.elaboration, type)) {
             reading.invalid;
-            return;
+            return Flow.init;
         }
         value = initialOf(reading, type);
     }
@@ -318,9 +359,9 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isInitial && item.kind != Node.Kind.uninitialized)
         giveContexts(reading, variable);
     endExpression(reading, reading.firstTemporary, node);
-    if (isResult)
+    if (isResult) {
         reading.returnedSlot = item.memberSlot;
-    else
+    } else
         begin(reading, variable);
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
@@ -334,6 +375,10 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const local = reading.elaboration.addLocal(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
+    const flow = flowSince(reading, start);
+    if (isResult)
+        addEndOfResult(reading, variable);
+    return flow;
 }
 
 
@@ -478,7 +523,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
     endExpression(reading, reading.firstTemporary, node);
     // One that always fails ends the program.
-    enum leaving = Exits(leaves: true);
+    enum leaving = Exits(leaves: Leaving.returns);
     return value.truth == Truth.alwaysFalse
         ? Flow.of(leaving)
         : flowSince(reading, start);
@@ -614,7 +659,9 @@ private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
     result.follow(
         loopWithTest(reading, parts.condition, increment, parts.body_),
     );
+    const end = reading.mark;
     endScope(reading, firstLive, result.possible.falls);
+    result.addEnd(reading, end);
     return result;
 }
 
@@ -689,7 +736,12 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
     Loop loop;
     const start = reading.numInstructions;
+    // Whether the body can throw decides if the program is valid: see
+    // `exitsOfDo`.
+    const outerNeeds = reading.needsAttributes;
+    reading.needsAttributes = true;
     const flow = loopBody(reading, parts.body_, loop);
+    reading.needsAttributes = outerNeeds;
     reading.resolveHere(loop.continues);
 
     CodeWriter.PendingJumps again;
@@ -720,7 +772,7 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
     reading.resolveHere(loop.breaks);
     const possible = Exits(
         falls: flow.possible.breaks || (isTested && truth != Truth.alwaysTrue),
-        leaves: flow.possible.leaves || (isTested && canThrow),
+        leaves: isTested && canThrow ? Leaving.throws : flow.possible.leaves,
     );
     return Flow(possible, exitsOfDo(flow.assumed, truth, canThrow));
 }
@@ -743,6 +795,6 @@ private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
     const isTested = body_.falls || body_.continues;
     return Exits(
         falls: isTested && (truth != Truth.alwaysTrue || body_.breaks),
-        leaves: body_.leaves || (isTested && canThrow),
+        leaves: isTested && canThrow ? Leaving.throws : body_.leaves,
     );
 }

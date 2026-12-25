@@ -455,6 +455,11 @@ package struct Reading(Lookup, Writer) {
         return _numThrowing != mark._numThrowing;
     }
 
+    // As above, for all the code that is not taken back.
+    package bool canThrow() const @safe @nogc nothrow pure {
+        return _numThrowing != 0;
+    }
+
     // The code gets a call of a function that can throw.
     package void addThrow() @safe @nogc nothrow pure {
         ++_numThrowing;
@@ -476,7 +481,7 @@ package struct Reading(Lookup, Writer) {
     package auto keepSafety() @safe @nogc nothrow pure return {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
-        return findings.isSafe.setUntilEnd(findings.isSafe);
+        return findings.safe.setUntilEnd(findings.safe);
     }
 
     // Reads a part that no path of the program reaches. D checks such a part;

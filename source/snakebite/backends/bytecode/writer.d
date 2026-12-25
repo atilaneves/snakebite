@@ -732,10 +732,37 @@ package(snakebite) struct CodeWriter {
         const(CallPlan)* plan,
         Arg[] arguments,
     ) {
-        code.callSites ~=
-            CallSite.native(plan, arguments, /*returnWidth*/ 0);
         ++code.hookSites;
-        emit(&opCall, discardResult, code.callSites.length - 1, 0);
+        callNative(plan, arguments, /*returnWidth*/ 0, discardResult);
+    }
+
+    // Calls the native code that `plan` is of. `arguments` are places in the
+    // frame. The result of `returnWidth` bytes goes to `destination`, which is
+    // `discardResult` for a function that gives none.
+    package(snakebite) void callNative(
+        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
+        Arg[] arguments,
+        in size_t returnWidth,
+        in size_t destination,
+    ) {
+        call(CallSite.native(plan, arguments, returnWidth), destination);
+    }
+
+    // As above, for a result that waits for its place.
+    package(snakebite) void callNative(
+        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
+        Arg[] arguments,
+        in size_t returnWidth,
+    ) {
+        callNative(plan, arguments, returnWidth, noPlace);
+        ++_numUnplaced;
+    }
+
+    // Calls the callee of `site`, whose arguments are not in a call window. The
+    // result goes to `destination`, as for `callNative`.
+    package(snakebite) void call(CallSite site, in size_t destination) {
+        code.callSites ~= site;
+        emit(&opCall, destination, code.callSites.length - 1, unused);
     }
 
     // A jump to `target`, or to where `patchTarget` says later. Returns the

@@ -251,6 +251,23 @@ package bool canHoldAddress(Lookup)(
 }
 
 
+// As above, for each type: `hasPointers` of dmd.
+package bool hasPointers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const kind = elaboration.kindOf(type);
+    if (kind == TypeTable.Kind.staticArray)
+        return elaboration.lengthOf(type) != 0
+            && hasPointers(elaboration, elaboration.nextOf(type));
+    if (kind.isAggregate) {
+        demandFields(elaboration, type);
+        measure(elaboration, type);
+    }
+    return canHoldAddress(elaboration, type);
+}
+
+
 // Whether the rules for functions have values of `type`.
 package bool isOfFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -293,6 +310,8 @@ package string missingFor(Lookup)(
     const kind = elaboration.kindOf(inner);
     if (kind == TypeTable.Kind.enum_)
         return "a value of an `enum` type in a function";
+    if (kind == TypeTable.Kind.associativeArray)
+        return "a value of an associative array in a function";
     if (!kind.isAggregate || readFields(elaboration, inner)
             != Aggregate.State.known)
         return "a value of this type in a function";

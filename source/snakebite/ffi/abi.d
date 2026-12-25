@@ -8,10 +8,21 @@ import snakebite.failure.report: internalFailure;
 import snakebite.ffi.argumentplan: ArgumentPlan, Linkage, Register;
 
 // This module classifies one value's System V AMD64 ABI shape - the
-// `ArgumentPlan` and `Register` of `snakebite.ffi.argumentplan` - from a dmd
-// `Type`. It does not dispatch a call itself: that moved to the assembly
-// stub in `snakebite.ffi.sysv`, replayed by `snakebite.ffi.plan` (ADR-0001,
-// issue #334).
+// `ArgumentPlan` and `Register` of `snakebite.ffi.argumentplan` - from facts
+// about its type. Each frontend has types of its own, so each function here
+// takes any `T` that answers these questions:
+//
+// - `ValueKind kind`: what the value is. An enum is what its base type is;
+// - `size_t numBytes` and `size_t alignment`, in bytes;
+// - `T element` and `size_t numElements`, of a static array;
+// - `fields` of an aggregate: a range of items with `T type` and
+//   `size_t offset`;
+// - `bool isTriviallyCopyable` of an aggregate: whether it has no copy
+//   constructor, postblit or destructor, and no field that has one.
+//
+// `snakebite.ffi.dmdtype` has the one of dmd. This module makes no call: the
+// assembly stub in `snakebite.ffi.sysv` does, and `snakebite.ffi.plan` gives
+// it the plan (ADR-0001, issue #334).
 
 // The classes an eightbyte takes while `classify` walks a value.
 private enum ValueClass {
@@ -20,7 +31,7 @@ private enum ValueClass {
     sse,
     sseup,
     // The two eightbytes a scalar `real` (`long double`) always
-    // spans together (`classify`'s own `Tfloat80` case) - never
+    // spans together (`classify`'s own `extended` case) - never
     // produced alone, since `real`'s own 16-byte size and alignment
     // mean nothing smaller ever reaches an X87 classification.
     x87,
@@ -28,26 +39,125 @@ private enum ValueClass {
     memory,
 }
 
-// The `Linkage` of dmd's `linkage`.
-public Linkage linkageOf(in imported!"snakebite.frontend.ast".LINK linkage) @safe @nogc nothrow pure {
-    import snakebite.frontend.ast: LINK;
+// What a value is, as far as the ABI cares.
+public enum ValueKind {
+    void_,
+    noreturn_,
+    // Integers, characters and `bool`.
+    signed,
+    unsigned,
+    // `float`, `double` and their imaginary forms.
+    floating,
+    // `real`: the 80-bit format of the x87.
+    extended,
+    complex,
+    complexExtended,
+    // One word: also a class, an associative array and `null`.
+    pointer,
+    functionPointer,
+    // Two words, the function word second.
+    delegate_,
+    // Two words: a length and a pointer.
+    slice,
+    vector,
+    staticArray,
+    aggregate,
+}
 
-    final switch (linkage) with (LINK) {
-        case default_:
-            return Linkage.default_;
-        case d:
-            return Linkage.d;
-        case c:
-            return Linkage.c;
-        case cpp:
-            return Linkage.cpp;
-        case windows:
-            return Linkage.windows;
-        case objc:
-            return Linkage.objc;
-        case system:
-            return Linkage.system;
-    }
+
+// What the signature of a call says of one function. `T` has the facts of a
+// type, as each function below asks for them.
+public struct NativeCallee(T) {
+    import snakebite.ffi.argumentplan: Linkage;
+
+    public Linkage linkage;
+    // Whether the first argument is `this` or the frame around the function.
+    public bool hasContext;
+    // Whether the function has a `...` with no type.
+    public bool isVariadic;
+    // Whether the call can give more arguments than the function declares.
+    public bool isVariadicCall;
+    public T result;
+    // Whether the function gives the address of a value of `result`.
+    public bool returnsAddress;
+}
+
+
+// One argument of a call, but for the context: see `parameterOf`.
+public struct NativeArgument(T) {
+    public T type;
+    public bool isIndirect;
+    public bool isLazy;
+}
+
+
+// The signature of a call of `callee` with `arguments`, a range of
+// `NativeArgument!T`: the parameters of the function, and then what a variadic
+// call gives it more.
+public imported!"snakebite.ffi.callplan".NativeSignature
+signatureOf(T, Arguments)(NativeCallee!T callee, Arguments arguments) {
+    import snakebite.ffi.callplan: NativeSignature;
+    import std.algorithm.iteration: map;
+    import std.array: array;
+
+    NativeSignature signature = {
+        linkage: callee.linkage,
+        hasContext: callee.hasContext,
+        variadic: callee.isVariadic,
+        variadicCall: callee.isVariadicCall,
+    };
+    setResult(signature, callee.result, callee.returnsAddress);
+    signature.parameters = arguments.map!parameterOf.array;
+    return signature;
+}
+
+
+// The parameter of a call that takes `argument`. A `ref` or an `out` one takes
+// the address of the argument, and a `lazy` one takes a delegate that gives the
+// value.
+private imported!"snakebite.ffi.callplan".NativeSignature.Parameter
+parameterOf(T)(NativeArgument!T argument) {
+    import snakebite.ffi.callplan: NativeSignature;
+
+    // `auto`: a question to a type can change what it is from.
+    auto type = argument.type;
+    const isDelegate = argument.isLazy || type.kind == ValueKind.delegate_;
+    NativeSignature.Parameter result = {
+        indirect: argument.isIndirect,
+        isCallback: isDelegate || type.kind == ValueKind.functionPointer,
+        isDelegate: isDelegate,
+    };
+    if (argument.isLazy)
+        result.shape = lazyPlan;
+    else if (!argument.isIndirect)
+        result.shape = argumentPlanOf(type);
+    return result;
+}
+
+
+// A delegate.
+private ArgumentPlan lazyPlan() @safe @nogc nothrow pure {
+    enum word = Register(Register.Kind.pointer, size_t.sizeof);
+    enum numWords = 2;
+
+    return ArgumentPlan([word, word], numWords, /*memory*/ false);
+}
+
+
+// Records in `signature` how a value of `type` comes back. A `ref` result is
+// the address of the value: one pointer, which never needs the hidden pointer
+// that a large value does.
+private void setResult(T)(
+    ref imported!"snakebite.ffi.callplan".NativeSignature signature,
+    T type,
+    in bool isRef,
+) {
+    signature.returnsRef = isRef;
+    if (isRef)
+        return;
+    signature.hiddenReturnPointer = needsHiddenReturnPointer(type);
+    if (!signature.hiddenReturnPointer)
+        signature.result = returnPlanOf(type);
 }
 
 
@@ -57,18 +167,14 @@ public Linkage linkageOf(in imported!"snakebite.frontend.ast".LINK linkage) @saf
 // Itanium rule holds for any host compiler, since it is a fact about the
 // calling convention, not about which compiler built the caller. A
 // return's shape comes from `returnPlanOf`.
-public ArgumentPlan argumentPlanOf(imported!"snakebite.frontend.ast".Type type) {
+public ArgumentPlan argumentPlanOf(T)(T type) {
     return aggregatePlan(type);
 }
 
-public ArgumentPlan returnPlanOf(imported!"snakebite.frontend.ast".Type type) {
-    import snakebite.frontend.ast: Tcomplex80;
-    import snakebite.frontend.typefacts: baseType, representationSize;
-
-    auto base = type.baseType;
+public ArgumentPlan returnPlanOf(T)(T type) {
     // SysV returns `creal` in ST0 and ST1. Its argument form is
     // MEMORY-class, and an aggregate that contains it stays that way.
-    if (base.ty == Tcomplex80)
+    if (type.kind == ValueKind.complexExtended)
         return ArgumentPlan(
             [Register(Register.Kind.x87, 16),
                 Register(Register.Kind.x87, 16)],
@@ -90,7 +196,7 @@ public ArgumentPlan returnPlanOf(imported!"snakebite.frontend.ast".Type type) {
     if (isX87OnlyAggregate(type))
         return ArgumentPlan(
             [Register(
-                Register.Kind.x87, cast(ubyte) representationSize(type)),
+                Register.Kind.x87, cast(ubyte) type.numBytes),
                 Register.init],
             1,
             false,
@@ -108,20 +214,10 @@ public ArgumentPlan returnPlanOf(imported!"snakebite.frontend.ast".Type type) {
 // explicit parameter, it never becomes an `ArgumentPlan` `buildMoves`
 // places on the stack, so `argumentPlanOf`'s alignment limit does not
 // apply to it.
-public bool needsHiddenReturnPointer(imported!"snakebite.frontend.ast".Type unbasedType) {
-    import snakebite.frontend.ast: Tcomplex80;
-    import snakebite.frontend.typefacts: baseType;
-
-    // An enum has its base type's native layout and classification -
-    // `classify`'s own entry unwraps it the same way for a parameter or
-    // a field, and `isX87OnlyAggregate` unwraps it again for itself, so
-    // this only has to happen once more here, for `aggregatePlan`'s own
-    // fallback below.
-    auto type = unbasedType.baseType;
-
+public bool needsHiddenReturnPointer(T)(T type) {
     // The bare complex value returns in ST0/ST1; aggregate planning still
     // classifies a struct that contains it as MEMORY.
-    if (type.ty == Tcomplex80)
+    if (type.kind == ValueKind.complexExtended)
         return false;
 
     // A clean X87 return (`isX87OnlyAggregate`'s own doc) crosses in
@@ -149,15 +245,11 @@ public bool needsHiddenReturnPointer(imported!"snakebite.frontend.ast".Type unba
 // `aggregatePlan`'s own MEMORY route (verified against gcc -O0: `struct
 // { long double r; } take(struct S s)` reads `s` directly off the
 // stack, at `[rbp+0x10]`, never through a register).
-private bool isX87OnlyAggregate(imported!"snakebite.frontend.ast".Type unbasedType) {
-    import snakebite.frontend.ast: Tvoid;
-    import snakebite.frontend.typefacts: baseType, representationSize;
-
-    auto type = unbasedType.baseType;
-    if (type.ty == Tvoid)
+private bool isX87OnlyAggregate(T)(T type) {
+    if (type.kind == ValueKind.void_)
         return false;
 
-    const bytes = representationSize(type);
+    const bytes = type.numBytes;
     if (bytes == 0 || bytes > 16 || isDmdIntegerPairArray(type))
         return false;
 
@@ -183,11 +275,12 @@ private bool isX87OnlyAggregate(imported!"snakebite.frontend.ast".Type unbasedTy
 // to *any* function, `extern(D)` included, which is why this is not
 // gated to one host compiler the way a parameter-only wrapper used to
 // gate it to LDC alone.
-private bool isNonTriviallyCopyable(imported!"snakebite.frontend.ast".Type type) {
-    import snakebite.frontend.compiler: inFrontend;
-
-    auto aggregate = inFrontend!"baseElemOf"(type).isTypeStruct;
-    return aggregate !is null && !inFrontend!"isPOD"(aggregate.sym);
+private bool isNonTriviallyCopyable(T)(T type) {
+    with (ValueKind) {
+        if (type.kind == staticArray)
+            return isNonTriviallyCopyable(type.element);
+        return type.kind == aggregate && !type.isTriviallyCopyable;
+    }
 }
 
 // Whether `type` is a static array of one `real`, with no struct around
@@ -195,39 +288,28 @@ private bool isNonTriviallyCopyable(imported!"snakebite.frontend.ast".Type type)
 // eightbytes, where its own `toArgTypes_sysv_x64` and ldc say X87 (verified
 // by disassembling `extern(C) real[1] f(real[1] x)` built by dmd and by ldc2;
 // a `struct { real[1] a; }` is X87 on both).
-private bool isDmdIntegerPairArray(imported!"snakebite.frontend.ast".Type unbasedType) {
+private bool isDmdIntegerPairArray(T)(T type) {
     version (DigitalMars) {
-        import snakebite.frontend.ast: Tfloat80, Timaginary80, Tsarray;
-        import snakebite.frontend.compiler: inFrontend;
-        import snakebite.frontend.typefacts: baseType, representationSize;
-
-        auto type = unbasedType.baseType;
-        const element = inFrontend!"baseElemOf"(type).ty;
-        return type.ty == Tsarray && representationSize(type) == 16
-            && (element == Tfloat80 || element == Timaginary80);
+        return type.kind == ValueKind.staticArray && type.numBytes == 16
+            && elementKind(type) == ValueKind.extended;
     } else
         return false;
 }
 
-private ArgumentPlan aggregatePlan(imported!"snakebite.frontend.ast".Type unbasedType) {
-    import snakebite.frontend.ast: isIntegral, isUnsigned, Taarray, Tclass,
-        Tfloat32, Tfloat64, Tfloat80, Tnull, Tpointer, Tvector, Tvoid;
-    import snakebite.frontend.typefacts:
-        baseType, representationAlignment, representationSize;
+private ValueKind elementKind(T)(T type) {
+    return type.kind == ValueKind.staticArray
+        ? elementKind(type.element)
+        : type.kind;
+}
+
+private ArgumentPlan aggregatePlan(T)(T type) {
     import std.algorithm: min;
 
-    // An enum has its base type's native layout and classification - the
-    // one rule this whole module follows (`classify`'s own doc). Every
-    // `type.ty` check below only matches a base-type case, so an enum
-    // argument or return has to be unwrapped once here, before any of
-    // them run.
-    auto type = unbasedType.baseType;
-
     ArgumentPlan plan;
-    if (type.ty == Tvoid)
+    if (type.kind == ValueKind.void_)
         return plan;
 
-    plan.stackAlignment = representationAlignment(type);
+    plan.stackAlignment = type.alignment;
 
     if (isDmdIntegerPairArray(type)) {
         plan.registers[0] = Register(Register.Kind.integer, 8);
@@ -244,10 +326,10 @@ private ArgumentPlan aggregatePlan(imported!"snakebite.frontend.ast".Type unbase
         return plan;
     }
 
-    if (type.ty == Tvector) {
-        if (representationSize(type) <= 16) {
+    if (type.kind == ValueKind.vector) {
+        if (type.numBytes <= 16) {
             plan.registers[0] = Register(
-                Register.Kind.sse, cast(ubyte) representationSize(type));
+                Register.Kind.sse, cast(ubyte) type.numBytes);
             plan.count = 1;
         } else {
             plan.registers[0] = Register(Register.Kind.sse, 16);
@@ -257,36 +339,36 @@ private ArgumentPlan aggregatePlan(imported!"snakebite.frontend.ast".Type unbase
         return plan;
     }
 
-    if (type.ty == Tpointer || type.ty == Tclass || type.ty == Taarray
-            || type.ty == Tnull) {
+    if (type.kind == ValueKind.pointer
+            || type.kind == ValueKind.functionPointer) {
         plan.registers[0] = Register(Register.Kind.pointer, 8);
         plan.count = 1;
         return plan;
     }
 
-    if (type.ty == Tfloat32 || type.ty == Tfloat64) {
+    if (type.kind == ValueKind.floating) {
         plan.registers[0] = Register(
             Register.Kind.sse,
-            cast(ubyte) representationSize(type),
+            cast(ubyte) type.numBytes,
         );
         plan.count = 1;
         return plan;
     }
 
-    if (type.ty == Tfloat80) {
+    if (type.kind == ValueKind.extended) {
         plan.memory = true;
-        plan.memoryBytes = representationSize(type);
-        plan.stackAlignment = representationAlignment(type);
+        plan.memoryBytes = type.numBytes;
+        plan.stackAlignment = type.alignment;
         return plan;
     }
 
-    if (type.isIntegral) {
+    if (type.kind == ValueKind.signed || type.kind == ValueKind.unsigned) {
         import snakebite.native.value: isIntegralSize;
 
-        const bytes = representationSize(type);
+        const bytes = type.numBytes;
         if (bytes.isIntegralSize) {
             plan.registers[0] = Register(
-                type.isUnsigned
+                type.kind == ValueKind.unsigned
                     ? Register.Kind.unsigned
                     : Register.Kind.signed,
                 cast(ubyte) bytes,
@@ -296,14 +378,14 @@ private ArgumentPlan aggregatePlan(imported!"snakebite.frontend.ast".Type unbase
         }
     }
 
-    const bytes = representationSize(type);
+    const bytes = type.numBytes;
     if (bytes == 0)
         return plan;
     const count = (bytes + 7) / 8;
     if (count > 2) {
         plan.memory = true;
         plan.memoryBytes = bytes;
-        plan.stackAlignment = representationAlignment(type);
+        plan.stackAlignment = type.alignment;
         return plan;
     }
 
@@ -343,7 +425,7 @@ private ArgumentPlan aggregatePlan(imported!"snakebite.frontend.ast".Type unbase
     if (memory) {
         plan.memory = true;
         plan.memoryBytes = bytes;
-        plan.stackAlignment = representationAlignment(type);
+        plan.stackAlignment = type.alignment;
         return plan;
     }
 
@@ -384,81 +466,63 @@ private ArgumentPlan aggregatePlan(imported!"snakebite.frontend.ast".Type unbase
     return plan;
 }
 
-private void classify(
-    imported!"snakebite.frontend.ast".Type unbasedType,
+private void classify(T)(
+    T type,
     in size_t offset,
     ref ValueClass[2] classes,
     ref bool memory,
 ) {
-    import snakebite.frontend.ast: nextOf, TY;
-    import snakebite.frontend.typefacts:
-        baseType, integerValue, representationAlignment,
-        representationSize;
-
     if (memory)
         return;
 
-    // An enum has its base type's native layout and classification, the
-    // same "native layout" rule every backend already follows for every
-    // other type (`AGENTS.md`'s runtime-semantics section). `type.ty`
-    // below never matches `Tenum` itself, only a base-type case, so an
-    // unclassified enum has to be unwrapped exactly once, here at this
-    // function's own entry - the only place every path into `classify` (a
-    // parameter, a return, a struct field walked recursively from
-    // `aggregatePlan` below) passes through.
-    auto type = unbasedType.baseType;
-
-    const bytes = representationSize(type);
+    const bytes = type.numBytes;
     if (offset + bytes > 16) {
         memory = true;
         return;
     }
 
-    final switch (type.ty) with (TY) {
-    case Tfloat32, Tfloat64, Timaginary32, Timaginary64:
+    final switch (type.kind) with (ValueKind) {
+    case floating:
         merge(classes, offset, bytes, ValueClass.sse, memory);
         return;
     // `real` (`long double`) always spans exactly two eightbytes on this
     // ABI - its own 16-byte size and 16-byte alignment (`isIntegralSize`
     // never matches it, so it never takes the `isIntegral` case below)
     // - X87 for the low eightbyte, X87UP for the high one. A `creal`
-    // field (`Tcomplex80`) never reaches this function at all: it is
+    // field never reaches this function at all: it is
     // always 32 bytes, so the `offset + bytes > 16` check above this
     // function's entry already forces MEMORY for it before any
     // type-specific case runs. A `creal` parameter and any aggregate
     // containing one take `aggregatePlan`'s own `count > 2` branch;
     // `returnPlanOf` handles bare `creal` before this route.
-    case Tfloat80, Timaginary80:
+    case extended:
         merge(classes, offset, 8, ValueClass.x87, memory);
         merge(classes, offset + 8, 8, ValueClass.x87up,
             memory);
         return;
-    case Tcomplex32, Tcomplex64:
+    case complex:
         foreach (i; 0 .. (bytes + 7) / 8)
             merge(classes, offset + i * 8, 8,
                 ValueClass.sse, memory);
         return;
-    case Tpointer, Tclass, Tdelegate, Taarray, Tnull:
+    case pointer, functionPointer, delegate_:
         foreach (i; 0 .. (bytes + 7) / 8)
             merge(classes, offset + i * 8, 8,
                 ValueClass.integer, memory);
         return;
-    case Tarray:
+    case slice:
         merge(classes, offset, 8, ValueClass.integer, memory);
         merge(classes, offset + 8, 8,
             ValueClass.integer, memory);
         return;
     // `void` only occurs as the element of a `void[N]`, which both host
     // compilers classify as `ubyte[N]`.
-    case Tvoid, Tbool, Tchar, Twchar, Tdchar, Tint8, Tuns8, Tint16, Tuns16,
-        Tint32, Tuns32, Tint64, Tuns64, Tint128, Tuns128:
+    case void_, signed, unsigned:
         merge(classes, offset, bytes, ValueClass.integer,
             memory);
         return;
-    case Tsarray: {
-        auto array = type.isTypeSArray;
-        assert(array !is null);
-        const count = array.dim.integerValue;
+    case staticArray: {
+        const count = type.numElements;
         // dmd's `toArgTypes_sysv_x64` and ldc both make an aggregate that
         // holds a zero-length array MEMORY: it is an aggregate with no
         // fields.
@@ -468,13 +532,14 @@ private void classify(
         }
         foreach (i; 0 .. count)
             classify(
-                type.nextOf, offset + i * representationSize(type.nextOf),
-                classes, memory);
+                type.element,
+                offset + i * type.element.numBytes,
+                classes,
+                memory,
+            );
         return;
     }
-    case Tstruct: {
-        auto aggregate = type.isTypeStruct;
-        assert(aggregate !is null);
+    case aggregate: {
         // dmd's own rule (`argtypes_sysv_x64.d`'s `toArgTypes_sysv_x64`:
         // "if (nfields == 0) return memory();"): a struct with no fields
         // classifies MEMORY, not `none` - an empty `fields` walk below
@@ -487,7 +552,7 @@ private void classify(
         // [rdi], 0; ret` on both dmd and ldc) - this is the same MEMORY
         // rule `aggregatePlan` already gives an oversized or unaligned
         // aggregate, just triggered by a field count of zero instead.
-        if (aggregate.sym.fields.length == 0) {
+        if (type.fields.empty) {
             memory = true;
             return;
         }
@@ -497,11 +562,8 @@ private void classify(
         // and `aggregatePlan` catches that case before it ever reaches
         // here (see its own doc). Every field classified here is
         // therefore already known POD, and classifies by layout as usual.
-        foreach (field; aggregate.sym.fields) {
-            if (field.type is null)
-                continue;
-
-            const alignment = representationAlignment(field.type);
+        foreach (field; type.fields) {
+            const alignment = field.type.alignment;
             const fieldOffset = offset + field.offset;
             if (alignment != 0 && fieldOffset % alignment != 0) {
                 memory = true;
@@ -511,30 +573,25 @@ private void classify(
         }
         return;
     }
-    // These types cannot occur in a value after `toBasetype` and semantic
-    // analysis. Vectors use the same two-SSE-register layout as their
+    // Vectors use the same two-SSE-register layout as their
     // element bytes on SysV AMD64.
-    case Tvector:
+    case vector:
         merge(classes, offset, 8, ValueClass.sse, memory);
         foreach (i; 1 .. (bytes + 7) / 8)
             merge(classes, offset + i * 8, 8,
                 ValueClass.sseup, memory);
         return;
-    case Tcomplex80:
+    case complexExtended:
         memory = true;
         return;
     // Like dmd, ignore a member that cannot hold a value.
-    case Tnoreturn:
+    case noreturn_:
         return;
-    case Tfunction, Treference, Tident, Tnone, Terror, Tenum,
-        Tinstance, Ttypeof, Ttuple, Tslice, Treturn, Ttraits, Tmixin,
-        Ttag:
-        internalFailure();
     }
 }
 
 // The SysV merge rule two different eightbyte classes go through when a
-// union overlaps them at the same offset (`classify`'s own `TypeStruct`
+// union overlaps them at the same offset (`classify`'s own `aggregate`
 // case walks every field, union or not, at its own declared offset, so
 // two fields sharing an eightbyte only ever happens for a union),
 // applied in the ABI's own priority order: equal classes need no rule;

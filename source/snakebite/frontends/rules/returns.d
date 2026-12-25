@@ -8,8 +8,10 @@ module snakebite.frontends.rules.returns;
 private:
 
 
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
-    construct, endExpression, isCopied, isDestroyed, leave, resultAtEnd;
+    addEndOfResult, construct, endExpression, isCopied, isDestroyed, leave,
+    resultAtEnd, StoredValue;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Value;
@@ -316,9 +318,44 @@ private void returnInMemory(Reading)(
         : value;
     if (!isThere)
         construct(reading, result, reading.returnPlace, node);
+    else
+        addEndOfResult(
+            reading,
+            StoredValue(value.type, reading.returnPlace, node),
+        );
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
     reading.returnVoid;
+}
+
+
+// Whether a `@safe` function can return the place of each of its `ref`
+// parameters and of `this`: it has `return`, or D infers that.
+private bool givesEachPlace(Reading)(ref Reading reading) {
+    import snakebite.frontends.rules.functions: isInferred;
+    import std.algorithm.searching: all;
+
+    // A function literal.
+    if (reading.function_.isNone)
+        return false;
+    // `auto`: a question to it can change it.
+    auto elaboration = reading.elaboration;
+    const function_ = elaboration.functionAt(reading.function_);
+    const canInfer = isInferred(*elaboration, reading.function_);
+    bool canGive(in bool isReturn, in bool isReturnScope) {
+        return isReturn ? !isReturnScope : canInfer;
+    }
+    const template_ = elaboration.instance(function_.instance).template_;
+    const attributes = &reading.source.template_(template_).attributes;
+    if (function_.hasThis
+            && !canGive(attributes.isReturn, attributes.isReturnScope))
+        return false;
+    return reading.source.calledWith(template_).all!((node) {
+        const storage = reading.source.storageOf(node);
+        const passedAs = reading.source.node(node).passedAs;
+        return (!passedAs.isRef && !passedAs.isAuto)
+            || canGive(storage.isReturn, storage.isReturnScope);
+    });
 }
 
 
@@ -343,9 +380,8 @@ private void returnPlace(Reading)(
             node,
             "a `ref` to what a call of another function returns",
         );
-    // D permits it in a function that is not `@safe`.
-    if (value.owner == Owner.caller)
-        reading.findings.isSafe = false;
+    if (value.owner == Owner.caller && !givesEachPlace(reading))
+        reading.findings.safe = Finding.unknown;
     if (value.type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
     const address = reading.addressOf(value.place);

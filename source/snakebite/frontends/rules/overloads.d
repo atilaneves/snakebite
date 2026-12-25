@@ -78,7 +78,7 @@ package InstanceIndex choose(Lookup)(
     in Arguments arguments,
 ) {
     import snakebite.frontends.rules.plainfunctions:
-        checkNoTemplate, functionAsSpecial, isPlain;
+        checkNoTemplate, functionAsSpecial, isPlain, isRepeated;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
@@ -129,8 +129,10 @@ package InstanceIndex choose(Lookup)(
             continue;
         }
         const isFunction = module_.template_(template_).isFunction;
+        const old = best.isNone
+            ? TemplateIndex.init
+            : elaboration.instance(best).template_;
         if (!best.isNone && isFunction) {
-            const old = elaboration.instance(best).template_;
             const isKnown =
                 isPlain(module_, template_) && isPlain(module_, old);
             if (!isKnown)
@@ -154,6 +156,16 @@ package InstanceIndex choose(Lookup)(
             }
             const newMatch = special(instance, best);
             const oldMatch = special(best, instance);
+            if (newMatch == oldMatch && isFunction
+                    && isRepeated(elaboration, module_, set, template_, old)) {
+                // D takes the declaration that has the body, or else the
+                // first one.
+                if (!module_.template_(template_).block.isNone) {
+                    isAmbiguous = false;
+                    best = instance;
+                }
+                continue;
+            }
             if (newMatch == oldMatch) {
                 isAmbiguous = true;
                 continue;
@@ -250,8 +262,11 @@ private Nullable!Match matched(Lookup)(
                 result = min(result, Match.converts);
             continue;
         }
-        // The arguments of the call can give the parameter its meaning.
-        if (place >= numArguments && !arguments.numCalled.isNull)
+        // The arguments of the call can give a parameter of a function its
+        // meaning.
+        const isFromCall = place >= numArguments
+            && !arguments.numCalled.isNull && template_.isFunction;
+        if (isFromCall)
             continue;
         const match = place < numArguments
             ? argumentMatch(
@@ -308,7 +323,7 @@ private Nullable!Match matchedCall(Lookup)(
     import snakebite.frontends.rules.constructors: isConstructor;
     import snakebite.frontends.rules.functions: typeOfThis;
     import snakebite.frontends.syntax.representation:
-        ParameterParts, TemplateParameterParts;
+        ParameterParts, Template, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
 
     const scope_ = parameters.scope_;
@@ -344,6 +359,13 @@ private Nullable!Match matchedCall(Lookup)(
     }
     if (!arguments.numCalled.isNull) {
         const numCalled = arguments.numCalled.get;
+        const isVariadic =
+            template_.extraArguments != Template.ExtraArguments.none;
+        if (isVariadic && hasOthers)
+            scope_.notImplementedAt(
+                scope_.positionOf(template_.calledWith),
+                "the choice of a variadic function",
+            );
         uint numDone;
         foreach (node; scope_.calledWith(index)) {
             const number = numDone++;
@@ -388,7 +410,8 @@ private Nullable!Match matchedCall(Lookup)(
                 return Nullable!Match(match);
             result = min(result, match);
         }
-        if (numCalled > template_.numCalledWith)
+        if (numCalled > template_.numCalledWith
+                && template_.extraArguments == Template.ExtraArguments.none)
             return Match.none.nullable;
     }
     uint place;

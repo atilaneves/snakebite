@@ -12,6 +12,7 @@ import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
@@ -189,6 +190,20 @@ package Value implicitlyConverted(Reading)(
         return value;
     const isInteger = type.isBasic && type.basic.isOfFunctions
         && !type.isAny(BasicType.void_);
+    if (isInteger && value.isConstant && reading.elaboration
+            .kindOf(value.type) == TypeTable.Kind.enum_) {
+        if (value.isChoice)
+            reading.notImplemented(node, "this conversion of a value");
+        // The value of the constant decides, as for one with no enum.
+        const values = reading.elaboration.valuesOf(value.type);
+        if (values.isBasic && values.basic.isOfFunctions)
+            return implicitlyConverted(
+                reading,
+                Value.ofConstant(value.constant, values.basic),
+                type,
+                node,
+            );
+    }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
     final switch (implicitConversion(value, type.basic))
@@ -234,9 +249,12 @@ private Value otherConverted(Reading)(
     const match = conversionOf(*elaboration, value.type, type);
     if (match == Match.none) {
         // A new value can become `immutable`, a constant can become an enum,
-        // and a slice with a known length a static array.
+        // and a slice with a known length a static array. D converts each arm
+        // of a `?:` that has string literals.
         const isUnknown = to == TypeTable.Kind.enum_
             || to == TypeTable.Kind.staticArray
+            || (from == TypeTable.Kind.dynamicArray
+                && reading.node(node).kind == Node.Kind.conditional)
             || (from == to
                 && withNoQualifiers(*elaboration, value.type)
                     == withNoQualifiers(*elaboration, type))
@@ -327,7 +345,8 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
+    import snakebite.frontends.rules.pointers:
+        asWord, isPointerOrNull, isSafeCast;
 
     const parts = reading.parts!CastParts(node);
     const type = typeAt(*reading.elaboration, reading.source, parts.type);
@@ -350,8 +369,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return castTo(reading, value.asWord, BasicType.bool_);
     if (isPointerOrNull(reading, value) && reading.elaboration
             .kindOf(type.get) == TypeTable.Kind.pointer) {
-        // It says that the memory has values of another type.
-        reading.findings.isSafe = false;
+        if (!isSafeCast(reading, value.type, type.get))
+            reading.findings.safe = Finding.broken;
         return value.reinterpreted(type.get);
     }
     const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;

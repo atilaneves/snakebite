@@ -10,7 +10,8 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, MemberSlot, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Block, Node, Operator, Qualifiers, Representation, Template, TemplateName;
+    Block, FunctionAttributes, Node, Operator, Qualifiers, Representation,
+    Template, TemplateName;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -110,6 +111,13 @@ package(snakebite.frontends) struct Parser {
     // the position on.
     package bool areMembersPrivate;
 
+    // The attributes that the text around the position gives each function.
+    package FunctionAttributes outerAttributes;
+
+    // Whether the text is one of a module that the program imports: it has no
+    // error.
+    package bool isImported;
+
     // What the modules of this package that read a part of the text use.
 
     package ref inout(TokenReader) tokens() inout return {
@@ -171,6 +179,11 @@ package(snakebite.frontends) struct Parser {
         in IdentifierNumber identifier,
     ) const {
         return _templates.find(identifier);
+    }
+
+    // The number of the identifier `spelling`.
+    package IdentifierNumber numberOf(in char[] spelling) {
+        return _identifiers.numberOf(spelling);
     }
 
     package IdentifierNumber identifierOf(in MemberSlot slot) const {
@@ -1460,6 +1473,23 @@ package(snakebite.frontends) struct Parser {
             return;
         _nodes.add(Node.ofString(index), token.start);
         advance;
+    }
+
+    // The text of the string literal that is the token, in UTF-8, and whether
+    // it is one.
+    package auto stringAt() {
+        import snakebite.frontends.syntax.numbers: StringIndex;
+
+        static struct Read {
+            package Finding finding;
+            package const(char)[] text;
+        }
+
+        StringIndex index;
+        const string_ = _syntax.addString(_syntax.textOf(token), index);
+        return string_.finding == Finding.valid
+            ? Read(string_.finding, _syntax.stringOf(Node.ofString(index)))
+            : Read(string_.finding);
     }
 
     // Whether the literal at the position has a value.

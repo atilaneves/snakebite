@@ -32,7 +32,9 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     auto flow = flowSince(reading, start);
     const inWith = elaboration.startWith(subject);
     flow.follow(statement(reading, parts.body_));
+    const end = reading.mark;
     endScope(reading, firstLive, flow.possible.falls);
+    flow.addEnd(reading, end);
     return flow;
 }
 

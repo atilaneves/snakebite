@@ -1,0 +1,587 @@
+module snakebite.frontends.rules.mangling;
+
+
+private:
+
+
+import snakebite.ffi.argumentplan: Linkage;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Safety,
+    Template;
+
+
+// The linker symbol of `function_`, as dmd makes it. The body of a function
+// whose attributes D infers was read. The text is there only until the rules
+// write another symbol.
+package const(char)[] symbolOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    import snakebite.language.call.druntimehook: mainSymbol;
+
+    // `auto`: it writes the symbol.
+    auto writer = start(elaboration);
+    const template_ = &elaboration.templateOf(function_.instance);
+    const attributes = template_.attributes;
+    if (!attributes.symbolName.isNone) {
+        const scope_ = elaboration.scopeOf(function_.instance);
+        const name = scope_.identifierOf(attributes.symbolName);
+        return elaboration.spellingOf(name);
+    }
+    const isInModule = elaboration.instance(function_.instance).outer.isNone
+        && template_.form == Template.Form.function_;
+    if (isInModule) {
+        const scope_ = elaboration.scopeOf(function_.instance);
+        const name = scope_.identifierOf(template_.name);
+        if (hasPlainSymbol(attributes.linkage))
+            return elaboration.spellingOf(name);
+        if (name == Identifiers.WellKnown.main_)
+            return mainSymbol;
+    }
+    writer.put("_D");
+    writer.functionName(function_.instance);
+    writer.functionType(function_, WithResult.yes);
+    return writer.text;
+}
+
+
+// `a.mangleof` at `node`, where `meaning` is what `a` means: a type, a function
+// or a symbol. Null when that is not valid.
+package const(char)[] mangledMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    if (meaning.isType) {
+        // `auto`: it writes the text.
+        auto writer = start(elaboration);
+        writer.type(meaning.type, Qualifiers.none);
+        return writer.text;
+    }
+    if (meaning.isFunction)
+        return mangledFunction(elaboration, scope_, node, meaning);
+    const symbol = elaboration.symbolOf(meaning);
+    const declared = elaboration.scopeOf(symbol.module_);
+    const template_ = &declared.template_(symbol.template_);
+    const isOnly = symbol.isAlone || template_.nextOverload.isNone;
+    if (template_.form == Template.Form.function_ && isOnly) {
+        const function_ = plainFunction(
+            elaboration,
+            declared,
+            template_.calledWith,
+            symbol,
+            symbol.template_,
+        );
+        return mangledFunction(elaboration, scope_, node, function_);
+    }
+    // dmd gives only the name of what is not one thing.
+    // `auto`: it writes the text.
+    auto writer = start(elaboration);
+    writer.around(symbol.instance, declared);
+    writer.identifier(declared.identifierOf(template_.name));
+    return writer.text;
+}
+
+
+// Whether `function_` is a constructor, which gives the value that it made as a
+// function that returns `ref` does.
+package bool isConstructor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.rules.constructors: isConstructor;
+
+    return function_.hasThis && isConstructor(
+        elaboration.scopeOf(function_.instance),
+        elaboration.instance(function_.instance).template_,
+    );
+}
+
+
+private const(char)[] mangledFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning function_,
+) {
+    import snakebite.frontends.rules.definitions: isInTemplate;
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+
+    if (!function_.isFunction)
+        return null;
+    const index = function_.function_;
+    const instance = elaboration.functionAt(index).instance;
+    if (isInferred(elaboration, index)) {
+        if (!readNow(elaboration, index))
+            return null;
+    } else if (isInTemplate(elaboration, instance))
+        scope_.notImplemented(
+            node,
+            "the symbol of a function in an instance of a template",
+        );
+    return symbolOf(elaboration, elaboration.functionAt(index));
+}
+
+
+private Mangler!Lookup start(Lookup)(ref Elaboration!Lookup elaboration) {
+    elaboration.mangledName.clear;
+    return Mangler!Lookup(&elaboration);
+}
+
+
+// Whether the symbol of a function of a module is its name.
+package(snakebite.frontends) bool hasPlainSymbol(in Linkage linkage)
+    @safe @nogc nothrow pure
+{
+    final switch (linkage) with (Linkage) {
+        case default_, d:
+            return false;
+        // The parser has no `extern(C++)`.
+        case c, cpp, windows, objc, system:
+            return true;
+    }
+}
+
+
+private enum WithResult : bool {
+    no,
+    yes,
+}
+
+
+// Writes the parts of a symbol to `Elaboration.mangledName`. The specification
+// of D has the grammar.
+private struct Mangler(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+
+    private ref auto output() {
+        return _elaboration.mangledName;
+    }
+
+    alias output this;
+
+    // The name of the function `instance`, with what is around it.
+    private void functionName(in InstanceIndex instance) {
+        const template_ = &_elaboration.templateOf(instance);
+        const outer = _elaboration.instance(instance).outer;
+        const scope_ = _elaboration.scopeOf(instance);
+        around(outer, scope_);
+        if (template_.form != Template.Form.function_)
+            templateInstance(instance);
+        identifier(scope_, instance);
+    }
+
+    // The names of `instance` and of what is around it, or the name of the
+    // module of `scope_` when it is none.
+    private void around(in InstanceIndex instance, in Scope scope_) {
+        import snakebite.failure.report: internalFailure;
+
+        if (instance.isNone) {
+            foreach (part; _elaboration.nameOf(scope_.module_))
+                identifier(part);
+            return;
+        }
+        const outer = _elaboration.instance(instance).outer;
+        final switch (_elaboration.templateOf(instance).form)
+                with (Template.Form) {
+            case members:
+                return declaredName(_elaboration.instance(instance).result.type);
+            case function_, functionTemplate:
+                functionName(instance);
+                return functionType(
+                    functionOf(instance, scope_),
+                    WithResult.no,
+                );
+            case block, struct_, union_, constant, alias_:
+                around(outer, scope_);
+                return templateInstance(instance);
+            case literal:
+                scope_.notImplementedAt(
+                    /*position*/ 0,
+                    "the symbol of something in a function literal",
+                );
+        }
+    }
+
+    private DeclaredFunction functionOf(
+        in InstanceIndex instance,
+        in Scope scope_,
+    ) {
+        const meaning = _elaboration.instance(instance).result;
+        if (!meaning.isFunction)
+            scope_.notImplementedAt(
+                /*position*/ 0,
+                "the symbol of something in a function that is not complete",
+            );
+        return _elaboration.functionAt(meaning.function_);
+    }
+
+    private void identifier(in Scope scope_, in InstanceIndex instance) {
+        const name = _elaboration.templateOf(instance).name;
+        identifier(scope_.identifierOf(name));
+    }
+
+    private void identifier(
+        in imported!"snakebite.frontends.syntax.numbers"
+            .IdentifierNumber number,
+    ) {
+        if (!output.refersBackTo(number))
+            output.putCounted(_elaboration.spellingOf(number));
+    }
+
+    // The name of the enum, the struct or the union `type`, with what is
+    // around it.
+    private void declaredName(in Type type) {
+        const declared = _elaboration.declaredType(type);
+        const scope_ = _elaboration.scopeOfDeclared(type);
+        if (!declared.instance.isNone
+                && _elaboration.templateOf(declared.instance).isFunction)
+            scope_.notImplemented(
+                declared.node,
+                "the symbol of a type in a function",
+            );
+        around(declared.instance, scope_);
+        // It is the first child of the declaration.
+        identifier(scope_.identifierAt(scope_.firstChild(declared.node)));
+    }
+
+    // `__T`, the name of the template and the arguments of `instance`.
+    private void templateInstance(in InstanceIndex instance) {
+        import snakebite.frontends.syntax.representation:
+            TemplateParameterParts;
+
+        const scope_ = _elaboration.scopeOf(instance);
+        const index = _elaboration.instance(instance).template_;
+        output.put("__T");
+        identifier(scope_, instance);
+        uint numDone;
+        foreach (node; scope_.parametersOf(index)) {
+            const parts = scope_.parts!TemplateParameterParts(node);
+            if (!scope_.isAbsent(parts.specialisation))
+                scope_.notImplemented(
+                    node,
+                    "the symbol of an instance of a specialised template",
+                );
+            const slot = MemberSlot(numDone++);
+            argument(scope_, node, _elaboration.meaningIn(scope_, slot));
+        }
+        output.put('Z');
+    }
+
+    // The argument `meaning` for the parameter of a template at `node`.
+    private void argument(
+        in Scope scope_,
+        in NodeIndex node,
+        in Meaning meaning,
+    ) {
+        if (meaning.isType) {
+            output.put('T');
+            return type(meaning.type, Qualifiers.none);
+        }
+        if (meaning.isSequence) {
+            // Not one slice of the items: an argument can add a sequence,
+            // which moves them.
+            foreach (i; 0 .. _elaboration.itemsOf(meaning).length)
+                argument(scope_, node, _elaboration.itemsOf(meaning)[i]);
+            return;
+        }
+        if (!meaning.isValue)
+            scope_.notImplemented(
+                node,
+                "the symbol of a template with this argument",
+            );
+        const value = _elaboration.valueOf(meaning);
+        output.put('V');
+        type(value.type, Qualifiers.none);
+        this.value(scope_, node, value);
+    }
+
+    private void value(
+        in Scope scope_,
+        in NodeIndex node,
+        in imported!"snakebite.frontends.rules.meanings".TypedValue value,
+    ) {
+        import snakebite.frontends.rules.meanings: textOfBits;
+        import snakebite.frontends.syntax.representation: isOfFunctions;
+
+        const plain = _elaboration.valuesOf(value.type);
+        if (plain.isAny(BasicType.null_))
+            return output.put('n');
+        if (plain.isBasic && plain.basic.isOfFunctions) {
+            const isNegative = cast(long) value.bits < 0;
+            output.put(isNegative ? 'N' : 'i');
+            return output.putNumber(isNegative ? -value.bits : value.bits);
+        }
+        const isString = _elaboration.kindOf(plain)
+                == TypeTable.Kind.dynamicArray
+            && _elaboration.nextOf(plain).isAny(BasicType.char_)
+            && !textOfBits(value.bits).isNone;
+        if (!isString)
+            scope_.notImplemented(
+                node,
+                "the symbol of a template with this value",
+            );
+        const text = _elaboration.textAt(textOfBits(value.bits));
+        output.put('a');
+        output.putNumber(text.length);
+        output.put('_');
+        foreach (c; text) {
+            enum digits = "0123456789abcdef";
+            enum numBits = 4;
+
+            output.put(digits[c >> numBits]);
+            output.put(digits[c & (1 << numBits) - 1]);
+        }
+    }
+
+    // The type of the function, and first whether it gets the address of
+    // something as a hidden argument.
+    private void functionType(
+        in DeclaredFunction function_,
+        in WithResult withResult,
+    ) {
+        const template_ = &_elaboration.templateOf(function_.instance);
+        const scope_ = _elaboration.scopeOf(function_.instance);
+        const attributes = template_.attributes;
+        if (function_.hasThis || isNested(function_.instance))
+            output.put('M');
+        qualifiers(attributes.qualifiers);
+        output.put(letterOf(attributes.linkage));
+        const givesThis = isConstructor(*_elaboration, function_);
+        const result = givesThis
+            ? _elaboration.qualified(
+                _elaboration.parametersOf(function_)[0].type,
+                Qualifiers.none,
+            )
+            : function_.returnType;
+        const returnsRef = function_.returnsPlace || givesThis;
+        functionAttributes(function_, attributes, result, returnsRef);
+
+        // `this` has no node in the text.
+        const parameters =
+            _elaboration.parametersOf(function_)[function_.hasThis .. $];
+        uint numDone;
+        const isTyped =
+            template_.extraArguments == Template.ExtraArguments.typed;
+        foreach (node; scope_.calledWith(
+            _elaboration.instance(function_.instance).template_,
+        )) {
+            const parameter = parameters[numDone++];
+            // `auto`: it loses what D does not count.
+            auto storage = scope_.storageOf(node);
+            const isLast = numDone == template_.numCalledWith;
+            const isOnStack = isTyped && isLast
+                && _elaboration.kindOf(parameter.type)
+                    == TypeTable.Kind.dynamicArray;
+            if (isOnStack && !storage.isScope)
+                storage.isReturn = false;
+            const losesReturn = !parameter.isRef && !returnsRef
+                && !result.isAny(BasicType.void_) && !hasPointers(result);
+            if (losesReturn)
+                storage.isReturn = false;
+            storageOf(storage, parameter.isRef);
+            type(
+                parameter.type,
+                storage.isIn ? Qualifiers.const_ : Qualifiers.none,
+            );
+        }
+        output.put(endOf(template_.extraArguments));
+        if (withResult)
+            type(result, Qualifiers.none);
+    }
+
+    private bool isNested(in InstanceIndex instance) {
+        const outer = _elaboration.instance(instance).outer;
+        return !outer.isNone && _elaboration.templateOf(outer).isFunction;
+    }
+
+    private void functionAttributes(
+        in DeclaredFunction function_,
+        in FunctionAttributes attributes,
+        in Type result,
+        in bool returnsRef,
+    ) {
+        import snakebite.frontends.rules.functions: certainFindings, Finding;
+
+        const findings = certainFindings(*_elaboration, function_);
+        if (findings.pure_ == Finding.kept)
+            output.put("Na");
+        if (findings.nothrow_ == Finding.kept)
+            output.put("Nb");
+        if (returnsRef)
+            output.put("Nc");
+        if (attributes.isProperty)
+            output.put("Nd");
+        if (findings.nogc == Finding.kept)
+            output.put("Ni");
+        // `scope` says nothing of a value that refers to nothing.
+        const isScope = attributes.isScope && (!function_.hasThis
+            || hasPointers(_elaboration
+                .parametersOf(function_)[0].type));
+        const isReturnScope = attributes.isReturnScope
+            && (isScope || !function_.hasThis);
+        const isReturn = attributes.isReturn
+            && (returnsRef || hasPointers(result))
+            && (isReturnScope || !attributes.isReturnScope);
+        if (isReturnScope)
+            output.put("NjNl");
+        else {
+            if (isScope)
+                output.put("Nl");
+            if (isReturn)
+                output.put("Nj");
+        }
+        if (attributes.isLive)
+            output.put("Nm");
+        if (attributes.safety == Safety.trusted)
+            output.put("Ne");
+        else if (findings.safe == Finding.kept)
+            output.put("Nf");
+    }
+
+    private void storageOf(in ParameterStorage storage, in bool isRef) {
+        const letter = storage.isOut ? 'J' : 'K';
+        // `return scope` of a value that has an address is of the value.
+        const isReturnFirst = !isRef || storage.isReturnScope
+            || !storage.isScope;
+        if (storage.isReturn && isReturnFirst)
+            output.put("Nk");
+        if (storage.isScope)
+            output.put('M');
+        if (storage.isReturn && !isReturnFirst)
+            output.put("Nk");
+        if (storage.isIn)
+            output.put('I');
+        if (isRef)
+            output.put(letter);
+        if (storage.isLazy)
+            output.put('L');
+    }
+
+    // Writes `type`, which is in something that has the qualifiers `outer`.
+    private void type(in Type type, in Qualifiers outer) {
+        const own = type.qualifiers;
+        if (own != outer)
+            qualifiers(own);
+        if (type.isBasic && hasShortName(type.basic))
+            return output.put(letterOf(type.basic));
+        if (output.refersBackTo(type))
+            return;
+        final switch (_elaboration.kindOf(type)) with (TypeTable.Kind) {
+            case basic:
+                return output.put(type.isAny(BasicType.null_) ? "n" : "Nn");
+            case pointer:
+                output.put('P');
+                return this.type(_elaboration.nextOf(type), own);
+            case dynamicArray:
+                output.put('A');
+                return this.type(_elaboration.nextOf(type), own);
+            case staticArray:
+                output.put('G');
+                output.putNumber(_elaboration.lengthOf(type));
+                return this.type(_elaboration.nextOf(type), own);
+            case associativeArray:
+                output.put('H');
+                this.type(_elaboration.keyOf(type), Qualifiers.none);
+                return this.type(_elaboration.nextOf(type), own);
+            case enum_:
+                output.put('E');
+                return declaredName(type);
+            case struct_, union_:
+                output.put('S');
+                return declaredName(type);
+            case functionLiteral, placeholder:
+                _elaboration.scopeOfDeclared(type).notImplementedAt(
+                    /*position*/ 0,
+                    "the symbol of something with this type",
+                );
+        }
+    }
+
+    private void qualifiers(in Qualifiers qualifiers) {
+        if (qualifiers & Qualifiers.immutable_)
+            return output.put('y');
+        if (qualifiers & Qualifiers.shared_)
+            output.put('O');
+        if (qualifiers & Qualifiers.inout_)
+            output.put("Ng");
+        if (qualifiers & Qualifiers.const_)
+            output.put('x');
+    }
+
+    // Whether a value of `type` can refer to something.
+    private bool hasPointers(in Type type) {
+        import snakebite.frontends.rules.layouts: hasPointers;
+
+        return hasPointers(*_elaboration, type);
+    }
+}
+
+
+private bool hasShortName(in BasicType type) @safe @nogc nothrow pure {
+    return type != BasicType.null_ && type != BasicType.noreturn_;
+}
+
+
+private char letterOf(in BasicType type) @safe @nogc nothrow pure {
+    import snakebite.failure.report: internalFailure;
+
+    final switch (type) with (BasicType) {
+        case void_: return 'v';
+        case bool_: return 'b';
+        case byte_: return 'g';
+        case ubyte_: return 'h';
+        case short_: return 's';
+        case ushort_: return 't';
+        case int_: return 'i';
+        case uint_: return 'k';
+        case long_: return 'l';
+        case ulong_: return 'm';
+        case char_: return 'a';
+        case wchar_: return 'u';
+        case dchar_: return 'w';
+        case float_: return 'f';
+        case double_: return 'd';
+        case real_: return 'e';
+        case null_, noreturn_:
+            internalFailure("this basic type has no letter of its own");
+    }
+}
+
+
+private char letterOf(in Linkage linkage) @safe @nogc nothrow pure {
+    final switch (linkage) with (Linkage) {
+        case default_, d:
+            return 'F';
+        // `extern(System)` is `extern(C)` here.
+        case c, system:
+            return 'U';
+        case windows:
+            return 'W';
+        case cpp:
+            return 'R';
+        case objc:
+            return 'Y';
+    }
+}
+
+
+// What ends the parameters of a function.
+private char endOf(in Template.ExtraArguments extraArguments)
+    @safe @nogc nothrow pure
+{
+    final switch (extraArguments) with (Template.ExtraArguments) {
+        case none: return 'Z';
+        case untyped: return 'Y';
+        case typed: return 'X';
+    }
+}

@@ -27,7 +27,11 @@ package(snakebite) struct Identifiers {
         "isScalar", "isStaticArray", "isTemplate", "isUnsigned", "isZeroInit",
         "nogc", "property", "safe", "system", "trusted",
         "object",
-        "disable",
+        "disable", "live",
+        // The languages that a function can have, and what a `pragma` says of
+        // one.
+        "C", "D", "System", "Windows", "Objective",
+        "mangle", "inline", "printf", "scanf",
         // The names that dmd gives to `this(...)`, `~this()` and `this(this)`.
         "__ctor", "__dtor", "__postblit",
         // The functions of a struct that an operator calls.
