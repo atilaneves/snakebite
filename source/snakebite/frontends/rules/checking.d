@@ -74,7 +74,7 @@ private Nullable!Checked checkedValue(Lookup)(
     const value = expression(reading, node);
     return reading.isInvalid
         ? Nullable!Checked.init
-        : Checked(value, checking.lacksValue).nullable;
+        : Checked(value, checking._lacksValue).nullable;
 }
 
 
@@ -185,7 +185,7 @@ private struct Checking(Lookup) {
 
     private Elaboration!Lookup* _elaboration;
     private Scope _scope;
-    private bool lacksValue;
+    private bool _lacksValue;
 
     package Value valueAt(in NodeIndex node) {
         import snakebite.frontends.rules.compiletime: meaningOf;
@@ -205,7 +205,7 @@ private struct Checking(Lookup) {
 
     // `typeof` permits it.
     package bool permitsNoValue() {
-        return lacksValue = true;
+        return _lacksValue = true;
     }
 
     // Nothing runs the code, so it needs no constant and no argument.

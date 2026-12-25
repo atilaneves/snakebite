@@ -25,7 +25,8 @@ private struct Arguments {
     // A bit for each argument: see `Argument.isAny`.
     private ulong any;
 
-    private enum maxNumAny = 8 * any.sizeof;
+    private enum bitsPerByte = 8;
+    private enum maxNumAny = bitsPerByte * any.sizeof;
 
     private Argument at(Lookup)(
         ref const Elaboration!Lookup elaboration,

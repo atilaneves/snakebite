@@ -321,11 +321,12 @@ private bool startsAsZero(Lookup)(
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            // dmd says no for the type of `null` too.
+            // dmd says no for the types of `null` and of no value too.
             return !type.basic.isFloating && type.basic != BasicType.char_
                 && type.basic != BasicType.wchar_
                 && type.basic != BasicType.dchar_
-                && type.basic != BasicType.null_;
+                && type.basic != BasicType.null_
+                && type.basic != BasicType.noreturn_;
         case pointer, dynamicArray, associativeArray:
             return true;
         case staticArray: {

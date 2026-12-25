@@ -116,6 +116,8 @@ package bool isArithmetic(in BasicType type) @safe @nogc nothrow pure {
 private Match ofSlice(ref TypeTable types, in Type from, in Type to)
     @safe nothrow pure
 {
+    import std.algorithm.comparison: min;
+
     if (types.kindOf(from) != types.kindOf(to))
         return Match.none;
     const next = types.nextOf(from);
@@ -128,9 +130,8 @@ private Match ofSlice(ref TypeTable types, in Type from, in Type to)
         return Match.none;
     if (target.isAny(BasicType.void_))
         return next.isAny(BasicType.void_) ? Match.qualifies : Match.converts;
-    return constantConversion(types, next, target) == Match.none
-        ? Match.none
-        : Match.qualifies;
+    const match = constantConversion(types, next, target);
+    return min(match, Match.qualifies);
 }
 
 
@@ -226,11 +227,11 @@ private Match constantConversion(
 
     if (from == to)
         return Match.exact;
+    // dmd converts it to each type here too.
+    if (from.isAny(BasicType.noreturn_))
+        return ofBasic(types, from, to);
     if (types.kindOf(from) != types.kindOf(to))
         return Match.none;
-    // `noreturn` has no value that code can change.
-    if (from.isAny(BasicType.noreturn_) && to.isAny(BasicType.noreturn_))
-        return Match.qualifies;
     // dmd compares only the values and the keys of an associative array.
     if (types.kindOf(from) != TypeTable.Kind.associativeArray
             && !canQualify(from.qualifiers, to.qualifiers))
@@ -257,10 +258,14 @@ private Match constantConversion(
         case pointer, dynamicArray: {
             const next = types.nextOf(from);
             const target = types.nextOf(to);
-            const converts = to.qualifiers & Qualifiers.const_
-                ? constantConversion(types, next, target) != Match.none
-                : next == target;
-            return converts ? Match.qualifies : Match.none;
+            if (next == target)
+                return Match.qualifies;
+            const canConvert = (to.qualifiers & Qualifiers.const_)
+                && next.isAny(BasicType.noreturn_)
+                    == target.isAny(BasicType.noreturn_);
+            return canConvert
+                ? constantConversion(types, next, target)
+                : Match.none;
         }
     }
 }
