@@ -98,10 +98,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
-    // What an expression that only a test reads has to keep: the attributes of
-    // the function or the function literal around it, but nothing in a
-    // `typeof`.
+    // The attributes of the function or the function literal that the rules are
+    // reading, or none for an instance that is not in it. An expression that
+    // only a test reads has to keep them, but not in a `typeof`.
     package FunctionAttributes promises;
+    package bool isInTypeof;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.

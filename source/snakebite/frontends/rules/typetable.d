@@ -338,15 +338,6 @@ package(snakebite.frontends) struct TypeTable {
         }
     }
 
-    // `type` as D gives it to a copy of a value: a copy of a pointer or of a
-    // slice can change, but not what it refers to.
-    package Type ofCopy(in Type type) const @nogc {
-        const isReference = kindOf(type) == Kind.pointer
-            || kindOf(type) == Kind.dynamicArray;
-        // What it refers to has the qualifiers too.
-        return isReference ? type.unqualified : type;
-    }
-
     // Whether the rules for functions have values of `type`.
     package bool isOfFunctions(in Type type) {
         final switch (kindOf(type)) with (Kind) {

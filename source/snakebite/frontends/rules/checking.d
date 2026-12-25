@@ -152,8 +152,10 @@ package auto checkingOf(Lookup)(
     // `auto`: the rules change it.
     auto reading =
         Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
-    reading.promises = elaboration.promises;
-    reading.needsAttributes = elaboration.promises.hasPromise;
+    if (!elaboration.isInTypeof) {
+        reading.promises = elaboration.promises;
+        reading.needsAttributes = reading.promises.hasPromise;
+    }
     return reading;
 }
 

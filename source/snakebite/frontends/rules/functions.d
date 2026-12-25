@@ -328,6 +328,7 @@ private void compile(Lookup)(
     const numOutside = elaboration.numInProgress
         .setUntilEnd(elaboration.functionAt(index).numAround);
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
@@ -485,8 +486,12 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     const record = scope_.template_(template_);
     const instance = elaboration.addInstance(made, record.numSlots);
     const inner = elaboration.scopeOf(instance);
-    const attributes = record.attributes;
+    // Not `auto`, which is `const` here: it gets what the function around the
+    // literal says.
+    FunctionAttributes attributes = record.attributes;
+    attributes.isPure = attributes.isPure || elaboration.promises.isPure;
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     // `auto`: the rules change it.
     auto reading = readingOf(elaboration, inner, NoCode.init);
     reading.returnsPlace = attributes.isRef;

@@ -273,6 +273,7 @@ private Meaning newMeaning(Lookup)(
     // An instance is not in the function that asks for it.
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     const chosen = choose(elaboration, symbol, arguments);
     const isTooDeep = elaboration.numInProgress == maxNested;
     if (isTooDeep)

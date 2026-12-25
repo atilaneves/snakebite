@@ -268,12 +268,10 @@ private Meaning typeOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: checkedType;
-    import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D does not check the attributes of what a `typeof` calls.
-    const outerPromises =
-        elaboration.promises.setUntilEnd(FunctionAttributes.init);
+    const outer = elaboration.isInTypeof.setUntilEnd(true);
     const child = scope_.firstChild(node);
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {

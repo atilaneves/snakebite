@@ -137,7 +137,11 @@ package Match deducedArgument(Lookup)(
 
     const scope_ = parameters.scope_;
     const item = scope_.node(node);
-    const own = isRef ? type : elaboration.ofCopy(type);
+    const unqualified = withoutQualifiers(scope_, node);
+    const isWhole = parameters.has(scope_.node(unqualified.node));
+    const own = isRef
+        ? type
+        : ofCopy(elaboration, type, isWhole ? item.kind : Node.Kind.absent);
     if (item.isInout && hasInnerInout(scope_, node))
         scope_.notImplemented(node, "an `inout` inside another one");
     if (item.isInout) {
@@ -152,12 +156,11 @@ package Match deducedArgument(Lookup)(
             elaboration.without(own, cast(Qualifiers) replaced),
         );
     }
-    const unqualified = withoutQualifiers(scope_, node);
     if (own.isAny(BasicType.null_)
             && scope_.node(unqualified.node).kind == Node.Kind.slice)
         scope_.notImplemented(node, "`null` for a parameter that is a slice");
-    if (!isRef && parameters.has(scope_.node(unqualified.node)))
-        return ofCopied(elaboration, parameters, node, unqualified, type);
+    if (!isRef && isWhole)
+        return ofCopied(elaboration, parameters, node, unqualified.node, own);
     const kind = elaboration.kindOf(own);
     const isOfNext = (item.kind == Node.Kind.pointer
             && kind == TypeTable.Kind.pointer)
@@ -203,28 +206,36 @@ package Unqualified withoutQualifiers(in Scope scope_, in NodeIndex node)
 }
 
 
-// How well a copy of an argument of the type `type` matches the type at `node`
-// of a parameter, which is only a parameter of the template with qualifiers:
-// `unqualified`.
+// The type of a copy of an argument of the type `type`. A copy of a pointer or
+// of a slice has none of its qualifiers. When a parameter is only a parameter
+// of the template with qualifiers, `kind` is `qualified`, and the copy has the
+// qualifiers of what it refers to.
+private Type ofCopy(ref TypeTable types, in Type type, in Node.Kind kind)
+    @safe nothrow pure
+{
+    const typeKind = types.kindOf(type);
+    const isReference = typeKind == TypeTable.Kind.pointer
+        || typeKind == TypeTable.Kind.dynamicArray;
+    if (!isReference)
+        return type;
+    return kind == Node.Kind.qualified
+        ? types.qualified(type.unqualified, types.nextOf(type).qualifiers)
+        : type.unqualified;
+}
+
+
+// How well a copy of an argument, of the type `own`, matches the type at `node`
+// of a parameter, which is only the parameter of the template at
+// `parameterNode` with qualifiers.
 private Match ofCopied(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
     in NodeIndex node,
-    in Unqualified unqualified,
-    in Type type,
+    in NodeIndex parameterNode,
+    in Type own,
 ) {
     const scope_ = parameters.scope_;
-    const kind = elaboration.kindOf(type);
-    const isReference = kind == TypeTable.Kind.pointer
-        || kind == TypeTable.Kind.dynamicArray;
-    // The copy can have the qualifiers of what it refers to.
-    const wanted = isReference && unqualified.qualifiers != Qualifiers.none
-        ? elaboration.nextOf(type).qualifiers
-        : Qualifiers.none;
-    const own = isReference
-        ? elaboration.qualified(type.unqualified, wanted)
-        : type;
-    const slot = scope_.node(unqualified.node).slotUse.slot;
+    const slot = scope_.node(parameterNode).slotUse.slot;
     const wasOpen = elaboration.meaningIn(scope_, slot) == Meaning.open;
     const match = deduced(elaboration, parameters, node, own);
     if (match != Match.none || !wasOpen

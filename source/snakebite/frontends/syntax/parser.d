@@ -1187,7 +1187,10 @@ package(snakebite.frontends) struct Parser {
 
     // The argument of a template that is not in parentheses is one token.
     package void singleArgument() {
-        primary;
+        if (startsType(token))
+            basicPart(this);
+        else
+            primary;
     }
 
     private void primary() {
