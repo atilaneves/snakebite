@@ -8,18 +8,14 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Block, MixinUse, Node, Template, TemplateName;
+    Block, Node, Template, TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
 // The `mixin(...)` at the position, which is a part of an expression or of a
 // type.
 package void mixedPart(ref Parser parser, in bool canBeType) @safe {
-    const use = MixinUse(
-        canBeType: canBeType,
-        isInBrackets: parser.isInBrackets,
-    );
-    readMixin(parser, parser.open(Node.ofMixin(use)));
+    readMixin(parser, parser.open(Node.ofMixin(canBeType)));
 }
 
 
@@ -51,14 +47,24 @@ package bool startsMixedText(ref Parser parser) @safe {
 package void mixinDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.templates: newSlot;
 
-    const mixin_ = parser.open(Node.Kind.mixinDeclaration);
-    readMixin(parser, mixin_);
-    parser.expect(Token.Kind.semicolon);
+    const mixin_ = moduleMixin(parser);
     if (parser.isInvalid)
         return;
     const slot =
         newSlot(parser, IdentifierNumber.init, TemplateName.Kind.mixin_);
     parser.setMemberSlot(mixin_, slot);
+}
+
+
+// As `mixinDeclaration`, at the level of the module, which has no slots.
+// Returns its node.
+package NodeIndex moduleMixin(ref Parser parser) @safe {
+    const mixin_ = parser.open(Node.Kind.mixinDeclaration);
+    readMixin(parser, mixin_);
+    parser.expect(Token.Kind.semicolon);
+    if (parser.templatePosition.template_.isNone)
+        parser.addWaitingMixin;
+    return mixin_;
 }
 
 
@@ -80,13 +86,10 @@ package(snakebite.frontends) MixedText parseMixedPart(
     in TemplateIndex around,
     in char[] text,
 ) @safe {
-    if (!startMixed(parser, mixin_, around, text))
-        return MixedText.init;
-    const use = parser.node(mixin_).mixinUse;
+    startMixed(parser, mixin_, around, text);
     const numSlots = parser.templatePosition.numSlots;
-    const inBrackets = parser.enterBrackets(use.isInBrackets);
     const node = parser.nextNode;
-    if (use.canBeType)
+    if (parser.node(mixin_).hasMixedType)
         parser.typeOrAssignment;
     else
         parser.wholeExpression;
@@ -98,7 +101,9 @@ package(snakebite.frontends) MixedText parseMixedPart(
 }
 
 
-// As `parseMixedPart`, for a mixin of statements or of declarations.
+// As `parseMixedPart`, for a mixin of statements or of declarations. When
+// `around` is none, the declarations are of the module, and the node is the
+// first one of them.
 package(snakebite.frontends) MixedText parseMixedDeclarations(
     ref Parser parser,
     in NodeIndex mixin_,
@@ -109,10 +114,14 @@ package(snakebite.frontends) MixedText parseMixedDeclarations(
     import snakebite.frontends.syntax.templates:
         addTemplate, bindInBlock, finish;
 
-    const isInFunction =
-        !around.isNone && parser.template_(around).isFunction;
-    if (!startMixed(parser, mixin_, around, text))
-        return MixedText.init;
+    startMixed(parser, mixin_, around, text);
+    if (around.isNone) {
+        const first = parser.nextNode;
+        parser.removeWaitingMixin;
+        parser.declarationsOfModule;
+        return endMixed(parser) ? MixedText(first) : MixedText.init;
+    }
+    const isInFunction = parser.template_(around).isFunction;
     const form = isInFunction
         ? Template.Form.mixedStatements
         : Template.Form.mixedDeclarations;
@@ -140,8 +149,8 @@ package(snakebite.frontends) MixedText parseMixedDeclarations(
 }
 
 
-// Goes to the start of the text of the mixin. False when no text is there.
-private bool startMixed(
+// Goes to the start of the text of the mixin.
+private void startMixed(
     ref Parser parser,
     in NodeIndex mixin_,
     in TemplateIndex around,
@@ -153,7 +162,6 @@ private bool startMixed(
     const start = parser.addMixedText(text, mixin_);
     parser.moveIntoTemplate(around, place);
     parser.startAt(start);
-    return true;
 }
 
 

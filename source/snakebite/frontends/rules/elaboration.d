@@ -150,6 +150,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
     package Meaning indexedSequence;
+    // How many bodies of functions the rules read now, each in the other.
+    package uint numBodiesInProgress;
     // How many instances are being made.
     package uint numInProgress;
     // Whether a template made instances that are in each other until the limit
@@ -403,6 +405,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         @safe nothrow pure
     {
         return _instances.addInstance(instance, numSlots);
+    }
+
+    package void setDeclared(in InstanceIndex index)
+        @safe @nogc nothrow pure
+    {
+        _instances.setDeclared(index);
+    }
+
+    package bool isRequested(in Meaning symbol) const @safe nothrow pure {
+        return _instances.isRequested(symbol);
     }
 
     package void extend(in InstanceIndex index, in uint numSlots)

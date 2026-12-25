@@ -214,7 +214,7 @@ private Flow mixedStatements(Reading)(
     auto elaboration = reading.elaboration;
     const instance = mixedInstance(*elaboration, reading.source, node);
     const isValid = !instance.isNone
-        && hasOwnNames(*elaboration, reading.source, node, instance);
+        && hasOwnNames(*elaboration, instance);
     if (!isValid) {
         reading.invalid;
         return Flow.init;
@@ -292,9 +292,16 @@ private Flow foreachStatement(Reading)(
         if (numDone == 1)
             checkNames(reading, node, isStatic);
         if (numDone++ != 0)
-            foreach (slot; firstSlot .. form.slotsEnd)
-                reading.elaboration
-                    .bind(source, MemberSlot(slot), Meaning.unset);
+            foreach (value; firstSlot .. form.slotsEnd) {
+                const slot = MemberSlot(value);
+                // The code after a `static foreach` can use the names of each
+                // of its mixins.
+                const isKept = isStatic
+                    && reading.elaboration.meaningIn(source, slot).isContainer
+                    && isMixinOf(source, parts.body_, slot);
+                if (!isKept)
+                    reading.elaboration.bind(source, slot, Meaning.unset);
+            }
         // A `break` in a `static foreach` needs a label.
         reading.loop = isStatic
             ? Nullable!Loop.init
@@ -334,6 +341,35 @@ private Flow foreachStatement(Reading)(
     if (!isStatic)
         result.endLoop(isAnyLast);
     return result;
+}
+
+
+// Whether `slot` is the one of a mixin whose names the code after `body_`, the
+// body of a `static foreach`, can use.
+private bool isMixinOf(
+    in Scope source,
+    in NodeIndex body_,
+    in imported!"snakebite.frontends.syntax.numbers".MemberSlot slot,
+) @safe {
+    import std.algorithm.searching: any;
+
+    return source.children(body_).any!((child) {
+        const item = source.node(child);
+        if (item.kind == Node.Kind.mixinDeclaration)
+            return item.memberSlot == slot;
+        if (item.kind == Node.Kind.staticForeach)
+            return isMixinOf(
+                source,
+                source.parts!StaticForeachParts(child).body_,
+                slot,
+            );
+        if (item.kind != Node.Kind.staticIf)
+            return false;
+        const parts = source.parts!StaticIfParts(child);
+        return isMixinOf(source, parts.body_, slot)
+            || (!source.isAbsent(parts.else_)
+                && isMixinOf(source, parts.else_, slot));
+    });
 }
 
 
@@ -420,9 +456,10 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
             const body_ = source.parts!StaticForeachParts(node).body_;
             return isAnyVisible(body_) ? Visible.unknown : Visible.no;
         }
-        case template_, mixinDeclaration:
+        case template_:
             return Visible.unknown;
-        case compound, expression, if_, while_, do_, for_, return_, break_,
+        // The next element checks the names that its text declares.
+        case mixinDeclaration, compound, expression, if_, while_, do_, for_, return_, break_,
                 continue_, assert_, staticAssert, importedName, missing:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,

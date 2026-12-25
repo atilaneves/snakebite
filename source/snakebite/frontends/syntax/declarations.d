@@ -54,6 +54,7 @@ package void conditionInParentheses(ref Parser parser) @safe {
 
 // Reads a declaration of the module of the program.
 package void moduleDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.mixins: moduleMixin, startsMixedText;
     import snakebite.frontends.syntax.skimmer: readImport;
 
     if (parser.token == Keyword.import_) {
@@ -62,6 +63,10 @@ package void moduleDeclaration(ref Parser parser) @safe {
     }
     if (parser.token == Keyword.static_ && parser.peek == Keyword.assert_) {
         staticAssert(parser);
+        return;
+    }
+    if (startsMixedText(parser)) {
+        moduleMixin(parser);
         return;
     }
     const start = parser.token.start;
@@ -85,8 +90,10 @@ private void moduleMember(ref Parser parser) @safe {
     const isKnown = knownDeclaration(parser);
     if (isKnown)
         return;
+    const isTemplateMixin =
+        parser.token == Keyword.mixin_ && parser.peek != Token.Kind.parenOpen;
     if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
-            || parser.token == Keyword.mixin_)
+            || isTemplateMixin)
         parser.missingAtToken("this declaration");
     functionDeclaration(parser);
 }

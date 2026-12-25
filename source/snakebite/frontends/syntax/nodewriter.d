@@ -128,7 +128,8 @@ package struct NodeWriter {
         node.endAt(next);
         if (node.isAssignment || node.kind == Node.Kind.call
                 || node.kind == Node.Kind.dot
-                || node.kind == Node.Kind.traits)
+                || node.kind == Node.Kind.traits
+                || node.kind == Node.Kind.mixin_)
             _lastAssignmentEnd = next;
         node.assigns = _lastAssignmentEnd.value > first.value;
     }

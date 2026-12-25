@@ -370,6 +370,8 @@ private void compile(Lookup)(
     const numOutside = elaboration.numInProgress
         .setUntilEnd(elaboration.functionAt(index).numAround);
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const numBodiesOutside = elaboration.numBodiesInProgress
+        .setUntilEnd(elaboration.numBodiesInProgress + 1);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     const truncated = elaboration.touches.truncatedAtEnd;

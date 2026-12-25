@@ -544,6 +544,7 @@ private Meaning memberOfBlock(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.mixins: AreAllDeclared, mixedMeaning;
 
     readBlock(elaboration, scope_);
     const index = elaboration.instance(scope_.instance).template_;
@@ -555,9 +556,18 @@ private Meaning memberOfBlock(Lookup)(
     if (!declaresBlock(elaboration, scope_))
         return Meaning.invalid;
     const slot = template_.eponymousSlot;
-    const member = slot.isNone
+    const own = slot.isNone
         ? Meaning.unset
         : elaboration.meaningIn(scope_, slot);
+    const member = own == Meaning.unset
+        ? mixedMeaning(
+            elaboration,
+            scope_,
+            scope_.identifierOf(template_.name),
+            scope_.bodyStart(index),
+            AreAllDeclared.yes,
+        )
+        : own;
     // An instance can be without the member, as when it is in a `static if`.
     return member == Meaning.unset ? Meaning(scope_.instance) : member;
 }

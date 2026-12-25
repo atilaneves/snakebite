@@ -7,9 +7,9 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, ModuleIndex, TemplateIndex;
+    IdentifierNumber, ModuleIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
-import snakebite.frontends.syntax.representation: Declaration, Node;
+import snakebite.frontends.syntax.representation: Declaration, Extent, Node;
 
 
 // Checks a module of the program: D checks each declaration of one, also when
@@ -18,40 +18,171 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex module_,
 ) {
-    import snakebite.frontends.rules.compiletime: staticCondition;
-
     const scope_ = elaboration.scopeOf(module_);
+    const start = Extent.init;
+    if (!isReadable(elaboration, scope_, start) || hasConflict(scope_))
+        return Validity.invalid;
+    const end = scope_.end;
+    if (!areValid(elaboration, scope_, start))
+        return Validity.invalid;
+    // A mixin can declare the name of an import.
+    const isValid = (scope_.end == end || !hasConflict(scope_))
+        && checkFunctions(elaboration, scope_);
+    return isValid ? Validity.valid : Validity.invalid;
+}
+
+
+// Reads the templates from `start` on. The result says whether their syntax is
+// valid, and whether the modules that the imports name are there.
+private bool isReadable(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Extent start,
+) {
     // The body of a template can have templates, which are added at the end.
-    for (uint i = 0; i != scope_.numTemplates; ++i)
-        if (elaboration.readBody(module_, TemplateIndex(i)) == Validity.invalid)
-            return Validity.invalid;
-    foreach (node; scope_.nodeIndices)
+    // Not `auto`, which is `const` here: it goes to the end.
+    Extent done = start;
+    while (done != scope_.end) {
+        const end = scope_.end;
+        foreach (template_; done.templatesTo(end)) {
+            const validity = elaboration.readBody(scope_.module_, template_);
+            if (validity == Validity.invalid)
+                return false;
+        }
+        done = end;
+    }
+    foreach (node; start.nodesTo(done))
         if (scope_.node(node).kind == Node.Kind.missing)
             elaboration.stopAt(scope_, node);
-
-    foreach (index; scope_.importIndices)
+    foreach (index; start.importsTo(done))
         if (!scope_.import_(index).isLocal
-                && !elaboration.hasImported(module_, index))
-            return Validity.invalid;
-    if (hasConflict(scope_))
-        return Validity.invalid;
-    foreach (index; scope_.declarationIndices) {
-        const declaration = scope_.declaration(index);
-        // D checks a local one with the template or the function.
-        if (!declaration.isLocal && !isValid(elaboration, scope_, declaration))
-            return Validity.invalid;
+                && !elaboration.hasImported(scope_.module_, index))
+            return false;
+    return true;
+}
+
+
+// Checks the declarations of the module from `start` on. D reads the text of a
+// mixin when it comes to it: what is before the mixin does not have the names
+// that this declares.
+private bool areValid(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Extent start,
+) {
+    import snakebite.frontends.rules.compiletime: staticCondition;
+
+    const end = scope_.end;
+    // `auto`: these go to the end.
+    auto declarations = start.declarationsTo(end);
+    auto asserts = scope_.topLevelNodes(start, end);
+
+    // Checks what is before the byte `position`.
+    bool areValidBefore(in uint position) {
+        for (; !declarations.empty; declarations.popFront) {
+            const declaration = scope_.declaration(declarations.front);
+            if (declaration.start >= position)
+                break;
+            // D checks a local one with the template or the function.
+            if (!declaration.isLocal
+                    && !isValid(elaboration, scope_, declaration))
+                return false;
+        }
+        for (; !asserts.empty; asserts.popFront) {
+            const node = asserts.front;
+            if (scope_.positionOf(node) >= position)
+                break;
+            if (scope_.node(node).kind != Node.Kind.staticAssert)
+                continue;
+            const condition = scope_.firstChild(node);
+            const truth = staticCondition(elaboration, scope_, condition);
+            if (truth.isNull || !truth.get)
+                return false;
+        }
+        return true;
     }
-    foreach (node; scope_.topLevelNodes) {
-        if (scope_.node(node).kind != Node.Kind.staticAssert)
+
+    foreach (node; scope_.topLevelNodes(start, end)) {
+        if (scope_.node(node).kind != Node.Kind.mixinDeclaration)
             continue;
-        const condition = scope_.firstChild(node);
-        const truth = staticCondition(elaboration, scope_, condition);
-        if (truth.isNull || !truth.get)
-            return Validity.invalid;
+        if (!areValidBefore(scope_.positionOf(node))
+                || !isValidMixin(elaboration, scope_, node))
+            return false;
     }
-    return checkFunctions(elaboration, scope_)
-        ? Validity.valid
-        : Validity.invalid;
+    return areValidBefore(uint.max);
+}
+
+
+// Adds the declarations of the text of the mixin at `node` to the module, and
+// checks them.
+private bool isValidMixin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.mixins: declareInModule;
+
+    const start = declareInModule(elaboration, scope_, node);
+    return !start.isNull
+        && isReadable(elaboration, scope_, start.get)
+        && hasNewNames(elaboration, scope_, node, start.get)
+        && areValid(elaboration, scope_, start.get);
+}
+
+
+// Whether D permits the names that the mixin at `node`, whose declarations are
+// the ones from `start` on, adds to the ones of the module. Stops when
+// something used a name before: its meaning can be another one now.
+private bool hasNewNames(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Extent start,
+) {
+    import snakebite.frontends.rules.meanings: Meaning;
+
+    foreach (index; start.declarationsTo(scope_.end)) {
+        const declaration = scope_.declaration(index);
+        if (declaration.isLocal || isInTemplate(scope_, declaration))
+            continue;
+        // `auto`: it goes to each declaration.
+        auto other = scope_.declarationOf(declaration.name);
+        for (; other != index; other = scope_.declaration(other).next)
+            if (isConflict(scope_, scope_.declaration(other), declaration))
+                return false;
+        const known =
+            elaboration.meaningOfName(scope_.module_, declaration.name);
+        if (known == Meaning.unset)
+            continue;
+        // The checks of the functions before the mixin use only their names.
+        const isUnused = known.isSymbol
+            && scope_.declarationOf(declaration.name) != index
+            && !elaboration.isRequested(known);
+        if (!isUnused)
+            scope_.notImplemented(
+                node,
+                "a mixin that declares a name that something before it uses",
+            );
+        elaboration.bindName(scope_.module_, declaration.name, Meaning.unset);
+    }
+    return true;
+}
+
+
+// Whether the declarations `first` and `second` of one name are an error in
+// each case.
+private bool isConflict(
+    in Scope scope_,
+    in Declaration first,
+    in Declaration second,
+) @safe {
+    import snakebite.frontends.rules.mixins: areInConflict;
+
+    return !first.node.isNone && !second.node.isNone
+        && areInConflict(
+            scope_.node(first.node).kind,
+            scope_.node(second.node).kind,
+        );
 }
 
 

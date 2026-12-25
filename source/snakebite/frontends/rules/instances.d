@@ -8,7 +8,7 @@ import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    MemberSlot, ModuleIndex, Number, TemplateIndex;
+    MemberSlot, ModuleIndex, NodeIndex, Number, TemplateIndex;
 
 
 // The place of a request in `Instances`.
@@ -27,6 +27,13 @@ package struct Instance {
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
+    // Of a mixin: the node of it, in the template of `outer`.
+    package NodeIndex mixin_;
+    // Of a mixin in a `static foreach`: what the same mixin made for an
+    // element before, or none. The names of both are there.
+    package InstanceIndex previous;
+    // Of a mixin in a block: whether the rules read all of its declarations.
+    package bool isDeclared;
     // The first request that it is for, or none.
     private RequestIndex _request;
     // The first of its slots in `Instances`, and how many it has.
@@ -98,6 +105,18 @@ package struct Instances {
     private void addSlots(in uint numSlots) {
         foreach (_; 0 .. numSlots)
             _slots.put(Meaning.unset);
+    }
+
+    // The rules read all the declarations of the mixin `index`.
+    package void setDeclared(in InstanceIndex index) @nogc {
+        _items[index].isDeclared = true;
+    }
+
+    // Whether a request asked for `symbol` with arguments.
+    package bool isRequested(in Meaning symbol) const {
+        import std.algorithm.searching: any;
+
+        return _requests.items.any!(request => request._symbol == symbol);
     }
 
     // Gives `index` `numSlots` slots, which are not less than it has.

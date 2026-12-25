@@ -192,7 +192,7 @@ package(snakebite.frontends) struct Node {
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
         // `mixin(argument...)` that is an expression or a type.
-        mixin_,          // expression...; `mixinUse`
+        mixin_,          // expression...; `hasMixedType`
 
         // Declarations. In a template or a function, `memberSlot` is that of
         // the name.
@@ -249,16 +249,17 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.lateName, /*small*/ 0, name.value);
     }
 
-    // A `mixin_` whose end is not known yet.
-    package static Node ofMixin(in MixinUse use) @safe @nogc nothrow pure {
-        return Node(Kind.mixin_, use.packed, /*operand*/ 0);
+    // A `mixin_` whose end is not known yet. Its text can be a type if
+    // `canBeType` is true.
+    package static Node ofMixin(in bool canBeType) @safe @nogc nothrow pure {
+        return Node(Kind.mixin_, canBeType, /*operand*/ 0);
     }
 
-    package(snakebite.frontends) MixinUse mixinUse() const
-        @safe @nogc nothrow pure
+    // Whether the text of the mixin can be a type.
+    package bool hasMixedType() const @safe @nogc nothrow pure
     in (kind == Kind.mixin_)
     {
-        return MixinUse.unpacked(_small);
+        return _small != 0;
     }
 
     package static Node ofInteger(in BasicType type, in LiteralIndex literal)
@@ -1019,27 +1020,6 @@ package(snakebite.frontends) struct ForeachUse {
 }
 
 
-// How the parser reads the text of a mixin that is an expression or a type.
-package(snakebite.frontends) struct MixinUse {
-    private enum typeBit = 1;
-    private enum bracketsBit = 2;
-
-    // Whether the text can be a type.
-    package bool canBeType;
-    // Whether the mixin is in the `[]` of an index or a slice, where `$` has a
-    // meaning.
-    package bool isInBrackets;
-
-    private static MixinUse unpacked(in ushort bits) @safe @nogc nothrow pure {
-        return MixinUse((bits & typeBit) != 0, (bits & bracketsBit) != 0);
-    }
-
-    private uint packed() const @safe @nogc nothrow pure {
-        return (canBeType ? typeBit : 0) | (isInBrackets ? bracketsBit : 0);
-    }
-}
-
-
 // What a function says of the safety of its memory.
 package(snakebite.frontends) enum Safety : ubyte {
     // Nothing: D finds it out, or takes the function for a `@system` one.
@@ -1200,6 +1180,14 @@ package(snakebite.frontends) struct TemplateName {
     // Whether another module cannot use it as a member of an instance.
     package(snakebite.frontends) bool isPrivate;
 
+    // Whether the text at the byte `position` is after the declaration and can
+    // use the name.
+    package(snakebite.frontends) bool isVisibleAt(in uint position) const
+        @safe @nogc nothrow pure
+    {
+        return start <= position && position < end;
+    }
+
     package(snakebite.frontends) bool isParameter() const
         @safe @nogc nothrow pure
     {
@@ -1298,6 +1286,41 @@ private struct String {
 }
 
 
+// A place between the parts of a representation. What two of them have between
+// them is what a parse added.
+package(snakebite.frontends) struct Extent {
+    @safe @nogc nothrow pure:
+
+    private TemplateIndex _template = TemplateIndex(0);
+    private NodeIndex _node = NodeIndex(0);
+    private DeclarationIndex _declaration = DeclarationIndex(0);
+    private ImportIndex _import = ImportIndex(0);
+
+    package(snakebite.frontends) auto templatesTo(in Extent end) const {
+        return indices(_template, end._template);
+    }
+
+    package(snakebite.frontends) auto nodesTo(in Extent end) const {
+        return indices(_node, end._node);
+    }
+
+    package(snakebite.frontends) auto declarationsTo(in Extent end) const {
+        return indices(_declaration, end._declaration);
+    }
+
+    package(snakebite.frontends) auto importsTo(in Extent end) const {
+        return indices(_import, end._import);
+    }
+
+    private static auto indices(Index)(in Index first, in Index end) {
+        import std.algorithm.iteration: map;
+        import std.range: iota;
+
+        return iota(first.value, end.value).map!(value => Index(value));
+    }
+}
+
+
 package(snakebite.frontends) struct Representation {
     package(snakebite.frontends) Source source;
     private Column!(Node, NodeIndex) _nodes;
@@ -1325,6 +1348,8 @@ package(snakebite.frontends) struct Representation {
     // Whether the module has a mixin, or a declaration that is repeated: it
     // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
+    // The mixins of the module whose texts nothing read.
+    package(snakebite.frontends) uint numWaitingMixins;
 
     // The representation of `source`, with nothing read. `versions` are the
     // version identifiers of the compile.
@@ -1858,10 +1883,23 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The nodes that are in no other node.
-    package(snakebite.frontends) Children topLevelNodes() const return
+    package(snakebite.frontends) Children topLevelNodes(
+        in Extent start,
+        in Extent end,
+    ) const return @safe @nogc nothrow pure {
+        return Children(&this, start._node, end._node);
+    }
+
+    // The end of what was read of the module.
+    package(snakebite.frontends) Extent end() const
         @safe @nogc nothrow pure
     {
-        return Children(&this, NodeIndex(0), _nodes.next);
+        return Extent(
+            _templates.next,
+            _nodes.next,
+            _declarations.next,
+            _imports.next,
+        );
     }
 
     // Whether the source leaves out the part at `index`.

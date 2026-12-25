@@ -210,10 +210,6 @@ package(snakebite.frontends) struct Parser {
         return _templates.isInBlock(identifier);
     }
 
-    package bool isInBrackets() const {
-        return _isInBrackets;
-    }
-
     package bool isInTrial() const {
         return _isInTrial;
     }
@@ -337,11 +333,7 @@ package(snakebite.frontends) struct Parser {
 
     // The text is in the `[]` of an index or a slice until the result goes.
     package auto enterBrackets() return @nogc {
-        return enterBrackets(/*isInside*/ true);
-    }
-
-    package auto enterBrackets(in bool isInside) return @nogc {
-        return _isInBrackets.setUntilEnd(isInside);
+        return _isInBrackets.setUntilEnd(true);
     }
 
     // The statements up to the end of the text.
@@ -416,9 +408,23 @@ package(snakebite.frontends) struct Parser {
             while (accept(Token.Kind.dot));
             expect(Token.Kind.semicolon);
         }
+        declarationsOfModule;
+    }
+
+    // The declarations up to the end of the text.
+    package void declarationsOfModule() {
         while (token != Token.Kind.end)
             if (!accept(Token.Kind.semicolon))
                 declaration;
+    }
+
+    // The module has a mixin whose text nothing read.
+    package void addWaitingMixin() @nogc {
+        ++_syntax.numWaitingMixins;
+    }
+
+    package void removeWaitingMixin() @nogc {
+        --_syntax.numWaitingMixins;
     }
 
     // Adds the node of the name at the position; returns the name.

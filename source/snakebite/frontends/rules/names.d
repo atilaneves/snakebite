@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.mixins: AreAllDeclared;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
@@ -50,8 +51,7 @@ private Meaning laterMeaning(Lookup)(
     if (member != Meaning.unset)
         return member;
 
-    const name = scope_.node(node).name;
-    return meaningOutside(elaboration, scope_, owner, name, node);
+    return meaningOutside(elaboration, scope_, owner, node);
 }
 
 
@@ -61,34 +61,42 @@ package Meaning lateMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const name = scope_.node(node).name;
-    return
-        meaningOutside(elaboration, scope_, scope_.instance, name, node);
+    return meaningOutside(elaboration, scope_, scope_.instance, node);
 }
 
 
-// What `name`, which `node` uses, means in the first instance that has it, from
+// What the name that `node` uses means in the first instance that has it, from
 // `innermost` on to the outside, or in the module.
 private Meaning meaningOutside(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in InstanceIndex innermost,
-    in NameIndex name,
     in NodeIndex node,
 ) {
+    const name = scope_.node(node).name;
     const identifier = scope_.identifierOf(name);
     // Not `auto`, which is `const` here: it goes out.
     InstanceIndex around = innermost;
     // `auto`: as `around`, for a text that is in another one.
     auto position = scope_.positionOf(node);
+    // D reads the body of a function after the declarations around it.
+    // `auto`: an instance around the node can be one of a function.
+    auto areAllDeclared = AreAllDeclared.no;
     while (!around.isNone) {
         const instance = elaboration.instance(around);
         const outer = elaboration.scopeOf(around);
         position = outer.placeIn(instance.template_, position);
-        const meaning =
-            meaningAround(elaboration, outer, identifier, position);
+        const meaning = meaningAround(
+            elaboration,
+            outer,
+            identifier,
+            position,
+            areAllDeclared,
+        );
         if (meaning != Meaning.unset)
             return meaning;
+        if (outer.template_(instance.template_).isFunction)
+            areAllDeclared = AreAllDeclared.yes;
         around = instance.outer;
     }
     return moduleMeaning(elaboration, scope_, name, node);
@@ -103,13 +111,20 @@ private Meaning meaningAround(Lookup)(
     in Scope scope_,
     in IdentifierNumber identifier,
     in uint position,
+    in AreAllDeclared areAllDeclared,
 ) {
     import snakebite.frontends.rules.mixins: mixedMeaning;
 
     const own = ownMeaning(elaboration, scope_, identifier, position);
     if (own != Meaning.unset)
         return own;
-    const mixed = mixedMeaning(elaboration, scope_, identifier, position);
+    const mixed = mixedMeaning(
+        elaboration,
+        scope_,
+        identifier,
+        position,
+        areAllDeclared,
+    );
     return mixed == Meaning.unset
         ? namedMeaning(
             elaboration,
@@ -166,7 +181,7 @@ private Meaning namedMeaning(Lookup)(
     const isFunction = scope_.template_(template_).isFunction;
     foreach (name; names.retro.filter!(a =>
         a.identifier == identifier && a.isParameter == areParameters
-            && position < a.end && (!isFunction || a.start <= position)
+            && (isFunction ? a.isVisibleAt(position) : position < a.end)
     )) {
         const known = elaboration.meaningIn(scope_, name.slot);
         const meaning = known == Meaning.unset
@@ -242,7 +257,13 @@ package Meaning moduleMeaningAt(Lookup)(
         return known;
     elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const meaning = found(elaboration, scope_, name, position);
-    elaboration.bindName(scope_.module_, name, meaning);
+    // The text after a mixin can use the names that this declares.
+    const canChange = !meaning.isValid && scope_.numWaitingMixins != 0;
+    elaboration.bindName(
+        scope_.module_,
+        name,
+        canChange ? Meaning.unset : meaning,
+    );
     return meaning;
 }
 
@@ -289,6 +310,12 @@ private Meaning found(Lookup)(
         scope_.notImplementedAt(
             position,
             "a name that the compiler can declare",
+        );
+    // D reads most bodies after all the mixins, but not each one.
+    if (outermost.numWaitingMixins != 0 && elaboration.numBodiesInProgress != 0)
+        scope_.notImplementedAt(
+            position,
+            "a name that only a later mixin can declare",
         );
     return Meaning.invalid;
 }
