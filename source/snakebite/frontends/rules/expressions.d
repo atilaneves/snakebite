@@ -72,11 +72,11 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 ? reading.dollar
                 : knownAt(reading, node);
         case name, slot, dot, index, slice, moduleScope, instance, addressOf,
-                dereference:
+                dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case null_, otherLiteral, string_, functionLiteral, missing,
-                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
-                pointer, typeof_, vector:
+                arrayLiteral, is_, basicType, obsoleteType, qualified, pointer,
+                typeof_, vector:
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, variable, uninitialized,

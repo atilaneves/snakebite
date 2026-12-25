@@ -51,8 +51,27 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid)
         return Entity(Value.init);
     final switch (reading.node(node).kind) with (Node.Kind) {
-        case dot:
-            return member(reading, node);
+        case dot: {
+            const parts = reading.parts!DotParts(node);
+            const Named named = {
+                base: parts.base,
+                name: reading.source.identifierAt(parts.name),
+                nameNode: parts.name,
+            };
+            return member(reading, node, named);
+        }
+        case traits: {
+            const trait =
+                reading.source.identifierAt(reading.firstChild(node));
+            if (trait != Identifiers.WellKnown.getMember_)
+                return Entity(
+                    meaningOf(*reading.elaboration, reading.source, node),
+                );
+            const named = namedByTrait(reading, node);
+            return named.isNull
+                ? Entity(Meaning.invalid)
+                : member(reading, node, named.get);
+        }
         case index:
             return indexed(reading, node);
         case slice:
@@ -66,7 +85,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 comma:
             return Entity(valueAt(reading, node));
         case name, slot, moduleScope, instance, null_, otherLiteral, string_,
-                functionLiteral, missing, arrayLiteral, is_, traits,
+                functionLiteral, missing, arrayLiteral, is_,
                 basicType, obsoleteType, qualified, pointer, typeof_, vector:
         // The meaning at compile time stops at each of these.
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -82,6 +101,45 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 ? Entity(localValue(reading, meaning))
                 : Entity(meaning);
     }
+}
+
+
+// The source `a.b`, or `__traits(getMember, a, "b")`.
+private struct Named {
+    private NodeIndex base;
+    private IdentifierNumber name;
+    // The node of the name, or none when a string has it.
+    private NodeIndex nameNode;
+}
+
+
+// The member that the `__traits(getMember)` at `node` stands for, or null when
+// D refuses it.
+private Nullable!Named namedByTrait(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.membertraits: identifierOf;
+    import std.range: walkLength;
+
+    // `auto`: it goes to the second argument.
+    auto arguments =
+        reading.source.childrenAfter(node, reading.firstChild(node));
+    enum numArguments = 2;
+    if (arguments.save.walkLength != numArguments)
+        return Nullable!Named.init;
+    const base = arguments.front;
+    arguments.popFront;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const name =
+        meaningOf(*elaboration, reading.source, arguments.front);
+    const identifier =
+        identifierOf(*elaboration, reading.source, node, name);
+    return identifier.isNull
+        ? Nullable!Named.init
+        : Nullable!Named(Named(base, identifier.get));
 }
 
 
@@ -164,10 +222,10 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
         return Receiver(Meaning.invalid);
-    if (!isRuntime(reading, base, parts))
-        return Receiver(ofMeaning(reading, base.meaning, node));
-    const value = valueOf(reading, base, parts.base);
     const name = reading.source.identifierAt(parts.name);
+    if (!isRuntime(reading, base, name))
+        return Receiver(ofMeaning(reading, base.meaning, node, name));
+    const value = valueOf(reading, base, parts.base);
     if (isProperty(reading, value, name, node))
         reading.notImplemented(node, "a call of a property");
     return Receiver(functionFor(reading, parts.name), Nullable!Value(value));
@@ -178,25 +236,26 @@ private Meaning ofMeaning(Reading)(
     ref Reading reading,
     in Meaning base,
     in NodeIndex node,
+    in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.properties: memberMeaning;
+    import snakebite.frontends.rules.properties: memberNamed;
 
-    return memberMeaning(*reading.elaboration, reading.source, node, base);
+    return
+        memberNamed(*reading.elaboration, reading.source, node, base, name);
 }
 
 
-// Whether `a` in `a.b`, whose parts are `parts`, is a value that the program
+// Whether `a` in `a.b`, where `name` is `b`, is a value that the program
 // makes when it runs, or one whose member `b` D does not know with no code.
 private bool isRuntime(Reading)(
     ref Reading reading,
     in Entity base,
-    in DotParts parts,
+    in IdentifierNumber name,
 ) {
     if (base.isValue || base.meaning.isFunction)
         return true;
     if (isFunctionSymbol(reading, base.meaning))
         return true;
-    const name = reading.source.identifierAt(parts.name);
     return base.meaning.isValue && !isOfType(name);
 }
 
@@ -304,13 +363,16 @@ private Value addressAs(Reading)(
 
 
 // `a.b`: a property of a type or a value, or a call of `b` with `a`.
-private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
-    const parts = reading.parts!DotParts(node);
-    if (!isOfType(reading.source.identifierAt(parts.name)))
-        return memberAt(reading, node, parts);
+private Entity member(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Named named,
+) {
+    if (!isOfType(named.name))
+        return memberAt(reading, node, named);
     // Only the type of `a` counts, and nothing runs it.
     Entity result;
-    reading.readDropped({ result = memberAt(reading, node, parts); });
+    reading.readDropped({ result = memberAt(reading, node, named); });
     return result;
 }
 
@@ -318,29 +380,39 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
 private Entity memberAt(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in DotParts parts,
+    in Named named,
 ) {
     import snakebite.frontends.rules.calls: callWithout;
 
-    const base = entityOf(reading, parts.base);
+    // Not `auto`, which is `const` here: it can become an item of itself.
+    Entity base = entityOf(reading, named.base);
     if (reading.isInvalid)
         return Entity(Value.init);
-    if (!isRuntime(reading, base, parts))
-        return Entity(ofMeaning(reading, base.meaning, node));
-    const own = valueOf(reading, base, parts.base);
+    // The items of a sequence are the arguments of a trait.
+    if (named.nameNode.isNone && !base.isValue && base.meaning.isSequence) {
+        const items = reading.elaboration.itemsOf(base.meaning);
+        if (items.length != 1)
+            return Entity(Meaning.invalid);
+        base = Entity(items[0]);
+    }
+    if (!isRuntime(reading, base, named.name))
+        return Entity(ofMeaning(reading, base.meaning, node, named.name));
+    const own = valueOf(reading, base, named.base);
     if (!own.isUsable)
         return Entity(reading.invalid);
-    const name = reading.source.identifierAt(parts.name);
+    const name = named.name;
     const value = holderOf(reading, own, name, node);
     const field = fieldOf(reading, value.type, name);
     if (!field.isNone)
         return Entity(fieldValue(reading, value, field, node));
     if (isProperty(reading, value, name, node))
         return property(reading, value, name, node);
+    if (named.nameNode.isNone)
+        reading.notImplemented(node, "a function whose name is a string");
     return Entity(callWithout(
         reading,
         node,
-        functionFor(reading, parts.name),
+        functionFor(reading, named.nameNode),
         Nullable!Value(value),
     ));
 }

@@ -12,26 +12,6 @@ import snakebite.frontends.syntax.representation: BasicType;
 import std.typecons: nullable, Nullable;
 
 
-// The member of `base` with the name that `name` is at compile time. The node
-// `node` asks for it.
-package Meaning memberWithName(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Meaning base,
-    in Meaning name,
-) {
-    import snakebite.frontends.rules.properties: memberNamed;
-
-    const identifier = identifierOf(elaboration, scope_, node, name);
-    if (identifier.isNull)
-        return Meaning.invalid;
-    if (base.isLocal || base.isRuntime || base.isFunction)
-        scope_.notImplemented(node, "a member of a value that runs");
-    return memberNamed(elaboration, scope_, node, base, identifier.get);
-}
-
-
 // Whether `base` has a member with the name that `name` is at compile time, or
 // a property with it. The node `node` asks for it.
 package Meaning hasMember(Lookup)(
@@ -60,7 +40,7 @@ package Meaning hasMember(Lookup)(
 
 // The identifier that the string `name` is, or null when it is not one that D
 // takes for the name of a member.
-private Nullable!IdentifierNumber identifierOf(Lookup)(
+package Nullable!IdentifierNumber identifierOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,

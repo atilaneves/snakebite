@@ -44,7 +44,7 @@ package struct NodeWriter {
     private Column!NodeIndex _places;
 
     // The end of the last node that can assign to something. A call can, and
-    // so can a member that is a function.
+    // so can a member that is a function, which a trait can give too.
     private NodeIndex _lastAssignmentEnd = NodeIndex(0);
 
     package this(Representation* syntax) @nogc {
@@ -127,7 +127,8 @@ package struct NodeWriter {
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
         if (node.isAssignment || node.kind == Node.Kind.call
-                || node.kind == Node.Kind.dot)
+                || node.kind == Node.Kind.dot
+                || node.kind == Node.Kind.traits)
             _lastAssignmentEnd = next;
         node.assigns = _lastAssignmentEnd.value > first.value;
     }

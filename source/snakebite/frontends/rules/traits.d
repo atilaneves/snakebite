@@ -22,7 +22,8 @@ package Meaning traitsMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.membertraits:
-        declaredName, hasMember, memberNames, memberWithName, parentOf;
+        declaredName, hasMember, memberNames, parentOf;
+    import snakebite.frontends.rules.checking: readMeaning;
     import std.conv: text;
 
     const nameNode = scope_.firstChild(node);
@@ -43,12 +44,7 @@ package Meaning traitsMeaning(Lookup)(
         case getAliasThis_.value:
             return aliasThis(elaboration, scope_, arguments);
         case getMember_.value:
-            return withName!memberWithName(
-                elaboration,
-                scope_,
-                node,
-                arguments,
-            );
+            return readMeaning(elaboration, scope_, node);
         case hasMember_.value:
             return withName!hasMember(elaboration, scope_, node, arguments);
         case allMembers_.value, derivedMembers_.value: {

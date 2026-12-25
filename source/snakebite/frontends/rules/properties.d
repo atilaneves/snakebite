@@ -16,21 +16,6 @@ import snakebite.frontends.syntax.representation: BasicType;
 private alias WellKnown = Identifiers.WellKnown;
 
 
-// What `a.b` at `node` means, where `base` is what `a` means.
-package Meaning memberMeaning(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Meaning base,
-) {
-    import snakebite.frontends.syntax.representation: DotParts;
-
-    const parts = scope_.parts!DotParts(node);
-    const name = scope_.identifierAt(parts.name);
-    return memberNamed(elaboration, scope_, node, base, name);
-}
-
-
 // The member `name`, which the node `node` asks for, of `base`.
 package Meaning memberNamed(Lookup)(
     ref Elaboration!Lookup elaboration,
