@@ -149,10 +149,13 @@ package Meaning constantMeaning(Lookup)(
                 valueNode,
                 "a constant with no value in a module that has a test",
             );
-        return value.isValue ? value : Meaning.invalid;
+        // Only a parameter or a variable of a function can be `inout`.
+        const isInvalid = !value.isValue
+            || elaboration.hasInout(elaboration.valueOf(value).type);
+        return isInvalid ? Meaning.invalid : value;
     }
     const type = typeAt(elaboration, scope_, typeNode);
-    if (type.isNull)
+    if (type.isNull || elaboration.hasInout(type.get))
         return Meaning.invalid;
     return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
 }
