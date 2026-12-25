@@ -365,11 +365,14 @@ private Condition branchOnOthers(Reading)(
     ref CodeWriter.PendingJumps jumps,
 ) {
     const value = comparisonOfOthers(reading, node, operands);
-    if (!reading.isInvalid)
-        reading.addPending(
-            jumps,
-            reading.branch(jumpWhen, value.place, bool.sizeof),
-        );
+    if (reading.isInvalid)
+        return Condition.init;
+    if (value.isConstant)
+        return Condition.of(value);
+    reading.addPending(
+        jumps,
+        reading.branch(jumpWhen, value.place, bool.sizeof),
+    );
     return Condition.init;
 }
 

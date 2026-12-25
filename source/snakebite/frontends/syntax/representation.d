@@ -11,9 +11,10 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
     ImportIndex, LiteralIndex, MemberSlot, NameIndex, NodeIndex,
-    TemplateIndex;
+    StringIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.source: Source;
+import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
 import snakebite.frontends.syntax.versions: Versions;
 
@@ -42,12 +43,12 @@ package(snakebite.frontends) enum BasicType : ubyte {
 }
 
 
-// Whether the type is `void`, `bool` or an integer type: the types that the
-// rules for functions have.
+// Whether the type is `void`, `bool`, an integer type or a character type: the
+// basic types that the rules for functions have.
 package(snakebite.frontends) bool isOfFunctions(in BasicType type)
     @safe @nogc nothrow pure
 {
-    return type <= BasicType.ulong_;
+    return type <= BasicType.dchar_;
 }
 
 
@@ -132,7 +133,8 @@ package(snakebite.frontends) struct Node {
         plainName,       // `name`: no scope is searched for it, as after a
                          // `.` and in a declaration
         null_,
-        otherLiteral,    // a string, character or floating point literal
+        otherLiteral,    // a floating point literal
+        string_,         // `string_`
         dollar,
         obsoleteType,    // `cent` or `ucent`: a keyword that names no type
         typeKeyword,     // `typeKeyword`
@@ -238,6 +240,12 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.integer, type, literal.value);
     }
 
+    package static Node ofString(in StringIndex string_)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.string_, /*small*/ 0, string_.value);
+    }
+
     package static Node ofBoolean(in bool truth) @safe @nogc nothrow pure {
         return Node(Kind.boolean, /*small*/ 0, truth);
     }
@@ -327,7 +335,7 @@ package(snakebite.frontends) struct Node {
         final switch (kind) with (Kind) {
             case basicType, name, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_,
-                    otherLiteral, dollar, obsoleteType, typeKeyword,
+                    otherLiteral, string_, dollar, obsoleteType, typeKeyword,
                     templateRecord, importedName, functionLiteral,
                     foreachForm, missing:
                 return false;
@@ -506,6 +514,12 @@ package(snakebite.frontends) struct Node {
         || kind == Kind.template_)
     {
         kind = Kind.template_;
+    }
+
+    private StringIndex string_() const @safe @nogc nothrow pure
+    in (kind == Kind.string_)
+    {
+        return StringIndex(_operand);
     }
 
     private LiteralIndex literal() const @safe @nogc nothrow pure
@@ -999,6 +1013,16 @@ package(snakebite.frontends) struct Block {
 }
 
 
+// A string literal of the source.
+private struct String {
+    // Where its text is in the texts of all of them.
+    private uint start;
+    private uint length;
+    // The type of its characters when a letter after it names one, or `void`.
+    private BasicType postfix;
+}
+
+
 package(snakebite.frontends) struct Representation {
     package(snakebite.frontends) Source source;
     private Column!(Node, NodeIndex) _nodes;
@@ -1007,6 +1031,9 @@ package(snakebite.frontends) struct Representation {
     private Column!(uint, NodeIndex) _positions;
     private Column!(IdentifierNumber, NameIndex) _names;
     private Column!(ulong, LiteralIndex) _literals;
+    private Column!(String, StringIndex) _strings;
+    // The texts of the string literals, one after the other.
+    private Column!char _text;
     private Column!(Block, BlockIndex) _blocks;
     private Column!(Declaration, DeclarationIndex) _declarations;
     // The first declaration of the module with each name.
@@ -1413,6 +1440,37 @@ package(snakebite.frontends) struct Representation {
         return _literals.put(value);
     }
 
+    // Adds the string literal `literal`. The result says if it is one.
+    package StringLiteral addString(
+        in char[] literal,
+        out StringIndex index,
+    ) @safe pure {
+        import snakebite.frontends.syntax.textliterals: readString;
+
+        const start = _text.length;
+        const read = readString(literal, _text);
+        index = _strings.put(
+            String(start, _text.length - start, read.postfix),
+        );
+        return read;
+    }
+
+    // The text of the string literal `node`, in UTF-8.
+    package(snakebite.frontends) const(char)[] stringOf(in Node node) const
+        @safe @nogc nothrow pure
+    {
+        const string_ = _strings[node.string_];
+        return _text.items[string_.start .. string_.start + string_.length];
+    }
+
+    // The type of the characters that a letter after the string literal `node`
+    // names, or `void`.
+    package(snakebite.frontends) BasicType postfixOf(in Node node) const
+        @safe @nogc nothrow pure
+    {
+        return _strings[node.string_].postfix;
+    }
+
     // The value of the integer literal `node`.
     package(snakebite.frontends) ulong valueOf(in Node node) const
         @safe @nogc nothrow pure
@@ -1531,23 +1589,6 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         return _nodes.items[index.value .. after(index).value];
-    }
-
-    // The text between the quotation marks of the literal `node`, or null for
-    // a literal of another form or with an escape sequence.
-    package(snakebite.frontends) const(char)[] plainTextOf(in NodeIndex node)
-        const @safe @nogc nothrow pure
-    {
-        const start = _positions[node];
-        if (source.text[start] != '"')
-            return null;
-        foreach (length, c; source.text[start + 1 .. $]) {
-            if (c == '\\' || c == '\n')
-                return null;
-            if (c == '"')
-                return source.text[start + 1 .. start + 1 + length];
-        }
-        return null;
     }
 
     package(snakebite.frontends) noreturn notImplemented(

@@ -181,6 +181,7 @@ package struct Lexer {
         if (spelling == "q" && next == '{') {
             if (!skipBlock(_position + 1))
                 return malformedToken(start);
+            skipPostfix;
             return Token(Token.Kind.string_, start, _position);
         }
         // `__EOF__` ends the text.
@@ -204,7 +205,18 @@ package struct Lexer {
             : Token.Kind.string_;
         if (!skipQuoted)
             return malformedToken(start);
+        if (kind == Token.Kind.string_)
+            skipPostfix;
         return Token(kind, start, _position);
+    }
+
+    // The letter after a string literal that names the type of its characters
+    // is a part of the literal.
+    private void skipPostfix() @safe @nogc nothrow pure {
+        import std.algorithm.comparison: among;
+
+        if (_text[_position].among('c', 'w', 'd'))
+            ++_position;
     }
 
     // Moves after the literal that starts with the quote at the position. A

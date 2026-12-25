@@ -28,6 +28,15 @@ package Value comparisonOfOthers(Reading)(
     if (!isIdentity && operator != Operator.equal
             && operator != Operator.notEqual)
         reading.notImplemented(node, "an order of values that are no numbers");
+    if (!isIdentity && operands.left.isText && operands.right.isText
+            && operands.left.type == operands.right.type) {
+        // dmd folds the comparison.
+        const isEqual = operands.left.constant == operands.right.constant;
+        return Value.ofConstant(
+            isEqual == (operator == Operator.equal),
+            BasicType.bool_,
+        );
+    }
     const same = sameTypes(reading, node, operands);
     if (reading.isInvalid)
         return Value.init;

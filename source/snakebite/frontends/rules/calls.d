@@ -546,6 +546,7 @@ package Nullable!Match matchOf(Lookup)(
     in Type to,
     in bool isRef,
 ) {
+    import snakebite.frontends.rules.strings: isCharacter;
     import snakebite.frontends.rules.typeconversions: conversionOf;
     import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.comparison: min;
@@ -574,7 +575,13 @@ package Nullable!Match matchOf(Lookup)(
     const wanted = elaboration.kindOf(to);
     const isSliced = kind == TypeTable.Kind.staticArray
         && wanted == TypeTable.Kind.dynamicArray;
-    const isCertain = match != Match.none || (kind != wanted && !isSliced);
+    // A string literal has the type that its use needs.
+    const canBeText = kind == TypeTable.Kind.dynamicArray
+        && elaboration.nextOf(from).isCharacter
+        && (wanted == TypeTable.Kind.pointer
+            || wanted == TypeTable.Kind.staticArray);
+    const isCertain = match != Match.none
+        || (kind != wanted && !isSliced && !canBeText);
     return isCertain ? Nullable!Match(match) : Nullable!Match.init;
 }
 

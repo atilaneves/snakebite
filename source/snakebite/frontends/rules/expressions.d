@@ -72,8 +72,9 @@ package Value expression(Reading)(
         case name, slot, dot, index, slice, moduleScope, instance, addressOf,
                 dereference:
             return valueOf(reading, entityOf(reading, node), node);
-        case null_, otherLiteral, functionLiteral, missing, arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector:
+        case null_, otherLiteral, string_, functionLiteral, missing,
+                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
+                pointer, typeof_, vector:
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -223,8 +224,14 @@ private Value otherConverted(Reading)(
     in Type type,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.strings: convertedText;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
+    if (value.isText) {
+        const text = convertedText(reading, value, type, node);
+        if (!text.isNull)
+            return text.get;
+    }
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
     const from = elaboration.kindOf(value.type);

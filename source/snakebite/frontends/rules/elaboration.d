@@ -198,7 +198,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package auto constantOf(
         in imported!"snakebite.frontends.rules.value".Value value,
     ) {
-        import snakebite.frontends.rules.initials: writeInitial, writeWord;
+        import snakebite.frontends.rules.initials: writeInitial, writeText, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
 
         return _lookup.constant(
@@ -206,9 +206,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             (scope ubyte[] bytes) {
                 if (value.isInteger)
                     writeWord(value.constant, bytes);
+                else if (value.isText)
+                    writeText(textOf(value.constant), bytes);
                 else
                     writeInitial(this, value.type, bytes);
             },
+        );
+    }
+
+    // The address of the text of the string constant `value`.
+    package auto addressOfText(
+        in imported!"snakebite.frontends.rules.value".Value value,
+    ) {
+        return _lookup.textAddress(
+            cast(uint) value.constant,
+            textOf(value.constant),
         );
     }
 

@@ -44,6 +44,8 @@ package struct Range {
 
     package static Range of(in BasicType type) @safe @nogc nothrow pure {
         const mask = maskOf(type);
+        if (type == BasicType.dchar_)
+            return Range(Bound.zero, Bound.notNegative(dchar.max));
         if (isUnsigned(type))
             return Range(Bound.zero, Bound.notNegative(mask));
         const greatest = mask >> 1;
@@ -63,14 +65,28 @@ package struct Range {
         return least >= all.least && greatest <= all.greatest;
     }
 
+    // Whether no value is more than `most`.
+    package bool isUpTo(in ulong most) const @safe @nogc nothrow pure {
+        return greatest <= Bound.notNegative(most);
+    }
+
     // The range after a cast to `type`.
     package Range castTo(in BasicType type) const @safe @nogc nothrow pure {
         // `auto`: it gets the bounds.
         auto result = isUnsigned(type)
             ? castToUnsigned(maskOf(type))
             : castToSigned(maskOf(type));
+        if (type == BasicType.dchar_)
+            result = result.limited(Bound.notNegative(dchar.max));
         result.isExact = isExact;
         return result;
+    }
+
+    // The range with no bound above `most`.
+    private Range limited(in Bound most) const @safe @nogc nothrow pure {
+        import std.algorithm.comparison: min;
+
+        return Range(min(least, most), min(greatest, most));
     }
 
     // The type has the bits of `mask`. The cast keeps the order of the values

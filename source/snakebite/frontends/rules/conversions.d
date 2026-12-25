@@ -104,12 +104,39 @@ private Targets targetsOfConstant(in BasicType from, in Range range)
     @safe @nogc nothrow pure
 {
     return targetsWhere!(
-        to => to == from || range.fits(to)
-            || (to.sizeOf >= int.sizeof && to.sizeOf >= from.sizeOf)
+        to => isTargetOfConstant(from, range, to)
             ? Targets.Answer.permitted
             : Targets.Answer.refused
     );
 }
+
+
+private bool isTargetOfConstant(
+    in BasicType from,
+    in Range range,
+    in BasicType to,
+) @safe @nogc nothrow pure {
+    if (to == from)
+        return true;
+    if (to == BasicType.dchar_)
+        return range.fits(to);
+    // The code units of two encodings are the same only for ASCII, and for
+    // UTF-16 below the surrogates.
+    const isWide = from == BasicType.wchar_ || from == BasicType.dchar_;
+    if (to == BasicType.char_ && isWide)
+        return range.isUpTo(maxAscii);
+    if (to == BasicType.wchar_ && from == BasicType.dchar_
+            && !range.isUpTo(maxBeforeSurrogates)
+            && range.isUpTo(maxSurrogate))
+        return false;
+    return range.fits(to)
+        || (to.sizeOf >= int.sizeof && to.sizeOf >= from.sizeOf);
+}
+
+
+private enum ulong maxAscii = 0x7F;
+private enum ulong maxBeforeSurrogates = 0xD7FF;
+private enum ulong maxSurrogate = 0xDFFF;
 
 
 private Targets targetsWhere(alias answerFor)() @safe @nogc nothrow pure {

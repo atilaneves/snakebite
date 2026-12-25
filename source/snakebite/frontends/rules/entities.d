@@ -495,6 +495,10 @@ private Entity property(Reading)(
             elaboration.lengthOf(value.type),
             BasicType.ulong_,
         ));
+    if (name == WellKnown.length_ && value.isText)
+        return Entity(
+            Value.ofConstant(reading.lengthOfText(value), BasicType.ulong_),
+        );
     if (name != WellKnown.length_ && name != WellKnown.ptr_)
         return Entity(
             ofType(*elaboration, reading.source, node, value.type, name),
@@ -589,6 +593,7 @@ private Value element(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.expressions: checkRunnable, keptBefore;
+    import snakebite.frontends.rules.strings: characterOf;
 
     const isSlice = reading.elaboration.kindOf(array.type)
         == TypeTable.Kind.dynamicArray;
@@ -599,6 +604,12 @@ private Value element(Reading)(
     const index = boundAt(reading, lengthOf(reading, array, slice), indexNode);
     if (reading.isInvalid)
         return Value.init;
+    if (array.isText && isSlice && index.isConstant) {
+        // dmd refuses the index when it folds the constants.
+        if (index.constant >= reading.lengthOfText(array))
+            return reading.invalid;
+        return characterOf(reading, array, index.constant);
+    }
     // It is an error only where dmd folds the constants of the expression.
     if (!isSlice && index.isConstant
             && index.constant >= reading.elaboration.lengthOf(array.type))
@@ -638,6 +649,11 @@ private Value lengthOf(Reading)(
     if (!isSlice)
         return Value.ofConstant(
             reading.elaboration.lengthOf(array.type),
+            BasicType.ulong_,
+        );
+    if (array.isText)
+        return Value.ofConstant(
+            reading.lengthOfText(array),
             BasicType.ulong_,
         );
     const length = Value.ofPlace(

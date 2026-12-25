@@ -326,13 +326,47 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
+        import snakebite.frontends.rules.initials: storeFieldTexts;
+
         const width = factsOf(value.type).size;
-        if (value.isConstant)
+        if (value.isText && isSlice(value.type))
+            storeText(value, place);
+        else if (value.isConstant) {
             writer.loadConstant(place, constantOf(value), width);
+            if (!value.type.isBasic && !value.isText)
+                storeFieldTexts(this, value.type, place);
+        }
         else if (value.isResult)
             writer.placeResult(place);
         else if (value.isUsable)
             writer.copyValue(place, value.place, width);
+    }
+
+    private bool isSlice(in Type type) {
+        import snakebite.frontends.rules.typetable: TypeTable;
+
+        return elaboration.kindOf(type) == TypeTable.Kind.dynamicArray;
+    }
+
+    // The number of characters of the string constant `value`.
+    package size_t lengthOfText(in Value value) {
+        const size = factsOf(elaboration.nextOf(value.type)).size;
+        return elaboration.textOf(value.constant).length / size;
+    }
+
+    private void storeText(in Value value, in size_t place) {
+        import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+
+        static if (hasCode) {
+            writer.loadWord(
+                CodeWriter.placeAfter(place, arrayLengthOffset),
+                lengthOfText(value),
+            );
+            writer.loadFixedAddress(
+                CodeWriter.placeAfter(place, arrayPointerOffset),
+                elaboration.addressOfText(value),
+            );
+        }
     }
 
     // Nothing uses `value`, which the last code gives.

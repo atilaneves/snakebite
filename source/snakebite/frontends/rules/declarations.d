@@ -39,7 +39,7 @@ package Meaning moduleDeclaration(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent,
-                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
+                break_, continue_, slot, plainName, null_, otherLiteral, string_, dollar,
                 obsoleteType, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
@@ -197,7 +197,7 @@ package bool declareOne(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent,
-                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
+                break_, continue_, slot, plainName, null_, otherLiteral, string_, dollar,
                 obsoleteType, typeKeyword, templateRecord, functionLiteral,
                 foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,

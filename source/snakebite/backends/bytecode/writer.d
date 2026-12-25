@@ -558,6 +558,14 @@ package(snakebite) struct CodeWriter {
         emit(&opConstant, destination, addConstant(value), size_t.sizeof);
     }
 
+    // Writes `address`, a fixed one, to the frame at `destination`.
+    package(snakebite) void loadFixedAddress(
+        in size_t destination,
+        in Address address,
+    ) {
+        emit(&opConstant, destination, addConstant(address), size_t.sizeof);
+    }
+
     // Writes the address of the element `index` of the slice at `array`, whose
     // elements have `stride` bytes, to the frame at `destination`.
     package(snakebite) void loadElementAddress(

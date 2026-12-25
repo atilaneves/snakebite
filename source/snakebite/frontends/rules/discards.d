@@ -116,7 +116,7 @@ package Discarded discarded(Reading)(
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, binary, not:
-        case null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
+        case null_, otherLiteral, string_, dollar, functionLiteral, missing, addressOf,
                 dereference, index, slice,
                 arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:

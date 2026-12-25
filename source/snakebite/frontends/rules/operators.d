@@ -206,7 +206,19 @@ private Value resultOfOthers(Reading)(
                 ? comparisonOfOthers(reading, node, operands)
                 : .comparison(reading, operator, words.get);
         }
-        case Family.bitwise, Family.shift, Family.concatenation:
+        case Family.concatenation:
+            if (operands.left.isText && operands.right.isText
+                    && operands.left.type == operands.right.type)
+                return Value.ofText(
+                    reading.elaboration.ofText(
+                        reading.elaboration.textOf(operands.left.constant)
+                            ~ reading.elaboration
+                                .textOf(operands.right.constant),
+                    ),
+                    operands.left.type,
+                );
+            reading.notImplemented(node, "a `~` of arrays");
+        case Family.bitwise, Family.shift:
             reading.notImplemented(
                 node,
                 "an operator on a value that is not an integer",

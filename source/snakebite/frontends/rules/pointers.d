@@ -27,10 +27,11 @@ package bool isPointerOrNull(Reading)(ref Reading reading, in Value value) {
 }
 
 
-// The address that the pointer `value` is, as an integer.
+// The address that the pointer `value` is, as an integer. For a constant it is
+// 0 only when the value is `null`.
 package Value asWord(in Value value) @safe @nogc nothrow pure {
     if (value.isConstant)
-        return Value.ofConstant(/*constant*/ 0, BasicType.ulong_);
+        return Value.ofConstant(value.constant, BasicType.ulong_);
     // `auto`: it gets the range.
     auto word = value.reinterpreted(Type(BasicType.ulong_));
     word.range = Range.of(BasicType.ulong_);

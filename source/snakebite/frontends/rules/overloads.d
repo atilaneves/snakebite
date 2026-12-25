@@ -523,7 +523,7 @@ private Meaning special(Lookup)(
                         moduleScope, integer, absent:
                     break;
                 case parameter, boolean, break_, continue_, plainName, null_,
-                        otherLiteral, dollar, obsoleteType, typeKeyword,
+                        otherLiteral, string_, dollar, obsoleteType, typeKeyword,
                         templateRecord, importedName, functionLiteral,
                         foreachForm, missing, variable, uninitialized,
                         compound, expression, if_, while_, do_, for_, return_,

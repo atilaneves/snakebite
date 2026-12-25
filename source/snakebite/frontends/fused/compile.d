@@ -51,7 +51,7 @@ private struct Compilation {
     import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.syntax.column: Arrays, Column;
-    import snakebite.frontends.syntax.numbers: ModuleIndex;
+    import snakebite.frontends.syntax.numbers: ModuleIndex, Number;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
 
@@ -70,6 +70,9 @@ private struct Compilation {
     private Column!Shape _shapes;
     // The names of the source files that a check can print, or null.
     private Column!(Address, ModuleIndex) _fileNames;
+    // The texts of the string literals that the functions use, or null.
+    private alias TextIndex = Number!"text";
+    private Column!(Address, TextIndex) _texts;
 
     // The name of the source file of the program as the program sees it.
     private string _fileName;
@@ -213,19 +216,39 @@ private struct Compilation {
     package(snakebite.frontends) Address fileNameAddress(
         in ModuleIndex module_,
     ) {
-        import snakebite.native.address: Target;
+        return keptText(_fileNames, module_, fileNameOf(module_));
+    }
 
-        while (_fileNames.length <= module_.value)
-            _fileNames.put(Address.init);
-        if (_fileNames[module_] == Address.init) {
-            const name = fileNameOf(module_);
-            // `auto`: it gets the bytes of the name, and then a zero.
-            auto copy = _program.store.newString(name.length + 1);
-            copy[0 .. name.length] = cast(const(ubyte)[]) name;
-            _fileNames[module_] =
-                Address(Target.Kind.adoptedString, copy.ptr);
+    // The address of a copy of `text`, the text with the number `number` in
+    // the rules.
+    package(snakebite.frontends) Address textAddress(
+        in uint number,
+        in char[] text,
+    ) {
+        return keptText(_texts, TextIndex(number), text);
+    }
+
+    // The address of the copy of `text` that `addresses` has, or gets, at
+    // `index`.
+    private Address keptText(Index)(
+        ref Column!(Address, Index) addresses,
+        in Index index,
+        in char[] text,
+    ) {
+        import snakebite.native.address: Target;
+        import std.string: representation;
+
+        while (addresses.length <= index.value)
+            addresses.put(Address.init);
+        if (addresses[index] == Address.init) {
+            // Native code has a zero after each literal, as wide as the widest
+            // character.
+            // `auto`: it gets the bytes of the text, and then the zeros.
+            auto copy = _program.store.newString(text.length + dchar.sizeof);
+            copy[0 .. text.length] = text.representation;
+            addresses[index] = Address(Target.Kind.adoptedString, copy.ptr);
         }
-        return _fileNames[module_];
+        return addresses[index];
     }
 
     // The start data of the program, whose functions are compiled.

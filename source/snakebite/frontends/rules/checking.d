@@ -88,12 +88,7 @@ package Meaning convertedMeaning(Lookup)(
         return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)
         return meaning;
-    if (!type.isBasic || !type.basic.isOfFunctions)
-        scope_.notImplemented(
-            node,
-            "a conversion of a value to this type at compile time",
-        );
-    if (type.basic == BasicType.void_)
+    if (type.isAny(BasicType.void_))
         return Meaning.invalid;
 
     // `auto`: the rules change it.
@@ -106,6 +101,11 @@ package Meaning convertedMeaning(Lookup)(
     );
     if (reading.isInvalid)
         return Meaning.invalid;
+    if (!value.isConstant)
+        scope_.notImplemented(
+            node,
+            "a conversion of a value to this type at compile time",
+        );
     return ofValue(elaboration, value);
 }
 
@@ -174,5 +174,5 @@ package Value knownValue(Lookup)(
         result.type = value.type;
         return result;
     }
-    return Value.ofInitial(value.type);
+    return Value.ofText(value.bits, value.type);
 }

@@ -174,9 +174,10 @@ package(snakebite.frontends) struct Value {
 
     // The bits of a constant, as `normalised` gives them, or the storage
     // operand of a stored value. For a constant of a type that is not an
-    // integer it is 0, and the value is the initial one of the type. The rules
-    // copy a value for each operand, so this is no `SumType`: such a field
-    // makes D assign the whole value field by field and not as one block.
+    // integer it is the number of a text, or 0 when the value is the initial
+    // one of the type. The rules copy a value for each operand, so this is no
+    // `SumType`: such a field makes D assign the whole value field by field
+    // and not as one block.
     private ulong _payload;
     package Type type;
     // Whether an assignment can change the value and `ref` can refer to it.
@@ -237,6 +238,19 @@ package(snakebite.frontends) struct Value {
         value._location = Location.constant;
         value.type = type;
         return value;
+    }
+
+    // The string constant of `type` whose text has the bits `bits`: see
+    // `Meanings.ofText`. A static array has the text itself.
+    package static Value ofText(in ulong bits, in Type type) {
+        // `auto`: it gets the bits.
+        auto value = ofInitial(type);
+        value._payload = bits;
+        return value;
+    }
+
+    package bool isText() const {
+        return isConstant && !type.isBasic && _payload != 0;
     }
 
     package static Value ofPlace(in size_t place, in BasicType type) {

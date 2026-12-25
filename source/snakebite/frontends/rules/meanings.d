@@ -198,7 +198,9 @@ package struct Meanings {
     alias types this;
     private Table!TypedValue _values;
     private Table!Symbol _symbols;
-    private Sequences _sequences;
+    private Sequences!Meaning _sequences;
+    // The texts of string values.
+    private Sequences!char _texts;
 
     // Such an object would not have the two values of `bool`.
     @disable this();
@@ -211,7 +213,8 @@ package struct Meanings {
         types = TypeTable(numExpected);
         _values = Table!TypedValue(numExpectedOthers);
         _symbols = Table!Symbol(numExpectedOthers);
-        _sequences = Sequences(numExpectedOthers);
+        _sequences = Sequences!Meaning(numExpectedOthers);
+        _texts = Sequences!char(numExpectedOthers);
         foreach (value; [false, true])
             ofValue(TypedValue(Type(BasicType.bool_), value));
     }
@@ -234,6 +237,20 @@ package struct Meanings {
     in (meaning.isSymbol)
     {
         return _symbols[meaning.index];
+    }
+
+    // The bits of a string value whose characters have the bytes of `text`.
+    // They are not zero: that is the value `null`.
+    package uint ofText(in char[] text) {
+        return _texts.intern(text) + 1;
+    }
+
+    // The text that `ofText` gave the bits `bits`. It stays where it is only
+    // until a new text is made.
+    package const(char)[] textOf(in ulong bits) const @nogc return
+    in (bits != 0)
+    {
+        return _texts[cast(uint) bits - 1];
     }
 
     // The sequence of `items`, none of which is a sequence.
@@ -286,8 +303,8 @@ private struct Table(T) {
 }
 
 
-// Sequences of meanings, each of them one time.
-private struct Sequences {
+// Sequences of `T`, each of them one time.
+private struct Sequences(T) {
     @safe nothrow pure:
 
     private static struct Extent {
@@ -297,7 +314,7 @@ private struct Sequences {
 
     private alias Index = Number!"sequence";
     private Column!(Extent, Index) _extents;
-    private Column!Meaning _items;
+    private Column!T _items;
     private HashIndex!Index _index;
 
     @disable this(this);
@@ -308,18 +325,21 @@ private struct Sequences {
         _index = HashIndex!Index(numExpected);
     }
 
-    private const(Meaning)[] opIndex(in uint index) const @nogc return {
+    private const(T)[] opIndex(in uint index) const @nogc return {
         const extent = _extents[Index(index)];
         return _items.items[extent.start .. extent.start + extent.length];
     }
 
-    private uint intern(in Meaning[] items) {
+    private uint intern(in T[] items) {
         import snakebite.frontends.rules.hashindex: hashOf;
         import snakebite.frontends.syntax.numbertable: mixed;
 
         uint hash;
         foreach (item; items)
-            hash = mixed(hash, hashOf(item));
+            static if (is(T == struct))
+                hash = mixed(hash, hashOf(item));
+            else
+                hash = mixed(hash, item);
         const known =
             _index.find(hash, (in Index index) => this[index.value] == items);
         if (!known.isNone)

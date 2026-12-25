@@ -30,7 +30,7 @@ package struct NoCode {
         "convert", "negate", "complement", "reduceToBool", "reduceToNot",
         "addPending", "resolve", "resolveHere", "compareBytes", "compareElements",
         "returnValue", "returnVoid",
-        "callInWindow", "placeResult", "dropResult", "loadAddress",
+        "callInWindow", "placeResult", "dropResult", "loadAddress", "loadFixedAddress",
         "loadWord", "loadElementAddress", "checkAssertion",
         "callFileLineHook", "discardSince", "trapAtEnd",
     ])

@@ -12,6 +12,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     Block, Node, Operator, Qualifiers, Representation, Template, TemplateName;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
+import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
 import std.typecons: Nullable;
@@ -1234,9 +1235,15 @@ package(snakebite.frontends) struct Parser {
                 addName(this, number, position);
                 return;
 
-            case floating, character, string_:
+            case floating:
                 addLeaf(Node.Kind.otherLiteral);
                 return;
+
+            case character:
+                return characterLiteral;
+
+            case string_:
+                return stringLiteral;
 
             case dollar:
                 if (!_isInBrackets)
@@ -1277,6 +1284,42 @@ package(snakebite.frontends) struct Parser {
                 greaterOrEqual, equal, notEqual:
                 fail;
                 return;
+        }
+    }
+
+    private void characterLiteral() {
+        import snakebite.frontends.syntax.textliterals: characterOf;
+
+        const character = characterOf(_syntax.textOf(token));
+        if (!isRead(character.finding))
+            return;
+        const literal = _syntax.addLiteral(character.value);
+        _nodes.add(Node.ofInteger(character.type, literal), token.start);
+        advance;
+    }
+
+    private void stringLiteral() {
+        import snakebite.frontends.syntax.numbers: StringIndex;
+
+        StringIndex index;
+        const string_ = _syntax.addString(_syntax.textOf(token), index);
+        if (!isRead(string_.finding))
+            return;
+        _nodes.add(Node.ofString(index), token.start);
+        advance;
+    }
+
+    // Whether the literal at the position has a value.
+    private bool isRead(in Finding finding) {
+        final switch (finding) with (Finding) {
+            case valid:
+                return true;
+            case invalid:
+                fail;
+                return false;
+            case missing:
+                this.missing("this form of a literal");
+                return false;
         }
     }
 

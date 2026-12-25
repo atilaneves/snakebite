@@ -57,7 +57,11 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
 
 // The type of an operand of `type` after the integer promotions.
 package BasicType promoted(in BasicType type) @safe @nogc nothrow pure {
-    return type < BasicType.int_ ? BasicType.int_ : type;
+    if (type == BasicType.dchar_)
+        return BasicType.uint_;
+    const isNarrow = type < BasicType.int_ || type == BasicType.char_
+        || type == BasicType.wchar_;
+    return isNarrow ? BasicType.int_ : type;
 }
 
 

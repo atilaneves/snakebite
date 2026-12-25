@@ -163,7 +163,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
-                otherLiteral, dollar, obsoleteType, typeKeyword, templateRecord,
+                otherLiteral, string_, dollar, obsoleteType, typeKeyword, templateRecord,
                 functionLiteral, foreachForm, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumType,
@@ -372,11 +372,8 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
         const left = messageAt(reading, parts.left);
         return left ~ messageAt(reading, parts.right);
     }
-    if (item.kind == Node.Kind.otherLiteral) {
-        const text = reading.source.plainTextOf(node);
-        if (text !is null)
-            return text.idup;
-    }
+    if (item.kind == Node.Kind.string_)
+        return reading.source.stringOf(item).idup;
     if (item.kind == Node.Kind.dot) {
         const parts = reading.parts!DotParts(node);
         if (reading.source.identifierAt(parts.name)
