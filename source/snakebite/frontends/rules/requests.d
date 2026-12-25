@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
-import snakebite.frontends.rules.overloads: Arguments;
+import snakebite.frontends.rules.overloads: Arguments, AutoRefs;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
@@ -372,7 +372,7 @@ private Meaning newMeaning(Lookup)(
     in RequestIndex request,
     in Arguments arguments,
 ) {
-    import snakebite.frontends.rules.overloads: choose, refsOf;
+    import snakebite.frontends.rules.overloads: autoRefsOf, choose;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
@@ -393,8 +393,8 @@ private Meaning newMeaning(Lookup)(
         return Meaning.invalid;
     }
 
-    const refs = refsOf(elaboration, chosen, arguments);
-    const same = sameInstance(elaboration, symbol, request, chosen, refs);
+    const autoRefs = autoRefsOf(elaboration, chosen, arguments);
+    const same = sameInstance(elaboration, symbol, request, chosen, autoRefs);
     elaboration.answer(request, same);
     if (same != chosen)
         return elaboration.instance(same).result;
@@ -403,7 +403,7 @@ private Meaning newMeaning(Lookup)(
         elaboration.numInProgress.setUntilEnd(elaboration.numInProgress + 1);
     const outerSequence =
         elaboration.indexedSequence.setUntilEnd(Meaning.unset);
-    const result = resultOf(elaboration, chosen, refs);
+    const result = resultOf(elaboration, chosen, autoRefs.refs);
     elaboration.finish(chosen, result);
     return result;
 }
@@ -417,32 +417,20 @@ private bool needsCall(Lookup)(
 ) {
     import snakebite.frontends.rules.functions: defaultOfAutoRef;
     import snakebite.frontends.syntax.representation: ParameterParts;
-
-    if (!hasAutoRef(elaboration, chosen))
-        return false;
-    const scope_ = elaboration.scopeOf(chosen);
-    // dmd then permits it in some places.
-    foreach (node; scope_.calledWith(elaboration.instance(chosen).template_))
-        if (!scope_.isAbsent(scope_.parts!ParameterParts(node).default_))
-            scope_.notImplemented(node, defaultOfAutoRef);
-    return true;
-}
-
-
-// Whether `chosen` is an instance of a function template with an `auto ref`
-// parameter.
-private bool hasAutoRef(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in InstanceIndex chosen,
-) {
     import std.algorithm.searching: any;
 
     if (elaboration.templateOf(chosen).form != Template.Form.functionTemplate)
         return false;
     const scope_ = elaboration.scopeOf(chosen);
-    return scope_
-        .calledWith(elaboration.instance(chosen).template_)
-        .any!(node => scope_.node(node).passedAs.isAuto);
+    const parameters =
+        scope_.calledWith(elaboration.instance(chosen).template_);
+    if (!parameters.save.any!(node => scope_.node(node).passedAs.isAuto))
+        return false;
+    // dmd then permits it in some places.
+    foreach (node; parameters.save)
+        if (!scope_.isAbsent(scope_.parts!ParameterParts(node).default_))
+            scope_.notImplemented(node, defaultOfAutoRef);
+    return true;
 }
 
 
@@ -453,7 +441,7 @@ private InstanceIndex sameInstance(Lookup)(
     in Meaning symbol,
     in RequestIndex request,
     in InstanceIndex chosen,
-    in ulong refs,
+    in AutoRefs autoRefs,
 ) {
     import snakebite.frontends.rules.compiletime: ofSize;
 
@@ -465,9 +453,9 @@ private InstanceIndex sameInstance(Lookup)(
         elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     // An `auto ref` parameter makes two functions of one template. Neither is
     // what the arguments of the template mean with no call.
-    if (hasAutoRef(elaboration, chosen)) {
+    if (autoRefs.hasAny) {
         elaboration.hold(Meaning.open);
-        elaboration.hold(ofSize(elaboration, refs));
+        elaboration.hold(ofSize(elaboration, autoRefs.refs));
     }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;

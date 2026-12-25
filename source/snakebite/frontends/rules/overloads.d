@@ -516,29 +516,39 @@ private void checkOneParameter(Lookup)(
 }
 
 
-// A bit for each `auto ref` parameter of the function `chosen` whose argument
-// has an address.
-package ulong refsOf(Lookup)(
+// The `auto ref` parameters of a function that a call gives an argument.
+package struct AutoRefs {
+    // Whether there is one.
+    package bool hasAny;
+    // A bit for each one whose argument has an address.
+    package ulong refs;
+}
+
+
+// The `auto ref` parameters of the function `chosen`, called with `arguments`.
+package AutoRefs autoRefsOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex chosen,
     in Arguments arguments,
 ) {
     const scope_ = elaboration.scopeOf(chosen);
     const index = elaboration.instance(chosen).template_;
-    ulong refs;
+    AutoRefs result;
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
         const number = numDone++;
         if (number == arguments.numCalled.get(0))
             break;
-        if (!scope_.node(node).passedAs.isAuto
-                || !arguments.calledAt(elaboration, number).hasAddress)
+        if (!scope_.node(node).passedAs.isAuto)
+            continue;
+        result.hasAny = true;
+        if (!arguments.calledAt(elaboration, number).hasAddress)
             continue;
         if (number >= Arguments.maxNumAny)
             scope_.notImplemented(node, "so many `auto ref` parameters");
-        refs |= 1UL << number;
+        result.refs |= 1UL << number;
     }
-    return refs;
+    return result;
 }
 
 
