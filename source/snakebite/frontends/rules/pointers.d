@@ -89,7 +89,7 @@ package Value moved(Reading)(
         unplaced,
     );
     // `auto`: it gets the owner.
-    auto result = Value.ofResult(pointer.type);
+    auto result = reading.lastResult(pointer.type);
     result.points = pointer.points;
     return result;
 }
@@ -105,7 +105,7 @@ private ulong strideOf(Reading)(
     import snakebite.frontends.rules.layouts: layoutOf;
 
     return layoutOf(
-        reading.elaboration,
+        *reading.elaboration,
         reading.source,
         node,
         reading.elaboration.nextOf(type),
@@ -128,7 +128,7 @@ private Value byteOffset(Reading)(
         const size = Value.ofConstant(stride, BasicType.long_);
         const factors = Operands(number, size);
         writeArithmetic(reading, Operator.multiply, factors, unplaced);
-        offset = reading.settled(Value.ofResult(Type(BasicType.long_)));
+        offset = reading.settled(reading.lastResult(Type(BasicType.long_)));
     }
     return offset.reinterpreted(Type(BasicType.ulong_));
 }
@@ -151,19 +151,19 @@ private Value difference(Reading)(
     const stride = strideOf(reading, node, operands.left.type);
     const type = Type(BasicType.long_);
     if (stride == 1)
-        return Value.ofResult(type);
+        return reading.lastResult(type);
     if (stride == 0)
         reading.notImplemented(node, "a difference of these pointers");
     writeArithmetic(
         reading,
         Operator.divide,
         Operands(
-            reading.settled(Value.ofResult(type)),
+            reading.settled(reading.lastResult(type)),
             Value.ofConstant(stride, BasicType.long_),
         ),
         unplaced,
     );
-    return Value.ofResult(type);
+    return reading.lastResult(type);
 }
 
 
@@ -202,7 +202,7 @@ package Value asCondition(Reading)(
         unplaced,
     );
     // `auto`: it gets what D knows of the expression.
-    auto result = Value.ofResult(Type(BasicType.ulong_));
+    auto result = reading.lastResult(Type(BasicType.ulong_));
     result.assignment = value.assignment;
     return result;
 }

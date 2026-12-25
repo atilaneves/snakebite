@@ -11,7 +11,8 @@ import snakebite.frontends.rules.reading: Reading;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
+import snakebite.frontends.syntax.representation:
+    BasicType, isOfFunctions, Node;
 import std.typecons: nullable, Nullable;
 
 
@@ -24,9 +25,9 @@ package Meaning checkedMeaning(Lookup)(
     const checked = checkedValue(elaboration, scope_, node);
     if (checked.isNull)
         return Meaning.invalid;
-    return checked.get.lacksValue
+    return checked.get._lacksValue
         ? Meaning.invalid
-        : ofValue(elaboration, checked.get.value);
+        : ofValue(elaboration, checked.get._value);
 }
 
 
@@ -41,16 +42,16 @@ package Nullable!Type checkedType(Lookup)(
     const checked = checkedValue(elaboration, scope_, node);
     if (checked.isNull)
         return Nullable!Type.init;
-    const value = checked.get.value;
+    const value = checked.get._value;
     return Nullable!Type(value.type);
 }
 
 
 // What the rules know of an expression that nothing runs.
 private struct Checked {
-    private Value value;
+    private Value _value;
     // Whether D cannot fold it, as `1 / 0`.
-    private bool lacksValue;
+    private bool _lacksValue;
 }
 
 
@@ -67,8 +68,9 @@ private Nullable!Checked checkedValue(Lookup)(
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     Checked checked;
-    checked.lacksValue =
-        reading.readDropped(() { checked.value = expression(reading, node); });
+    checked._lacksValue =
+        reading.readDropped(() { checked._value = expression(reading, node); });
+    checkPromises(reading, node);
     return reading.isInvalid ? Nullable!Checked.init : checked.nullable;
 }
 
@@ -84,6 +86,16 @@ package Meaning convertedMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.expressions: implicitlyConverted;
 
+    if (meaning.isLocal)
+        return convertedMeaning(
+            elaboration,
+            scope_,
+            ofLocal(elaboration, scope_, meaning, node),
+            type,
+            node,
+        );
+    if (meaning.isRuntime || meaning.isFunction)
+        stopAtRuntime(scope_, node);
     if (!meaning.isValue)
         return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)
@@ -110,12 +122,89 @@ package Meaning convertedMeaning(Lookup)(
 }
 
 
+// What the expression at `node` means as a value of `type`, when D converts it
+// with no cast. dmd converts the expression as it is written: `cast(ubyte) 200`
+// converts to `byte`, and 200 does not.
+package Meaning convertedMeaningAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.expressions: converted;
+
+    const item = scope_.node(node);
+    // A `&&`, `||` or `!` converts as its value does.
+    const isWritten = item.conditionForm == Node.ConditionForm.other
+        && item.isOperator && type.isBasic
+        && type.basic.isOfFunctions && type.basic != BasicType.void_;
+    if (!isWritten) {
+        const meaning = oneMeaningOf(elaboration, scope_, node);
+        return convertedMeaning(elaboration, scope_, meaning, type, node);
+    }
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const value = converted(reading, node, type);
+    checkPromises(reading, node);
+    if (reading.isInvalid)
+        return Meaning.invalid;
+    if (!value.isConstant)
+        stopAtRuntime(scope_, node);
+    return ofValue(elaboration, value);
+}
+
+
+// The value at compile time of the variable that `meaning` is, which `node`
+// names. D has one for a variable that cannot change.
+package Meaning ofLocal(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    const local = elaboration.locals[meaning.local];
+    if (local.constant.isNull)
+        stopAtRuntime(scope_, node);
+    return elaboration.ofValue(TypedValue(local.type, local.constant.get));
+}
+
+
+private noreturn stopAtRuntime(in Scope scope_, in NodeIndex node) @safe {
+    scope_.notImplemented(
+        node,
+        "a value that is known only when the program runs",
+    );
+}
+
+
 // A reading of an expression that nothing runs.
 package auto checkingOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
-    return Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    // `auto`: the rules change it.
+    auto reading =
+        Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    if (!elaboration.isInTypeof) {
+        reading.promises = elaboration.promises;
+        reading.needsAttributes = reading.promises.hasPromise;
+    }
+    return reading;
+}
+
+
+// Stops when the expression at `node`, which `reading` read, can call a
+// function that the attributes of the function around it do not permit.
+private void checkPromises(Reading)(
+    ref const Reading reading,
+    in NodeIndex node,
+) {
+    if (!reading.isInvalid && !reading.findings.keeps(reading.promises))
+        reading.notImplemented(
+            node,
+            "a test of a call that can break an attribute",
+        );
 }
 
 
@@ -142,6 +231,7 @@ package Meaning readMeaning(Lookup)(
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const entity = entityOf(reading, node);
+    checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
     return entity.isValue
@@ -161,10 +251,7 @@ package Value knownValue(Lookup)(
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
-        scope_.notImplemented(
-            node,
-            "a value that is known only when the program runs",
-        );
+        stopAtRuntime(scope_, node);
     if (!meaning.isValue)
         return Value.init;
     const value = elaboration.valueOf(meaning);

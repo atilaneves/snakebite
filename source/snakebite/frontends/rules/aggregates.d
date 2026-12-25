@@ -9,10 +9,11 @@ import snakebite.frontends.rules.layouts: Layout;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.members: Members, membersOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, NodeIndex, Number;
 import snakebite.frontends.syntax.representation:
-    AggregateParts, FieldParts, Node, TypeKeyword;
+    AggregateParts, BasicType, FieldParts, Node, TypeKeyword;
 
 
 // The place of a field in `Elaboration.fields`. The fields of an aggregate
@@ -146,8 +147,7 @@ package Aggregate.State readFields(Lookup)(
     elaboration.aggregateOf(type).state = Aggregate.State.inProgress;
     // The type of a field can ask for the fields of another aggregate, and
     // those of this one have to follow each other.
-    const firstHeld = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(firstHeld);
+    scope held = elaboration.startHolding;
     foreach (member; members.nodes.save) {
         const typeNode = scope_.parts!FieldParts(member).type;
         const fieldType = typeAt(elaboration, scope_, typeNode);
@@ -156,9 +156,9 @@ package Aggregate.State readFields(Lookup)(
         elaboration.hold(Meaning(fieldType.get));
     }
 
-    const first = elaboration.fields.next;
+    const first = elaboration.nextField;
     // Not `auto`, which is `const` here: it goes from each member to the next.
-    uint each = firstHeld;
+    uint each = held.first;
     foreach (member; members.nodes) {
         const fieldType = elaboration.heldFrom(each)[0].type;
         const parts = scope_.parts!FieldParts(member);
@@ -167,13 +167,13 @@ package Aggregate.State readFields(Lookup)(
             name: scope_.identifierAt(parts.name),
             initializer: parts.initializer,
         };
-        elaboration.fields.put(field);
+        elaboration.addField(field);
         ++each;
     }
     // `auto`: it gets the fields.
     auto aggregate = &elaboration.aggregateOf(type);
     aggregate.first = first;
-    aggregate.numFields = elaboration.fields.next.value - first.value;
+    aggregate.numFields = elaboration.nextField.value - first.value;
     return aggregate.state = Aggregate.State.known;
 }
 
@@ -201,7 +201,7 @@ package FieldIndex fieldNamed(Lookup)(
     in IdentifierNumber name,
 ) {
     foreach (index; demandFields(elaboration, type).indices)
-        if (elaboration.fields[index].name == name)
+        if (elaboration.field(index).name == name)
             return index;
     return FieldIndex.init;
 }
@@ -214,24 +214,45 @@ package bool isValidAggregate(Lookup)(
 ) {
     import snakebite.frontends.rules.layouts: measure;
 
-    if (readFields(elaboration, type) == Aggregate.State.invalid)
+    if (readFields(elaboration, type) == Aggregate.State.invalid
+            || !hasValidFields(elaboration, type))
         return false;
     foreach (index; demandFields(elaboration, type).indices)
-        if (!initialOf(elaboration, type, index).isValid
-                || !hasNewName(elaboration, type, index))
+        if (!initialOf(elaboration, type, index).isValid)
             return false;
     return measure(elaboration, type) != Aggregate.State.invalid;
 }
 
 
-// Whether no field before `index` has its name.
-private bool hasNewName(Lookup)(
+// Whether the fields of `type` have types and names that D permits.
+private bool hasValidFields(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
-    in FieldIndex index,
 ) {
-    const name = elaboration.fields[index].name;
-    return fieldNamed(elaboration, type, name) == index;
+    import snakebite.frontends.syntax.numbertable: NumberTable;
+
+    const scope_ = elaboration.scopeOfDeclared(type);
+    NumberTable!(IdentifierNumber, FieldIndex) fieldOfName;
+    foreach (index; demandFields(elaboration, type).indices) {
+        const field = elaboration.field(index);
+        const name = field.name;
+        if (field.type.isAny(BasicType.void_) || elaboration.hasInout(field.type))
+            return false;
+        with (Identifiers.WellKnown) {
+            const isProperty =
+                name == sizeof_ || name == alignof_ || name == mangleof_;
+            if (isProperty || !fieldOfName.find(name).isNone)
+                return false;
+        }
+        // Such as `__ctor`.
+        if (elaboration.isReserved(name))
+            scope_.notImplemented(
+                elaboration.declaredType(type).node,
+                "a field with a name that D reserves",
+            );
+        fieldOfName.add(name, index);
+    }
+    return true;
 }
 
 
@@ -246,7 +267,7 @@ package Meaning initialOf(Lookup)(
     import snakebite.frontends.rules.compiletime: oneMeaningOf;
     import snakebite.frontends.rules.properties: initialValue;
 
-    const field = elaboration.fields[index];
+    const field = elaboration.field(index);
     const scope_ = elaboration.scopeOfDeclared(type);
     if (scope_.isAbsent(field.initializer))
         return initialValue(elaboration, field.type);

@@ -10,8 +10,10 @@ import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.overloads: Arguments;
 import snakebite.frontends.syntax.numbers:
-    MemberSlot, NodeIndex;
-import snakebite.frontends.syntax.representation: Node, Template;
+    MemberSlot, NodeIndex, TemplateIndex;
+import snakebite.frontends.syntax.representation:
+    Node, Template, TemplateParameterParts;
+import std.typecons: Nullable;
 
 
 // What the template with arguments at `node` means. The search for an instance
@@ -24,8 +26,8 @@ package Meaning instanceMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.functions: demandBody;
 
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return symbol;
@@ -58,20 +60,51 @@ package Meaning calledMeaning(Lookup)(
 ) {
     const numExplicit = elaboration.numHeld - first;
     const numCalled = elaboration.callArguments.length - firstCalled;
-    scope(exit) elaboration.releaseFrom(first + numExplicit);
+    scope held = elaboration.startHolding;
     // It comes after the arguments of the template.
     elaboration.hold(Meaning.open);
     foreach (i; 0 .. numCalled) {
-        const value = elaboration.callArguments[firstCalled + i].value;
+        const argument = elaboration.callArguments[firstCalled + i];
+        const kind = scope_.node(argument.node).kind;
+        // dmd replaces `true ? a : b` with one of its arms.
+        if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
+            checkSlice(elaboration, scope_, argument.node, symbol);
+        const value = argument.value;
         elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
     }
     const Arguments arguments = {
         first: first,
         numArguments: numExplicit,
-        isCall: true,
-        numCalled: numCalled,
+        numCalled: Nullable!uint(numCalled),
     };
     return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// Stops when a function that `symbol` means can take the slice at `node` as a
+// static array: D does so when it knows the length of the slice, and the
+// answer to a request depends only on the types of the arguments.
+private void checkSlice(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    import snakebite.frontends.rules.deduction: withoutQualifiers;
+    import snakebite.frontends.syntax.numbers: TemplateIndex;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const set = elaboration.symbolOf(symbol);
+    const module_ = elaboration.scopeOf(set.module_);
+    // Not `auto`, which is `const` here: it goes over the overloads.
+    TemplateIndex each = set.template_;
+    for (; !each.isNone; each = module_.template_(each).nextOverload)
+        foreach (parameter; module_.calledWith(each)) {
+            const type = module_.parts!ParameterParts(parameter).type;
+            if (module_.node(withoutQualifiers(module_, type).node).kind
+                    == Node.Kind.index)
+                scope_.notImplemented(node, "a slice as a static array");
+        }
 }
 
 
@@ -163,8 +196,8 @@ package InstanceIndex knownInstance(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const symbol = holdRequest(elaboration, scope_, node);
     if (!symbol.isValid)
         return InstanceIndex.init;
@@ -232,10 +265,16 @@ private Meaning newMeaning(Lookup)(
     in Arguments arguments,
 ) {
     import snakebite.frontends.rules.overloads: choose, refsOf;
+    import snakebite.frontends.syntax.representation: FunctionAttributes;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D stops the compile at this number of instances that are in each other.
     enum maxNested = 500;
 
+    // An instance is not in the function that asks for it.
+    const outerPromises =
+        elaboration.promises.setUntilEnd(FunctionAttributes.init);
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     const chosen = choose(elaboration, symbol, arguments);
     const isTooDeep = elaboration.numInProgress == maxNested;
     if (isTooDeep)
@@ -254,11 +293,10 @@ private Meaning newMeaning(Lookup)(
     if (same != chosen)
         return elaboration.instance(same).result;
 
-    ++elaboration.numInProgress;
-    scope(exit) --elaboration.numInProgress;
-    const outerSequence = elaboration.indexedSequence;
-    elaboration.indexedSequence = Meaning.unset;
-    scope(exit) elaboration.indexedSequence = outerSequence;
+    const numOutside =
+        elaboration.numInProgress.setUntilEnd(elaboration.numInProgress + 1);
+    const outerSequence =
+        elaboration.indexedSequence.setUntilEnd(Meaning.unset);
     const result = resultOf(elaboration, chosen, refs);
     elaboration.finish(chosen, result);
     return result;
@@ -278,12 +316,10 @@ private InstanceIndex sameInstance(Lookup)(
 
     const scope_ = elaboration.scopeOf(chosen);
     const template_ = elaboration.templateOf(chosen);
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     foreach (slot; 0 .. template_.numParameters)
-        elaboration.holdEach(
-            elaboration.meaningIn(scope_, MemberSlot(slot)),
-        );
+        elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     // An `auto ref` parameter makes two functions of one template.
     if (refs != 0) {
         elaboration.hold(Meaning.open);
@@ -291,7 +327,8 @@ private InstanceIndex sameInstance(Lookup)(
     }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
-    const isOnly = set.template_ == index && template_.nextOverload.isNone;
+    const isOnly = set.template_ == index && template_.nextOverload.isNone
+        && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
@@ -299,12 +336,27 @@ private InstanceIndex sameInstance(Lookup)(
     // With one template, the request with all arguments is the same too.
     if (isOnly)
         return requestedBefore(elaboration, symbol, first, chosen);
-    // The arguments that the template has are not those of the request, so
-    // the key says that the choice was made.
+    // The arguments that the template has can be others than those of the
+    // request, so the key says that the choice was made.
     const alone = elaboration.ofSymbol(
         Symbol(set.module_, index, set.instance, /*isAlone*/ true),
     );
     return requestedBefore(elaboration, alone, first, chosen);
+}
+
+
+// Whether a parameter of the template `index` has a specialisation. Then an
+// argument is not what the parameter means: with `template A(T : T*)`, the
+// parameter of `A!(int**)` is `int*`, and `A!(int*)` is another instance.
+private bool hasSpecialisation(in Scope scope_, in TemplateIndex index)
+    @safe @nogc nothrow pure
+{
+    foreach (node; scope_.parametersOf(index)) {
+        const parts = scope_.parts!TemplateParameterParts(node);
+        if (!scope_.isAbsent(parts.specialisation))
+            return true;
+    }
+    return false;
 }
 
 

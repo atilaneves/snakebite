@@ -28,8 +28,6 @@ package Meaning memberMeaning(Lookup)(
 
     const parts = scope_.parts!DotParts(node);
     const name = scope_.identifierAt(parts.name);
-    const isOfType = name == WellKnown.sizeof_
-        || name == WellKnown.alignof_ || name == WellKnown.init_;
     final switch (base.kind) with (Meaning.Kind) {
         case none:
             return Meaning.invalid;
@@ -43,7 +41,7 @@ package Meaning memberMeaning(Lookup)(
                 return Meaning.invalid;
             scope_.notImplemented(node, "this property of a sequence");
         case value: {
-            if (!isOfType)
+            if (!isOfType(name))
                 scope_.notImplemented(
                     node,
                     "a member of a value at compile time",
@@ -57,6 +55,14 @@ package Meaning memberMeaning(Lookup)(
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
+}
+
+
+// Whether the property `name` of a value comes from the type of the value
+// alone.
+package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
+    return name == WellKnown.sizeof_ || name == WellKnown.alignof_
+        || name == WellKnown.init_;
 }
 
 
@@ -100,6 +106,12 @@ package Meaning ofType(Lookup)(
     }
     if (kind.isAggregate && !fieldNamed(elaboration, type, name).isNone)
         scope_.notImplemented(node, "a member of a struct");
+    if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
+        const next = elaboration.nextOf(type);
+        if (mayHaveMember(elaboration, scope_, node, next, name))
+            scope_.notImplemented(node, "a member through a pointer");
+        return Meaning.invalid;
+    }
 
     // The names of the source are not a closed set.
     switch (name.value) with (WellKnown) {
@@ -124,21 +136,19 @@ package Meaning ofType(Lookup)(
                 break;
             const limits = limitsOf(type.basic);
             return elaboration.ofValue(
-                TypedValue(
-                    type.unqualified,
-                    name == max_ ? limits.greatest : limits.least,
-                ),
+                TypedValue(type, name == max_ ? limits.greatest : limits.least),
             );
         }
         case min_normal_.value, nan_.value, infinity_.value, epsilon_.value,
                 dig_.value, mant_dig_.value, max_10_exp_.value,
-                max_exp_.value, min_10_exp_.value, min_exp_.value:
+                max_exp_.value, min_10_exp_.value, min_exp_.value,
+                re_.value, im_.value:
             if (type.isBasic && !type.basic.isFloating)
                 return Meaning.invalid;
             break;
         case ptr_.value, dup_.value, idup_.value, keys_.value,
                 values_.value:
-            if (type.isBasic || kind == TypeTable.Kind.pointer)
+            if (type.isBasic)
                 return Meaning.invalid;
             break;
         case mangleof_.value, stringof_.value, tupleof_.value,
@@ -152,6 +162,46 @@ package Meaning ofType(Lookup)(
 }
 
 
+// Whether a value of `type` may have a member with the name `name`. D looks
+// for a member of a pointer in the value that it points to, but through one
+// pointer only.
+private bool mayHaveMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    in IdentifierNumber name,
+) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case pointer:
+            return false;
+        case functionLiteral, placeholder:
+            return true;
+        case enum_: {
+            const values = elaboration.valuesOf(type);
+            return ofType(elaboration, scope_, node, type, name).isValid
+                || mayHaveMember(elaboration, scope_, node, values, name);
+        }
+        case basic, struct_, union_:
+            return ofType(elaboration, scope_, node, type, name).isValid;
+        case dynamicArray, staticArray, associativeArray:
+            // The type can have no length, but its value has one.
+            return name == WellKnown.length_
+                || ofType(elaboration, scope_, node, type, name).isValid;
+    }
+}
+
+
+// Whether each type has a property with the name `name`, or none has.
+private bool isOfEachType(in IdentifierNumber name)
+    @safe @nogc nothrow pure
+{
+    return name == WellKnown.init_ || name == WellKnown.sizeof_
+        || name == WellKnown.alignof_ || name == WellKnown.offsetof_
+        || name == WellKnown.mangleof_ || name == WellKnown.stringof_;
+}
+
+
 // The value `type.init`.
 package Meaning initialValue(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -162,9 +212,12 @@ package Meaning initialValue(Lookup)(
     // `void` has no values.
     if (type.isAny(BasicType.void_))
         return Meaning.invalid;
-    return elaboration.kindOf(type) == TypeTable.Kind.enum_
-        ? firstValueOf(elaboration, type)
-        : elaboration.ofValue(TypedValue(type, initialBits(type)));
+    if (elaboration.kindOf(type) != TypeTable.Kind.enum_)
+        return elaboration.ofValue(TypedValue(type, initialBits(type)));
+    const first = firstValueOf(elaboration, type);
+    return first.isValue
+        ? elaboration.ofValue(TypedValue(type, elaboration.valueOf(first).bits))
+        : first;
 }
 
 
@@ -180,22 +233,22 @@ package ulong initialBits(in Type type) @safe @nogc nothrow pure {
 
 
 // The bits of the least and the greatest value of a type.
-private struct Limits {
-    private ulong least;
-    private ulong greatest;
+package struct Limits {
+    package ulong least;
+    package ulong greatest;
 }
 
 
-private Limits limitsOf(in BasicType type) @safe @nogc nothrow pure {
+package Limits limitsOf(in BasicType type) @safe @nogc nothrow pure {
+    import core.stdc.limits: CHAR_BIT;
     import snakebite.frontends.rules.types: factsOf;
 
-    enum bitsPerByte = 8;
     if (type == BasicType.bool_)
         return Limits(bool.min, bool.max);
     if (type == BasicType.dchar_)
         return Limits(dchar.min, dchar.max);
     const facts = type.factsOf;
-    const numUnusedBits = bitsPerByte * (ulong.sizeof - facts.size);
+    const numUnusedBits = CHAR_BIT * (ulong.sizeof - facts.size);
     if (facts.isUnsigned)
         return Limits(ulong.min, ulong.max >> numUnusedBits);
     return Limits(long.min >> numUnusedBits, long.max >> numUnusedBits);

@@ -32,22 +32,28 @@ package Nullable!uint transcoded(Lookup)(
     in char[] text,
     in BasicType element,
 ) {
-    import std.utf: UTFException;
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.syntax.textliterals: isUtf8;
     import std.conv: to;
 
+    // The rules get the text from a literal, which can have any bytes.
     Nullable!uint as(Wide)() {
-        try
-            return elaboration.ofText(cast(const(char)[]) text.to!Wide)
-                .nullable;
-        // The rules get the text from a literal, which can have any bytes.
-        catch (UTFException)
-            return Nullable!uint.init;
+        return text.isUtf8
+            ? elaboration.ofText(cast(const(char)[]) text.to!Wide).nullable
+            : Nullable!uint.init;
     }
 
-    switch (element) with (BasicType) {
-        case wchar_: return as!wstring;
-        case dchar_: return as!dstring;
-        default: return elaboration.ofText(text).nullable;
+    final switch (element) with (BasicType) {
+        case char_:
+            return elaboration.ofText(text).nullable;
+        case wchar_:
+            return as!wstring;
+        case dchar_:
+            return as!dstring;
+        case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
+                ulong_, float_, double_, real_, null_, noreturn_:
+            internalFailure("a string has no elements of this type");
+            return Nullable!uint.init;
     }
 }
 
@@ -68,7 +74,7 @@ package Nullable!Value convertedText(Reading)(
     in NodeIndex node,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(type);
     const isTarget = kind == TypeTable.Kind.dynamicArray
         || kind == TypeTable.Kind.staticArray
@@ -130,10 +136,8 @@ private Value pointerTo(Reading)(
 ) {
     const place = reading.temporary(type);
     static if (Reading.hasCode)
-        reading.loadFixedAddress(
-            place,
-            reading.elaboration.addressOfText(text),
-        );
+        reading
+            .loadFixedAddress(place, reading.elaboration.addressOfText(text));
     return Value.ofPlace(place, type);
 }
 
@@ -145,7 +149,7 @@ package Value characterOf(Reading)(
     in ulong index,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const type = elaboration.nextOf(text.type);
     const size = reading.factsOf(type).size;
     const start = cast(size_t) index * size;

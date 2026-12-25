@@ -40,10 +40,7 @@ package struct Discarded {
 
 
 // Reads the expression at `node`, whose value nothing uses.
-package Discarded discarded(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: typeAt;
     import std.conv: text;
@@ -87,7 +84,7 @@ package Discarded discarded(Reading)(
         case cast_: {
             const parts = reading.parts!CastParts(node);
             const type =
-                typeAt(reading.elaboration, reading.source, parts.type);
+                typeAt(*reading.elaboration, reading.source, parts.type);
             if (type.isNull) {
                 reading.invalid;
                 return Discarded.init;

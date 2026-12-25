@@ -47,11 +47,12 @@ private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.ffi.plan: PlanCache;
     import snakebite.backends.bytecode.vm: Arg, Function;
-    import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
     import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: DeclaredFunction;
-    import snakebite.frontends.syntax.column: Arrays, Column;
+    import snakebite.frontends.syntax.column: Column;
     import snakebite.frontends.syntax.numbers: ModuleIndex, Number;
+    import snakebite.memory.arrays: Arrays;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
 
@@ -66,6 +67,11 @@ private struct Compilation {
     // Storage for the arrays that the functions and their calls have.
     private Arrays!Arg _arguments;
     private Arrays!(HostCallLayout.Argument) _hostArguments;
+    private Arrays!char _functionNames;
+    private FunctionArrays _functionArrays;
+    // Writers that no function uses now. One function can start another one
+    // before it ends, so there can be more than one.
+    private Column!CodeWriter _writers;
     // The shapes of the parameters of one function.
     private Column!Shape _shapes;
     // The names of the source files that a check can print, or null.
@@ -111,7 +117,9 @@ private struct Compilation {
     // What the rules ask: see `Elaboration`.
 
     package(snakebite.frontends) CodeWriter newWriter() {
-        return CodeWriter(_program);
+        return _writers.length == 0
+            ? CodeWriter(_program)
+            : _writers.takeLast;
     }
 
     package(snakebite.frontends) Function* newFunction() {
@@ -150,9 +158,7 @@ private struct Compilation {
                 elaboration.parameters[
                     cast(uint) (function_.firstParameter + i)];
             const kind = elaboration.kindOf(parameter.type);
-            const facts = parameter.isRef
-                ? TypeFacts.pointer
-                : factsOf(elaboration, parameter.type);
+            const facts = factsOf(elaboration, parameter);
             argument =
                 HostCallLayout.Argument.of(parameter.offset, facts);
             // Nothing calls one from native code but `main`, which has none
@@ -176,7 +182,10 @@ private struct Compilation {
             _program.signatureOf(_shapes.items),
             layout,
             *_runner,
+            _functionArrays,
         );
+        writer.clear;
+        _writers.put(writer);
     }
 
     // The name of the function. It is a copy: the storage of the identifiers
@@ -185,10 +194,13 @@ private struct Compilation {
         ref Elaboration!Compilation elaboration,
         in DeclaredFunction function_,
     ) {
+        import std.exception: assumeUnique;
+
         const instance = elaboration.instance(function_.instance);
         const syntax = modules.syntaxOf(instance.module_);
         const name = syntax.template_(instance.template_).name;
-        return modules.spellingOf(syntax.identifierOf(name)).idup;
+        const spelling = modules.spellingOf(syntax.identifierOf(name));
+        return _functionNames.keep(spelling).assumeUnique;
     }
 
     // The address of a constant with the layout `facts`, whose bytes `write`
@@ -209,7 +221,7 @@ private struct Compilation {
     package(snakebite.frontends) string fileNameOf(in ModuleIndex module_) {
         return module_ == Modules.root
             ? _fileName
-            : modules.syntaxOf(module_).source.fileName;
+            : modules.syntaxOf(module_).fileName;
     }
 
     // The address of the name of the source file, as a C string.
@@ -295,6 +307,6 @@ private struct Compilation {
             .join(".");
         return declared.length
             ? declared
-            : root.source.fileName.baseName.stripExtension;
+            : root.fileName.baseName.stripExtension;
     }
 }

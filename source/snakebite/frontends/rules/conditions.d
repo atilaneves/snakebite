@@ -5,8 +5,10 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
+import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
 import snakebite.frontends.rules.equality: comparisonOfOthers;
@@ -15,12 +17,13 @@ import snakebite.frontends.rules.operators:
     operandsOf, unified, wordsOf;
 import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
-import snakebite.frontends.rules.types: commonType, factsOf;
+import snakebite.frontends.rules.types: commonType, factsOf, promoted;
+import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value:
     Assignment, Conversions, Owner, Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, Node, OperandParts;
+    BasicType, ConditionalParts, Node, OperandParts, Qualifiers;
 
 
 // What D knows of a condition after it folded the constants.
@@ -115,10 +118,7 @@ package Condition branchOn(Reading)(
     const condition = Condition.of(value);
     if (condition.truth == Truth.unknown) {
         const width = value.basic.factsOf.size;
-        reading.addPending(
-            jumps,
-            reading.branch(jumpWhen, value.place, width),
-        );
+        reading.addPending(jumps, reading.branch(jumpWhen, value.place, width));
     }
     return condition;
 }
@@ -174,7 +174,7 @@ package struct LogicalStart(Reading) {
 
 
 package LogicalStart!Reading logicalStart(Reading)(
-    ref const Reading reading,
+    ref Reading reading,
     in CodeWriter.PendingJumps jumps = CodeWriter.PendingJumps.init,
 ) {
     return LogicalStart!Reading(reading.mark, jumps);
@@ -187,6 +187,8 @@ private Condition branchOnLogical(Reading)(
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
+    if (reading.source.reads == Reads.whatDecides)
+        return Condition.of(decided(reading, node));
     if (jumpWhen == decidingValueOf(reading.node(node).kind)) {
         const start = logicalStart(reading, jumps);
         const left = branchOnLeft(reading, node, jumps);
@@ -209,6 +211,36 @@ private Condition branchOnLogical(Reading)(
         branchOnRight(reading, node, start, left, jumpWhen, skips, jumps);
     reading.resolveHere(skips);
     return result;
+}
+
+
+// The value of the `&&` or `||` at `node`, of which D does not read the
+// operands after the one that decides. It folds each of the others at once.
+private Value decided(Reading)(ref Reading reading, in NodeIndex node) {
+    Value truthAt(in NodeIndex operandNode) {
+        const value = conditionAt(reading, operandNode);
+        checkCondition(reading, value);
+        return castTo(reading, value, BasicType.bool_);
+    }
+    const deciding = decidingValueOf(reading.node(node).kind);
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    const first = chain.operand;
+    // `auto`: each operand can change it.
+    auto value = reading.readFolded(first, () => truthAt(first));
+    foreach (each; chain) {
+        if (reading.isInvalid)
+            return Value.init;
+        if (!value.isConstant)
+            reading.notImplemented(node, "this expression at compile time");
+        if (value.constant == deciding)
+            break;
+        const right = reading.parts!OperandParts(each).right;
+        value = each == node
+            ? truthAt(right)
+            : reading.readFolded(right, () => truthAt(right));
+    }
+    return value;
 }
 
 
@@ -379,6 +411,8 @@ private Condition branchOnOthers(Reading)(
 
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.source.reads == Reads.whatDecides)
+        return decided(reading, node);
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
     const decided = Value.ofConstant(deciding, BasicType.bool_);
@@ -402,7 +436,10 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
             );
         const value = asCondition(reading, read, rightNode);
         checkCondition(reading, value);
-        return castTo(reading, value, BasicType.bool_);
+        // `auto`: D gives the result no qualifiers.
+        auto result = castTo(reading, value, BasicType.bool_);
+        result.type = Type(BasicType.bool_);
+        return result;
     }
     Value right;
     if (left.truth == truthOf(deciding))
@@ -475,22 +512,19 @@ package Value conditionalValue(Reading)(
     }
 
     if (!first.isInteger || !second.isInteger) {
-        if (first.type != second.type || first.type.isAny(BasicType.null_))
-            reading.notImplemented(
-                node,
-                "a `?:` with arms of two types that are not integers",
-            );
+        if (first.type.isAny(BasicType.null_))
+            reading.notImplemented(node, "a `?:` with `null` arms");
+        const arm = Value.ofPlace(place, first.type);
+        // `auto`: it gets what the rules know of the address.
+        auto value = asChoice(reading, arm, first, second, node);
+        value.isAddressUnknown = first.hasAddress && second.hasAddress;
         reading.store(second, place);
         reading.resolveHere(afterFirst);
-        // `auto`: it gets what the rules know of the address.
-        auto value = Value.ofPlace(place, first.type);
-        value.isAddressUnknown = first.hasAddress && second.hasAddress;
-        if (first.points != Owner.other || second.points != Owner.other)
-            value.points = Owner.unknown;
         return value;
     }
 
-    const type = armType(first, second);
+    const resultType = choiceType(reading, first, second, node);
+    const type = resultType.basic;
     const isFirstInPlace = type.factsOf.size == first.basic.factsOf.size;
     // The type of the first arm is known only after the second one, so the
     // conversion of the first one comes after both.
@@ -498,8 +532,7 @@ package Value conditionalValue(Reading)(
     // `auto`: it gets what D knows of the arms.
     auto result = Value.ofPlace(resultPlace, type);
     result.isChoice = true;
-    if (first.type == second.type)
-        result.type = first.type;
+    result.type = resultType;
     result.isAddressUnknown = first.hasAddress && second.hasAddress;
     result.assignment = assignmentOf(first, second, type);
     result.range = unionOf(castRange(first, type), castRange(second, type));
@@ -578,20 +611,15 @@ private Value chosenArm(Reading)(
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     if (!chosen.isInteger || !other.isInteger) {
-        if (chosen.type != other.type)
-            reading.notImplemented(
-                parts.first,
-                "a `?:` with arms of two types that are not integers",
-            );
+        const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
-        auto value = chosen.reinterpreted(chosen.type);
+        auto value = asChoice(reading, arm, chosen, other, parts.first);
         value.isAddressUnknown = chosen.hasAddress;
-        if (other.points != Owner.other || chosen.points != Owner.other)
-            value.points = Owner.unknown;
         return value;
     }
+    const type = choiceType(reading, chosen, other, parts.first);
     // `auto`: it gets what D knows of the arms.
-    auto result = castTo(reading, chosen, armType(chosen, other));
+    auto result = castTo(reading, chosen, type.basic);
     const chosenConversions = conversionsOf(result);
     const otherConversions = armConversions(other, result.basic).asWritten;
     // D converts the expression as the chosen arm, and also to the types that
@@ -602,11 +630,32 @@ private Value chosenArm(Reading)(
     result.isChoice = true;
     result.isAddressUnknown = chosen.hasAddress;
     result.hasAddress = false;
-    if (chosen.type == other.type)
-        result.type = chosen.type;
+    result.type = type;
     result.assignment = assignmentOfChosen(chosen, other, result.basic);
     result.conversions =
         Conversions(targets, targets, chosenConversions.folded);
+    return result;
+}
+
+
+// `value` as the one of a `?:` at `node` with the arms `first` and `second`, of
+// which at least one is not an integer.
+private Value asChoice(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Value first,
+    in Value second,
+    in NodeIndex node,
+) {
+    if (first.type != second.type)
+        reading.notImplemented(
+            node,
+            "a `?:` with arms of two types that are not integers",
+        );
+    // `auto`: it gets what the rules know of the elements.
+    auto result = value.reinterpreted(first.type);
+    if (first.points != Owner.other || second.points != Owner.other)
+        result.points = Owner.unknown;
     return result;
 }
 
@@ -617,20 +666,50 @@ private Conversions armConversions(in Value arm, in BasicType type)
 {
     if (arm.basic == type)
         return conversionsOf(arm);
-    // `auto`: it gets what D knows of `arm`.
+    // `auto`: it gets what D knows of `arm`. No code reads it, so each place is
+    // as good as another one.
     auto result = arm.isConstant
         ? Value.ofConstant(arm.constant, type)
-        : Value.ofResult(type, castRange(arm, type));
+        : Value.ofPlace(/*place*/ 0, type);
+    if (!arm.isConstant)
+        result.range = castRange(arm, type);
     result.isChoice = arm.isChoice;
     result.conversions = conversionsAfterCast(arm, result);
     return conversionsOf(result);
 }
 
 
-private BasicType armType(in Value first, in Value second)
-    @safe @nogc nothrow pure
-{
-    return first.basic == second.basic
-        ? first.basic
-        : commonType(first.basic, second.basic);
+// The type of a `?:` at `node` with the arms `first` and `second`, which are
+// integers.
+private Type choiceType(Reading)(
+    ref Reading reading,
+    in Value first,
+    in Value second,
+    in NodeIndex node,
+) {
+    if (first.type == second.type)
+        return first.type;
+    if (first.basic != second.basic)
+        return Type(commonType(first.basic, second.basic));
+    final switch (first.basic) with (BasicType) {
+        case bool_:
+            return Type(bool_);
+        // D promotes two small integers with different qualifiers.
+        case byte_, ubyte_, short_, ushort_, int_, uint_, long_, ulong_:
+            return Type(first.basic.promoted);
+        case char_, wchar_, dchar_: {
+            enum uncertain = Qualifiers.shared_ | Qualifiers.inout_;
+            const all = first.type.qualifiers | second.type.qualifiers;
+            if (all & uncertain)
+                reading.notImplemented(
+                    node,
+                    "a `?:` of characters with these qualifiers",
+                );
+            return reading.elaboration
+                .qualified(first.type.unqualified, Qualifiers.const_);
+        }
+        case void_, float_, double_, real_, null_, noreturn_:
+            internalFailure("an arm of this type is no integer");
+            return Type.init;
+    }
 }

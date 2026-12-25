@@ -44,9 +44,9 @@ package(snakebite.frontends) Validity parseCondition(
 }
 
 
-private void conditionInParentheses(ref Parser parser) @safe {
+package void conditionInParentheses(ref Parser parser) @safe {
     parser.expect(Token.Kind.parenOpen);
-    parser.wholeExpression;
+    parser.conditionWith!(Parser.wholeExpression);
     parser.expect(Token.Kind.parenClose);
 }
 
@@ -249,9 +249,12 @@ private IdentifierNumber loopName(ref Parser parser) @safe {
 
 
 private void staticAssert(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.templates: hideFrom;
+
     const staticAssert = openAfterTwoKeywords(parser, Node.Kind.staticAssert);
+    const firstSlot = parser.templatePosition.numSlots;
     parser.expect(Token.Kind.parenOpen);
-    parser.wholeAssignment;
+    parser.conditionWith!(Parser.wholeAssignment);
     parser.close(staticAssert);
     // The message has no meaning: dmd makes it, for a program with an error.
     const messageStart = parser.nextNode;
@@ -259,6 +262,7 @@ private void staticAssert(ref Parser parser) @safe {
             && parser.token != Token.Kind.parenClose)
         parser.wholeAssignment;
     parser.takeBack(messageStart);
+    hideFrom(parser, firstSlot);
     parser.expect(Token.Kind.parenClose);
     parser.expect(Token.Kind.semicolon);
 }
@@ -299,6 +303,9 @@ private void aliasAssign(ref Parser parser) @safe {
         parser.missing("an assignment to a name of another scope");
     parser.setMemberSlot(aliasAssign, slot);
     parser.advance;
+    // For dmd such a text is an expression, and not a type.
+    if (parser.token == Token.Kind.parenOpen)
+        parser.missing("an assignment that starts with a parenthesis");
     parser.aliased;
     endOfDeclaration(parser);
     parser.close(aliasAssign);
@@ -407,10 +414,15 @@ private bool startsEnumType(ref Parser parser) @safe {
 
 
 private void enumDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
     if (startsEnumType(parser))
         return enumType(parser);
     const enum_ = parser.open(Node.Kind.enumConstant);
     parser.advance;
+    // dmd permits some of them only, by rules for each combination.
+    if (hasBareQualifier(parser) || parser.token == Token.Kind.at_)
+        return missingInstead(parser, enum_, "an `enum` with an attribute");
     const start = parser.token.start;
     const typeNode = parser.nextNode;
     const next = parser.peek;

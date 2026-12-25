@@ -40,8 +40,8 @@ package(snakebite.frontends) Validity parseTemplateBody(
         else
             declarationsUntilClose(parser);
         parser.close(body_);
-        if (!record.isFunction && !parser.isInvalid)
-            bindLaterNames(parser, body_, parser.nextNode, /*depth*/ 0);
+        if (!record.isFunction)
+            bindInBlock(parser, body_);
     }
 
     finish(parser);
@@ -55,6 +55,18 @@ package(snakebite.frontends) Validity parseTemplateBody(
 }
 
 
+// Gives the names of the template that the text is in their meaning, for the
+// nodes from `first` on: they can use a name before its declaration.
+private void bindInBlock(ref Parser parser, in NodeIndex first) @safe {
+    import snakebite.frontends.syntax.aliasassignments: checkAliasAssignments;
+
+    if (parser.isInvalid)
+        return;
+    bindLaterNames(parser, first, parser.nextNode, /*depth*/ 0);
+    checkAliasAssignments(parser, first);
+}
+
+
 // Ends the text of the template that the text is in.
 package void finish(ref Parser parser) @safe {
     if (!parser.isInvalid)
@@ -62,17 +74,15 @@ package void finish(ref Parser parser) @safe {
 }
 
 
-// Gives each name from `first` to `end` that the template declares its slot:
+// Gives each name from `index` to `end` that the template declares its slot:
 // the declaration comes after the use. `depth` templates are between the nodes
 // and the template.
 package void bindLaterNames(
     ref Parser parser,
-    in NodeIndex first,
+    NodeIndex index,
     in NodeIndex end,
     in uint depth,
 ) @safe {
-    // Not `auto`, which is `const` here: it goes over the nodes.
-    NodeIndex index = first;
     while (index != end) {
         const node = parser.node(index);
         if (node.kind == Node.Kind.template_) {
@@ -276,8 +286,7 @@ package TemplateIndex templateDeclaration(
     const template_ = addTemplate(parser, form, name);
     parser.add(Node.ofRecord(template_), parser.token.start);
     const outer = parser.enterTemplate(template_);
-    // `auto`: it gets what the text says. The names of the template go into
-    // it at the end.
+    // Not `auto`, which is `const` here: it gets what the text says.
     Template record = parser.template_(template_);
     templateParameters(parser, record);
 
@@ -314,13 +323,7 @@ package TemplateIndex templateDeclaration(
     }
 
     parser.setTemplate(template_, record);
-    if (!parser.isInvalid)
-        bindLaterNames(
-            parser,
-            record.parameters,
-            parser.nextNode,
-            /*depth*/ 0,
-        );
+    bindInBlock(parser, record.parameters);
     finish(parser);
     parser.leaveTemplate(outer);
     return template_;
@@ -344,21 +347,28 @@ package void templateParameters(ref Parser parser, ref Template record)
     const list = parameters!parameterSlot(parser);
     parser.expect(Token.Kind.parenClose);
     record.parametersEnd = parser.nextNode;
-    record.numParameters = list.numParameters;
-    record.isVariadic = list.isVariadic;
+    record.numParameters = list._numParameters;
+    record.isVariadic = list._isVariadic;
 }
 
 
 // The constraint of the template `record`, when it has one. The body does not
 // see the names that the constraint declares.
 package void constraint(ref Parser parser, ref Template record) @safe {
+    import snakebite.frontends.syntax.declarations: conditionInParentheses;
+
     record.constraint = parser.nextNode;
     if (!parser.accept(Keyword.if_))
         return parser.absent;
     const firstSlot = parser.templatePosition.numSlots;
-    parser.expect(Token.Kind.parenOpen);
-    parser.wholeExpression;
-    parser.expect(Token.Kind.parenClose);
+    conditionInParentheses(parser);
+    hideFrom(parser, firstSlot);
+}
+
+
+// The text after the token cannot use the names that a part of the text
+// declared. `firstSlot` is the number of slots before that part.
+package void hideFrom(ref Parser parser, in uint firstSlot) @safe {
     foreach (slot; firstSlot .. parser.templatePosition.numSlots)
         parser.hideSlot(MemberSlot(slot));
 }
@@ -398,9 +408,9 @@ package BlockIndex templateBlock(ref Parser parser) @safe {
 
 // What a list of parameters is besides its nodes.
 private struct ParameterList {
-    private uint numParameters;
+    private uint _numParameters;
     // Whether the last one takes the rest of the arguments.
-    private bool isVariadic;
+    private bool _isVariadic;
 }
 
 
@@ -411,13 +421,13 @@ package ParameterList parameters(alias slotOf)(ref Parser parser) @safe {
     ParameterList result;
     while (parser.token != Token.Kind.parenClose) {
         // Nothing can follow the parameter that takes the rest.
-        if (result.isVariadic)
+        if (result._isVariadic)
             parser.fail;
         if (parser.isInvalid)
             break;
         const use = parameter!slotOf(parser, first);
-        ++result.numParameters;
-        result.isVariadic = use.kind == ParameterUse.Kind.sequence;
+        ++result._numParameters;
+        result._isVariadic = use.kind == ParameterUse.Kind.sequence;
         if (parser.token != Token.Kind.parenClose)
             parser.expect(Token.Kind.comma);
     }
@@ -470,10 +480,15 @@ private ParameterUse parameter(alias slotOf)(
 private void specialisation(ref Parser parser, in ParameterUse.Kind kind)
     @safe
 {
-    if (kind == ParameterUse.Kind.type)
-        parser.wholeType;
-    else
-        parser.typeOrConditional;
+    import snakebite.failure.report: internalFailure;
+
+    final switch (kind) with (ParameterUse.Kind) {
+        case type: return parser.wholeType;
+        case value: return parser.wholeConditional;
+        case alias_: return parser.typeOrConditional;
+        case sequence:
+            internalFailure("a sequence parameter has no specialisation");
+    }
 }
 
 

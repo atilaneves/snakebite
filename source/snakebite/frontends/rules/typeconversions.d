@@ -215,7 +215,7 @@ private Match ofAggregate(Lookup)(
     // `auto`: each field can make it worse.
     auto result = Match.qualifies;
     foreach (index; aggregate.indices) {
-        const field = elaboration.fields[index].type;
+        const field = elaboration.field(index).type;
         const source = elaboration.qualified(field, from.qualifiers);
         const target = elaboration.qualified(field, to.qualifiers);
         result = min(result, conversionOf(elaboration, source, target));

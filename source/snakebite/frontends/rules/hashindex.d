@@ -12,9 +12,9 @@ package struct HashIndex(Index) {
     @disable this(this);
 
     private static struct Slot {
-        private uint hash;
+        private uint _hash;
         // None for a free slot.
-        private Index index;
+        private Index _index;
     }
 
     // At most half of the slots are in use, so that a search is short.
@@ -34,17 +34,14 @@ package struct HashIndex(Index) {
     }
 
     // The item with the hash `hash` that `isWanted` says yes to, or none.
-    package Index find(IsWanted)(
-        in uint hash,
-        scope IsWanted isWanted,
-    ) const {
+    package Index find(IsWanted)(in uint hash, scope IsWanted isWanted) const {
         const mask = _slots.length - 1;
         // `auto`: it goes from slot to slot.
         auto place = hash & mask;
-        while (!_slots[place].index.isNone) {
+        while (!_slots[place]._index.isNone) {
             const slot = _slots[place];
-            if (slot.hash == hash && isWanted(slot.index))
-                return slot.index;
+            if (slot._hash == hash && isWanted(slot._index))
+                return slot._index;
             place = (place + 1) & mask;
         }
         return Index.init;
@@ -61,8 +58,8 @@ package struct HashIndex(Index) {
     private void put(in Slot slot) @nogc {
         const mask = _slots.length - 1;
         // `auto`: it goes from slot to slot.
-        auto place = slot.hash & mask;
-        while (!_slots[place].index.isNone)
+        auto place = slot._hash & mask;
+        while (!_slots[place]._index.isNone)
             place = (place + 1) & mask;
         _slots[place] = slot;
     }
@@ -73,7 +70,7 @@ package struct HashIndex(Index) {
         const old = _slots;
         _slots = new Slot[growthFactor * old.length];
         foreach (slot; old)
-            if (!slot.index.isNone)
+            if (!slot._index.isNone)
                 put(slot);
     }
 }
@@ -82,6 +79,7 @@ package struct HashIndex(Index) {
 // The hash of the fields of `item`. Each is an integer, an enum, or a struct
 // with one integer.
 package uint hashOf(T)(in T item) @safe @nogc nothrow pure {
+    import core.stdc.limits: CHAR_BIT;
     import snakebite.frontends.syntax.numbertable: mixed;
 
     uint hash;
@@ -90,8 +88,7 @@ package uint hashOf(T)(in T item) @safe @nogc nothrow pure {
             hash = mixed(hash, hashOf(field));
         else {
             hash = mixed(hash, cast(uint) field);
-            enum bitsPerByte = 8;
-            enum numLowBits = bitsPerByte * uint.sizeof;
+            enum numLowBits = CHAR_BIT * uint.sizeof;
             static if (field.sizeof > uint.sizeof)
                 hash = mixed(hash, cast(uint) (field >> numLowBits));
         }

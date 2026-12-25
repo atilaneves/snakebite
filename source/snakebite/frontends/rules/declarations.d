@@ -4,9 +4,9 @@ module snakebite.frontends.rules.declarations;
 private:
 
 
-import snakebite.frontends.rules.compiletime: meaningOf, truthOf;
+import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
@@ -57,23 +57,50 @@ private Meaning declared(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: aggregateType;
+    import std.conv: text;
 
     const kind = scope_.node(node).kind;
-    if (kind == Node.Kind.template_) {
-        const template_ = templateOf(scope_, node);
-        return elaboration.ofSymbol(
-            Symbol(scope_.module_, template_, scope_.instance),
-        );
+    final switch (kind) with (Node.Kind) {
+        case template_:
+            return elaboration.ofSymbol(
+                Symbol(
+                    scope_.module_,
+                    templateOf(scope_, node),
+                    scope_.instance,
+                ),
+            );
+        case alias_: {
+            const value = scope_.parts!AliasParts(node).value;
+            return aliasedMeaning(elaboration, scope_, value);
+        }
+        case aggregate:
+            return aggregateType(elaboration, scope_, node);
+        case enumConstant: {
+            const parts = scope_.parts!EnumConstantParts(node);
+            return constantMeaning(
+                elaboration,
+                scope_,
+                parts.type,
+                parts.value,
+            );
+        }
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, slot, plainName, null_, otherLiteral, string_, dollar,
+                obsoleteType, typeKeyword, templateRecord, importedName,
+                functionLiteral, foreachForm, missing, variable, uninitialized,
+                compound, expression, if_, while_, do_, for_, return_, comma,
+                assign, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral,
+                qualified, pointer, typeof_, vector, is_, traits, enumType,
+                enumMember, field, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
+            internalFailure(
+                text(kind, " declares no alias, constant or template"),
+            );
     }
-    if (kind == Node.Kind.alias_) {
-        const value = scope_.parts!AliasParts(node).value;
-        return aliasedMeaning(elaboration, scope_, value);
-    }
-    if (kind == Node.Kind.aggregate)
-        return aggregateType(elaboration, scope_, node);
-    const parts = scope_.parts!EnumConstantParts(node);
-    return constantMeaning(elaboration, scope_, parts.type, parts.value);
 }
 
 
@@ -106,24 +133,40 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime:
-        oneMeaningOf, Reads, typeAt;
+    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
+    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     if (scope_.isAbsent(typeNode)) {
-        const value = oneMeaningOf(
-            elaboration,
-            scope_,
-            valueNode,
-            Reads.whatDecides,
-        );
+        const inside = scope_.reading(Reads.whatDecides);
+        const value = oneMeaningOf(elaboration, inside, valueNode);
+        const hasOnlyType = !value.isValid
+            && scope_.node(valueNode).isOperator
+            && !checkedType(elaboration, inside, valueNode).isNull;
+        // dmd finds this error, such as `1 / 0`, after it reads all the
+        // declarations. A test that asked for the constant before hides it.
+        if (hasOnlyType && hasTest(scope_))
+            scope_.notImplemented(
+                valueNode,
+                "a constant with no value in a module that has a test",
+            );
         return value.isValue ? value : Meaning.invalid;
     }
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull)
         return Meaning.invalid;
-    const value = oneMeaningOf(elaboration, scope_, valueNode);
-    return convertedMeaning(elaboration, scope_, value, type.get, valueNode);
+    return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
+}
+
+
+// Whether the text of the module that was read has an `is()` or a
+// `__traits()`, which can hide an error.
+private bool hasTest(in Scope scope_) @safe {
+    import std.algorithm.searching: any;
+
+    return scope_.nodeIndices.any!((index) {
+        const kind = scope_.node(index).kind;
+        return kind == Node.Kind.is_ || kind == Node.Kind.traits;
+    });
 }
 
 
@@ -182,13 +225,13 @@ package bool declareOne(Lookup)(
                 );
         case aliasAssign: {
             const value = scope_.firstChild(node);
-            const meaning = meaningOf(elaboration, scope_, value);
+            const meaning = aliasedMeaning(elaboration, scope_, value);
             elaboration.bind(scope_, item.memberSlot, meaning);
             return meaning.isValid;
         }
         case staticIf: {
             const parts = scope_.parts!StaticIfParts(node);
-            const truth = truthOf(elaboration, scope_, parts.condition);
+            const truth = staticCondition(elaboration, scope_, parts.condition);
             if (truth.isNull)
                 return false;
             const chosen = truth.get ? parts.body_ : parts.else_;
@@ -199,7 +242,7 @@ package bool declareOne(Lookup)(
             return declareEach(elaboration, scope_, node);
         case staticAssert: {
             const condition = scope_.firstChild(node);
-            const truth = truthOf(elaboration, scope_, condition);
+            const truth = staticCondition(elaboration, scope_, condition);
             return !truth.isNull && truth.get;
         }
         case missing:
@@ -229,6 +272,8 @@ private bool declareMember(Lookup)(
     in NodeIndex node,
     in IsConditional isConditional,
 ) {
+    import snakebite.frontends.rules.names: checkMissingName;
+
     const item = scope_.node(node);
     const isTemplate = item.kind == Node.Kind.template_;
     if (isTemplate) {
@@ -243,8 +288,15 @@ private bool declareMember(Lookup)(
         ? memberAt(elaboration, scope_, item.memberSlot)
         : node;
     const isSecond = isConditional ? isKnown || !first.isNone : first != node;
-    if (!isSecond)
-        return isKnown || declareName(elaboration, scope_, node).isValid;
+    if (!isSecond) {
+        if (isKnown || declareName(elaboration, scope_, node).isValid)
+            return true;
+        if (item.kind == Node.Kind.importedName) {
+            const binding = scope_.declaration(item.importedDeclaration);
+            checkMissingName(scope_, binding);
+        }
+        return false;
+    }
     // The first template has the next ones as its overloads.
     if (isTemplate && !first.isNone
             && scope_.node(first).kind == Node.Kind.template_)
@@ -305,7 +357,9 @@ package bool hasValidParameters(Lookup)(
     import snakebite.frontends.rules.instances: Instance;
 
     const template_ = templateOf(scope_, node);
-    // The uses of names in the parameters are at the level of the template.
+    // A use of a name in a parameter says how many templates are between it and
+    // the declaration of the name, and this template is the first one. So the
+    // search for the name starts in an instance of it, as for each other use.
     const made = Instance(
         module_: scope_.module_,
         template_: template_,

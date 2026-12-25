@@ -27,7 +27,7 @@ package Value structLiteral(Reading)(
     import std.range: walkLength;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const aggregate = demandFields(*elaboration, type);
     // `auto`: a loop goes over it.
     auto arguments = reading.source.childrenAfter(node, callee);
@@ -69,11 +69,11 @@ private bool isFilled(Reading)(
     in size_t numGiven,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
     size_t numBytes;
     foreach (index; aggregate.indices[0 .. numGiven])
-        numBytes += reading.factsOf(elaboration.fields[index].type).size;
+        numBytes += reading.factsOf(elaboration.field(index).type).size;
     return numBytes == aggregate.layout.size;
 }
 
@@ -91,7 +91,7 @@ private Owner storeField(Reading)(
     import snakebite.frontends.rules.expressions: converted;
     import snakebite.frontends.rules.reading: placeAt;
 
-    const field = reading.elaboration.fields[FieldIndex(index)];
+    const field = reading.elaboration.field(FieldIndex(index));
     const target =
         CodeWriter.placeAfter(place, cast(size_t) field.offset);
     const fieldType =
