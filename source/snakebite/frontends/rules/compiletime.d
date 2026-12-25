@@ -414,6 +414,8 @@ private Meaning typeOf(Lookup)(
                 scope_.notImplemented(node, "the type of a function");
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
+        case container:
+            return Meaning(Type(BasicType.void_));
         case sequence:
             scope_.notImplemented(node, "the types of a sequence");
         case function_:

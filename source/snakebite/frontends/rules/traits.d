@@ -274,7 +274,7 @@ private Meaning attributes(Lookup)(
         return Meaning.invalid;
     const meaning = meaningOf(elaboration, scope_, arguments.front);
     final switch (meaning.kind) with (Meaning.Kind) {
-        case type, symbol, function_, local:
+        case type, symbol, function_, local, container:
             // The parser stops at each attribute of the program.
             return elaboration.ofSequence(/*items*/ null);
         case value, runtime:
@@ -399,7 +399,7 @@ private Nullable!Type typeOfArgument(Lookup)(
             return elaboration.locals[meaning.local].type.nullable;
         case runtime:
             return meaning.runtimeType.nullable;
-        case none, symbol, sequence, function_:
+        case none, symbol, sequence, function_, container:
             return Nullable!Type.init;
     }
 }

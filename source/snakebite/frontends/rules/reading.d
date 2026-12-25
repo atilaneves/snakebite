@@ -168,6 +168,9 @@ package struct Reading(Lookup, Writer) {
     package TypeFacts factsOf(in Type type) {
         import snakebite.frontends.rules.layouts: factsOf;
 
+        // An expression that nothing runs can have a value of any type.
+        if (!hasCode && !type.isBasic && !elaboration.isOfFunctions(type))
+            return TypeFacts.init;
         return factsOf(*elaboration, type);
     }
 

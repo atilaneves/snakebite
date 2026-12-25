@@ -225,6 +225,14 @@ package struct TemplateScope {
             }
     }
 
+    // Only the module can use the names of the template that the text is in
+    // whose slots are `first` or after it.
+    package void makePrivate(in uint first) @nogc {
+        foreach (ref name; _names.items[ownStart.value .. $])
+            if (name.slot.value >= first)
+                name.isPrivate = true;
+    }
+
     // Goes into a block of the function that the text is in. Returns what
     // `leaveBlock` needs.
     package Position enterBlock() @nogc {

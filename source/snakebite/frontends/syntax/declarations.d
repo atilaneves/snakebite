@@ -9,7 +9,8 @@ import snakebite.frontends.syntax.numbers:
     MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Declaration, EnumConstantParts, ForeachUse, Node, Template, TypeKeyword;
+    Declaration, EnumConstantParts, ForeachUse, Node, Template,
+    TemplateParts, TypeKeyword;
 import snakebite.frontends.syntax.templates:
     declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -130,12 +131,18 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 
 // One declaration of a template or of a function.
 package void declaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: startsFunction;
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
-    // Only a use from another scope reads the visibility of a member, and
-    // this frontend has no such use.
-    while (parser.token == Keyword.private_ || parser.token == Keyword.public_)
+    const isPrivate = parser.token == Keyword.private_;
+    if (isPrivate || parser.token == Keyword.public_) {
+        const firstSlot = parser.templatePosition.numSlots;
         parser.advance;
+        declaration(parser);
+        if (isPrivate)
+            parser.makePrivate(firstSlot);
+        return;
+    }
     if (parser.accept(Token.Kind.semicolon))
         return;
     if (parser.token == Keyword.static_) {
@@ -151,16 +158,34 @@ package void declaration(ref Parser parser) @safe {
         return localImport(parser);
     if (parser.token.isName && parser.peek == Token.Kind.assign)
         return aliasAssign(parser);
-    const isLocalEnum =
-        parser.token == Keyword.enum_ && startsEnumType(parser);
+    const isInFunction = parser.templatePosition.isFunction;
+    const isLocalEnum = isInFunction && parser.token == Keyword.enum_
+        && startsEnumType(parser);
     if (!isLocalEnum && knownDeclaration(parser))
         return;
+    if (!isInFunction && startsFunction(parser))
+        return memberFunction(parser);
 
     parser.addMissing(
         "this declaration in a template or a function",
         parser.token.start,
     );
     parser.readWith!skipDeclaration;
+}
+
+
+// A function in the block of a template.
+private void memberFunction(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: functionDeclaration;
+
+    const node = parser.nextNode;
+    functionDeclaration(parser);
+    if (parser.isInvalid)
+        return;
+    const template_ =
+        parser.node(parser.parts!TemplateParts(node).record).template_;
+    setSlot(parser, node, parser.template_(template_).name);
+    parser.chainToLast(template_);
 }
 
 
@@ -462,7 +487,7 @@ private void enumType(ref Parser parser) @safe {
     parser.advance;
     if (!parser.token.isName)
         return missingInstead(parser, enum_, "an enum with no name");
-    parser.plainName;
+    const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
         // A qualifier needs parentheses here.
         if (hasBareQualifier(parser))
@@ -476,6 +501,7 @@ private void enumType(ref Parser parser) @safe {
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
     parser.expect(Token.Kind.braceClose);
+    setSlot(parser, enum_, name);
     parser.close(enum_);
 }
 

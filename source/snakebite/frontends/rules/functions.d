@@ -316,8 +316,16 @@ package bool isInferred(Lookup)(
     const template_ = elaboration.templateOf(instance);
     if (template_.block.isNone)
         return false;
-    return template_.form != Template.Form.function_
-        || elaboration.scopeOf(instance).isAbsent(template_.type);
+    const scope_ = elaboration.scopeOf(instance);
+    if (template_.form != Template.Form.function_
+            || scope_.isAbsent(template_.type))
+        return true;
+    // Of the functions in a template, dmd infers the one with its name.
+    if (template_.outer.isNone)
+        return false;
+    const outer = scope_.template_(template_.outer).name;
+    return !outer.isNone
+        && scope_.identifierOf(outer) == scope_.identifierOf(template_.name);
 }
 
 

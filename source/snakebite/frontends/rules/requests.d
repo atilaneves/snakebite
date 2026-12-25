@@ -120,6 +120,24 @@ package Meaning plainMeaning(Lookup)(
 }
 
 
+// The function that `template_`, a function with no parameters for a template,
+// is in the instance of `scope_`, or in its module. The node `node` names it.
+package Meaning functionOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in TemplateIndex template_,
+) {
+    const symbol = Symbol(
+        scope_.module_,
+        template_,
+        scope_.instance,
+        /*isAlone*/ scope_.template_(template_).isOverloaded,
+    );
+    return plainMeaning(elaboration, scope_, node, elaboration.ofSymbol(symbol));
+}
+
+
 // What `symbol` means with the arguments that are held from
 // `arguments.first` on.
 private Meaning requested(Lookup)(
@@ -327,8 +345,8 @@ private InstanceIndex sameInstance(Lookup)(
     }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
-    const isOnly = set.template_ == index && template_.nextOverload.isNone
-        && !hasSpecialisation(scope_, index);
+    const isOnly =
+        !template_.isOverloaded && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
@@ -433,12 +451,8 @@ private Meaning memberOfBlock(Lookup)(
     const member = slot.isNone
         ? Meaning.unset
         : elaboration.meaningIn(scope_, slot);
-    if (member == Meaning.unset)
-        scope_.notImplementedAt(
-            scope_.positionOf(template_.parameters),
-            "a template with no member that has its name",
-        );
-    return member;
+    // An instance can be without the member, as when it is in a `static if`.
+    return member == Meaning.unset ? Meaning(scope_.instance) : member;
 }
 
 

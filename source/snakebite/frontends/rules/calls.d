@@ -43,26 +43,37 @@ package Value callValue(Reading)(
     auto callee = calleeOf(reading, calleeNode);
     if (reading.isInvalid)
         return Value.init;
+    // Not `auto`, which is `const` here: the arguments of a template that is no
+    // function are not for the call.
+    uint firstExplicit = firstHeld;
     if (reading.node(calleeNode).kind == Node.Kind.instance
-            && isAggregateTemplate(*elaboration, callee))
+            && !isFunctionTemplate(*elaboration, callee)) {
         callee = meaningOf(*elaboration, reading.source, calleeNode);
+        firstExplicit = elaboration.numHeld;
+        // The function in the template can take the rest of the arguments of
+        // the template from the call.
+        if (!callee.isValid)
+            reading.notImplemented(node, "a call of this template");
+    }
     if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
         return structLiteral(reading, node, calleeNode, callee.type, wanted);
     if (!readArguments(reading, node, calleeNode, firstCalled))
         return Value.init;
-    return callOf(reading, node, callee, firstHeld, firstCalled);
+    return callOf(reading, node, callee, firstExplicit, firstCalled);
 }
 
 
-private bool isAggregateTemplate(Lookup)(
+// Whether `callee` is a function or a template of one. True for what is no
+// template.
+private bool isFunctionTemplate(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning callee,
 ) {
     if (!callee.isSymbol)
-        return false;
+        return true;
     const symbol = elaboration.symbolOf(callee);
     return elaboration.scopeOf(symbol.module_)
-        .template_(symbol.template_).isAggregate;
+        .template_(symbol.template_).isFunction;
 }
 
 
@@ -271,6 +282,8 @@ private Value callOf(Reading)(
         return invoked(reading, node, callee.function_, firstCalled);
     if (!callee.isSymbol)
         return reading.invalid;
+    if (!isFunctionTemplate(*elaboration, callee))
+        reading.notImplemented(node, "a call of this template");
     const called = calledMeaning(
         *elaboration,
         reading.source,
@@ -279,8 +292,6 @@ private Value callOf(Reading)(
         firstHeld,
         firstCalled,
     );
-    if (called.isValid && !called.isFunction)
-        reading.notImplemented(node, "a call of this template");
     return called.isValid
         ? invoked(reading, node, called.function_, firstCalled)
         : reading.invalid;

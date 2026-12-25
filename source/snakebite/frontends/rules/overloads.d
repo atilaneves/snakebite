@@ -66,8 +66,9 @@ package InstanceIndex choose(Lookup)(
     bool isAmbiguous;
     // Not `auto`, which is `const` here: it goes over the overloads.
     TemplateIndex template_ = set.template_;
-    for (; !template_.isNone;
-            template_ = module_.template_(template_).nextOverload) {
+    for (; !template_.isNone; template_ = set.isAlone
+            ? TemplateIndex.init
+            : module_.template_(template_).nextOverload) {
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
         const match =
@@ -78,11 +79,26 @@ package InstanceIndex choose(Lookup)(
             return InstanceIndex.init;
         if (match.get == Match.none)
             continue;
-        if (!best.isNone && module_.template_(template_).isFunction)
-            module_.notImplementedAt(
-                module_.positionOf(module_.template_(template_).calledWith),
-                "the choice between two functions that both match",
-            );
+        const areFunctions =
+            !best.isNone && module_.template_(template_).isFunction;
+        if (areFunctions)
+            checkPair(elaboration, best, instance);
+        if (areFunctions && match.get == bestMatch) {
+            const isNewBetter = !isAmbiguous
+                && isBetterFunction(elaboration, instance, best);
+            const isOldBetter = !isAmbiguous
+                && isBetterFunction(elaboration, best, instance);
+            if (isNewBetter == isOldBetter)
+                module_.notImplementedAt(
+                    module_.positionOf(
+                        module_.template_(template_).calledWith,
+                    ),
+                    "the choice between two functions that both match",
+                );
+            if (isNewBetter)
+                best = instance;
+            continue;
+        }
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
             const newMatch =
@@ -105,6 +121,87 @@ package InstanceIndex choose(Lookup)(
         bestMatch = match.get;
     }
     return isAmbiguous ? InstanceIndex.init : best;
+}
+
+
+// Stops when one of the two functions is a template: D compares how well the
+// arguments match the template first.
+private void checkPair(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex first,
+    in InstanceIndex second,
+) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    foreach (index; [first, second]) {
+        const template_ = elaboration.templateOf(index);
+        if (template_.form == Template.Form.function_)
+            continue;
+        const scope_ = elaboration.scopeOf(index);
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "the choice between a template and a function that both match",
+        );
+    }
+}
+
+
+// Whether D prefers the function `function_` to `other`, which matches the
+// arguments of a call as well: `other` can be called with the parameters of
+// `function_`, and not the other way around. The parameters of both are locals.
+private bool isBetterFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex function_,
+    in InstanceIndex other,
+) {
+    return asSpecialFunction(elaboration, function_, other)
+        > asSpecialFunction(elaboration, other, function_);
+}
+
+
+// How well `other` can be called with the parameters of `function_`.
+private Match asSpecialFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex function_,
+    in InstanceIndex other,
+) {
+    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const from = elaboration.scopeOf(function_);
+    const to = elaboration.scopeOf(other);
+    // `auto`: a loop goes over it.
+    auto given = from.calledWith(elaboration.instance(function_).template_);
+    // `auto`: each parameter can make it worse.
+    auto result = Match.exact;
+    foreach (node; to.calledWith(elaboration.instance(other).template_)) {
+        const parts = to.parts!ParameterParts(node);
+        if (given.empty)
+            return to.isAbsent(parts.default_) ? Match.none : result;
+        const argument = given.front;
+        given.popFront;
+        const isRef = to.node(node).passedAs.isRef;
+        if (isRef && !from.node(argument).passedAs.isRef)
+            return Match.none;
+        const type =
+            typeAt(elaboration, from, from.parts!ParameterParts(argument).type);
+        const match = matchOf(
+            elaboration,
+            type.get,
+            typeAt(elaboration, to, parts.type).get,
+            isRef,
+        );
+        if (match.isNull)
+            to.notImplemented(
+                node,
+                "the order of two functions that depends on a conversion",
+            );
+        result = min(result, match.get);
+        if (result == Match.none)
+            return result;
+    }
+    return given.empty ? result : Match.none;
 }
 
 

@@ -61,9 +61,8 @@ private bool checkFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
-    import snakebite.frontends.rules.functions: demandBody, readNow;
-    import snakebite.frontends.rules.meanings: Symbol;
-    import snakebite.frontends.rules.requests: plainMeaning;
+    import snakebite.frontends.rules.declarations: isValidFunction;
+    import snakebite.frontends.rules.functions: readNow;
     import snakebite.frontends.syntax.representation: Template;
 
     foreach (i; 0 .. scope_.numTemplates) {
@@ -71,16 +70,12 @@ private bool checkFunctions(Lookup)(
         const record = scope_.template_(template_);
         if (record.form != Template.Form.function_ || !record.outer.isNone)
             continue;
-        const symbol = elaboration.ofSymbol(
-            Symbol(scope_.module_, template_, scope_.instance),
-        );
-        const meaning = plainMeaning(
+        if (!isValidFunction(
             elaboration,
             scope_,
             record.calledWith,
-            symbol,
-        );
-        if (!meaning.isValid || !demandBody(elaboration, meaning.function_))
+            template_,
+        ))
             return false;
     }
     while (true) {

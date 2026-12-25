@@ -68,6 +68,94 @@ package void functionDeclaration(ref Parser parser) @safe {
 }
 
 
+// Whether a function that `functionDeclaration` reads starts at the position. A
+// template can have other declarations, which only an instance demands.
+package bool startsFunction(ref Parser parser) @safe {
+    // `auto`: the loops move it.
+    auto lexer = parser.lexerAfterToken;
+    // Not `auto`, which is `const` here: it goes from token to token.
+    Token token = parser.token;
+    // The name is the first identifier with a parenthesis after it.
+    while (true) {
+        const isName = token.isName;
+        const next = lexer.next;
+        if (isName && next == Token.Kind.parenOpen)
+            break;
+        with (Token.Kind) switch (token.kind) {
+            case at_:
+                if (!isKnownAttribute(next))
+                    return false;
+                break;
+            case semicolon, assign, comma, braceOpen, braceClose, colon, end,
+                    malformed:
+                return false;
+            case parenOpen, bracketOpen:
+                return false;
+            default:
+        }
+        const isGroup = next == Token.Kind.parenOpen
+            || next == Token.Kind.bracketOpen;
+        if (isGroup && !lexer.skipGroup)
+            return false;
+        token = isGroup ? lexer.next : next;
+    }
+    if (!hasKnownParameters(lexer))
+        return false;
+    token = lexer.next;
+    if (token == Token.Kind.parenOpen) {
+        if (!hasKnownParameters(lexer))
+            return false;
+        token = lexer.next;
+    }
+    while (token != Token.Kind.braceOpen) {
+        const isKnown = token == Token.Kind.at_
+            ? isKnownAttribute(lexer.next)
+            : token == Keyword.pure_ || token == Keyword.nothrow_;
+        const isConstraint = token == Keyword.if_
+            && lexer.next == Token.Kind.parenOpen && lexer.skipGroup;
+        if (!isKnown && !isConstraint)
+            return false;
+        token = lexer.next;
+    }
+    return true;
+}
+
+
+private bool isKnownAttribute(in Token name) @safe @nogc nothrow pure {
+    if (!name.isName)
+        return false;
+    with (Identifiers.WellKnown) switch (name.identifier.value) {
+        case safe_.value, trusted_.value, system_.value, nogc_.value,
+                property_.value:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
+// Moves `lexer` from the byte after a `(` to the one after the `)`. Returns
+// whether `parameter` reads what is between them.
+private bool hasKnownParameters(
+    ref imported!"snakebite.frontends.syntax.lexer".Lexer lexer,
+) @safe {
+    // `auto`: it moves over the parameters.
+    auto inside = lexer;
+    if (!lexer.skipGroup)
+        return false;
+    while (inside.position != lexer.position) {
+        const token = inside.next;
+        const isUnknown = token == Token.Kind.at_
+            || token == Token.Kind.ellipsis || token == Keyword.in_
+            || token == Keyword.out_ || token == Keyword.lazy_
+            || token == Keyword.final_ || token == Keyword.static_;
+        if (isUnknown)
+            return false;
+    }
+    return true;
+}
+
+
 // Stops at a token that can start only a declaration that this frontend does
 // not have. Returns whether a function can start with the token.
 private bool startsDeclaration(ref Parser parser) @safe {

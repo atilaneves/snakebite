@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.meanings:
+    InstanceIndex, Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
@@ -51,10 +52,40 @@ package Meaning memberMeaning(Lookup)(
         }
         case symbol:
             scope_.notImplemented(node, "a member of a template");
+        case container:
+            return memberOfInstance(
+                elaboration,
+                scope_,
+                node,
+                base.instance,
+                name,
+            );
         case function_, local, runtime:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
+}
+
+
+// The member `name`, which the node `node` asks for, of the instance `index`.
+private Meaning memberOfInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex index,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
+    import snakebite.frontends.rules.names: declaredIn;
+
+    if (isOfType(name))
+        return Meaning.invalid;
+    if (isOfEachType(name))
+        scope_.notImplemented(node, "this property of an instance");
+    const meaning = declaredIn(elaboration, scope_, node, index, name);
+    if (meaning == Meaning.inProgress)
+        scope_.notImplemented(node, orderOfAnalysis);
+    return meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 
 

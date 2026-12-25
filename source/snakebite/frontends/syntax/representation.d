@@ -609,7 +609,8 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     {
         final switch (kind) with (Kind) {
-            case alias_, enumConstant, template_, importedName, aggregate:
+            case alias_, enumConstant, template_, importedName, aggregate,
+                    enumType:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_, otherLiteral, string_, dollar,
@@ -619,7 +620,7 @@ package(snakebite.frontends) struct Node {
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
-                    qualified, pointer, typeof_, vector, is_, traits, enumType,
+                    qualified, pointer, typeof_, vector, is_, traits,
                     enumMember, field, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
@@ -1011,6 +1012,9 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) TemplateIndex outer;
     // The next template with the same name in the same scope, or none.
     package(snakebite.frontends) TemplateIndex nextOverload;
+    // Whether it is one of several templates with the same name in the same
+    // scope.
+    package(snakebite.frontends) bool isOverloaded;
     // The node of the first parameter. The others follow it up to
     // `parametersEnd`, and then what is below.
     package(snakebite.frontends) NodeIndex parameters;
@@ -1080,6 +1084,14 @@ package(snakebite.frontends) struct TemplateName {
     // the byte `end`.
     package uint start;
     package uint end = uint.max;
+    // Whether another module cannot use it as a member of an instance.
+    package(snakebite.frontends) bool isPrivate;
+
+    package(snakebite.frontends) bool isParameter() const
+        @safe @nogc nothrow pure
+    {
+        return kind == Kind.parameter;
+    }
 
     // Whether the text after the template's own text sees the name, and it is
     // `identifier`.
@@ -1421,6 +1433,7 @@ package(snakebite.frontends) struct Representation {
         in TemplateIndex next,
     ) @safe @nogc nothrow pure {
         _templates[index].nextOverload = next;
+        _templates[index].isOverloaded = _templates[next].isOverloaded = true;
     }
 
     // Makes `index` the overload after the last template before it that has its
@@ -1429,11 +1442,12 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         const added = _templates[index];
-        foreach_reverse (ref before; _templates.items[0 .. index.value])
-            if (before.outer == added.outer && before.name == added.name) {
-                before.nextOverload = index;
-                return;
-            }
+        foreach_reverse (i; 0 .. index.value) {
+            const before = TemplateIndex(i);
+            const item = _templates[before];
+            if (item.outer == added.outer && item.name == added.name)
+                return chainOverload(before, index);
+        }
     }
 
     // The names that the template declares.

@@ -22,17 +22,14 @@ package Meaning moduleDeclaration(Lookup)(
     in DeclarationIndex index,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.enums: declaredEnum = enumType;
     import std.conv: text;
 
     elaboration.demandDeclaration(scope_.module_, index);
     const node = scope_.declaration(index).node;
     const kind = scope_.node(node).kind;
     final switch (kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, aggregate:
+        case alias_, enumConstant, template_, aggregate, enumType:
             return declared(elaboration, scope_, node);
-        case enumType:
-            return declaredEnum(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -51,7 +48,7 @@ package Meaning moduleDeclaration(Lookup)(
 }
 
 
-// The meaning of the alias, the constant or the template at `node`.
+// The meaning of the alias, the constant, the type or the template at `node`.
 private Meaning declared(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -59,6 +56,7 @@ private Meaning declared(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: aggregateType;
+    import snakebite.frontends.rules.enums: declaredEnum = enumType;
     import std.conv: text;
 
     const kind = scope_.node(node).kind;
@@ -77,6 +75,8 @@ private Meaning declared(Lookup)(
         }
         case aggregate:
             return aggregateType(elaboration, scope_, node);
+        case enumType:
+            return declaredEnum(elaboration, scope_, node);
         case enumConstant: {
             const parts = scope_.parts!EnumConstantParts(node);
             return constantMeaning(
@@ -94,8 +94,8 @@ private Meaning declared(Lookup)(
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, is_, traits, enumType,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
+                qualified, pointer, typeof_, vector, is_, traits, enumMember,
+                field, templateParameter, aliasAssign, staticIf,
                 staticForeach, staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
@@ -211,12 +211,27 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.enums: hasValidMembers;
     import std.conv: text;
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, importedName:
+        case alias_, enumConstant, importedName:
             return declareMember(elaboration, scope_, node, isConditional);
+        case template_:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && isValidFunction(
+                    elaboration,
+                    scope_,
+                    node,
+                    templateOf(scope_, node),
+                );
+        case enumType:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && hasValidMembers(
+                    elaboration,
+                    elaboration.meaningIn(scope_, item.memberSlot).type,
+                );
         case aggregate:
             return declareMember(elaboration, scope_, node, isConditional)
                 && isValidAggregate(
@@ -255,10 +270,71 @@ package bool declareOne(Lookup)(
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                typeof_, vector, is_, traits, enumType, enumMember, field,
+                typeof_, vector, is_, traits, enumMember, field,
                 templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
+            );
+    }
+}
+
+
+// Whether the function `template_`, which the code at `node` declares, is
+// valid. True for a template, whose body only an instance has.
+package bool isValidFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.functions: demandBody;
+    import snakebite.frontends.rules.requests: functionOf;
+    import snakebite.frontends.syntax.representation: Template;
+
+    if (scope_.template_(template_).form != Template.Form.function_)
+        return true;
+    const meaning = functionOf(elaboration, scope_, node, template_);
+    if (!meaning.isValid)
+        return false;
+    if (scope_.template_(template_).isOverloaded)
+        checkParameters(elaboration, scope_, node, template_);
+    return demandBody(elaboration, meaning.function_);
+}
+
+
+// Stops when another function with the name of `template_` has parameters of
+// the same types: dmd refuses some of these.
+private void checkParameters(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.requests: functionOf;
+    import snakebite.frontends.syntax.representation: Template;
+    import std.algorithm.comparison: equal;
+    import std.algorithm.iteration: map;
+
+    auto typesOf(in TemplateIndex index) {
+        const meaning = functionOf(elaboration, scope_, node, index);
+        if (!meaning.isValid)
+            scope_.notImplemented(node, "an overload that is not valid");
+        const function_ = elaboration.functionAt(meaning.function_);
+        const first = function_.firstParameter;
+        return elaboration.parameters
+            .items[first .. first + function_.numParameters]
+            .map!(parameter => parameter.type);
+    }
+
+    // Not `auto`, which is `const` here: it goes over the overloads.
+    TemplateIndex next = scope_.template_(template_).nextOverload;
+    for (; !next.isNone; next = scope_.template_(next).nextOverload) {
+        const isPlain =
+            scope_.template_(next).form == Template.Form.function_;
+        if (isPlain && typesOf(template_).equal(typesOf(next)))
+            scope_.notImplemented(
+                node,
+                "two functions with the same name and parameters",
             );
     }
 }

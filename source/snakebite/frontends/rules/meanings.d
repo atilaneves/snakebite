@@ -42,6 +42,9 @@ package(snakebite.frontends) struct Meaning {
         // An expression whose value is known only when the program runs. All
         // that is known of it is its type and whether it has an address.
         runtime,
+        // Something that only has members with names: an instance of a
+        // template that has no member with its own name.
+        container,
     }
 
     private enum Absence : uint {
@@ -51,7 +54,7 @@ package(snakebite.frontends) struct Meaning {
         inProgress,
     }
 
-    private enum uint numIndexBits = 29;
+    private enum uint numIndexBits = 28;
     // The kind, and then the `Absence`, the number of the type, or the place
     // of the item in `Meanings`.
     private uint _bits;
@@ -125,6 +128,21 @@ package(snakebite.frontends) struct Meaning {
 
     package bool isRuntime() const @safe @nogc nothrow pure {
         return kind == Kind.runtime;
+    }
+
+    package this(in InstanceIndex instance) @safe @nogc nothrow pure {
+        this(Kind.container, instance.value);
+    }
+
+    package bool isContainer() const @safe @nogc nothrow pure {
+        return kind == Kind.container;
+    }
+
+    // The instance that the container is.
+    package InstanceIndex instance() const @safe @nogc nothrow pure
+    in (isContainer)
+    {
+        return InstanceIndex(index);
     }
 
     package FunctionIndex function_() const @safe @nogc nothrow pure

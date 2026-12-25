@@ -183,6 +183,10 @@ package(snakebite.frontends) struct Parser {
         _templates.hide(slot, token.start);
     }
 
+    package void makePrivate(in uint firstSlot) {
+        _templates.makePrivate(firstSlot);
+    }
+
     package bool isInInnermostBlock(in IdentifierNumber identifier) const {
         return _templates.isInBlock(identifier);
     }

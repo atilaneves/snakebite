@@ -88,6 +88,37 @@ private Meaning meaningAround(Lookup)(
 }
 
 
+// What `identifier`, which the node `node` of `user` names, means as a member
+// of the instance `index`, or `Meaning.unset` when the instance has no such
+// member. The parameters of the template are no members.
+package Meaning declaredIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope user,
+    in NodeIndex node,
+    in InstanceIndex index,
+    in IdentifierNumber identifier,
+) {
+    const scope_ = elaboration.scopeOf(index);
+    const template_ = elaboration.instance(index).template_;
+    foreach (name; scope_.namesOf(template_)) {
+        if (!name.isVisibleAs(identifier))
+            continue;
+        if (name.isParameter)
+            return Meaning.unset;
+        if (name.isPrivate && user.module_ != scope_.module_)
+            user.notImplemented(node, "a private member of an instance");
+    }
+    foreach (item; scope_.tree(scope_.bodyOf(template_))) {
+        if (item.kind != Node.Kind.importedName)
+            continue;
+        const binding = scope_.declaration(item.importedDeclaration);
+        if (scope_.identifierOf(binding.name) == identifier)
+            user.notImplemented(node, "a member that is an import");
+    }
+    return meaningAround(elaboration, index, identifier);
+}
+
+
 // What `name`, which `node` uses, means at the level of the module of
 // `scope_`.
 package Meaning moduleMeaning(Lookup)(
