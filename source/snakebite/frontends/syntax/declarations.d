@@ -56,6 +56,8 @@ package void conditionInParentheses(ref Parser parser) @safe {
 package void moduleDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.mixins:
         moduleMixin, startsMixedText, templateMixin;
+    import snakebite.frontends.syntax.moduleblocks:
+        moduleStaticForeach, moduleStaticIf;
     import snakebite.frontends.syntax.skimmer: readImport;
 
     if (parser.token == Keyword.import_) {
@@ -66,6 +68,11 @@ package void moduleDeclaration(ref Parser parser) @safe {
         staticAssert(parser);
         return;
     }
+    if (parser.token == Keyword.static_ && parser.peek == Keyword.if_)
+        return moduleStaticIf(parser);
+    if (parser.token == Keyword.static_ && (parser.peek == Keyword.foreach_
+            || parser.peek == Keyword.foreach_reverse_))
+        return moduleStaticForeach(parser);
     if (startsMixedText(parser)) {
         moduleMixin(parser);
         return;
@@ -248,7 +255,7 @@ private void blockOrDeclaration(ref Parser parser) @safe {
 
 // Adds a parent for a declaration that starts with two keywords, and goes
 // after them.
-private NodeIndex openAfterTwoKeywords(
+package NodeIndex openAfterTwoKeywords(
     ref Parser parser,
     in Node.Kind kind,
 ) @safe {
@@ -271,7 +278,7 @@ private void staticIf(ref Parser parser) @safe {
 }
 
 
-private void staticForeach(ref Parser parser) @safe {
+package void staticForeach(ref Parser parser) @safe {
     if (parser.templatePosition.isFunction && !hasPlainLoopNames(parser)) {
         parser.addMissing(typedLoopName, parser.token.start);
         return parser.skipStatement;

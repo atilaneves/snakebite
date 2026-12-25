@@ -90,6 +90,8 @@ package(snakebite.frontends) struct Scope {
 //     `around`;
 //   `readMixedDeclarations(module_, mixin_, around, text)`: the same for one
 //     with statements or declarations;
+//   `readBranch(module_, branch, isTaken)`: reads a branch of a `static if` of
+//     a module of the program; the result says whether the text is valid;
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
 // It has also what the code of the functions needs:
@@ -450,10 +452,25 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _moduleMixins.items;
     }
 
+    // Reads the branch at `branch` of a `static if` of the module. The result
+    // says whether the text is valid.
+    package auto readBranch(
+        in ModuleIndex module_,
+        in NodeIndex branch,
+        in bool isTaken,
+    ) {
+        return _lookup.readBranch(module_, branch, isTaken);
+    }
+
+    // A part of the module that can declare names was read.
+    package void endWaiting(in ModuleIndex module_) {
+        --_lookup.syntaxOf(module_).numWaitingMixins;
+    }
+
     // Adds `index`, a mixin of a template at the level of its module.
     package void addModuleMixin(in InstanceIndex index) {
         _moduleMixins.put(index);
-        --_lookup.syntaxOf(mixinOf(index).module_).numWaitingMixins;
+        endWaiting(mixinOf(index).module_);
     }
 
     // The name `identifier` in the module, which gets it when it is new.

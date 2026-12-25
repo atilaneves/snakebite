@@ -157,8 +157,7 @@ package(snakebite.frontends) MixedText parseMixedDeclarations(
     in char[] text,
 ) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilEnd;
-    import snakebite.frontends.syntax.templates:
-        addTemplate, bindInBlock, finish;
+    import snakebite.frontends.syntax.templates: addTemplate;
 
     startMixed(parser, mixin_, around, text);
     if (around.isNone) {
@@ -172,26 +171,44 @@ package(snakebite.frontends) MixedText parseMixedDeclarations(
         ? Template.Form.mixedStatements
         : Template.Form.mixedDeclarations;
     const template_ = addTemplate(parser, form, /*name*/ NameIndex.init);
+    const body_ = isInFunction
+        ? blockOf!statementsUntilEnd(parser, template_)
+        : blockOf!declarationsUntilEnd(parser, template_);
+    return endMixed(parser)
+        ? MixedText(body_, template_)
+        : MixedText.init;
+}
+
+
+private void statementsUntilEnd(ref Parser parser) @safe {
+    parser.statementsUntilEnd;
+}
+
+
+// Reads the block of `template_`, a new template with no parameters, from the
+// position on with `read`. Returns the node of it.
+package NodeIndex blockOf(alias read)(
+    ref Parser parser,
+    in TemplateIndex template_,
+) @safe {
+    import snakebite.frontends.syntax.templates: bindInBlock, finish;
+
     // Not `auto`, which is `const` here: it gets its block.
     Template record = parser.template_(template_);
     record.block = parser.addBlock(Block(parser.token.start));
     parser.setTemplate(template_, record);
-    parser.enterTemplate(template_);
+    const outer = parser.enterTemplate(template_);
     parser.startBlock(record.block);
     const body_ = parser.open(Node.Kind.compound);
-    if (isInFunction)
-        parser.statementsUntilEnd;
-    else
-        declarationsUntilEnd(parser);
+    read(parser);
     if (!parser.isInvalid) {
         parser.close(body_);
-        if (!isInFunction)
+        if (!record.isFunction)
             bindInBlock(parser, body_);
     }
     finish(parser);
-    return endMixed(parser)
-        ? MixedText(body_, template_)
-        : MixedText.init;
+    parser.leaveTemplate(outer);
+    return body_;
 }
 
 

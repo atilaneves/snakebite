@@ -394,6 +394,9 @@ private bool declareMember(Lookup)(
     if (isTemplate && !first.isNone
             && scope_.node(first).kind == Node.Kind.template_)
         return true;
+    // The one for each element of a loop is an overload too.
+    if (isTemplate)
+        scope_.notImplemented(node, "overloads that a loop declares");
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
         scope_.notImplemented(node, "a second declaration of this name");

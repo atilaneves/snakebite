@@ -376,6 +376,16 @@ package(snakebite.frontends) struct Modules {
         );
     }
 
+    package(snakebite.frontends) Validity readBranch(
+        in ModuleIndex module_,
+        in NodeIndex branch,
+        in bool isTaken,
+    ) {
+        import snakebite.frontends.syntax.moduleblocks: parseBranch;
+
+        return parseBranch(_modules[module_]._parser, branch, isTaken);
+    }
+
     // The files of the compiler have no error, so this frontend does not know
     // the syntax of what is at `position`.
     private static void mustBeValid(

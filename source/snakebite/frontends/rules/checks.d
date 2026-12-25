@@ -10,6 +10,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Declaration, Extent, Node;
+import std.typecons: Nullable;
 
 
 // Checks a module of the program: D checks each declaration of one, also when
@@ -101,12 +102,15 @@ private bool areValid(Lookup)(
 
     foreach (node; scope_.topLevelNodes(start, end)) {
         const kind = scope_.node(node).kind;
-        const isTemplate = kind == Node.Kind.templateMixin;
-        if (!isTemplate && kind != Node.Kind.mixinDeclaration)
+        const isStaticIf = kind == Node.Kind.staticIf;
+        const addsNames = isStaticIf || kind == Node.Kind.templateMixin
+            || kind == Node.Kind.mixinDeclaration;
+        if (!addsNames)
             continue;
         if (!areValidBefore(scope_.positionOf(node)))
             return false;
-        const isValid = isTemplate
+        const isInstance = !isStaticIf && isOfTemplate(scope_, node);
+        const isValid = isInstance
             ? declareTemplate(elaboration, scope_, node)
             : isValidMixin(elaboration, scope_, node);
         if (!isValid)
@@ -116,8 +120,18 @@ private bool areValid(Lookup)(
 }
 
 
-// Adds the declarations of the text of the mixin at `node` to the module, and
-// checks them.
+// Whether the declarations of the mixin at `node` are those of an instance of
+// a template, and not of the module.
+private bool isOfTemplate(in Scope scope_, in NodeIndex node) @safe {
+    import snakebite.frontends.rules.mixins: blockAt;
+
+    return scope_.node(node).kind == Node.Kind.templateMixin
+        || !blockAt(scope_, node).isNone;
+}
+
+
+// Adds the declarations of the text of the mixin at `node`, or of a `static if`,
+// to the module, and checks them.
 private bool isValidMixin(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -125,11 +139,42 @@ private bool isValidMixin(Lookup)(
 ) {
     import snakebite.frontends.rules.mixins: declareInModule;
 
-    const start = declareInModule(elaboration, scope_, node);
+    const start = scope_.node(node).kind == Node.Kind.staticIf
+        ? declareBranch(elaboration, scope_, node)
+        : declareInModule(elaboration, scope_, node);
     return !start.isNull
         && isReadable(elaboration, scope_, start.get)
         && hasNewNames(elaboration, scope_, node, start.get)
         && areValid(elaboration, scope_, start.get);
+}
+
+
+// Reads the branches of the `static if` at `node`. D adds the declarations of
+// one of them to the module. Returns the place where they start, or null when
+// the `static if` is not valid.
+private Nullable!Extent declareBranch(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: staticCondition;
+    import snakebite.frontends.syntax.representation: StaticIfParts;
+    import std.typecons: nullable;
+
+    const parts = scope_.parts!StaticIfParts(node);
+    const truth = staticCondition(elaboration, scope_, parts.condition);
+    if (truth.isNull)
+        return Nullable!Extent.init;
+    elaboration.endWaiting(scope_.module_);
+    const start = scope_.end;
+    bool isValid(in NodeIndex branch, in bool isTaken) {
+        return scope_.isAbsent(branch)
+            || elaboration.readBranch(scope_.module_, branch, isTaken)
+                == Validity.valid;
+    }
+    return isValid(parts.body_, truth.get) && isValid(parts.else_, !truth.get)
+        ? nullable!Extent(start)
+        : Nullable!Extent.init;
 }
 
 
@@ -143,6 +188,7 @@ private bool hasNewNames(Lookup)(
     in Extent start,
 ) {
     import snakebite.frontends.rules.meanings: Meaning;
+    import snakebite.frontends.rules.mixins: isAloneInModule;
 
     foreach (index; start.declarationsTo(scope_.end)) {
         const declaration = scope_.declaration(index);
@@ -153,6 +199,8 @@ private bool hasNewNames(Lookup)(
         for (; other != index; other = scope_.declaration(other).next)
             if (isConflict(scope_, scope_.declaration(other), declaration))
                 return false;
+        if (!isAloneInModule(elaboration, scope_, node, declaration))
+            return false;
         const known =
             elaboration.meaningOfName(scope_.module_, declaration.name);
         if (known == Meaning.unset)
@@ -364,38 +412,47 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex module_,
 ) {
-    import snakebite.frontends.rules.meanings: FunctionIndex;
+    import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
+    import snakebite.frontends.rules.mixins: mixedInModule;
     import snakebite.frontends.rules.names: moduleMeaningAt;
     import snakebite.frontends.rules.requests: plainFunction;
     import snakebite.frontends.syntax.representation: Template;
 
+    enum identifier = Identifiers.WellKnown.main_;
     const scope_ = elaboration.scopeOf(module_);
-    const index = scope_.declarationOf(Identifiers.WellKnown.main_);
-    if (index.isNone)
-        return FunctionIndex.init;
-    const declaration = scope_.declaration(index);
-    const symbol = moduleMeaningAt(
-        elaboration,
-        scope_,
-        declaration.name,
-        declaration.start,
-    );
+    const index = scope_.declarationOf(identifier);
+    const symbol = index.isNone
+        ? mixedInModule(elaboration, scope_, identifier)
+        : moduleMeaningAt(
+            elaboration,
+            scope_,
+            scope_.declaration(index).name,
+            scope_.declaration(index).start,
+        );
+    const isSecond = !index.isNone
+        && mixedInModule(elaboration, scope_, identifier) != Meaning.unset;
+    if (isSecond)
+        scope_.notImplemented(
+            scope_.declaration(index).node,
+            "two functions with the name `main`",
+        );
     if (!symbol.isSymbol)
         return FunctionIndex.init;
     // `int main()() {}` is a template and no entry point.
     const set = elaboration.symbolOf(symbol);
-    const template_ = scope_.template_(set.template_);
+    const user = elaboration.scopeOf(set.module_);
+    const template_ = user.template_(set.template_);
     if (template_.form != Template.Form.function_)
         return FunctionIndex.init;
     if (!template_.nextOverload.isNone)
-        scope_.notImplemented(
-            declaration.node,
+        user.notImplemented(
+            template_.calledWith,
             "two functions with the name `main`",
         );
     const meaning = plainFunction(
         elaboration,
-        scope_,
-        declaration.node,
+        user,
+        template_.calledWith,
         set,
         set.template_,
     );
