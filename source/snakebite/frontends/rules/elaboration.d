@@ -125,7 +125,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // The template of the instance `index`.
-    package Template templateOf(in InstanceIndex index) {
+    package ref const(Template) templateOf(in InstanceIndex index) {
         const item = _instances.instance(index);
         return scopeOf(item.module_).template_(item.template_);
     }

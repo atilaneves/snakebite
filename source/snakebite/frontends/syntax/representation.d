@@ -991,9 +991,10 @@ package(snakebite.frontends) struct Representation {
         return paths.items[item.firstPart .. item.firstPart + item.numParts];
     }
 
-    package(snakebite.frontends) Template template_(in TemplateIndex index)
-        const @safe @nogc nothrow pure
-    {
+    // By reference: most of its users read one field, and a record is large.
+    package(snakebite.frontends) ref const(Template) template_(
+        in TemplateIndex index,
+    ) const return @safe @nogc nothrow pure {
         return templates[index];
     }
 
