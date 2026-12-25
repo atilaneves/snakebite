@@ -1,8 +1,23 @@
-// D evaluates the operands of an operator and the arguments of a call from
-// left to right. The rules write no code for an operand that is a variable:
-// its value stays where it is, and an instruction reads it there later. Before
-// the rules read what comes after such an operand, they ask this module to
-// load what the code after it can change, or what it can keep from failing.
+// The order in which the parts of an expression run. It is the one of the code
+// that dmd makes, from its glue layer (`e2ir.d`) and its backend:
+//
+// - An operator and a call run their operands from left to right (`optelem` of
+//   `cgelem.d`, `visitCall`). An operand counts as it is when its turn comes.
+//   So does the base of an index of a pointer (`visitIndex`).
+// - The place that an assignment changes, the base of a slice and the left one
+//   of two arrays under `==` run first only when they have an effect: `el_same`
+//   of `elem.d` makes a temporary for such an expression. Another expression
+//   is read where the code uses it, which is after the other part (`cdeq`,
+//   `visitSlice`, `visitEqual`).
+// - The base of an index that has a check runs after the index, because the
+//   check comes first and has the length on its right (`visitIndex`).
+// - The right one of two structs that `memcmp` compares runs first
+//   (`visitIdentity`: the arguments of that call run from the last one on).
+//
+// The rules write no code for an operand that is a variable: its value stays
+// where it is, and an instruction reads it there later. When a part has to run
+// after one that follows it in the source, the rules take back its code and
+// read it again.
 module snakebite.frontends.rules.order;
 
 
@@ -13,8 +28,18 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, DotParts, Node, Operator;
+    BasicType, DotParts, Node, OperandParts, Operator;
 import std.typecons: nullable, Nullable;
+
+
+// Whether dmd can run an operand that has no effect and can fail, a division,
+// before the operand on its left.
+package enum Division {
+    inOrder,
+    // `optelem` changes the sides of an operator that permits it, so that the
+    // operand with the longer code runs first.
+    first,
+}
 
 
 // The operand `value`, whose value counts, for use after the code of the
@@ -23,38 +48,29 @@ package Value heldBefore(Reading)(
     ref Reading reading,
     in Value value,
     in NodeIndex later,
+    in Division division = Division.inOrder,
 ) {
     if (!value.isShared)
         return reading.settled(value);
     const canFail = value.access != Access.direct;
     const isLoaded = canAssign(reading, later)
-        || (canFail && canStop(reading, later));
+        || (canFail && canStop(reading, later, division));
     return isLoaded ? reading.owned(value) : value;
 }
 
 
-// As above, for an argument. A division after it fails after the load of the
-// argument.
-package Value heldForCall(Reading)(
+// Whether the program can show which of the expressions at `first` and `later`
+// runs first. The code uses a variable and a number where they are.
+package bool isOrderSeen(Reading)(
     ref Reading reading,
-    in Value value,
+    in NodeIndex first,
     in NodeIndex later,
 ) {
-    const canFail = value.isShared && value.access != Access.direct;
-    return canFail && canDivide(reading, later)
-        ? reading.owned(value)
-        : heldBefore(reading, value, later);
-}
-
-
-private bool canDivide(Reading)(ref Reading reading, in NodeIndex node) {
-    const item = reading.node(node);
-    const hasOperator =
-        item.kind == Node.Kind.binary || item.kind == Node.Kind.assign;
-    if (hasOperator && (item.operator == Operator.divide
-            || item.operator == Operator.modulo))
-        return true;
-    return anyChild!canDivide(reading, node);
+    const kind = reading.node(first).kind;
+    return Reading.hasCode
+        && kind != Node.Kind.slot && kind != Node.Kind.integer
+        && (canAssign(reading, later)
+            || canStop(reading, later, Division.inOrder));
 }
 
 
@@ -84,17 +100,30 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // Whether the code of the expression at `node` can end the program or the
-// function in another way than a load from a null pointer does.
-private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
+// function in another way than a load from a null pointer does. `division` says
+// if a division counts.
+private bool canStop(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Division division,
+) {
+    bool anyPart() {
+        foreach (child; reading.children(node))
+            if (canStop(reading, child, division))
+                return true;
+        return false;
+    }
+
     final switch (reading.node(node).kind) with (Node.Kind) {
-        // A division can fail, but dmd and ldc do not agree on the order of
-        // that and of the load of the other operand.
         case integer, boolean, null_, otherLiteral, string_, slot, dollar,
                 basicType:
             return false;
-        case binary, unary, conditional, cast_, andAnd, orOr, not, assign,
-                prefixStep, postfixStep, addressOf, dereference:
-            return anyChild!canStop(reading, node);
+        case binary, assign:
+            return (division == Division.inOrder && canDivide(reading, node))
+                || anyPart;
+        case unary, conditional, cast_, andAnd, orOr, not, prefixStep,
+                postfixStep, addressOf, dereference:
+            return anyPart;
         case dot:
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
@@ -111,6 +140,16 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
         case Node.Kind.expression:
             return true;
     }
+}
+
+
+// Whether the operator at `node` is a division that can fail. One by a number
+// in the source cannot.
+private bool canDivide(Reading)(ref Reading reading, in NodeIndex node) {
+    const operator = reading.node(node).operator;
+    return (operator == Operator.divide || operator == Operator.modulo)
+        && reading.node(reading.parts!OperandParts(node).right).kind
+            != Node.Kind.integer;
 }
 
 
@@ -135,7 +174,7 @@ package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
 // The type of the expression at `node` when it is a variable, or a field, the
 // length or the pointer of one. Null for each other expression: an `a.b` can
 // also be a call.
-package Nullable!Type partType(Reading)(
+private Nullable!Type partType(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {

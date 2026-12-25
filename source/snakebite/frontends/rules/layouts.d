@@ -172,7 +172,7 @@ package Type innermost(ref TypeTable types, Type type) @safe nothrow pure {
 
 
 // Whether a value of `type`, which is no static array, can refer to memory.
-package bool canHoldAddress(Lookup)(
+private bool canHoldAddress(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {

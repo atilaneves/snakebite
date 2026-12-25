@@ -124,9 +124,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
-    // What the code of the functions that the rules are reading reads and
-    // changes, the innermost function last.
-    package Column!(imported!"snakebite.frontends.rules.touches".Touch) touches;
     // The attributes of the function or the function literal that the rules are
     // reading, or none for an instance that is not in it. An expression that
     // only a test reads has to keep them, but not in a `typeof`.

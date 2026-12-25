@@ -88,13 +88,13 @@ package struct Reading(Lookup, Writer) {
     // How many calls the code has that dmd takes as able to throw. It takes a
     // call of a function in its own body as one that cannot.
     private size_t _numThrowing;
+    // How many checks the code has that call a hook when they fail.
+    private size_t _numChecks;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
     // How many operations such parts have that dmd refuses when it folds them.
     private size_t _numUnfoldable;
-    // The first one of this code in `Elaboration.touches`.
-    package uint firstTouch;
 
     package this(
         Elaboration!Lookup* elaboration,
@@ -104,7 +104,6 @@ package struct Reading(Lookup, Writer) {
         _elaboration = elaboration;
         this.source = source;
         this.writer = writer;
-        firstTouch = elaboration.touches.length;
     }
 
     package Elaboration!Lookup* elaboration() {
@@ -212,10 +211,17 @@ package struct Reading(Lookup, Writer) {
         private size_t _numEffects;
         private size_t _numPureCalls;
         private size_t _numThrowing;
+        private size_t _numChecks;
     }
 
     package Mark mark() {
-        return Mark(writer.mark, _numEffects, _numPureCalls, _numThrowing);
+        return Mark(
+            writer.mark,
+            _numEffects,
+            _numPureCalls,
+            _numThrowing,
+            _numChecks,
+        );
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
@@ -224,6 +230,21 @@ package struct Reading(Lookup, Writer) {
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
+        _numChecks = mark._numChecks;
+    }
+
+    // Whether there is an instruction since `mark`.
+    package bool hasCodeSince(in Mark mark) const @safe @nogc nothrow pure {
+        return writer.numInstructions != mark._code.numInstructions;
+    }
+
+    // Whether the code since `mark` is an expression that `el_same` of dmd
+    // evaluates one time, before its first use: it has an assignment, a call or
+    // a check of a range. dmd evaluates another expression at each use.
+    package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
+        return _numEffects != mark._numEffects
+            || _numPureCalls != mark._numPureCalls
+            || _numChecks != mark._numChecks;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -258,6 +279,11 @@ package struct Reading(Lookup, Writer) {
     // The code gets a call of a function that can throw.
     package void addThrow() @safe @nogc nothrow pure {
         ++_numThrowing;
+    }
+
+    // The code gets a check that calls a hook when it fails.
+    package void addCheck() @safe @nogc nothrow pure {
+        ++_numChecks;
     }
 
     // The code gets an operation with a side effect.
