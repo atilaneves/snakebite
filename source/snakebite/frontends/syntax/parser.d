@@ -235,7 +235,11 @@ package(snakebite.frontends) struct Parser {
     // Makes the nodes from `first` to the last one the children of a node of
     // `kind`.
     package void wrap(in NodeIndex first, in Node.Kind kind) {
-        _nodes.wrap(first, Node.ofKind(kind));
+        wrap(first, Node.ofKind(kind));
+    }
+
+    package void wrap(in NodeIndex first, in Node parent) {
+        _nodes.wrap(first, parent);
     }
 
     // Takes back the nodes from `first` on, which are not in an expression.
@@ -941,12 +945,16 @@ package(snakebite.frontends) struct Parser {
             if (level < weakest)
                 break;
             if (operator.get == Operator.multiply && isPointerSuffix) {
-                noteType(first);
+                notePointer(first);
                 pointerSuffix(this, first);
                 if (isInvalid)
                     break;
                 if (token == Token.Kind.bracketOpen)
-                    postfixes(first, /*isAfterName*/ false);
+                    postfixes(
+                        first,
+                        /*isAfterName*/ false,
+                        /*isInParentheses*/ false,
+                    );
                 continue;
             }
             // `a < b < c` is not D.
@@ -964,6 +972,7 @@ package(snakebite.frontends) struct Parser {
             // operand: `a - b - c` is `(a - b) - c`.
             const isRightComparison = binary(cast(Level) (level + 1));
             _nodes.endLate(parent);
+            noteExpression(first);
             // `a & b < c` needs parentheses.
             if (level < Level.comparison && (isComparison || isRightComparison))
                 fail;
@@ -981,7 +990,15 @@ package(snakebite.frontends) struct Parser {
     // An operator cannot come after a type.
     private void failIfType(in NodeIndex first) {
         if (_possibleType._isType && first == _possibleType._first)
-            fail;
+            failAtPointer(_possibleType._canBeProduct);
+    }
+
+    // The type before the position cannot be there. `canBeProduct` says
+    // whether it can also be a product: see `PossibleType._canBeProduct`.
+    private void failAtPointer(in bool canBeProduct) {
+        if (canBeProduct)
+            missing("a product with an array literal");
+        fail;
     }
 
     // The nodes from `first` on are an expression, not a type.
@@ -997,19 +1014,35 @@ package(snakebite.frontends) struct Parser {
         _possibleType._isType = true;
     }
 
-    // Whether the `*` makes a pointer type of what is before it: then the
-    // token after it, and after each `*` that follows it, starts no operand.
-    private bool isPointerSuffix() {
+    // The nodes from `first` on are the type that the `*` at the position makes
+    // a pointer of.
+    private void notePointer(in NodeIndex first) {
+        const canBeProduct = tokenAfterStars == Token.Kind.bracketOpen;
+        if (first != _possibleType._first)
+            return failAtPointer(canBeProduct);
+        _possibleType._isType = true;
+        _possibleType._canBeProduct =
+            _possibleType._canBeProduct || canBeProduct;
+    }
+
+    // The token after the `*` at the position and each `*` that follows it.
+    private Token tokenAfterStars() {
         // `auto`: the loop moves both.
         auto lexer = lexerAfterToken;
         auto next = lexer.next;
         while (next == Token.Kind.star)
             next = lexer.next;
-        with (Token.Kind) switch (next.kind) {
+        return next;
+    }
+
+    // Whether the `*` makes a pointer type of what is before it: then the
+    // token after it, and after each `*` that follows it, starts no operand.
+    private bool isPointerSuffix() {
+        with (Token.Kind) switch (tokenAfterStars.kind) {
             case parenClose, comma, semicolon, bracketClose, assign, equal,
                 notEqual, colon, andAnd, orOr:
                 return true;
-            // No operand of `*` is an array literal.
+            // See `PossibleType._canBeProduct`.
             case bracketOpen:
                 return true;
             default:
@@ -1053,6 +1086,7 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.parenClose);
         nested!unary;
         _nodes.close(cast_);
+        noteExpression(cast_);
     }
 
     private void prefix(in Node.Kind kind, in Operator operator) {
@@ -1060,21 +1094,30 @@ package(snakebite.frontends) struct Parser {
         advance;
         nested!unary;
         _nodes.close(parent);
+        noteExpression(parent);
     }
 
     private void postfix() {
         const first = _nodes.next;
         const isName = token.isName || token == Token.Kind.dot;
+        const isInParentheses = token == Token.Kind.parenOpen;
+        const isExpression = isInParentheses || startsNoType(token);
         const isTypeOrName = primary == Primary.typeOrFreeName;
-        postfixes(first, isName);
+        if (isExpression)
+            noteExpression(first);
+        postfixes(first, isName, isInParentheses);
         if (isTypeOrName && token.isName)
             missing("a declaration with a type that is not a basic type");
     }
 
     // What follows the expression or the type whose nodes start at `first`.
     // `isAfterName` says whether it ends with a name: only then can a `!` with
-    // arguments follow.
-    package void postfixes(in NodeIndex first, bool isAfterName) {
+    // arguments follow. `isInParentheses` says whether it is in parentheses.
+    package void postfixes(
+        in NodeIndex first,
+        bool isAfterName,
+        bool isInParentheses,
+    ) {
         while (true) {
             with (Token.Kind) switch (token.kind) {
                 case increment:
@@ -1094,12 +1137,17 @@ package(snakebite.frontends) struct Parser {
                     failIfType(first);
                     dotSuffix(this, first);
                     isAfterName = true;
+                    isInParentheses = false;
                     continue;
                 case bracketOpen:
                     if (first == _possibleType._first)
-                        bracketSuffix(this, first);
+                        bracketSuffix(this, first, isInParentheses);
                     else
-                        bracketSuffix!(Parser.wholeAssignment)(this, first);
+                        bracketSuffix!(Parser.wholeAssignment)(
+                            this,
+                            first,
+                            isInParentheses,
+                        );
                     break;
                 case bang: {
                     // `a !is b` and `a !in b` are comparisons.
@@ -1120,6 +1168,7 @@ package(snakebite.frontends) struct Parser {
                     return;
             }
             isAfterName = false;
+            isInParentheses = false;
         }
     }
 
@@ -1296,7 +1345,7 @@ package(snakebite.frontends) struct Parser {
         if (_possibleType._isType && isStep)
             missing("a `++` or a `--` after a type");
         if (_possibleType._isType && token != Token.Kind.dot)
-            fail;
+            failAtPointer(_possibleType._canBeProduct);
     }
 
     private enum functionLiteralText = "a function literal";
@@ -1384,6 +1433,24 @@ private struct PossibleType {
     private bool _isInParentheses;
     // Whether what was read has a qualifier or a `*` of a type.
     private bool _isType;
+    // Whether D reads it as a product when it is a part of an expression: `a *
+    // [b]` is the type "array of pointers", or a product with an array literal.
+    private bool _canBeProduct;
+}
+
+
+// Whether `token` starts an expression that cannot be the start of a type.
+private bool startsNoType(in Token token) @safe @nogc nothrow pure {
+    with (Token.Kind) switch (token.kind) {
+        case integer, floating, character, string_, dollar, bracketOpen,
+                braceOpen:
+            return true;
+        case identifier:
+            return token == Keyword.is_ || token == Keyword.null_
+                || token == Keyword.true_ || token == Keyword.false_;
+        default:
+            return false;
+    }
 }
 
 

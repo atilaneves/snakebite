@@ -8,8 +8,10 @@ import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
-import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
-import snakebite.frontends.syntax.representation: Node, Template;
+import snakebite.frontends.syntax.numbers:
+    MemberSlot, NodeIndex, TemplateIndex;
+import snakebite.frontends.syntax.representation:
+    Node, Template, TemplateParameterParts;
 
 
 // What the template with arguments at `node` means. The search for an instance
@@ -185,13 +187,14 @@ private InstanceIndex sameInstance(Lookup)(
         elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
-    const isOnly = set.template_ == index && template_.nextOverload.isNone;
+    const isOnly = set.template_ == index && template_.nextOverload.isNone
+        && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
 
-    // The arguments that the template has are not those of the request, so
-    // the key says that the choice was made.
+    // The arguments that the template has can be others than those of the
+    // request, so the key says that the choice was made.
     const alone = elaboration.ofSymbol(
         Symbol(set.module_, index, set.instance, /*isAlone*/ true),
     );
@@ -200,6 +203,21 @@ private InstanceIndex sameInstance(Lookup)(
     return own == chosen && isOnly
         ? requestedBefore(elaboration, symbol, first, chosen)
         : own;
+}
+
+
+// Whether a parameter of the template `index` has a specialisation. Then an
+// argument is not what the parameter means: with `template A(T : T*)`, the
+// parameter of `A!(int**)` is `int*`, and `A!(int*)` is another instance.
+private bool hasSpecialisation(in Scope scope_, in TemplateIndex index)
+    @safe @nogc nothrow pure
+{
+    foreach (node; scope_.parametersOf(index)) {
+        const parts = scope_.parts!TemplateParameterParts(node);
+        if (!scope_.isAbsent(parts.specialisation))
+            return true;
+    }
+    return false;
 }
 
 

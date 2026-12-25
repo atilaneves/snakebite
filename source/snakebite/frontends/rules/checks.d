@@ -135,7 +135,7 @@ private bool isValidNow(Lookup)(
     import snakebite.frontends.rules.aggregates: hasValidFields, isInItself;
     import snakebite.frontends.rules.declarations: hasValidParameters;
     import snakebite.frontends.rules.enums: hasValidMembers;
-    import snakebite.frontends.rules.names: moduleMeaningAt;
+    import snakebite.frontends.rules.names: checkMissingName, moduleMeaningAt;
     import std.conv: text;
 
     // Nothing reads the name of an import until a use of it.
@@ -144,17 +144,28 @@ private bool isValidNow(Lookup)(
     const kind = declaration.import_.isNone
         ? scope_.node(declaration.node).kind
         : Node.Kind.importedName;
-    // The reading of its body checks a function.
-    if (kind == Node.Kind.function_)
+    // The reading of its body checks a function. The rules for functions
+    // cannot say yet if two with one name have the same parameters, which is an
+    // error.
+    if (kind == Node.Kind.function_) {
+        if (!declaration.next.isNone)
+            scope_.notImplementedAt(
+                declaration.start,
+                "two functions with one name",
+            );
         return true;
+    }
     const meaning = moduleMeaningAt(
         elaboration,
         scope_,
         declaration.name,
         declaration.start,
     );
-    if (!meaning.isValid)
+    if (!meaning.isValid) {
+        if (kind == Node.Kind.importedName)
+            checkMissingName(scope_, declaration);
         return false;
+    }
     final switch (kind) with (Node.Kind) {
         case template_:
             return hasValidParameters(elaboration, scope_, declaration.node);

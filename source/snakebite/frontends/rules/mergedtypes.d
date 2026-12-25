@@ -88,11 +88,9 @@ private struct Inner {
 }
 
 
-private Inner withoutQualifiers(in Scope scope_, in NodeIndex node)
+private Inner withoutQualifiers(in Scope scope_, NodeIndex part)
     @safe @nogc nothrow pure
 {
-    // Not `auto`, which is `const` here: the loop goes to the inner types.
-    NodeIndex part = node;
     Qualifiers qualifiers;
     while (scope_.node(part).kind == Node.Kind.qualified) {
         qualifiers = combined(qualifiers, scope_.node(part).qualifiers);
@@ -154,11 +152,10 @@ private noreturn stopAtKeys(in Scope scope_, in NodeIndex node) @safe {
 }
 
 
-// Stops when the type at `node`, which has a qualifier, has an associative
+// Stops when the type at `part`, which has a qualifier, has an associative
 // array in it whose keys dmd does not change: see `stopAtKeys`.
-package void checkTables(in Scope scope_, in NodeIndex node) @safe {
-    // Not `auto`, which is `const` here: they go to the inner types.
-    NodeIndex part = node;
+package void checkTables(in Scope scope_, NodeIndex part) @safe {
+    // Not `auto`, which is `const` here: the inner types change it.
     Qualifiers outer;
     bool isInside;
     while (true) {
@@ -169,7 +166,7 @@ package void checkTables(in Scope scope_, in NodeIndex node) @safe {
                 break;
             case Node.Kind.index:
                 if (isInside)
-                    isMerged(scope_, part, outer);
+                    checkTable(scope_, part, outer);
                 goto case;
             case pointer:
             case Node.Kind.slice:
@@ -191,4 +188,17 @@ package void checkTables(in Scope scope_, in NodeIndex node) @safe {
         }
         part = scope_.firstChild(part);
     }
+}
+
+
+// Stops when this frontend does not know what dmd makes of the array type at
+// `node`, such as for the keys of `stopAtKeys`. `outer` has the qualifiers that
+// are around it.
+private void checkTable(
+    in Scope scope_,
+    in NodeIndex node,
+    in Qualifiers outer,
+) @safe {
+    // The question stops at such a type. Its answer has no use here.
+    isMerged(scope_, node, outer);
 }

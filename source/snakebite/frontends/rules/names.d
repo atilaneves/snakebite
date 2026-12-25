@@ -179,8 +179,11 @@ private Meaning declaredMeaning(Lookup)(
                 lastTemplate = elaboration.symbolOf(meaning).template_;
             continue;
         }
-        // Two imports can give the same thing to a name.
-        if (isFirstImported && !declaration.import_.isNone && result == meaning)
+        // Two imports can give the same thing to a name, but not each thing:
+        // dmd refuses the same constant.
+        const isSame = isFirstImported && !declaration.import_.isNone
+            && result == meaning;
+        if (isSame && !meaning.isValue)
             continue;
         if (!result.isValid || !meaning.isValid)
             return Meaning.invalid;
@@ -239,6 +242,21 @@ package Meaning boundMeaning(Lookup)(
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier);
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
+}
+
+
+// `binding` names something that the imported module does not have. Stops when
+// the import has another name: dmd says nothing of the error when a test such
+// as an `is()` was the first to use a name of the import.
+package void checkMissingName(in Scope scope_, in Declaration binding) @safe {
+    foreach (index; scope_.declarationIndices) {
+        const other = scope_.declaration(index);
+        if (other.import_ == binding.import_ && other.start != binding.start)
+            scope_.notImplementedAt(
+                binding.start,
+                "a name that the imported module does not have",
+            );
+    }
 }
 
 

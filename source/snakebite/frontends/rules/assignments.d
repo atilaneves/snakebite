@@ -6,7 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.expressions:
-    castTo, converted, lastOperand, variableValue;
+    castTo, converted, lastOperand, localAt, variableValue;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -31,7 +31,7 @@ private LocalIndex targetOf(Lookup, Writer)(
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case local:
-            return item.local;
+            return localAt(reading, node);
         case name:
             if (reading.functionOf(item.name) !is null)
                 reading.notImplemented(

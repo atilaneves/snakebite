@@ -515,11 +515,11 @@ private bool isUnsigned(in BasicType type) @safe @nogc nothrow pure {
 
 // The bits that a value of `type` can have.
 private ulong maskOf(in BasicType type) @safe @nogc nothrow pure {
+    import core.stdc.limits: CHAR_BIT;
     import snakebite.frontends.rules.types: factsOf;
 
     if (type == BasicType.bool_)
         return 1;
-    enum bitsPerByte = 8;
-    const numUnusedBits = bitsPerByte * (ulong.sizeof - type.factsOf.size);
+    const numUnusedBits = CHAR_BIT * (ulong.sizeof - type.factsOf.size);
     return ulong.max >> numUnusedBits;
 }

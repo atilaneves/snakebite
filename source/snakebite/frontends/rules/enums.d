@@ -164,6 +164,10 @@ private Meaning valueWhere(Lookup, IsWanted)(
     auto next = startsAtZero(elaboration, base)
         ? nullable(0UL)
         : Nullable!ulong.init;
+    // Of the type of the member. A value in the source gives a member those of
+    // the type of the values. A member with no value has the ones of the member
+    // before it, and the first member has none.
+    Qualifiers qualifiers;
     foreach (member; members.nodes) {
         const valueNode = scope_.parts!EnumMemberParts(member).value;
         if (!scope_.isAbsent(valueNode)) {
@@ -178,14 +182,14 @@ private Meaning valueWhere(Lookup, IsWanted)(
             if (!value.isValue)
                 return Meaning.invalid;
             next = elaboration.valueOf(value).bits;
+            qualifiers = base.qualifiers;
         } else if (next.isNull)
             scope_.notImplemented(
                 member,
                 "an enum member whose value does not follow from another one",
             );
         if (isWanted(nameOfMember(scope_, member))) {
-            const type =
-                elaboration.qualified(enum_.unqualified, base.qualifiers);
+            const type = elaboration.qualified(enum_.unqualified, qualifiers);
             return elaboration.ofValue(TypedValue(type, next.get));
         }
         next = following(base, next.get);

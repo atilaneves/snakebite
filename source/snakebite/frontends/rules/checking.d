@@ -231,8 +231,7 @@ private struct Operands(Lookup) {
         import snakebite.frontends.rules.compiletime: checkOperand, meaningOf;
 
         const meaning = meaningOf(*_elaboration, _scope, node);
-        if (meaning.isType)
-            checkOperand(*_elaboration, _scope, meaning.type, node);
+        checkOperand(_scope, meaning, node);
         if (meaning.isValue)
             _areQualified = _areQualified || _elaboration
                 .valueOf(meaning).type.qualifiers != Qualifiers.none;

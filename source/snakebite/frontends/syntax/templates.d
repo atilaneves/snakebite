@@ -53,17 +53,15 @@ private void finish(ref Parser parser, in NodeIndex first) @safe {
 }
 
 
-// Gives each name from `first` to `end` that the template declares its slot:
+// Gives each name from `index` to `end` that the template declares its slot:
 // the declaration comes after the use. `depth` templates are between the nodes
 // and the template.
 private void bindLaterNames(
     ref Parser parser,
-    in NodeIndex first,
+    NodeIndex index,
     in NodeIndex end,
     in uint depth,
 ) @safe {
-    // Not `auto`, which is `const` here: it goes over the nodes.
-    NodeIndex index = first;
     while (index != end) {
         const node = parser.node(index);
         if (node.kind == Node.Kind.template_) {

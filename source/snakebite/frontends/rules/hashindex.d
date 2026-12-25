@@ -34,10 +34,7 @@ package struct HashIndex(Index) {
     }
 
     // The item with the hash `hash` that `isWanted` says yes to, or none.
-    package Index find(IsWanted)(
-        in uint hash,
-        scope IsWanted isWanted,
-    ) const {
+    package Index find(IsWanted)(in uint hash, scope IsWanted isWanted) const {
         const mask = _slots.length - 1;
         // `auto`: it goes from slot to slot.
         auto place = hash & mask;
@@ -82,6 +79,7 @@ package struct HashIndex(Index) {
 // The hash of the fields of `item`. Each is an integer, an enum, or a struct
 // with one integer.
 package uint hashOf(T)(in T item) @safe @nogc nothrow pure {
+    import core.stdc.limits: CHAR_BIT;
     import snakebite.frontends.syntax.numbertable: mixed;
 
     uint hash;
@@ -90,8 +88,7 @@ package uint hashOf(T)(in T item) @safe @nogc nothrow pure {
             hash = mixed(hash, hashOf(field));
         else {
             hash = mixed(hash, cast(uint) field);
-            enum bitsPerByte = 8;
-            enum numLowBits = bitsPerByte * uint.sizeof;
+            enum numLowBits = CHAR_BIT * uint.sizeof;
             static if (field.sizeof > uint.sizeof)
                 hash = mixed(hash, cast(uint) (field >> numLowBits));
         }

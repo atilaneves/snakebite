@@ -111,7 +111,7 @@ package bool basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
             pointerSuffix(parser, first);
             kind = Node.Kind.pointer;
         } else if (parser.token == Token.Kind.bracketOpen)
-            kind = bracketSuffix(parser, first);
+            kind = bracketSuffix(parser, first, /*isInParentheses*/ false);
         else
             return kind == Node.Kind.index;
     }
@@ -133,7 +133,8 @@ private void suffixes(
                 hasMembers = false;
                 break;
             case bracketOpen:
-                const kind = bracketSuffix(parser, first);
+                const kind =
+                    bracketSuffix(parser, first, /*isInParentheses*/ false);
                 // It can be an item of a sequence, but `a[]` is an array.
                 hasMembers = hasMembers && kind == Node.Kind.index;
                 break;
@@ -245,11 +246,12 @@ private void functionLiteralWithParameters(ref Parser parser) @safe {
 }
 
 
-// `[]`, `[a .. b]` or `[a]`. `readFirst` reads the `a`. Returns the kind
-// of the node.
+// `[]`, `[a .. b]` or `[a]`. `readFirst` reads the `a`. `isInParentheses` says
+// whether what is before it is in parentheses. Returns the kind of the node.
 package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
     ref Parser parser,
     in NodeIndex first,
+    in bool isInParentheses,
 ) @safe {
     parser.advance;
     // `auto`: a `..` changes it.
@@ -268,7 +270,10 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
             parser.missing("an index with more than one part");
     }
     parser.expect(Token.Kind.bracketClose);
-    parser.wrap(first, kind);
+    // `(a)[b]` and `a[b].c` are no types.
+    const isInExpression =
+        isInParentheses || parser.token == Token.Kind.dot;
+    parser.wrap(first, Node.ofBrackets(kind, isInExpression));
     return kind;
 }
 

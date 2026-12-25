@@ -37,7 +37,7 @@ package Value expression(Lookup, Writer)(
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
         case local:
-            return variableValue(reading, item.local);
+            return variableValue(reading, localAt(reading, node));
         case name:
             if (reading.functionOf(item.name) !is null)
                 reading.notImplemented(node, "a call with no parentheses");
@@ -222,6 +222,22 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
     if (value.isChoice && !value.range.fits(type))
         range.isExact = false;
     return range;
+}
+
+
+// The variable of the function that the name at `node` is.
+package LocalIndex localAt(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
+    // The reading of an expression that nothing runs is not the one of the
+    // function, and it does not have the variables.
+    if (!reading.hasCode)
+        reading.notImplemented(
+            node,
+            "a variable in an expression that nothing runs",
+        );
+    return reading.node(node).local;
 }
 
 

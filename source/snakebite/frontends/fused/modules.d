@@ -118,6 +118,14 @@ package struct Modules {
         return _modules[module_]._syntax;
     }
 
+    package(snakebite.frontends) void chainOverload(
+        in ModuleIndex module_,
+        in TemplateIndex template_,
+        in TemplateIndex next,
+    ) @safe @nogc nothrow pure {
+        syntaxOf(module_).chainOverload(template_, next);
+    }
+
     package(snakebite.frontends) ModuleIndex objectModule() {
         import snakebite.failure.report: SnakebiteException;
 
