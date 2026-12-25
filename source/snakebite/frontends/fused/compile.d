@@ -216,7 +216,9 @@ private struct Compilation {
     }
 
     // The address of the name of the source file, as a C string.
-    package(snakebite.frontends) Address fileNameAddress(in ModuleIndex module_) {
+    package(snakebite.frontends) Address fileNameAddress(
+        in ModuleIndex module_,
+    ) {
         import snakebite.native.address: Target;
 
         while (_fileNames.length <= module_.value)

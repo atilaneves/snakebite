@@ -32,8 +32,9 @@ package void functionDeclaration(ref Parser parser) @safe {
     if (hasType) {
         if (!startsDeclaration(parser))
             return parser.fail;
-        // It qualifies the function and not its type, and only a member can have
-        // one. dmd refuses a template with it only when something uses it.
+        // It qualifies the function and not its type, and only a member can
+        // have one. dmd refuses a template with it only when something
+        // uses it.
         if (hasBareQualifier(parser))
             parser.missing("a qualifier of a function");
         // The parameters are after the type, and it can use them.
