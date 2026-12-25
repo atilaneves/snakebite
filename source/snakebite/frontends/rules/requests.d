@@ -231,8 +231,8 @@ private Meaning resultOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.declarations: constantMeaning;
+    import snakebite.frontends.rules.declarations:
+        aliasedMeaning, constantMeaning;
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
@@ -245,7 +245,7 @@ private Meaning resultOf(Lookup)(
                 template_.value,
             );
         case alias_:
-            return meaningOf(elaboration, scope_, template_.value);
+            return aliasedMeaning(elaboration, scope_, template_.value);
         case block:
             return memberOfBlock(elaboration, scope_, template_.numSlots);
     }
@@ -260,9 +260,17 @@ private Meaning memberOfBlock(Lookup)(
     in Scope scope_,
     in uint numSlots,
 ) {
-    if (!declaresBlock(elaboration, scope_, numSlots))
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.declarations: argumentAliasOf;
+
+    readBlock(elaboration, scope_, numSlots);
+    const index = elaboration.instance(scope_.instance).template_;
+    const argumentAlias = argumentAliasOf(scope_, index);
+    if (!argumentAlias.isNone)
+        return meaningOf(elaboration, scope_, argumentAlias);
+    if (!declaresBlock(elaboration, scope_))
         return Meaning.invalid;
-    const template_ = elaboration.templateOf(scope_.instance);
+    const template_ = scope_.template_(index);
     const slot = template_.eponymousSlot;
     const member = slot.isNone
         ? Meaning.unset
@@ -276,20 +284,30 @@ private Meaning memberOfBlock(Lookup)(
 }
 
 
-// Reads the declarations in the block of the template for the instance of
-// `scope_`, which has `numSlots` slots. Returns whether they are valid.
-private bool declaresBlock(Lookup)(
+// Parses the block of the template of the instance of `scope_` if nothing did
+// before. The instance has `numSlots` slots; it gets one for each name in the
+// block.
+private void readBlock(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in uint numSlots,
 ) {
+    const index = elaboration.instance(scope_.instance).template_;
+    elaboration.demandBody(scope_.module_, index);
+    const newNumSlots = scope_.template_(index).numSlots;
+    elaboration.extend(scope_.instance, numSlots, newNumSlots);
+}
+
+
+// Whether the declarations in the block of the template, which is parsed, are
+// valid for the instance of `scope_`.
+private bool declaresBlock(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
     import snakebite.frontends.rules.declarations: declare;
 
     const index = elaboration.instance(scope_.instance).template_;
-    elaboration.demandBody(scope_.module_, index);
-    // The parse of the block gives the template more slots.
-    const newNumSlots = scope_.template_(index).numSlots;
-    elaboration.extend(scope_.instance, numSlots, newNumSlots);
     return declare(elaboration, scope_, scope_.bodyOf(index));
 }
 
@@ -309,9 +327,7 @@ package bool isValidLiteral(Lookup)(
         outer: scope_.instance,
     };
     const index = elaboration.addInstance(made, /*numSlots*/ 0);
-    return declaresBlock(
-        elaboration,
-        elaboration.scopeOf(index),
-        /*numSlots*/ 0,
-    );
+    const inner = elaboration.scopeOf(index);
+    readBlock(elaboration, inner, /*numSlots*/ 0);
+    return declaresBlock(elaboration, inner);
 }

@@ -47,6 +47,8 @@ package(snakebite.frontends) struct Scope {
 //   `areInOnePackage(first, second)`: whether two modules are;
 //   `spellingOf(identifier)`: the text of an identifier, for a message;
 //   `isReserved(identifier)`: whether D keeps it for the compiler;
+//   `startsModuleName(identifier)`: whether it is the first part of the name
+//     of a module that the compile read or that such a module imports;
 //   `demandDeclaration(module_, declaration)`,
 //   `demandCondition(module_, condition)`,
 //   `demandBody(module_, template_)`: read the text of an item if nothing
@@ -370,6 +372,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package bool isReserved(in IdentifierNumber identifier) const {
         return _lookup.isReserved(identifier);
+    }
+
+    package bool startsModuleName(in IdentifierNumber identifier) const {
+        return _lookup.startsModuleName(identifier);
     }
 
     package void demandDeclaration(

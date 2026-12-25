@@ -29,7 +29,8 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
             elaboration.stopAt(scope_, node);
 
     foreach (index; scope_.importIndices)
-        if (!elaboration.hasImported(module_, index))
+        if (!scope_.import_(index).isLocal
+                && !elaboration.hasImported(module_, index))
             return Validity.invalid;
     foreach (index; scope_.declarationIndices)
         if (!isValid(elaboration, scope_, scope_.declaration(index)))
@@ -51,10 +52,14 @@ private bool isValid(Lookup)(
     in Declaration declaration,
 ) {
     import snakebite.frontends.rules.aggregates: isInItself;
+    import snakebite.frontends.rules.declarations: hasValidParameters;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.names: moduleMeaningAt;
 
     const isBinding = !declaration.import_.isNone;
+    // The instances of the template around it bind the name.
+    if (isBinding && scope_.import_(declaration.import_).isLocal)
+        return true;
     // The rest is a name before a `=` in an import, which nothing reads until
     // a use of it.
     if (declaration.node.isNone && !isBinding)
@@ -73,6 +78,8 @@ private bool isValid(Lookup)(
     );
     if (!meaning.isValid)
         return false;
+    if (kind == Node.Kind.template_)
+        return hasValidParameters(elaboration, scope_, declaration.node);
     if (kind == Node.Kind.enumType)
         return hasValidMembers(elaboration, meaning.type);
     return kind != Node.Kind.aggregate

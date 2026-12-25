@@ -921,6 +921,8 @@ package(snakebite.frontends) struct Parser {
                 break;
             if (operator.get == Operator.multiply && isPointerSuffix) {
                 pointerSuffix(this, first);
+                if (_token == Token.Kind.bracketOpen)
+                    postfixes(first, /*isAfterName*/ false);
                 continue;
             }
             // `a < b < c` is not D.
@@ -1016,14 +1018,17 @@ package(snakebite.frontends) struct Parser {
 
     private void postfix() {
         const first = _nodes.next;
+        const isName = _token.isName || _token == Token.Kind.dot;
         const isTypeOrName = primary == Primary.typeOrFreeName;
-        postfixes(first);
+        postfixes(first, isName);
         if (isTypeOrName && _token.isName)
             missing("a declaration with a type that is not a basic type");
     }
 
     // What follows the expression or the type whose nodes start at `first`.
-    package void postfixes(in NodeIndex first) {
+    // `isAfterName` says whether it ends with a name: only then can a `!` with
+    // arguments follow.
+    package void postfixes(in NodeIndex first, bool isAfterName) {
         while (true) {
             with (Token.Kind) switch (_token.kind) {
                 case increment:
@@ -1040,7 +1045,8 @@ package(snakebite.frontends) struct Parser {
                     break;
                 case dot:
                     dotSuffix(this, first);
-                    break;
+                    isAfterName = true;
+                    continue;
                 case bracketOpen:
                     bracketSuffix(this, first);
                     break;
@@ -1049,6 +1055,8 @@ package(snakebite.frontends) struct Parser {
                     const next = peek;
                     if (next == Keyword.is_ || next == Keyword.in_)
                         return;
+                    if (!isAfterName)
+                        return fail;
                     instanceSuffix(this, first);
                     break;
                 }
@@ -1060,6 +1068,7 @@ package(snakebite.frontends) struct Parser {
                         missing("the type of a function");
                     return;
             }
+            isAfterName = false;
         }
     }
 

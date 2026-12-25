@@ -78,7 +78,9 @@ package void type(ref Parser parser) @safe {
         return parser.close(qualified);
     }
 
-    if (parser.token.isName || parser.token == Token.Kind.dot)
+    const isName = parser.token.isName || parser.token == Token.Kind.dot;
+    const isTypeof = parser.token == Keyword.typeof_;
+    if (isName || parser.token == Keyword.__traits_)
         parser.singleArgument;
     else if (startsType(parser.token))
         basicPart(parser);
@@ -87,7 +89,7 @@ package void type(ref Parser parser) @safe {
         parser.missingAtToken;
     else
         parser.fail;
-    suffixes(parser, first);
+    suffixes(parser, first, isName, isName || isTypeof);
 }
 
 
@@ -99,19 +101,35 @@ package bool hasBareQualifier(ref Parser parser) @safe {
 }
 
 
-private void suffixes(ref Parser parser, in NodeIndex first) @safe {
+// `isAfterName` says whether the type before them ends with a name: only then
+// can a `!` follow. `hasMembers` says whether a `.` can follow.
+private void suffixes(
+    ref Parser parser,
+    in NodeIndex first,
+    bool isAfterName,
+    bool hasMembers,
+) @safe {
     while (true) {
         with (Token.Kind) switch (parser.token.kind) {
             case star:
                 pointerSuffix(parser, first);
+                hasMembers = false;
                 break;
             case bracketOpen:
                 bracketSuffix(parser, first);
+                // It can be an item of a sequence, but `a[]` is an array.
+                const kind = parser.syntax.node(first).kind;
+                hasMembers = hasMembers && kind == Node.Kind.index;
                 break;
             case dot:
+                if (!hasMembers)
+                    return parser.fail;
                 dotSuffix(parser, first);
-                break;
+                isAfterName = true;
+                continue;
             case bang:
+                if (!isAfterName)
+                    return parser.fail;
                 instanceSuffix(parser, first);
                 break;
             default:
@@ -120,6 +138,7 @@ private void suffixes(ref Parser parser, in NodeIndex first) @safe {
                     parser.missing("the type of a function");
                 return;
         }
+        isAfterName = false;
     }
 }
 
@@ -172,8 +191,40 @@ private void typeofPart(ref Parser parser) @safe {
 package void pointerSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     parser.wrap(first, Node.Kind.pointer);
-    if (parser.token == Token.Kind.bracketOpen)
-        parser.postfixes(first);
+}
+
+
+// What an `alias` declaration gives a name to: a type, or something that dmd
+// parses as one. An expression is possible only as a function.
+package void aliased(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.braceOpen)
+        return parser.typeOrAssignment;
+    if (parser.token == Token.Kind.parenOpen || parser.peek == Token.Kind.arrow)
+        return functionLiteralWithParameters(parser);
+    parser.wholeType;
+    if (parser.token == Token.Kind.parenOpen)
+        parser.missing("the type of a function");
+}
+
+
+// A function literal starts with the token at the position, or the text is not
+// valid.
+private void functionLiteralWithParameters(ref Parser parser) @safe {
+    // `auto`: the loop moves both.
+    auto lexer = parser.lexerAfterToken;
+    auto next = parser.token;
+    uint numOpen;
+    do {
+        numOpen += next == Token.Kind.parenOpen;
+        numOpen -= next == Token.Kind.parenClose;
+        next = lexer.next;
+    } while (numOpen != 0 && next != Token.Kind.end);
+    const isFunction = next == Token.Kind.arrow
+        || next == Token.Kind.braceOpen || next == Token.Kind.at_
+        || next.isKeyword;
+    if (isFunction)
+        parser.missing("a function literal with parameters");
+    parser.fail;
 }
 
 
@@ -222,4 +273,10 @@ package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
     } else
         parser.singleArgument;
     parser.wrap(first, Node.Kind.instance);
+    // `a!b!c` is an error, but `a!b !is c` is not.
+    if (parser.token == Token.Kind.bang) {
+        const next = parser.peek;
+        if (next != Keyword.is_ && next != Keyword.in_)
+            parser.fail;
+    }
 }

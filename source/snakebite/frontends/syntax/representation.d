@@ -828,6 +828,11 @@ package(snakebite.frontends) struct Import {
     // Whether each public name of the module is visible with no name of the
     // module before it.
     package(snakebite.frontends) bool isOpen;
+    // Whether the source gives the module another name: `import a = b;`.
+    package bool isRenamed;
+    // Whether it is in a template. dmd looks for the module only when an
+    // instance needs it.
+    package(snakebite.frontends) bool isLocal;
     // The innermost condition around it, or none.
     package(snakebite.frontends) ConditionIndex condition;
     // The parts of the name of the module, in `Representation`.

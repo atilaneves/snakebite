@@ -397,6 +397,7 @@ private struct Skimmer {
             start: _token.start,
             isPublic: context.isPublicImport,
             isOpen: true,
+            isLocal: _isLocal,
             condition: context.condition,
             firstPart: _syntax.paths.length,
         };
@@ -405,8 +406,10 @@ private struct Skimmer {
             advance;
             if (accept(Token.Kind.assign)) {
                 // The name before it is one for the module.
-                declare(context, part.identifier, import_.start);
+                if (!_isLocal)
+                    declare(context, part.identifier, import_.start);
                 import_.isOpen = false;
+                import_.isRenamed = true;
                 _syntax.paths.put(_token.identifier);
                 advance;
             } else

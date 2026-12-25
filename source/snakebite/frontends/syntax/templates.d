@@ -11,6 +11,7 @@ import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Node, ParameterUse, SlotUse, Template;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import snakebite.frontends.syntax.types: aliased;
 
 
 // Reads the block of `template_`.
@@ -123,8 +124,9 @@ package MemberSlot declaredSlot(
 ) @safe {
     const own = parser.templates.ownSlotOf(identifier);
     if (!own.isNone) {
+        // In the block it hides the parameter.
         if (isParameter(parser, own))
-            parser.fail;
+            parser.missing("a member with the name of a parameter");
         return own;
     }
     const around = parser.templates.find(identifier);
@@ -143,6 +145,18 @@ package MemberSlot newSlot(
     if (parser.templates.isFull)
         parser.missing("a template with more than 4096 names");
     return parser.templates.add(identifier);
+}
+
+
+// Gives a new slot to `identifier`, a parameter of the template that the text is
+// in.
+private MemberSlot parameterSlot(
+    ref Parser parser,
+    in IdentifierNumber identifier,
+) @safe {
+    if (!parser.templates.ownSlotOf(identifier).isNone)
+        parser.fail;
+    return newSlot(parser, identifier);
 }
 
 
@@ -243,7 +257,7 @@ package TemplateIndex templateDeclaration(
 
     record.parameters = parser.nextNode;
     parser.expect(Token.Kind.parenOpen);
-    const list = parameters!newSlot(parser);
+    const list = parameters!parameterSlot(parser);
     parser.expect(Token.Kind.parenClose);
     record.numParameters = list.numParameters;
     record.isVariadic = list.isVariadic;
@@ -276,14 +290,25 @@ package TemplateIndex templateDeclaration(
     else {
         parser.expect(Token.Kind.assign);
         record.value = parser.nextNode;
-        parser.typeOrAssignment;
-        parser.expect(Token.Kind.semicolon);
+        if (form == Template.Form.alias_)
+            parser.aliased;
+        else
+            parser.typeOrAssignment;
+        endOfDeclaration(parser);
     }
 
     parser.syntax.templates[template_] = record;
     finish(parser, record.parameters);
     parser.templates.leave(outer);
     return template_;
+}
+
+
+// The `;` after a value that a declaration gives a name to.
+package void endOfDeclaration(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.comma)
+        parser.missing("two names in one declaration");
+    parser.expect(Token.Kind.semicolon);
 }
 
 
@@ -368,12 +393,14 @@ private ParameterUse parameter(alias slotOf)(
     use.slot = slotOf(parser, identifier);
     if (parser.accept(Token.Kind.ellipsis))
         use.kind = ParameterUse.Kind.sequence;
-    if (parser.accept(Token.Kind.colon))
-        parser.typeOrConditional;
+    if (use.kind != ParameterUse.Kind.sequence
+            && parser.accept(Token.Kind.colon))
+        specialisation(parser, use.kind);
     else
         parser.absent;
-    if (parser.accept(Token.Kind.assign))
-        parser.typeOrAssignment;
+    if (use.kind != ParameterUse.Kind.sequence
+            && parser.accept(Token.Kind.assign))
+        defaultArgument(parser, use.kind);
     else
         parser.absent;
     parser.syntax.nodes[parameter].parameterUse = use;
@@ -381,6 +408,26 @@ private ParameterUse parameter(alias slotOf)(
     if (!parser.isInvalid)
         bindUses(parser, first, identifier, use.slot);
     return use;
+}
+
+
+private void specialisation(ref Parser parser, in ParameterUse.Kind kind)
+    @safe
+{
+    if (kind == ParameterUse.Kind.type)
+        parser.wholeType;
+    else
+        parser.typeOrConditional;
+}
+
+
+private void defaultArgument(ref Parser parser, in ParameterUse.Kind kind)
+    @safe
+{
+    if (kind == ParameterUse.Kind.value)
+        parser.typeOrAssignment;
+    else
+        specialisation(parser, kind);
 }
 
 

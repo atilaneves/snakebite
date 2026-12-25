@@ -63,6 +63,25 @@ package Meaning memberMeaning(Lookup)(
 }
 
 
+// Whether `a.b` at `node` is a member of an enum, and not a property.
+package bool isEnumMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.enums: memberOf;
+    import snakebite.frontends.syntax.representation: DotParts;
+
+    const parts = scope_.parts!DotParts(node);
+    const base = meaningOf(elaboration, scope_, parts.base);
+    if (!base.isType || elaboration.kindOf(base.type) != TypeTable.Kind.enum_)
+        return false;
+    const name = scope_.identifierAt(parts.name);
+    return memberOf(elaboration, base.type, name) != Meaning.unset;
+}
+
+
 private Meaning ofType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,

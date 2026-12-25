@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Declaration, SlotUse, Visibility;
+    Declaration, Node, SlotUse, Visibility;
 
 
 private enum orderOfAnalysis =
@@ -128,6 +128,8 @@ private Meaning found(Lookup)(
         scope_.notImplementedAt(position, hiddenName);
 
     const identifier = scope_.identifierOf(name);
+    if (elaboration.startsModuleName(identifier))
+        scope_.notImplementedAt(position, "the name of a module or a package");
     const imported =
         importedMeaning(elaboration, module_, identifier, OnlyPublic.no);
     if (imported != Meaning.unset)
@@ -162,6 +164,9 @@ private Meaning declaredMeaning(Lookup)(
 
     // `auto`: a declaration gives it a value.
     auto result = Meaning.unset;
+    // The first declaration, and the last template.
+    bool isFirstTemplate;
+    bool isFirstImported;
     TemplateIndex lastTemplate;
     // `auto`: it goes to each declaration.
     auto index = module_.declarationOf(name);
@@ -172,18 +177,24 @@ private Meaning declaredMeaning(Lookup)(
         const meaning = declaration.import_.isNone
             ? moduleDeclaration(elaboration, module_, index)
             : boundMeaning(elaboration, module_, declaration);
-        if (result == Meaning.unset || result == meaning) {
+        // The parse of the declaration gave it a node.
+        const isTemplate = declaration.import_.isNone
+            && declaresTemplate(module_, module_.declaration(index));
+        if (result == Meaning.unset) {
             result = meaning;
-            if (meaning.isSymbol)
+            isFirstTemplate = isTemplate;
+            isFirstImported = !declaration.import_.isNone;
+            if (isTemplate)
                 lastTemplate = elaboration.symbolOf(meaning).template_;
             continue;
         }
+        // Two imports can give the same thing to a name.
+        if (isFirstImported && !declaration.import_.isNone
+                && result == meaning)
+            continue;
         if (!result.isValid || !meaning.isValid)
             return Meaning.invalid;
-        const areOverloads = result.isSymbol && meaning.isSymbol
-            && declaration.import_.isNone
-            && elaboration.symbolOf(result).module_ == module_.module_;
-        if (!areOverloads)
+        if (!isFirstTemplate || !isTemplate)
             module_.notImplementedAt(
                 declaration.start,
                 "two declarations of one name",
@@ -193,6 +204,13 @@ private Meaning declaredMeaning(Lookup)(
         lastTemplate = next;
     }
     return result;
+}
+
+
+private bool declaresTemplate(in Scope module_, in Declaration declaration)
+    @safe @nogc nothrow pure
+{
+    return module_.node(declaration.node).kind == Node.Kind.template_;
 }
 
 

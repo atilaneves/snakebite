@@ -11,8 +11,9 @@ import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, Node, Template, TypeKeyword;
 import snakebite.frontends.syntax.templates:
-    declaredSlot, newSlot, templateDeclaration;
+    declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import snakebite.frontends.syntax.types: aliased;
 import std.typecons: Nullable;
 
 
@@ -259,19 +260,23 @@ private void localImport(ref Parser parser) @safe {
     const firstImport = syntax.imports.length;
     const firstName = syntax.declarations.length;
     parser.readWith!readLocalImport;
+    const template_ = parser.templates.position.template_;
     foreach (i; firstName .. syntax.declarations.length) {
         const index = DeclarationIndex(i);
         const bound = syntax.declaration(index);
+        // For dmd, the template has no member with its name then.
+        if (bound.name == syntax.template_(template_).name)
+            parser.missing("an import that binds the name of the template");
         const slot = declaredSlot(parser, syntax.identifierOf(bound.name));
         parser.add(Node.ofImportedName(slot, index), bound.start);
     }
     foreach (ref import_; syntax.imports.items[firstImport .. $]) {
-        if (!import_.isOpen)
+        if (!import_.isOpen && !import_.isRenamed)
             continue;
         // It gives names to the template only.
         import_.isOpen = false;
         parser.addMissing(
-            "an import of all names of a module in a template",
+            "an import of a full module in a template",
             position,
         );
     }
@@ -321,9 +326,9 @@ private void aliasDeclaration(ref Parser parser) @safe {
     if (parser.token == Token.Kind.parenOpen)
         return templateAfterName(parser, Template.Form.alias_, alias_, name);
     parser.expect(Token.Kind.assign);
-    parser.typeOrAssignment;
+    parser.aliased;
     setSlot(parser, alias_, name);
-    parser.expect(Token.Kind.semicolon);
+    endOfDeclaration(parser);
     parser.close(alias_);
 }
 
@@ -428,9 +433,7 @@ private void enumDeclaration(ref Parser parser) @safe {
     parser.expect(Token.Kind.assign);
     parser.typeOrAssignment;
     setSlot(parser, enum_, name);
-    if (parser.token == Token.Kind.comma)
-        parser.missing("two constants in one declaration");
-    parser.expect(Token.Kind.semicolon);
+    endOfDeclaration(parser);
     parser.close(enum_);
 }
 

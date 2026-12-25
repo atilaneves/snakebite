@@ -42,6 +42,8 @@ package struct Modules {
     private Column!(Loaded*, ModuleIndex) _modules;
     // The module `object`, or none when nothing asked for it yet.
     private ModuleIndex _object;
+    // The name of the program when its source has no `module` declaration.
+    private IdentifierNumber _rootFileName;
 
     // The program is in the file `fileName`. The compile has the version
     // identifiers `versionIdentifiers`.
@@ -51,8 +53,11 @@ package struct Modules {
         in string[] importPaths,
         in string[] versionIdentifiers,
     ) {
+        import std.path: baseName, stripExtension;
+
         _identifiers = identifiers;
         _importPaths = importPaths;
+        _rootFileName = identifiers.numberOf(fileName.baseName.stripExtension);
         // `auto`: it gets the version identifiers.
         auto versions = new Versions.Set;
         foreach (spelling; versionIdentifiers) {
@@ -194,6 +199,27 @@ package struct Modules {
         in IdentifierNumber identifier,
     ) const @safe @nogc nothrow pure {
         return _identifiers.isReserved(identifier);
+    }
+
+    package(snakebite.frontends) bool startsModuleName(
+        in IdentifierNumber identifier,
+    ) const @safe {
+        const root = _modules[root].syntax;
+        // `auto`: a range.
+        auto declared = root.moduleName;
+        const first = declared.empty
+            ? _rootFileName
+            : root.identifierOf(root.node(declared.front).name);
+        if (identifier == first)
+            return true;
+        foreach (loaded; _modules.items) {
+            if (loaded.path.length && loaded.path[0] == identifier)
+                return true;
+            foreach (index; loaded.syntax.importIndices)
+                if (loaded.syntax.pathOf(index)[0] == identifier)
+                    return true;
+        }
+        return false;
     }
 
     package(snakebite.frontends) void demandDeclaration(
