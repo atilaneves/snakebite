@@ -152,8 +152,11 @@ private CodeWriter.Destination destinationOf(in Value target)
 
 
 package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.order: placedBefore;
+
     const parts = reading.parts!AssignParts(node);
-    const target = targetOf(reading, parts.target);
+    const target =
+        placedBefore(reading, targetOf(reading, parts.target), parts.value);
     if (reading.isInvalid)
         return Value.init;
     const value = valueFor(reading, parts.value, target.type, IsInitial.no);
@@ -174,9 +177,15 @@ package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.order: placedBefore;
+
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const target = numberTargetOf(reading, parts.target);
+    const target = placedBefore(
+        reading,
+        numberTargetOf(reading, parts.target),
+        parts.value,
+    );
     if (reading.isInvalid)
         return Value.init;
     if (!target.isInteger) {

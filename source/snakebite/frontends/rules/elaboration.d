@@ -664,7 +664,8 @@ package struct CallArgument {
     package imported!"snakebite.frontends.rules.value".Value value;
     package NodeIndex node;
     // The value when D evaluated the argument, if an argument after it can
-    // change `value`.
+    // change `value` and the rules do not know yet which of the two the
+    // function takes.
     package imported!"std.typecons".Nullable!(
         imported!"snakebite.frontends.rules.value".Value
     ) kept;

@@ -72,7 +72,8 @@ package Value elementsAssignment(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: hasFixedField;
-    import snakebite.frontends.rules.expressions: anyOperand, keptBefore;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.order: heldBefore;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssignParts(node);
@@ -97,7 +98,7 @@ package Value elementsAssignment(Reading)(
             "an assignment to a value with a field that is `const`",
         );
 
-    const slice = keptBefore(reading, target, parts.value);
+    const slice = heldBefore(reading, target, parts.value);
     assignElements(reading, slice, parts.value, node);
     if (reading.isInvalid)
         return Value.init;

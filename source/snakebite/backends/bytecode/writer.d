@@ -589,6 +589,16 @@ package(snakebite) struct CodeWriter {
         return indirectStorage(slot);
     }
 
+    // `place`, which is at or after an address in a frame slot that the program
+    // can change, as a place whose address the program cannot change.
+    package(snakebite) size_t withOwnAddress(in size_t place)
+    in (!isInFrame(place))
+    {
+        const slot = reserveTemporary(TypeFacts.pointer);
+        copyValue(slot, addressSlotOf(place), size_t.sizeof);
+        return withAddressSlot(place, slot);
+    }
+
     // Whether `place` is in the frame, and not at an address that the frame
     // has.
     package(snakebite) static bool isInFrame(in size_t place)

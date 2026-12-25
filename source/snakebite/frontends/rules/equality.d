@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.aggregates: Aggregate, demandFields;
 import snakebite.frontends.rules.elaboration: Elaboration;
-import snakebite.frontends.rules.operators: Operands;
+import snakebite.frontends.rules.operators: isIdentity, Operands;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
@@ -24,8 +24,7 @@ package Value comparisonOfOthers(Reading)(
     in Operands operands,
 ) {
     const operator = reading.node(node).operator;
-    const isIdentity =
-        operator == Operator.identical || operator == Operator.notIdentical;
+    const isIdentity = operator.isIdentity;
     if (!isIdentity && operator != Operator.equal
             && operator != Operator.notEqual)
         reading.notImplemented(node, "an order of values that are no numbers");

@@ -146,6 +146,16 @@ package enum Owner : ubyte {
 }
 
 
+// How an instruction gets to the storage of a value.
+package enum Access : ubyte {
+    direct,
+    // Through a pointer that nothing changes. It can be null.
+    behindPointer,
+    // Through a pointer that is itself in a variable.
+    behindVariable,
+}
+
+
 // The owner of what a value refers to that has parts that refer to storage of
 // `left` and of `right`.
 package Owner joined(in Owner left, in Owner right) @safe @nogc nothrow pure {
@@ -193,6 +203,7 @@ package(snakebite.frontends) struct Value {
     // changes when that does, and no instruction may use the storage for
     // something else.
     package bool isShared;
+    package Access access;
     // Whether the storage was made for this value alone, so that a variable
     // can take it. This is the value of a literal with more than one part: D
     // folds the constants of one.
@@ -314,6 +325,7 @@ package(snakebite.frontends) struct Value {
         value._payload = place;
         value._location = Location.stored;
         value.isShared = false;
+        value.access = Access.direct;
         value.isNew = false;
         value.hasAddress = false;
         value.owner = Owner.other;
@@ -353,14 +365,26 @@ package(snakebite.frontends) struct Value {
         value._payload = 0;
         value._location = Location.nowhere;
         value.isShared = false;
+        value.access = Access.direct;
         return value;
     }
 
-    // The same value, which something can change that can change `other`.
+    // The same value as a part of the storage of `other`.
     package Value withStorageOf(in Value other) const {
         // Not `auto`, which is `const` here: it gets the storage.
         Value value = this;
         value.isShared = other.isShared;
+        value.access = other.access;
+        return value;
+    }
+
+    // The same variable, whose storage is also at `place`: it gets there
+    // through a pointer that nothing changes.
+    package Value withFixedAddress(in size_t place) const {
+        // Not `auto`, which is `const` here: it gets the place.
+        Value value = this;
+        value._payload = place;
+        value.access = Access.behindPointer;
         return value;
     }
 
