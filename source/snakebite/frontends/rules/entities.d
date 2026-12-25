@@ -66,12 +66,14 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 cast_, andAnd, orOr, not, assign, prefixStep, postfixStep,
                 comma:
             return Entity(valueAt(reading, node));
-        case instance: {
-            const call = calledInstance(reading, node);
-            if (!call.isNull)
-                return Entity(call.get);
+        case instance:
+            // Only `a.b!c` can be a call with no parentheses of a member.
+            if (reading.node(reading.firstChild(node)).kind == Node.Kind.dot) {
+                const call = calledInstance(reading, node);
+                if (!call.isNull)
+                    return Entity(call.get);
+            }
             goto case;
-        }
         case name, slot, moduleScope, null_, otherLiteral, string_,
                 functionLiteral, missing, arrayLiteral, is_, traits, basicType,
                 obsoleteType, qualified, pointer, typeof_, vector,

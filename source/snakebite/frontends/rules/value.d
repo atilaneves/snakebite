@@ -478,6 +478,11 @@ package(snakebite.frontends) struct Value {
         return _payload;
     }
 
+    // Whether this value is where `other` is, or is the same constant.
+    package bool hasPlaceOf(in Value other) const {
+        return _location == other._location && _payload == other._payload;
+    }
+
     // Whether the storage of the value is at `place`.
     package bool isAt(in size_t place) const {
         return _location == Location.stored && _payload == place;

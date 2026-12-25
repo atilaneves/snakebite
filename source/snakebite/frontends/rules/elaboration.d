@@ -22,6 +22,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Representation, SlotUse, Template;
 import snakebite.language.call.druntimehook: DruntimeHook;
+import std.bitmanip: bitfields;
 import std.typecons: Nullable;
 
 
@@ -45,10 +46,40 @@ package(snakebite.frontends) struct Scope {
     package const(Representation)* syntax;
     // The rules read the source through the scope.
     alias syntax this;
-    package ModuleIndex module_;
     // None at the level of the module.
     package InstanceIndex instance;
-    package Reads reads;
+    // Each rule takes a scope by value. With the two things in one number it
+    // has 16 bytes, so it is in registers and not a copy in memory.
+    mixin(bitfields!(
+        uint, "_module", 31,
+        bool, "_readsWhatDecides", 1,
+    ));
+
+    // The rules make and read a scope at each step, so there is no call for it.
+    pragma(inline, true)
+    package this(
+        const(Representation)* syntax,
+        in ModuleIndex module_,
+        in InstanceIndex instance = InstanceIndex.init,
+        in Reads reads = Reads.all,
+    ) @safe @nogc nothrow pure
+    in (!module_.isNone)
+    {
+        this.syntax = syntax;
+        this.instance = instance;
+        _module = module_.value;
+        _readsWhatDecides = reads == Reads.whatDecides;
+    }
+
+    pragma(inline, true)
+    package ModuleIndex module_() const @safe @nogc nothrow pure {
+        return ModuleIndex(_module);
+    }
+
+    pragma(inline, true)
+    package Reads reads() const @safe @nogc nothrow pure {
+        return _readsWhatDecides ? Reads.whatDecides : Reads.all;
+    }
 
     // The same place, in a part of the source where D reads what `reads` says.
     package Scope reading(in Reads reads) const @safe @nogc nothrow pure {

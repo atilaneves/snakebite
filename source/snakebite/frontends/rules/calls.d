@@ -374,9 +374,6 @@ package Nullable!Value calledInstance(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    const template_ = reading.firstChild(node);
-    if (reading.node(template_).kind != Node.Kind.dot)
-        return Nullable!Value.init;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
@@ -431,16 +428,10 @@ private bool readArguments(Reading)(
     // `auto`: each argument makes it greater.
     auto number = elaboration.callArguments.length - firstCalled
         - callee.hasReceiver;
-    const firstLive = reading.numLivesAt(start);
-    // `auto`: an argument can come before it.
-    auto codeBefore = CodeBefore(
-        reading.codeSince(start),
-        firstLive,
-        reading.numLives - firstLive,
-    );
-    const receiver = callee.hasReceiver
-        ? elaboration.callArguments[firstCalled].value
-        : Value.init;
+    // The code of a receiver, or null.
+    Nullable!CodeBefore codeBefore;
+    if (callee.hasReceiver)
+        codeBefore = CodeBefore.since(reading, start, firstCalled);
     // What `functionParameters` in `expressionsem.d` of dmd finds: after a
     // value that the function destroys, an argument comes that can throw. The
     // code for the arguments up to that one then comes before all other code of
@@ -457,8 +448,10 @@ private bool readArguments(Reading)(
         );
     foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
         const before = reading.mark;
-        const canChange = canAssign(reading, argument);
-        foreach (i; firstCalled .. elaboration.callArguments.length) {
+        const numBefore = elaboration.callArguments.length;
+        const canChange =
+            numBefore != firstCalled && canAssign(reading, argument);
+        foreach (i; firstCalled .. numBefore) {
             const earlier = &elaboration.callArguments[i].value;
             const isAffected = canChange || earlier.access != Access.direct;
             if (earlier.isShared && isAffected)
@@ -472,7 +465,8 @@ private bool readArguments(Reading)(
         if (value.isAddressUnknown)
             reading.notImplemented(argument, "this argument of a call");
         // An array can become a slice of itself, which is no copy.
-        const isInPrefix = hasDestroyed && canThrowSince(reading, before, value);
+        const isInPrefix =
+            hasDestroyed && canThrowSince(reading, before, value);
         const isCopied = value.isShared
             && elaboration.kindOf(value.type).isAggregate
             && hasLifetime(reading, value.type)
@@ -503,15 +497,8 @@ private bool readArguments(Reading)(
                     StoredValue(earlier.value.type, /*place*/ 0, argument),
                 );
         }
-        if (!callee.hasReceiver)
-            continue;
-        // An argument before this one could change where the receiver is.
-        if (!elaboration.callArguments[firstCalled].value.isAt(receiver.place))
-            reading.notImplemented(
-                node,
-                "a call with arguments that dmd evaluates before its receiver",
-            );
-        codeBefore.moveToEnd(reading, firstArgument);
+        if (!codeBefore.isNull)
+            codeBefore.get.moveToEnd(reading, node, firstCalled);
     }
     return true;
 }
@@ -561,24 +548,49 @@ private bool canThrowSince(Reading)(
 }
 
 
-// The code of what comes before the arguments of a call, such as the value that
-// a member is called on. dmd evaluates some arguments before it.
+// The code of the receiver of a call: the value that a member is called on. dmd
+// evaluates some arguments before it.
 private struct CodeBefore {
     private CodeWriter.Part _code;
+    private Value _receiver;
     // The values that it has to destroy.
     private uint _firstLive;
     private uint _numLives;
 
-    // Moves the code after the one of the arguments, which are those from
-    // `firstArgument` on in `Elaboration.callArguments`. The full expression
-    // then destroys the values of the two in the other order.
+    // The code since `start`, which gives the receiver: the one at
+    // `firstCalled` in `Elaboration.callArguments`.
+    private static CodeBefore since(Reading)(
+        ref Reading reading,
+        in Reading.Mark start,
+        in uint firstCalled,
+    ) {
+        const firstLive = reading.numLivesAt(start);
+        return CodeBefore(
+            reading.codeSince(start),
+            reading.elaboration.callArguments[firstCalled].value,
+            firstLive,
+            reading.numLives - firstLive,
+        );
+    }
+
+    // Moves the code after the one of the arguments, which are those after the
+    // receiver, at `firstCalled` in `Elaboration.callArguments`. The full
+    // expression then destroys the values of the two in the other order. The
+    // call is at `node`.
     private void moveToEnd(Reading)(
         ref Reading reading,
-        in uint firstArgument,
+        in NodeIndex node,
+        in uint firstCalled,
     ) {
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
-        foreach (i; firstArgument .. elaboration.callArguments.length)
+        // An argument before the last one could change where the receiver is.
+        if (!elaboration.callArguments[firstCalled].value.hasPlaceOf(_receiver))
+            reading.notImplemented(
+                node,
+                "a call with arguments that dmd evaluates before its receiver",
+            );
+        foreach (i; firstCalled + 1 .. elaboration.callArguments.length)
             elaboration.callArguments[i].value =
                 reading.settled(elaboration.callArguments[i].value);
         static if (Reading.hasCode)
@@ -831,7 +843,7 @@ private Value invoked(Reading)(
         return reading.invalid;
     if (function_.hasThis && !hasReceiver)
         return reading.invalid;
-    if (keepsPlace(*elaboration, function_))
+    if (function_.hasThis && keepsPlace(*elaboration, function_))
         reading.notImplemented(
             node,
             "a constructor that is `return` or has such a `ref` parameter",

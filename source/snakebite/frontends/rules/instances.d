@@ -71,6 +71,8 @@ package struct Instances {
         _index = HashIndex!RequestIndex(numExpected);
     }
 
+    // It is one read, so there is no call for it.
+    pragma(inline, true)
     package ref const(Instance) instance(in InstanceIndex index) const return
         @nogc
     {

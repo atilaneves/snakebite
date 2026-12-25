@@ -703,7 +703,8 @@ package struct Reading(Lookup, Writer) {
     }
 
     // `value` with a place that stays when more code is written, or a
-    // constant.
+    // constant. Most values are that already, so there is no call for them.
+    pragma(inline, true)
     package Value settled(in Value value) {
         return value.isResult ? owned(value) : value;
     }

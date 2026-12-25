@@ -204,13 +204,22 @@ package Aggregate.LayoutState measure(Lookup)(
 
 // What the rules know, with the layout, of the struct or the union `type`, or
 // of the one that the elements of the static array `type` are. It is null for
-// another type.
+// another type. The rules ask this for most values, and most have a basic type,
+// so that case has no call.
+pragma(inline, true)
 package const(Aggregate)* aggregateIn(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    if (type.isBasic)
-        return null;
+    return type.isBasic ? null : aggregateOfElements(elaboration, type);
+}
+
+
+// As `aggregateIn`, for a type that is not basic.
+private const(Aggregate)* aggregateOfElements(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
     const inner = innermost(elaboration.types, type);
     if (!elaboration.kindOf(inner).isAggregate)
         return null;

@@ -11,7 +11,7 @@ import snakebite.frontends.rules.aggregates: Aggregate;
 import snakebite.frontends.rules.elaboration: Scope;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.reading: FieldsSet;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation: DotParts, Node, SlotUse;
@@ -90,7 +90,8 @@ package void addAddressed(Reading)(ref Reading reading, in NodeIndex node) {
     const field = fieldOfThis(reading, node);
     if (field.isNone || reading.fieldsSet.has(numberOf(reading, field)))
         return;
-    addSet(reading, Changed(field, reading.elaboration.field(field).type), node);
+    const type = reading.elaboration.field(field).type;
+    addSet(reading, Changed(field, type), node);
 }
 
 
@@ -119,27 +120,20 @@ private bool addSet(Reading)(
             node,
             "a part of a field with no initial value in a constructor",
         );
-    const needsOne = ((type.qualifiers | own.qualifiers) & constant) != 0;
+    const isConstant = ((type.qualifiers | own.qualifiers) & constant) != 0;
     const isRefused = isSet
-        ? needsOne
-        : reading.isInLoop && (needsOne || !canBeSkipped
+        ? isConstant
+        : reading.isInLoop && (isConstant || !canBeSkipped
             || hasContext(reading, type));
     if (isRefused) {
         reading.invalid;
         return false;
     }
-    const first = elaboration.aggregateOf(own).first.value;
-    const layout = elaboration.field(changed.field);
-    const end = layout.offset + reading.factsOf(type).size;
-    foreach (index; elaboration.aggregateOf(own).indices) {
-        const other = elaboration.field(index);
-        const otherNumber = index.value - first;
-        const isOverlapped = other.offset < end
-            && layout.offset < other.offset + reading.factsOf(other.type).size;
-        if ((isOverlapped || index == changed.field)
-                && otherNumber < FieldsSet.maxNumFields)
-            reading.fieldsSet.add(otherNumber);
-    }
+    // The fields of a union have common memory.
+    if (elaboration.kindOf(own) == TypeTable.Kind.union_)
+        reading.fieldsSet.addEach;
+    else
+        reading.fieldsSet.add(number);
     return !isSet && !reading.isInLoop;
 }
 
@@ -151,15 +145,23 @@ private uint numberOf(Reading)(ref Reading reading, in FieldIndex field) {
 
 
 // The code after two paths starts: one is the code up to now, and `other` is
-// what the other one set.
-package void joinPaths(Reading)(
+// what the other one set. Most code is in no constructor, so that case has no
+// call.
+pragma(inline, true)
+package void joinPaths(Reading)(ref Reading reading, in FieldsSet other) {
+    if (reading.isOfConstructor)
+        joinPathsOfConstructor(reading, other);
+}
+
+
+private void joinPathsOfConstructor(Reading)(
     ref Reading reading,
     in FieldsSet other,
 ) {
     import snakebite.frontends.rules.aggregates: canBeAbsent;
     import snakebite.frontends.rules.contexts: hasContext;
 
-    if (!reading.isOfConstructor || reading.isInvalid)
+    if (reading.isInvalid || reading.fieldsSet == other)
         return;
     const before = reading.fieldsSet;
     reading.fieldsSet = before.joined(other);
@@ -250,7 +252,7 @@ private FieldIndex fieldOfThis(Reading)(
 // none. It is no field when the expression goes through a pointer.
 private Changed changedAt(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.aggregates: memberOf;
-    import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
+    import snakebite.frontends.rules.typetable: isAggregate;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;

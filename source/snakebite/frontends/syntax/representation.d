@@ -1460,6 +1460,8 @@ package(snakebite.frontends) struct Representation {
     }
 
     // By reference: most of its users read one field, and a record is large.
+    // It is one read, so there is no call for it.
+    pragma(inline, true)
     package(snakebite.frontends) ref const(Template) template_(
         in TemplateIndex index,
     ) const return @safe @nogc nothrow pure {
