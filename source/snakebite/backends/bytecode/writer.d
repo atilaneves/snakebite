@@ -17,6 +17,7 @@ import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.language.layout.slots: SlotLayout;
+import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.language.operators.integral: ShiftPlan;
 import snakebite.memory.arrays: Arrays;
 import snakebite.native.address: Address, Target;
@@ -522,39 +523,53 @@ package(snakebite) struct CodeWriter {
         emit(&opLogicalNot, place, unused, width);
     }
 
-    // Replaces the first byte at `left` with the answer whether the `size`
-    // bytes there and at `right` are equal.
-    package(snakebite) void compareBytes(
+    // Replaces the first byte at `left` with the answer whether the values
+    // there and at `right` are equal, as `plan` says, or are not when
+    // `isNegated`.
+    package(snakebite) void compareValues(
+        in EqualityPlan plan,
         in size_t left,
         in size_t right,
-        in size_t size,
+        in bool isNegated,
     ) {
-        emit(&opStaticArrayEqual, left, right, size);
-    }
-
-    // As above, for the elements of the slices at `left` and at `right`, which
-    // have `elementSize` bytes.
-    package(snakebite) void compareElements(
-        in size_t left,
-        in size_t right,
-        in size_t elementSize,
-    ) {
-        emit(&opArrayEqual, left, right, elementSize);
-    }
-
-    // Replaces the slice at `left`, a copy, with the byte that says whether an
-    // assignment of the elements of the slice at `right` to its elements is
-    // valid: they have one length and no common memory.
-    package(snakebite) void compareSlices(
-        in size_t left,
-        in size_t right,
-        in size_t elementSize,
-    ) {
-        emit(&opSlicesConform, left, right, elementSize);
+        final switch (plan.kind) with (EqualityPlan.Kind) {
+            case equal, different: {
+                const answer = (plan.kind == equal) != isNegated;
+                emit(&opConstant, left, addConstant(answer), bool.sizeof);
+                return;
+            }
+            case bytes:
+                emit(&opStaticArrayEqual, left, right, plan.size);
+                break;
+            case elements:
+                emit(&opArrayEqual, left, right, plan.size);
+                break;
+        }
+        if (isNegated)
+            reduceToNot(left, bool.sizeof);
     }
 
     // Copies the elements of the slice at `source` to those of the one at
-    // `target`, for which `compareSlices` says yes.
+    // `target` when D permits it: they have one length and no common memory.
+    // The byte at `conforms`, where there is space for a slice, then says yes.
+    // `check` writes the code that does not go on when it says no.
+    package(snakebite) void copyConformingElements(Check)(
+        in size_t target,
+        in size_t source,
+        in size_t elementSize,
+        in size_t conforms,
+        scope Check check,
+    ) {
+        import snakebite.native.value: arrayValueSize;
+
+        copyValue(conforms, target, arrayValueSize);
+        emit(&opSlicesConform, conforms, source, elementSize);
+        check();
+        copyElements(target, source, elementSize);
+    }
+
+    // Copies the elements of the slice at `source` to those of the one at
+    // `target`, with no check.
     package(snakebite) void copyElements(
         in size_t target,
         in size_t source,
@@ -587,6 +602,16 @@ package(snakebite) struct CodeWriter {
         @safe @nogc nothrow pure
     {
         return indirectStorage(slot);
+    }
+
+    // `place`, which is at or after an address in a frame slot that the program
+    // can change, as a place whose address the program cannot change.
+    package(snakebite) size_t withOwnAddress(in size_t place)
+    in (!isInFrame(place))
+    {
+        const slot = reserveTemporary(TypeFacts.pointer);
+        copyValue(slot, addressSlotOf(place), size_t.sizeof);
+        return withAddressSlot(place, slot);
     }
 
     // Whether `place` is in the frame, and not at an address that the frame

@@ -8,6 +8,7 @@ import snakebite.frontend.typefacts: typeFacts;
 
 import snakebite.failure.report: internalFailure;
 
+import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.native.value: TypeFacts;
 
 package(snakebite) struct ComparisonPlan {
@@ -118,10 +119,9 @@ private ComparisonPlan.Kind kindOf(imported!"snakebite.frontend.ast".Type type) 
 // plan records the native comparison that DMD's e2ir.d emits for it.  The
 // backends consume the plan; they do not classify the operand type again.
 package(snakebite) struct IdentityPlan {
-    size_t width;
+    EqualityPlan equality;
     bool staticArray;
     size_t length;
-    bool skipCompare;
     bool leftStorage;
     bool rightStorage;
     // A pointer or class reference is one word, and `is` on it compares
@@ -136,6 +136,7 @@ package(snakebite) IdentityPlan identityPlan(
         Tclass, Tfloat80, Tnull, Tpointer, Tsarray;
     import snakebite.frontend.typefacts:
         baseType, integerValue, representationSize;
+    import snakebite.native.value: arrayValueSize;
 
     auto type = expression.e1.type.baseType;
     auto width = representationSize(type);
@@ -143,16 +144,25 @@ package(snakebite) IdentityPlan identityPlan(
         width -= target.realpad;
     if (type.ty == Tsarray) {
         auto array = type.isTypeSArray;
-        return IdentityPlan(2 * size_t.sizeof, true,
-            cast(size_t) array.dim.integerValue, false,
+        // Where the arrays are counts, so the values are two slices.
+        const equality = EqualityPlan.ofValues(
+            arrayValueSize,
+            /*isEmptyStruct*/ false,
+            /*isTrivial*/ false,
+        );
+        return IdentityPlan(equality, true,
+            cast(size_t) array.dim.integerValue,
             !isLvalue(expression.e1), !isLvalue(expression.e2));
     }
 
     const emptyStruct = type.isTypeStruct !is null
         && type.isTypeStruct.sym.fields.length == 0;
-    const skipCompare = emptyStruct
-        && isTrivialExp(expression.e1) && isTrivialExp(expression.e2);
+    const equality = EqualityPlan.ofValues(
+        width,
+        emptyStruct,
+        isTrivialExp(expression.e1) && isTrivialExp(expression.e2),
+    );
     const reference = type.ty == Tpointer || type.ty == Tclass
         || type.ty == Tnull;
-    return IdentityPlan(width, false, 0, skipCompare, false, false, reference);
+    return IdentityPlan(equality, false, 0, false, false, reference);
 }

@@ -87,8 +87,8 @@ private Meaning declared(Lookup)(
             );
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_, dollar,
-                obsoleteType, typeKeyword, templateRecord, importedName,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, missing, variable, uninitialized,
                 compound, expression, if_, while_, do_, for_, return_, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
@@ -637,7 +637,7 @@ private bool declareEachNumber(Lookup)(
     import snakebite.frontends.rules.compiletime: oneMeaningOf;
     import snakebite.frontends.rules.meanings: TypedValue;
     import snakebite.frontends.rules.types:
-        choiceType, factsOf, normalised;
+        commonTypeOfArms, factsOf, isCharacter, normalised, promoted;
     import snakebite.frontends.rules.typetable: Type;
     import snakebite.frontends.syntax.representation: BasicType;
 
@@ -655,10 +655,16 @@ private bool declareEachNumber(Lookup)(
         );
     const start = elaboration.valueOf(first);
     const end = elaboration.valueOf(last);
-    const type = choiceType(start.type.basic, end.type.basic);
+    const isOneType = start.type.basic == end.type.basic;
     // D has no next value for a `bool`.
-    if (type == BasicType.bool_)
+    if (isOneType && start.type.basic == BasicType.bool_)
         return false;
+    const own = start.type.basic.isCharacter
+        ? start.type.basic
+        : start.type.basic.promoted;
+    const type = isOneType
+        ? own
+        : commonTypeOfArms(start.type.basic, end.type.basic);
     const from = start.bits.normalised(type);
     const to = end.bits.normalised(type);
     const isEmpty = type.factsOf.isUnsigned

@@ -77,14 +77,12 @@ package BasicType commonType(in BasicType left, in BasicType right)
 }
 
 
-// The type of a `?:` with arms of these two types.
-package BasicType choiceType(in BasicType first, in BasicType second)
+// The type of a `?:` whose arms have two different types, `first` and
+// `second`.
+package BasicType commonTypeOfArms(in BasicType first, in BasicType second)
     @safe @nogc nothrow pure
+in (first != second)
 {
-    const areEqual = first == second
-        && (first == BasicType.bool_ || first.isCharacter);
-    if (areEqual)
-        return first;
     return first.isCharacter && second.isCharacter
         ? BasicType.dchar_
         : commonType(first, second);

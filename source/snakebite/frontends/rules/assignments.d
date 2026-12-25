@@ -31,7 +31,6 @@ private Value targetOf(Reading)(
     in NodeIndex assigned = NodeIndex.init,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.aggregates: hasFixedField;
     import std.conv: text;
 
     const item = reading.node(node);
@@ -82,15 +81,8 @@ private Value targetOf(Reading)(
                     node,
                     "an assignment to a member or to elements",
                 );
-            enum constant = Qualifiers.const_ | Qualifiers.immutable_
-                | Qualifiers.inout_;
-            if (!target.hasAddress || (target.type.qualifiers & constant))
+            if (!target.hasAddress || !canChange(reading, target.type, node))
                 break;
-            if (hasFixedField(*reading.elaboration, target.type))
-                reading.notImplemented(
-                    node,
-                    "an assignment to a value with a field that is `const`",
-                );
             return target;
         }
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -106,6 +98,28 @@ private Value targetOf(Reading)(
 }
 
 
+// Whether the assignment at `node` can change a variable or an element of
+// `type`.
+package bool canChange(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: hasFixedField;
+
+    enum constant = Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.inout_;
+    if (type.qualifiers & constant)
+        return false;
+    if (hasFixedField(*reading.elaboration, type))
+        reading.notImplemented(
+            node,
+            "an assignment to a value with a field that is `const`",
+        );
+    return true;
+}
+
+
 // Whether an assignment to the expression can be one that calls a function or
 // that changes more than one element.
 private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
@@ -117,8 +131,7 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     const target = targetOf(reading, node);
-    if (!reading.isInvalid && !target.isInteger
-            && !isPointer(reading, target))
+    if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
         reading.notImplemented(
             node,
             "an assignment with an operator to a value that is no integer",
@@ -158,8 +171,14 @@ private CodeWriter.Destination destinationOf(in Value target)
 
 
 package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.order: placedBefore;
+
     const parts = reading.parts!AssignParts(node);
-    const target = targetOf(reading, parts.target, parts.value);
+    const target = placedBefore(
+        reading,
+        targetOf(reading, parts.target, parts.value),
+        parts.value,
+    );
     if (reading.isInvalid)
         return Value.init;
     const value = valueFor(reading, parts.value, target.type, IsInitial.no);
@@ -180,9 +199,15 @@ package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.order: placedBefore;
+
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const target = numberTargetOf(reading, parts.target);
+    const target = placedBefore(
+        reading,
+        numberTargetOf(reading, parts.target),
+        parts.value,
+    );
     if (reading.isInvalid)
         return Value.init;
     if (!target.isInteger) {

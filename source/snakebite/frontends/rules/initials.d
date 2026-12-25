@@ -5,7 +5,9 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.numbers: TextIndex;
 
 
 // Writes the initial value of `type`, a type that the rules for functions
@@ -95,13 +97,10 @@ package void storeFieldTexts(Reading)(
     foreach (index; elaboration.aggregateOf(type).indices) {
         const field = elaboration.field(index);
         const initial = initialOf(*elaboration, type, index);
-        const target =
-            CodeWriter.placeAfter(place, cast(size_t) field.offset);
-        const bits = initial.isValue && !field.type.isBasic
-            ? elaboration.valueOf(initial).bits
-            : 0;
-        if (bits != 0)
-            reading.store(Value.ofText(bits, field.type), target);
+        const target = CodeWriter.placeAfter(place, cast(size_t) field.offset);
+        const text = initialText(*elaboration, field.type, initial);
+        if (!text.isNone)
+            reading.store(Value.ofText(text, field.type), target);
         else
             storeFieldTexts(reading, field.type, target);
         // The first field gives a union its value.
@@ -126,10 +125,24 @@ private bool hasFieldText(Lookup)(
         && elaboration.aggregateOf(inner).indices.any!((index) {
             const field = elaboration.field(index).type;
             const initial = initialOf(elaboration, inner, index);
-            return (initial.isValue && !field.isBasic
-                    && elaboration.valueOf(initial).bits != 0)
+            return !initialText(elaboration, field, initial).isNone
                 || hasFieldText(elaboration, field);
         });
+}
+
+
+// The text of `initial`, the initial value of a field of the type `type`, or
+// none.
+private TextIndex initialText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in Meaning initial,
+) {
+    import snakebite.frontends.rules.meanings: textOfBits;
+
+    return initial.isValue && !type.isBasic
+        ? textOfBits(elaboration.valueOf(initial).bits)
+        : TextIndex.init;
 }
 
 

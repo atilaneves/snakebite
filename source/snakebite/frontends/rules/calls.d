@@ -11,7 +11,7 @@ import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Owner, Value;
+import snakebite.frontends.rules.value: Access, Owner, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
@@ -57,7 +57,7 @@ package Value callValue(Reading)(
     }
     if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
         return structLiteral(reading, node, calleeNode, callee.type, wanted);
-    if (!readArguments(reading, node, calleeNode, firstCalled))
+    if (!readArguments(reading, node, calleeNode, callee, firstCalled))
         return Value.init;
     return callOf(reading, node, callee, firstExplicit, firstCalled);
 }
@@ -129,21 +129,17 @@ private bool readArguments(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in NodeIndex calleeNode,
+    in Meaning callee,
     in uint firstCalled,
 ) {
-    import snakebite.frontends.rules.expressions: canAssign, valueOperand;
+    import snakebite.frontends.rules.expressions: valueOperand;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
-        // D evaluates the arguments from left to right.
-        if (canAssign(reading, argument))
-            foreach (i; firstCalled .. elaboration.callArguments.length) {
-                // `auto`: it gets the value from before the change.
-                auto before = &elaboration.callArguments[i];
-                if (before.value.isShared && before.kept.isNull)
-                    before.kept = reading.owned(before.value);
-            }
+        foreach (i; firstCalled .. elaboration.callArguments.length)
+            if (elaboration.callArguments[i].value.isShared)
+                keepBefore(reading, callee, firstCalled, i, argument);
         const value =
             reading
             .readFolded(argument, () => valueOperand(reading, argument));
@@ -154,6 +150,113 @@ private bool readArguments(Reading)(
         elaboration.addCallArgument(CallArgument(value, argument));
     }
     return true;
+}
+
+
+// Makes the argument `index` of a call of `callee`, whose arguments start at
+// `firstCalled`, one that the code of the argument at `later` cannot change.
+private void keepBefore(Reading)(
+    ref Reading reading,
+    in Meaning callee,
+    in uint firstCalled,
+    in uint index,
+    in NodeIndex later,
+) {
+    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const argument = elaboration.callArguments[index];
+    const taken = takenBy(
+        *elaboration,
+        callee,
+        index - firstCalled,
+        argument.value,
+    );
+    final switch (taken) with (Taken) {
+        case value:
+            elaboration.callArguments[index].value =
+                heldBefore(reading, argument.value, later);
+            break;
+        case place:
+            elaboration.callArguments[index].value =
+                placedBefore(reading, argument.value, later);
+            break;
+        case unknown: {
+            if (!argument.kept.isNull)
+                break;
+            const kept = heldBefore(reading, argument.value, later);
+            if (kept.isShared)
+                break;
+            // The function can take the address of what is not there.
+            if (argument.value.access != Access.direct)
+                reading.notImplemented(
+                    argument.node,
+                    "this argument before one that has an effect",
+                );
+            elaboration.callArguments[index].kept = kept;
+            break;
+        }
+    }
+}
+
+
+// What a function takes of an argument: its value, or its place for a `ref`
+// parameter and for a slice of a static array.
+private enum Taken {
+    value,
+    place,
+    // The rules know it only when they know the function.
+    unknown,
+}
+
+
+// What a call of `callee` takes of `argument`, its argument `index`.
+private Taken takenBy(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning callee,
+    in uint index,
+    in Value argument,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import snakebite.frontends.syntax.numbers: TemplateIndex;
+    import std.range: dropExactly, walkLength;
+
+    const isArray =
+        elaboration.kindOf(argument.type) == TypeTable.Kind.staticArray;
+    if (callee.isFunction) {
+        const function_ = elaboration.functionAt(callee.function_);
+        if (index >= function_.numParameters)
+            return Taken.value;
+        const parameter =
+            elaboration.parameters[function_.firstParameter + index];
+        const isSliced = isArray && elaboration.kindOf(parameter.type)
+            == TypeTable.Kind.dynamicArray;
+        return parameter.isRef || isSliced ? Taken.place : Taken.value;
+    }
+    if (!callee.isSymbol)
+        return Taken.unknown;
+    const symbol = elaboration.symbolOf(callee);
+    const scope_ = elaboration.scopeOf(symbol.module_);
+    bool canBePlace;
+    bool canBeValue;
+    // Not `auto`, which is `const` here: it goes to each overload.
+    TemplateIndex each = symbol.template_;
+    for (; !each.isNone; each = scope_.template_(each).nextOverload) {
+        // `auto`: it loses the parameters before the one of the argument.
+        auto parameters = scope_.calledWith(each);
+        if (index >= parameters.save.walkLength)
+            continue;
+        const passedAs =
+            scope_.node(parameters.dropExactly(index).front).passedAs;
+        const isRef =
+            passedAs.isRef && (!passedAs.isAuto || argument.hasAddress);
+        canBePlace = canBePlace || isRef || isArray;
+        canBeValue = canBeValue || !isRef;
+    }
+    if (canBePlace && canBeValue)
+        return Taken.unknown;
+    return canBePlace ? Taken.place : Taken.value;
 }
 
 
@@ -703,7 +806,7 @@ private Value callOfLiteral(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
-    if (!readArguments(reading, node, literal, firstCalled))
+    if (!readArguments(reading, node, literal, Meaning.init, firstCalled))
         return Value.init;
     const result = checkedLiteral(
         *elaboration,

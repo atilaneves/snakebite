@@ -189,7 +189,7 @@ package struct Reading(Lookup, Writer) {
     in (value.isConstant)
     {
         static if (hasCode) {
-            if (!elaboration.isOfFunctions(value.type)) {
+            if (!value.isInteger && !elaboration.isOfFunctions(value.type)) {
                 import snakebite.failure.report: internalFailure;
 
                 internalFailure("this constant has no code");
@@ -260,6 +260,15 @@ package struct Reading(Lookup, Writer) {
     // The code gets an operation with a side effect.
     package void addEffect() @safe @nogc nothrow pure {
         ++_numEffects;
+    }
+
+    // What the code does until the result goes does not count for the question
+    // whether the function can be `@safe`: an address that the rules take, and
+    // that does not leave the expression.
+    package auto keepSafety() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return findings.isSafe.setUntilEnd(findings.isSafe);
     }
 
     // Reads a part that no path of the program reaches. D checks such a part;
@@ -405,7 +414,7 @@ package struct Reading(Lookup, Writer) {
     // The number of characters of the string constant `value`.
     package size_t lengthOfText(in Value value) {
         const size = factsOf(elaboration.nextOf(value.type)).size;
-        return elaboration.textOf(value.constant).length / size;
+        return elaboration.textAt(value.text).length / size;
     }
 
     private void storeText(in Value value, in size_t place) {

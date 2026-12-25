@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, keptBefore, lastOperand, valueOperand;
+    anyOperand, castRange, castTo, lastOperand, valueOperand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
@@ -53,9 +53,9 @@ package enum BoolOperands {
 // Reads the operands of the operator at `node`.
 package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!OperandParts(node);
-    const operator = reading.node(node).operator;
-    const left = operandOf(reading, operator, parts.left);
-    return operandsAfter(reading, operator, left, parts.right);
+    const left =
+        operandOf(reading, reading.node(node).operator, parts.left);
+    return operandsAfter(reading, left, node);
 }
 
 
@@ -74,25 +74,40 @@ private Value operandOf(Reading)(
 }
 
 
-// Reads the right operand of `operator`, at `right`, after the left one, which
+// Reads the right operand of the operator at `node` after the left one, which
 // is `left`.
 private Operands operandsAfter(Reading)(
     ref Reading reading,
-    in Operator operator,
     in Value left,
-    in NodeIndex right,
+    in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+
+    const right = reading.parts!OperandParts(node).right;
     Operands operands;
-    // Compiled code finds and reads a struct or a static array only when it
-    // compares it, after the right operand ran.
-    const kind = reading.elaboration.kindOf(left.type);
-    const isInMemory = left.isShared
-        && (kind == TypeTable.Kind.staticArray || kind.isAggregate);
-    operands.left = isInMemory
-        ? left
-        : keptBefore(reading, left, right);
+    operands.left = isComparedInMemory(reading, left, node)
+        ? placedBefore(reading, left, right)
+        : heldBefore(reading, left, right);
+    const operator = reading.node(node).operator;
     operands.right = reading.settled(operandOf(reading, operator, right));
     return operands;
+}
+
+
+// Whether compiled code reads the left operand `left` of the operator at `node`
+// only when it compares it, after the right operand ran, as it does with an
+// array or a struct. The compilers do not agree on an `is` of slices.
+private bool isComparedInMemory(Reading)(
+    ref Reading reading,
+    in Value left,
+    in NodeIndex node,
+) {
+    if (left.type.isBasic)
+        return false;
+    const kind = reading.elaboration.kindOf(left.type);
+    return (kind == TypeTable.Kind.dynamicArray
+            && !reading.node(node).operator.isIdentity)
+        || kind == TypeTable.Kind.staticArray || kind.isAggregate;
 }
 
 
@@ -136,15 +151,14 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     auto value =
         operandOf(reading, reading.node(chain.front).operator, chain.operand);
     foreach (each; chain) {
-        const operator = reading.node(each).operator;
-        const right = reading.parts!OperandParts(each).right;
-        const operands = operandsAfter(reading, operator, value, right);
+        const operands = operandsAfter(reading, value, each);
         if (reading.isInvalid)
             return Value.init;
         if (!operands.areIntegers) {
             value = resultOfOthers(reading, each, operands);
             continue;
         }
+        const operator = reading.node(each).operator;
         value = resultOf(reading, operator, operands);
         value = value.withQualifiersOf(operator, operands);
     }
@@ -288,11 +302,8 @@ private Value resultOfOthers(Reading)(
             if (operands.left.isText && operands.right.isText
                     && operands.left.type == operands.right.type)
                 return Value.ofText(
-                    reading.elaboration.ofText(
-                        reading.elaboration.textOf(operands.left.constant)
-                            ~ reading.elaboration
-                                .textOf(operands.right.constant),
-                    ),
+                    reading.elaboration
+                        .joined(operands.left.text, operands.right.text),
                     operands.left.type,
                 );
             reading.notImplemented(node, "a `~` of arrays");
@@ -487,6 +498,12 @@ private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
         case none, negate, plus, complement:
             return Family.other;
     }
+}
+
+
+// Whether the operator is `is` or `!is`.
+package bool isIdentity(in Operator operator) @safe @nogc nothrow pure {
+    return operator == Operator.identical || operator == Operator.notIdentical;
 }
 
 

@@ -170,63 +170,6 @@ package Value lastOperand(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// The operand `value`, for use after the code of the expression at `later`
-// ran. A variable is copied when that expression can change it: D evaluates
-// the operands from left to right.
-package Value keptBefore(Reading)(
-    ref Reading reading,
-    in Value value,
-    in NodeIndex later,
-) {
-    return value.isShared && canAssign(reading, later)
-        ? reading.owned(value)
-        : reading.settled(value);
-}
-
-
-// Whether the code of the expression at `node` can change a variable.
-package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
-    const item = reading.node(node);
-    if (!item.assigns)
-        return false;
-    if (item.kind == Node.Kind.dot)
-        return !isPartOfArray(reading, node);
-    // The parts of an operator say it for the operator.
-    if (!item.isOperator)
-        return true;
-    foreach (child; reading.children(node))
-        if (canAssign(reading, child))
-            return true;
-    return false;
-}
-
-
-// Whether `a.b` at `node` is the length or the pointer of an array that is a
-// variable. Another `a.b` can be a call.
-private bool isPartOfArray(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.syntax.identifiers: Identifiers;
-    import snakebite.frontends.syntax.representation: DotParts;
-
-    alias WellKnown = Identifiers.WellKnown;
-
-    const parts = reading.parts!DotParts(node);
-    const name = reading.source.identifierAt(parts.name);
-    if (name != WellKnown.length_ && name != WellKnown.ptr_)
-        return false;
-    if (reading.node(parts.base).kind != Node.Kind.slot)
-        return false;
-    const base =
-        meaningOf(*reading.elaboration, reading.source, parts.base);
-    if (!base.isLocal)
-        return false;
-    const kind = reading.elaboration
-        .kindOf(reading.elaboration.locals[base.local].type);
-    return kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
-}
-
-
 // Reads the expression at `node` and converts it to `type` as D does with no
 // cast.
 package Value converted(Reading)(

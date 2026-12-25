@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: Meaning, textOfBits;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -54,7 +54,7 @@ package Nullable!IdentifierNumber identifierOf(Lookup)(
         return Nullable!IdentifierNumber.init;
     if (!elaboration.nextOf(type).isAny(BasicType.char_))
         scope_.notImplemented(node, "a name in characters of this type");
-    const spelling = elaboration.textOf(value.bits);
+    const spelling = elaboration.textAt(textOfBits(value.bits));
     return spelling.length == 0
         ? Nullable!IdentifierNumber.init
         : elaboration.numberOf(spelling).nullable;

@@ -10,7 +10,7 @@ import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
 import snakebite.frontends.rules.expressions: castTo, expression;
-import snakebite.frontends.rules.types: choiceType, promoted;
+import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -269,7 +269,7 @@ private Discarded discardedConditional(Reading)(
         return Discarded(Value.init, Use.accepted);
     const type = firstType == secondType
         ? firstType
-        : choiceType(firstType, secondType);
+        : commonTypeOfArms(firstType, secondType);
     const firstArm = discardedCast(reading, first, type);
     const secondArm = discardedCast(reading, second, type);
     // One arm with an effect is enough, unless a cast to the common type

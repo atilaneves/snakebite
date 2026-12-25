@@ -242,12 +242,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         type = reading.elaboration.qualified(value.type, qualifiers.get);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
-        value = valueFor(
-            reading,
-            parts.initializer,
-            type,
-            IsInitial.yes,
-        );
+        value = valueFor(reading, parts.initializer, type, IsInitial.yes);
     if (reading.isInvalid)
         return;
     checkType(*reading.elaboration, reading.source, node, type);

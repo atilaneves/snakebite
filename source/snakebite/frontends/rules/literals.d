@@ -37,8 +37,7 @@ package Value structLiteral(Reading)(
     checkRunnable(reading, Value.ofInitial(type), node);
     if (numArguments == 0)
         return Value.ofInitial(type);
-    const isUnion =
-        elaboration.kindOf(type) == TypeTable.Kind.union_;
+    const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
     if (isUnion && numArguments > 1)
         reading.notImplemented(node, "a union with a value for two fields");
 
@@ -92,8 +91,7 @@ private Owner storeField(Reading)(
     import snakebite.frontends.rules.reading: placeAt;
 
     const field = reading.elaboration.field(FieldIndex(index));
-    const target =
-        CodeWriter.placeAfter(place, cast(size_t) field.offset);
+    const target = CodeWriter.placeAfter(place, cast(size_t) field.offset);
     const fieldType =
         reading.elaboration.qualified(field.type, type.qualifiers);
     reading.wanted = placeAt(target);

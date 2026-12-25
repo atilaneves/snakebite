@@ -170,7 +170,8 @@ package Nullable!Type ofNumbers(
     in Type left,
     in Type right,
 ) @safe nothrow pure {
-    import snakebite.frontends.rules.types: choiceType, isCharacter;
+    import snakebite.frontends.rules.types:
+        commonTypeOfArms, isCharacter, promoted;
 
     if (left == right)
         return left.found;
@@ -183,7 +184,11 @@ package Nullable!Type ofNumbers(
             mergedQualifiers(left, right),
         ).found;
     }
-    return Type(choiceType(left.basic, right.basic)).found;
+    if (left.basic != right.basic)
+        return Type(commonTypeOfArms(left.basic, right.basic)).found;
+    // D promotes two small integers with different qualifiers.
+    const isBool = left.basic == BasicType.bool_;
+    return Type(isBool ? left.basic : left.basic.promoted).found;
 }
 
 
