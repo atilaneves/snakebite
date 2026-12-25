@@ -1068,10 +1068,11 @@ package(snakebite.frontends) struct Parser {
     // Whether the nodes from `first` on are a type that starts with a keyword
     // and has a `*` or a `[]`. For D a `(` after it is a syntax error.
     private bool isPointerOrArray(in NodeIndex first) const {
+        if (_syntax.node(first).kind != Node.Kind.basicType)
+            return false;
         const kind = _nodes.kindOfLate(first);
-        return _syntax.node(first).kind == Node.Kind.basicType
-            && (kind == Node.Kind.pointer || kind == Node.Kind.index
-                || kind == Node.Kind.slice);
+        return kind == Node.Kind.pointer || kind == Node.Kind.index
+            || kind == Node.Kind.slice;
     }
 
     // The nodes from `first` on are an expression, not a type.
@@ -1316,10 +1317,13 @@ package(snakebite.frontends) struct Parser {
             case identifier:
                 if (token.isKeyword)
                     return keywordExpression;
-                if (startsLiteral(this))
-                    return functionLiteral(this);
                 const number = token.identifier;
                 advance;
+                // `a => b`: only here is the next token known at no cost.
+                if (token == Token.Kind.arrow) {
+                    moveTo(position);
+                    return functionLiteral(this);
+                }
                 addName(this, number, position);
                 return;
 

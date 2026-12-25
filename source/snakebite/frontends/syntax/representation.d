@@ -1118,12 +1118,12 @@ package(snakebite.frontends) struct TemplateName {
     // The level of the template.
     package uint level;
     package Kind kind;
+    // Whether another module cannot use it as a member of an instance.
+    package(snakebite.frontends) bool isPrivate;
     // The part of the text that can use the name: from the byte `start` up to
     // the byte `end`.
     package uint start;
     package uint end = uint.max;
-    // Whether another module cannot use it as a member of an instance.
-    package(snakebite.frontends) bool isPrivate;
 
     package(snakebite.frontends) bool isParameter() const
         @safe @nogc nothrow pure
