@@ -9,10 +9,13 @@ import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.elaboration: Local;
-import snakebite.frontends.rules.lifetimes: begin, construct, endExpression,
-    endScope, hasLifetime, isReturnedVariable, leave;
+import snakebite.frontends.rules.lifetimes:
+    begin, beginExpression, construct, endExpression, endScope, leave,
+    StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.reading: Loop;
+import snakebite.frontends.rules.reading: Loop, Wanted;
+import snakebite.frontends.rules.returns:
+    isReturnedInMemory, isReturnedVariable, returnStatement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -120,7 +123,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     const kind = reading.node(node).kind;
     final switch (kind) with (Node.Kind) {
         case compound: {
-            const first = reading.elaboration.lives.length;
+            const first = reading.numLives;
             const flow = compoundStatement(reading, node);
             endScope(reading, first, flow.possible.falls);
             return flow;
@@ -147,11 +150,14 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return flowSince(reading, start);
         case with_:
             return withStatement(reading, node);
-        case if_, while_, do_, for_: {
-            ++reading.numBranches;
-            scope(exit) --reading.numBranches;
-            return branchingStatement(reading, node, kind);
-        }
+        case if_:
+            return ifStatement(reading, node);
+        case while_:
+            return whileStatement(reading, node);
+        case do_:
+            return doStatement(reading, node);
+        case for_:
+            return forStatement(reading, node);
         case return_:
             returnStatement(reading, node);
             enum leaving = Exits(leaves: true);
@@ -178,34 +184,10 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                namedArgument,
-                enumMember, field, templateParameter, aliasAssign,
-                staticForeach:
+                namedArgument, enumMember, field, templateParameter,
+                aliasAssign, staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
-}
-
-
-// A statement with parts that the program can skip.
-private Flow branchingStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Node.Kind kind,
-) {
-    if (kind == Node.Kind.if_)
-        return ifStatement(reading, node);
-    if (kind == Node.Kind.while_)
-        return whileStatement(reading, node);
-    return kind == Node.Kind.do_
-        ? doStatement(reading, node)
-        : forStatement(reading, node);
-}
-
-
-// A full expression starts: what it makes and has to destroy comes after what
-// the function has to destroy now.
-package void beginExpression(Reading)(ref Reading reading) {
-    reading.firstTemporary = reading.elaboration.lives.length;
 }
 
 
@@ -260,6 +242,7 @@ private Flow inSameScope(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.aggregates: hasDefault;
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
@@ -279,7 +262,12 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const isInitial = reading.isAbsent(parts.initializer);
     const isBraced = reading.node(parts.initializer).kind == Node.Kind.call
         && reading.isAbsent(reading.firstChild(parts.initializer));
+    const item = reading.node(node);
+    const isReturned = (isInferred || isReturnedInMemory(reading, type))
+        && isReturnedVariable(reading, item.memberSlot, node);
     beginExpression(reading);
+    if (isReturned)
+        reading.wanted = Wanted(Wanted.Taker.returnedVariable);
     // `auto`: a type gives it a value.
     auto value = Value.init;
     if (isInferred) {
@@ -296,6 +284,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         value = bracedValue(reading, parts.initializer, type);
     else if (!isInitial)
         value = valueFor(reading, parts.initializer, type, IsInitial.yes);
+    reading.wanted = Wanted.init;
     if (reading.isInvalid)
         return;
     checkType(*reading.elaboration, reading.source, node, type);
@@ -307,31 +296,37 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             return;
         }
     }
-    const item = reading.node(node);
     // `@safe` code cannot read a pointer that has no value.
     if (item.kind == Node.Kind.uninitialized
             && hasPointers(*reading.elaboration, type))
         reading.findings.isSafe = false;
     if (isInitial) {
         if (item.kind != Node.Kind.uninitialized
-                && !hasInitial(reading, type)) {
+                && !hasDefault(*reading.elaboration, type)) {
             reading.invalid;
             return;
         }
         value = initialOf(reading, type);
     }
 
-    const place = value.isNew
-        ? value.place
-        : reading.reserveVariable(reading.factsOf(type));
+    const isResult = isReturned && isResultType(reading, type, node);
+    size_t place;
+    if (isResult)
+        place = reading.returnPlace;
+    else if (value.isNew)
+        place = value.place;
+    else
+        place = reading.reserveVariable(reading.factsOf(type));
+    const variable = StoredValue(type, place, node);
     if (item.kind != Node.Kind.uninitialized)
         construct(reading, value, place, node);
     if (isInitial && item.kind != Node.Kind.uninitialized)
-        giveContexts(reading, type, place, node);
+        giveContexts(reading, variable);
     endExpression(reading, reading.firstTemporary, node);
-    if (!hasLifetime(reading, type)
-            || !isReturnedVariable(reading, item.memberSlot, type))
-        begin(reading, type, place, node);
+    if (isResult)
+        reading.returnedSlot = item.memberSlot;
+    else
+        begin(reading, variable);
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
@@ -347,35 +342,67 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Whether the function returns `type`, the one of the variable at `node` that
+// each `return` returns, in storage that the caller gives.
+private bool isResultType(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    if (!isReturnedInMemory(reading, type))
+        return false;
+    const returned = reading.findings.returnType;
+    if (!returned.isNull && returned.get.unqualified != type.unqualified)
+        reading.notImplemented(
+            node,
+            "a variable that a function returns as another type",
+        );
+    return true;
+}
+
+
 // The value `{ a: b }` at `node` for a variable of `type`.
 private Value bracedValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.aggregates: declares;
-    import snakebite.frontends.rules.lifetimes: made;
+    import snakebite.frontends.rules.aggregates: declares, demandFields;
+    import snakebite.frontends.rules.layouts: innermost;
+    import snakebite.frontends.rules.lifetimes: addUnowned;
     import snakebite.frontends.rules.literals: structLiteral;
-    import snakebite.frontends.rules.reading: unplaced;
     import snakebite.frontends.rules.typetable: isAggregate;
     import snakebite.frontends.syntax.identifiers: Identifiers;
 
     const isOfFields = reading.elaboration.kindOf(type).isAggregate
-        && !declares(
-            *reading.elaboration,
-            type,
-            Identifiers.WellKnown.__ctor_,
-        );
+        && !declares(*reading.elaboration, type, Identifiers.WellKnown.__ctor_);
     if (!isOfFields)
         reading.notImplemented(node, "`{ a: b }` for this type");
+    // dmd gives a value in the braces to a constructor of the field.
+    foreach (index; demandFields(*reading.elaboration, type).indices) {
+        const field = reading.elaboration.field(index).type;
+        const inner = innermost(reading.elaboration.types, field);
+        const hasConstructor = reading.elaboration.kindOf(inner).isAggregate
+            && declares(
+                *reading.elaboration,
+                inner,
+                Identifiers.WellKnown.__ctor_,
+            );
+        if (hasConstructor)
+            reading.notImplemented(
+                node,
+                "`{ a: b }` for a struct whose field has a constructor",
+            );
+    }
     const literal = structLiteral(
         reading,
         node,
         reading.firstChild(node),
         type,
-        unplaced,
+        reading.takeWanted,
     );
-    return made(reading, literal);
+    addUnowned(reading, literal, node);
+    return literal;
 }
 
 
@@ -392,8 +419,7 @@ private Nullable!Qualifiers qualifiersOfInferred(Reading)(
         return Qualifiers.none.nullable;
     if (item.kind != Node.Kind.qualified)
         return Nullable!Qualifiers.init;
-    const inner =
-        qualifiersOfInferred(reading, reading.firstChild(node));
+    const inner = qualifiersOfInferred(reading, reading.firstChild(node));
     if (inner.isNull)
         return inner;
     if (inner.get != Qualifiers.none)
@@ -411,18 +437,6 @@ private Type typeOfVariable(Reading)(ref Reading reading, in NodeIndex node) {
         return Type(BasicType.void_);
     }
     return type.get;
-}
-
-
-// Whether a variable of `type` can have no value in the text.
-private bool hasInitial(Reading)(ref Reading reading, in Type type) {
-    import snakebite.frontends.rules.aggregates: hasDefault;
-    import snakebite.frontends.rules.layouts: innermost;
-    import snakebite.frontends.rules.typetable: isAggregate;
-
-    const inner = innermost(reading.elaboration.types, type);
-    return !reading.elaboration.kindOf(inner).isAggregate
-        || hasDefault(*reading.elaboration, inner);
 }
 
 
@@ -517,6 +531,7 @@ private string stopAtMessage(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    scope branches = reading.startBranches;
     const parts = reading.parts!IfParts(node);
     const hasElse = !reading.isAbsent(parts.else_);
 
@@ -563,7 +578,7 @@ private Flow loopBody(Reading)(
 ) {
     // `auto`: it goes back into the reading.
     auto outer = reading.loop;
-    loop.firstLive = reading.elaboration.lives.length;
+    loop.firstLive = reading.numLives;
     reading.loop = loop;
     const flow = statement(reading, node);
     loop = reading.loop.get;
@@ -573,6 +588,7 @@ private Flow loopBody(Reading)(
 
 
 private Flow whileStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    scope branches = reading.startBranches;
     const parts = reading.parts!WhileParts(node);
     return loopWithTest(
         reading,
@@ -584,8 +600,9 @@ private Flow whileStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    scope branches = reading.startBranches;
     const parts = reading.parts!ForParts(node);
-    const firstLive = reading.elaboration.lives.length;
+    const firstLive = reading.numLives;
     // `auto`: the loop comes after it.
     auto result = Flow.of(falling);
     if (!reading.isAbsent(parts.initializer)) {
@@ -672,6 +689,7 @@ private Flow loopWithTest(Reading)(
 
 
 private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    scope branches = reading.startBranches;
     const parts = reading.parts!DoParts(node);
 
     Loop loop;
@@ -732,163 +750,4 @@ private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
         falls: isTested && (truth != Truth.alwaysTrue || body_.breaks),
         leaves: body_.leaves || (isTested && canThrow),
     );
-}
-
-
-private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.functions: checkType;
-
-    beginExpression(reading);
-    const operand = reading.firstChild(node);
-    const isAbsent = reading.isAbsent(operand);
-    // `auto`: the first `return` of a function can give the type.
-    auto returned = reading.findings.returnType;
-    const isInferred = returned.isNull || reading.infersType;
-    const isVoid = !returned.isNull && returned.get.isAny(BasicType.void_);
-    if (isAbsent) {
-        if (!returned.isNull && !isVoid)
-            reading.invalid;
-        reading.findings.returnType = Type(BasicType.void_);
-        returnNothing(reading, node);
-        return;
-    }
-    if (isVoid) {
-        // A function that returns nothing can return an expression that gives
-        // nothing. The value of a comma expression is used here, and D does
-        // not permit that.
-        const isComma = reading.node(operand).kind == Node.Kind.comma;
-        const type = discarded(reading, operand).value.type;
-        if (isComma || !type.isAny(BasicType.void_))
-            reading.invalid;
-        returnNothing(reading, node);
-        return;
-    }
-    if (isInferred) {
-        const value = expression(reading, operand);
-        if (reading.isInvalid)
-            return;
-        const type = value.type;
-        if (returned.isNull) {
-            reading.infersType = true;
-            returned = type;
-            reading.findings.returnType = returned;
-        }
-        // D can find one type for two others.
-        if (type != returned.get)
-            reading.notImplemented(node, "the type of this function");
-        if (type.isAny(BasicType.void_)) {
-            returnNothing(reading, node);
-            return;
-        }
-        if (Reading.hasCode)
-            checkType(*reading.elaboration, reading.source, node, type);
-        returnValue(reading, node, value);
-        return;
-    }
-    if (reading.returnsPlace)
-        return returnValue(reading, node, anyOperand(reading, operand));
-    returnValue(reading, node, converted(reading, operand, returned.get));
-}
-
-
-private void returnNothing(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
-    endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
-    reading.returnVoid;
-}
-
-
-// Returns `value`, or its address from a function that returns `ref`.
-private void returnValue(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Value value,
-) {
-    import snakebite.native.value: TypeFacts;
-
-    if (reading.isInvalid)
-        return;
-    const type = value.type;
-    if (!reading.returnsPlace) {
-        const isSlice = reading.elaboration.kindOf(type)
-            == TypeTable.Kind.dynamicArray;
-        if (value.points == Owner.function_ && isSlice) {
-            reading.invalid;
-            return;
-        }
-        // A pointer to what the caller has can go back to it.
-        const isOfCaller = value.points == Owner.caller
-            && reading.elaboration.kindOf(type) == TypeTable.Kind.pointer;
-        if (value.points != Owner.other && !isOfCaller)
-            reading.notImplemented(
-                node,
-                "a function that returns a slice of its parameter",
-            );
-        const returned = valueReturned(reading, node, value);
-        endExpression(reading, reading.firstTemporary, node);
-        leave(reading, reading.firstLive);
-        reading.returnValue(returned);
-        return;
-    }
-    if (value.isAddressUnknown)
-        reading.notImplemented(node, "a `ref` to this expression");
-    if (!value.hasAddress || value.owner == Owner.function_) {
-        reading.invalid;
-        return;
-    }
-    if (value.owner == Owner.unknown)
-        reading.notImplemented(
-            node,
-            "a `ref` to what a call of another function returns",
-        );
-    // D permits it in a function that is not `@safe`.
-    if (value.owner == Owner.caller)
-        reading.findings.isSafe = false;
-    if (type != reading.findings.returnType.get)
-        reading.notImplemented(node, "a `ref` to a value of another type");
-    const address = reading.addressOf(value.place);
-    endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
-    reading.returnLast(address, TypeFacts.pointer.size);
-}
-
-
-// `value`, which the `return` at `node` returns, as it is after the function
-// destroyed its variables.
-private Value valueReturned(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Value value,
-) {
-    if (hasLifetime(reading, value.type)) {
-        const operand = reading.node(reading.firstChild(node));
-        const isMoved = operand.kind == Node.Kind.slot
-            && operand.slotUse.depth == 0 && value.owner == Owner.function_
-            && isReturnedVariable(reading, operand.slotUse.slot, value.type)
-            && !isParameter(reading, value);
-        if (isMoved)
-            return value;
-        const place = reading.temporary(value.type);
-        construct(reading, value, place, node);
-        return Value.ofPlace(place, value.type);
-    }
-    // A destructor can change what the value is a part of.
-    const canChange =
-        reading.elaboration.lives.length != reading.firstLive;
-    return canChange ? reading.owned(value) : value;
-}
-
-
-private bool isParameter(Reading)(ref Reading reading, in Value value) {
-    import std.algorithm.searching: any;
-
-    const function_ = reading.elaboration.functionAt(reading.function_);
-    const first = function_.firstParameter;
-    return reading.elaboration.parameters
-        .items[first .. first + function_.numParameters]
-        .any!(parameter => parameter.offset == value.place);
 }

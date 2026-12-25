@@ -134,6 +134,22 @@ package enum Assignment : ubyte {
 }
 
 
+// Whether an assignment can change a value and `ref` can refer to it.
+package enum Addressable : ubyte {
+    no,
+    // D did not say: this frontend stops where that has an effect.
+    unknown,
+    yes,
+}
+
+
+// The answer for an expression that D can replace with the one that has the
+// answer `ofPart`.
+package Addressable doubted(in Addressable ofPart) @safe @nogc nothrow pure {
+    return ofPart == Addressable.no ? Addressable.no : Addressable.unknown;
+}
+
+
 // Whose storage a value with an address is in: a `ref` to some of it cannot
 // leave the function.
 package enum Owner : ubyte {
@@ -185,15 +201,11 @@ package(snakebite.frontends) struct Value {
     // The bits of a constant, as `normalised` gives them, the storage operand
     // of a stored value, or the instruction that makes a result. For a constant
     // of a type that is not an integer it is what `bitsOf` gives. The rules
-    // copy a value for each operand, so this is no `SumType`: such a field makes
-    // D assign the whole value field by field and not as one block.
+    // copy a value for each operand, so this is no `SumType`: such a field
+    // makes D assign the whole value field by field and not as one block.
     private ulong _payload;
     package Type type;
-    // Whether an assignment can change the value and `ref` can refer to it.
-    package bool hasAddress;
-    // Whether D did not say if the value has an address: this frontend stops
-    // where that has an effect.
-    package bool isAddressUnknown;
+    package Addressable addressable;
     package Owner owner;
     // Whose storage a slice or a pointer refers to, as far as D looks: it does
     // not look through a variable.
@@ -219,8 +231,24 @@ package(snakebite.frontends) struct Value {
     // Whether this is the value of a `?:`. D casts each arm of it alone.
     package bool isChoice;
     package Assignment assignment;
+    // Whether a call that returns `ref` gave the place of the value.
+    package bool isOfCall;
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
+
+    package bool hasAddress() const {
+        return addressable == Addressable.yes;
+    }
+
+    package bool isAddressUnknown() const {
+        return addressable == Addressable.unknown;
+    }
+
+    // The value is a new one: it is not where the one from before was.
+    package void dropAddress() {
+        if (hasAddress)
+            addressable = Addressable.no;
+    }
 
     // The type without its qualifiers, for the rules of the operators. They
     // have no value of the type of `null`, and it stands for each type that is
@@ -283,6 +311,8 @@ package(snakebite.frontends) struct Value {
         return ofPlace(place, Type(type));
     }
 
+    // It is made for most operands, so there is no call for it.
+    pragma(inline, true)
     package static Value ofPlace(in size_t place, in Type type) {
         Value value;
         value._payload = place;
@@ -301,11 +331,13 @@ package(snakebite.frontends) struct Value {
     }
 
     // The value of a variable or of an element, whose storage is at `place`.
+    // As `ofPlace`, there is no call for it.
+    pragma(inline, true)
     package static Value ofStorage(in size_t place, in Type type) {
         // `auto`: it gets the storage.
         auto value = ofPlace(place, type);
         value.isShared = true;
-        value.hasAddress = true;
+        value.addressable = Addressable.yes;
         return value;
     }
 
@@ -342,7 +374,8 @@ package(snakebite.frontends) struct Value {
         value.access = Access.direct;
         value.isNew = false;
         value.isLiteral = false;
-        value.hasAddress = false;
+        value.isOfCall = false;
+        value.dropAddress;
         value.owner = Owner.other;
         return value;
     }
@@ -352,7 +385,7 @@ package(snakebite.frontends) struct Value {
         // Not `auto`, which is `const` here: it gets the type.
         Value value = this;
         value.type = type;
-        value.hasAddress = false;
+        value.dropAddress;
         value.owner = Owner.other;
         return value;
     }
@@ -443,6 +476,11 @@ package(snakebite.frontends) struct Value {
         if (!isResult)
             internalFailure("this value has a place");
         return _payload;
+    }
+
+    // Whether the storage of the value is at `place`.
+    package bool isAt(in size_t place) const {
+        return _location == Location.stored && _payload == place;
     }
 
     // The storage operand of an instruction for the value.

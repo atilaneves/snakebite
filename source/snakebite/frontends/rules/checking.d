@@ -184,8 +184,7 @@ package auto checkingOf(Lookup)(
     in Scope scope_,
 ) {
     // `auto`: the rules change it.
-    auto reading =
-        Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    auto reading = Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
     if (!elaboration.isInTypeof) {
         reading.promises = elaboration.promises;
         reading.needsAttributes = reading.promises.hasPromise;
@@ -237,6 +236,23 @@ package Meaning readMeaning(Lookup)(
     return entity.isValue
         ? ofValue(elaboration, entity.value)
         : entity.meaning;
+}
+
+
+// The function that the expression at `node` names with no call of it: see
+// `uncalledMember`.
+package Meaning uncalledMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: uncalledMember;
+
+    if (scope_.node(node).kind != Node.Kind.dot)
+        return Meaning.unset;
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    return uncalledMember(reading, node);
 }
 
 

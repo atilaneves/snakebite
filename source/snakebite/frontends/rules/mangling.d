@@ -12,7 +12,8 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Template;
+    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Safety,
+    Template;
 
 
 // The linker symbol of `function_`, as dmd makes it. The body of a function
@@ -58,7 +59,7 @@ package const(char)[] mangledMeaning(Lookup)(
     in NodeIndex node,
     in Meaning meaning,
 ) {
-    import snakebite.frontends.rules.requests: functionAlone;
+    import snakebite.frontends.rules.requests: plainFunction;
 
     if (meaning.isType) {
         // `auto`: it writes the text.
@@ -73,10 +74,11 @@ package const(char)[] mangledMeaning(Lookup)(
     const template_ = &declared.template_(symbol.template_);
     const isOnly = symbol.isAlone || template_.nextOverload.isNone;
     if (template_.form == Template.Form.function_ && isOnly) {
-        const function_ = functionAlone(
+        const function_ = plainFunction(
             elaboration,
             declared,
-            meaning,
+            template_.calledWith,
+            symbol,
             symbol.template_,
         );
         return mangledFunction(elaboration, scope_, node, function_);
@@ -96,10 +98,12 @@ package bool isConstructor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredFunction function_,
 ) {
-    const scope_ = elaboration.scopeOf(function_.instance);
-    const name = elaboration.templateOf(function_.instance).name;
-    return function_.hasThis
-        && scope_.identifierOf(name) == Identifiers.WellKnown.__ctor_;
+    import snakebite.frontends.rules.constructors: isConstructor;
+
+    return function_.hasThis && isConstructor(
+        elaboration.scopeOf(function_.instance),
+        elaboration.instance(function_.instance).template_,
+    );
 }
 
 
@@ -358,21 +362,23 @@ private struct Mangler(Lookup) {
         const givesThis = isConstructor(*_elaboration, function_);
         const result = givesThis
             ? _elaboration.qualified(
-                _elaboration.parameters[function_.firstParameter].type,
+                _elaboration.parametersOf(function_)[0].type,
                 Qualifiers.none,
             )
             : function_.returnType;
         const returnsRef = function_.returnsPlace || givesThis;
         functionAttributes(function_, attributes, result, returnsRef);
 
-        const first = function_.firstParameter + function_.hasThis;
+        // `this` has no node in the text.
+        const parameters =
+            _elaboration.parametersOf(function_)[function_.hasThis .. $];
         uint numDone;
         const isTyped =
             template_.extraArguments == Template.ExtraArguments.typed;
         foreach (node; scope_.calledWith(
             _elaboration.instance(function_.instance).template_,
         )) {
-            const parameter = _elaboration.parameters[first + numDone++];
+            const parameter = parameters[numDone++];
             // `auto`: it loses what D does not count.
             auto storage = scope_.storageOf(node);
             const isLast = numDone == template_.numCalledWith;
@@ -421,7 +427,7 @@ private struct Mangler(Lookup) {
         // `scope` says nothing of a value that refers to nothing.
         const isScope = attributes.isScope && (!function_.hasThis
             || hasPointers(_elaboration
-                .parameters[function_.firstParameter].type));
+                .parametersOf(function_)[0].type));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
         const isReturn = attributes.isReturn
@@ -437,7 +443,7 @@ private struct Mangler(Lookup) {
         }
         if (attributes.isLive)
             output.put("Nm");
-        if (attributes.isTrusted)
+        if (attributes.safety == Safety.trusted)
             output.put("Ne");
         else if (findings.isSafe)
             output.put("Nf");

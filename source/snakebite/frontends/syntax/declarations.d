@@ -180,8 +180,8 @@ package void declaration(ref Parser parser) @safe {
 
     if (parser.isInMembers)
         return memberDeclaration(parser);
-    // Only a use from another scope reads the visibility of a member, and
-    // this frontend has no such use.
+    // Nothing outside the template or the function can name what it declares:
+    // this frontend has no `a.b` for a template `a`.
     while (parser.token == Keyword.private_ || parser.token == Keyword.public_)
         parser.advance;
     if (parser.accept(Token.Kind.semicolon) || commonDeclaration(parser))

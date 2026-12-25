@@ -3600,7 +3600,7 @@ package alias opFloatGreaterOrEqual = opFloatComparison!">=";
 // `source` is the array operand, `sourceWidth` the index operand (a
 // `size_t`) and `width` the element size. The compiler emits the bounds
 // check as a branch before them, so they cannot throw.
-package enum IndexBase {
+package(snakebite) enum IndexBase {
     // `source` holds a `{length, pointer}` slice.
     slice,
     // `source` is the storage of the elements.

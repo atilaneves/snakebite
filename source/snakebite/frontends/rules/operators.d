@@ -16,7 +16,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, OperandParts, Operator;
+    BasicType, Node, OperandParts, Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -52,34 +52,96 @@ package enum BoolOperands {
 
 // Reads the operands of the operator at `node`.
 package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.touches: nextTouch;
+
     const parts = reading.parts!OperandParts(node);
+    const start = nextTouch(reading);
     const left = anyOperand(reading, parts.left);
-    return operandsAfter(reading, left, node);
+    return operandsAfter(reading, left, start, node);
 }
 
 
 // Reads the right operand of the operator at `node` after the left one, which
-// is `left`.
+// is `left` and whose code starts at the touch `start`.
 private Operands operandsAfter(Reading)(
+    ref Reading reading,
+    in Value left,
+    in uint start,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+    import snakebite.frontends.rules.touches:
+        checkBothOrders, checkOrder, nextTouch, noteRead;
+
+    const parts = reading.parts!OperandParts(node);
+    const isUncertain = isReadLate(reading, left, node);
+    if (isUncertain && left.isShared)
+        noteRead(reading, left);
+    const middle = nextTouch(reading);
+    const isInMemory = isComparedInMemory(reading, left, node);
+    Operands operands;
+    operands.left = isInMemory
+        ? placedBefore(reading, left, parts.right)
+        : heldBefore(reading, left, parts.right);
+    operands.right = reading.settled(anyOperand(reading, parts.right));
+    if (reading.isInvalid)
+        return operands;
+    if (isInMemory && isStruct(reading, left))
+        checkBothOrders(reading, start, middle, node);
+    else if (isUncertain)
+        checkOrder(reading, start, middle, node);
+    return operands;
+}
+
+
+// Some compilers read the left one of two structs last.
+private bool isStruct(Reading)(ref Reading reading, in Value value) {
+    return reading.elaboration.kindOf(value.type).isAggregate;
+}
+
+
+// Whether some compilers read the left operand `left` of the operator at `node`
+// after the right operand ran, and others before: a variable or a pointer that
+// D compares, or a pointer in a difference. They agree on an array, but not on
+// `a[]`.
+private bool isReadLate(Reading)(
     ref Reading reading,
     in Value left,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+    import snakebite.frontends.rules.order: canAssign;
+    import snakebite.frontends.rules.pointers: isPointer;
 
-    const right = reading.parts!OperandParts(node).right;
-    Operands operands;
-    // Compiled code reads an array or a struct only when it compares it, after
-    // the right operand ran. The compilers do not agree on an `is` of slices.
+    const operator = reading.node(node).operator;
+    if (!operator.isComparison && operator != Operator.subtract)
+        return false;
+    const parts = reading.parts!OperandParts(node);
+    if (!canAssign(reading, parts.right))
+        return false;
+    const kind = reading.node(parts.left).kind;
+    const isMoved = kind == Node.Kind.binary && isPointer(reading, left);
+    if (!left.isShared && !isMoved && kind != Node.Kind.slice)
+        return false;
+    if (operator == Operator.subtract)
+        return isPointer(reading, left);
+    return kind == Node.Kind.slice || !isComparedInMemory(reading, left, node);
+}
+
+
+// Whether compiled code reads the left operand `left` of the operator at `node`
+// only when it compares it, after the right operand ran, as it does with an
+// array or a struct. The compilers do not agree on an `is` of slices.
+private bool isComparedInMemory(Reading)(
+    ref Reading reading,
+    in Value left,
+    in NodeIndex node,
+) {
+    if (left.type.isBasic)
+        return false;
     const kind = reading.elaboration.kindOf(left.type);
-    const isInMemory = (kind == TypeTable.Kind.dynamicArray
+    return (kind == TypeTable.Kind.dynamicArray
             && !reading.node(node).operator.isIdentity)
         || kind == TypeTable.Kind.staticArray || kind.isAggregate;
-    operands.left = isInMemory
-        ? placedBefore(reading, left, right)
-        : heldBefore(reading, left, right);
-    operands.right = reading.settled(anyOperand(reading, right));
-    return operands;
 }
 
 
@@ -117,12 +179,15 @@ private Operands convertedTo(Reading)(
 
 // The value of the operator at `node`.
 package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.touches: nextTouch;
+
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
+    const start = nextTouch(reading);
     // `auto`: each operator is the left operand of the next one.
     auto value = anyOperand(reading, chain.operand);
     foreach (each; chain) {
-        const operands = operandsAfter(reading, value, each);
+        const operands = operandsAfter(reading, value, start, each);
         if (reading.isInvalid)
             return Value.init;
         if (!operands.areIntegers) {
@@ -578,7 +643,7 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (operator == Operator.plus) {
         value.type = resultType;
-        value.hasAddress = false;
+        value.dropAddress;
         return value;
     }
 

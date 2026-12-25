@@ -24,15 +24,13 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     auto elaboration = reading.elaboration;
     const parts = reading.parts!WithParts(node);
     const start = reading.mark;
-    const firstLive = elaboration.lives.length;
+    const firstLive = reading.numLives;
     const subject = subjectOf(reading, node, parts.subject);
     if (reading.isInvalid)
         return Flow.init;
     // `auto`: the body changes it.
     auto flow = flowSince(reading, start);
-    const numOuter = elaboration.withs.length;
-    elaboration.withs.put(subject);
-    scope(exit) elaboration.withs.truncate(numOuter);
+    const inWith = elaboration.startWith(subject);
     flow.follow(statement(reading, parts.body_));
     endScope(reading, firstLive, flow.possible.falls);
     return flow;
@@ -47,8 +45,8 @@ private With subjectOf(Reading)(
 ) {
     import snakebite.frontends.rules.entities:
         addressAs, behind, entityOf, valueOf;
-    import snakebite.frontends.rules.lifetimes: begin, construct, endExpression;
-    import snakebite.frontends.rules.statements: beginExpression;
+    import snakebite.frontends.rules.lifetimes:
+        begin, beginExpression, construct, endExpression, StoredValue;
     import snakebite.frontends.rules.typetable: isAggregate;
 
     // `auto`: the rules change it.
@@ -76,11 +74,8 @@ private With subjectOf(Reading)(
     const value = valueOf(reading, entity, subjectNode);
     if (reading.isInvalid)
         return result;
-    const isPointer =
-        elaboration.kindOf(value.type) == TypeTable.Kind.pointer;
-    result.type = isPointer
-        ? elaboration.nextOf(value.type)
-        : value.type;
+    const isPointer = elaboration.kindOf(value.type) == TypeTable.Kind.pointer;
+    result.type = isPointer ? elaboration.nextOf(value.type) : value.type;
     if (!elaboration.kindOf(result.type).isAggregate)
         reading.notImplemented(node, "`with` of a value of this type");
     // The body can change what the text of the subject names, such as the
@@ -104,7 +99,7 @@ private With subjectOf(Reading)(
         : reading.reserveVariable(reading.factsOf(value.type));
     construct(reading, value, place, node);
     endExpression(reading, reading.firstTemporary, node);
-    begin(reading, value.type, place, node);
+    begin(reading, StoredValue(value.type, place, node));
     // `auto`: it gets what it has the address of.
     auto variable = Value.ofStorage(place, value.type);
     variable.points = value.points;
@@ -113,9 +108,24 @@ private With subjectOf(Reading)(
 }
 
 
-// What the name at `node` in the body of a `with` means when it is a member of
-// the subject, or `Meaning.unset`.
+// What the expression at `node` means when it is the name of a member of the
+// subject of a `with` around it, or `Meaning.unset`.
 package Meaning memberOfWith(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    if (!elaboration.isInWith)
+        return Meaning.unset;
+    const kind = scope_.node(node).kind;
+    return kind == Node.Kind.slot || kind == Node.Kind.name
+        ? memberOfSubject(elaboration, scope_, node)
+        : Meaning.unset;
+}
+
+
+// As `memberOfWith`, for a name.
+private Meaning memberOfSubject(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -205,8 +215,7 @@ package Nullable!Value subjectFor(Reading, IsOwner)(
     auto index = reading.elaboration.withs.length;
     while (index != 0) {
         const with_ = reading.elaboration.withs[--index];
-        if (with_.instance == reading.source.instance
-                && isOwner(with_.type))
+        if (with_.instance == reading.source.instance && isOwner(with_.type))
             return with_.value;
     }
     return Nullable!Value.init;

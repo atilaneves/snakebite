@@ -12,7 +12,8 @@ private:
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, DotParts, Node;
+import snakebite.frontends.syntax.representation:
+    BasicType, DotParts, Node, Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -32,6 +33,31 @@ package Value heldBefore(Reading)(
 }
 
 
+// As above, for an argument. A division after it fails after the load of the
+// argument.
+package Value heldForCall(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex later,
+) {
+    const canFail = value.isShared && value.access != Access.direct;
+    return canFail && canDivide(reading, later)
+        ? reading.owned(value)
+        : heldBefore(reading, value, later);
+}
+
+
+private bool canDivide(Reading)(ref Reading reading, in NodeIndex node) {
+    const item = reading.node(node);
+    const hasOperator =
+        item.kind == Node.Kind.binary || item.kind == Node.Kind.assign;
+    if (hasOperator && (item.operator == Operator.divide
+            || item.operator == Operator.modulo))
+        return true;
+    return anyChild!canDivide(reading, node);
+}
+
+
 // The operand `value`, whose place counts and not what is there, for use after
 // the code of the expression at `later` ran.
 package Value placedBefore(Reading)(
@@ -40,6 +66,14 @@ package Value placedBefore(Reading)(
     in NodeIndex later,
 ) {
     return value.access == Access.behindVariable && canAssign(reading, later)
+        ? withOwnPlace(reading, value)
+        : reading.settled(value);
+}
+
+
+// The operand `value`, whose place counts, for use after any other code.
+package Value withOwnPlace(Reading)(ref Reading reading, in Value value) {
+    return value.access == Access.behindVariable
         ? value.withFixedAddress(reading.withOwnAddress(value.place))
         : reading.settled(value);
 }
@@ -48,22 +82,34 @@ package Value placedBefore(Reading)(
 // Whether the code of the expression at `node` can change a variable.
 package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(node);
+    // In a `with`, the name of a variable can mean a function too.
+    if (!item.assigns && !reading.elaboration.isInWith)
+        return false;
     if (isName(item.kind))
         return meansFunction(reading, node);
-    if (!item.assigns)
-        return false;
-    with (Node.Kind) switch (item.kind) {
+    final switch (item.kind) with (Node.Kind) {
         // An instance can be a call with no parentheses.
-        case assign, prefixStep, postfixStep, call, instance:
+        case assign, prefixStep, postfixStep, call, instance, missing:
             return true;
         case dot:
             return partType(reading, node).isNull;
         // Nothing of these runs here.
         case basicType, qualified, pointer, typeof_, vector, is_, traits,
-                functionLiteral:
+                functionLiteral, obsoleteType, integer, boolean, null_,
+                otherLiteral, string_, dollar:
             return false;
         // The parts of another expression say it for the expression.
-        default:
+        case slot, name, moduleScope, binary, unary, conditional, cast_,
+                andAnd, orOr, not, addressOf, dereference, index, slice, comma,
+                arrayLiteral, namedArgument:
+        // None of these is an expression.
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, with_, return_, plainName,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
+        case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
     }
 }
@@ -86,10 +132,10 @@ private bool meansFunction(Reading)(ref Reading reading, in NodeIndex node) {
 // Whether the code of the expression at `node` can end the program or the
 // function in another way than a load from a null pointer does.
 private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
-    const item = reading.node(node);
-    if (isName(item.kind))
+    const kind = reading.node(node).kind;
+    if (isName(kind))
         return meansFunction(reading, node);
-    with (Node.Kind) switch (item.kind) {
+    final switch (kind) with (Node.Kind) {
         // A division can fail, but dmd and ldc do not agree on the order of
         // that and of the load of the other operand.
         case integer, boolean, null_, otherLiteral, string_, dollar,
@@ -101,7 +147,18 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
         case dot:
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
-        default:
+        case slot, name, moduleScope, instance, index, slice, call, comma,
+                functionLiteral, missing, arrayLiteral, is_, traits,
+                obsoleteType, qualified, pointer, typeof_, vector,
+                namedArgument:
+        // None of these is an expression.
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, with_, return_, plainName,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
+        case Node.Kind.expression:
             return true;
     }
 }
@@ -128,7 +185,7 @@ package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
 // The type of the expression at `node` when it is a variable, or a field, the
 // length or the pointer of one. Null for each other expression: an `a.b` can
 // also be a call.
-private Nullable!Type partType(Reading)(
+package Nullable!Type partType(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {

@@ -196,11 +196,11 @@ private noreturn stopAtPromoted(Reading)(
     ref Reading reading,
     in CallArgument argument,
 ) {
-    import snakebite.frontends.rules.functions: valueInFunction;
+    import snakebite.frontends.rules.layouts: missingFor;
     import std.conv: text;
 
     const value =
-        valueInFunction(*reading.elaboration, argument.value.type);
+        missingFor(*reading.elaboration, argument.value.type);
     reading.notImplemented(
         argument.node,
         text(value, ", as an argument of a variadic function"),
@@ -229,7 +229,7 @@ package Value writeNativeCall(Reading)(
     foreach (i; 0 .. given.numArguments) {
         const value = elaboration.callArguments[given.first + i].value;
         const isRef = i < function_.numParameters
-            && elaboration.parameters[function_.firstParameter + i].isRef;
+            && elaboration.parametersOf(function_)[i].isRef;
         arguments[i] = isRef
             ? argumentAt(reading.addressOf(value.place), size_t.sizeof)
             : argumentOf(reading, value);
@@ -343,8 +343,7 @@ private const(CallPlan)* newPlan(Lookup)(
                 &elaboration,
                 elaboration.callArguments[given.first + i].value.type,
             ));
-        const parameter =
-            elaboration.parameters[function_.firstParameter + i];
+        const parameter = elaboration.parametersOf(function_)[i];
         return NativeArgument!Native(
             Native(&elaboration, parameter.type),
             isIndirect: parameter.isRef,

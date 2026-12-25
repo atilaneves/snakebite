@@ -3571,17 +3571,23 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         in Loc loc,
     ) {
         import snakebite.language.checks: boundsPlanOf, FailurePlan;
-        import snakebite.native.value: arrayValueSize;
 
         const plan = boundsPlanOf(_bytecode.checks, _function);
-        if (plan.kind != FailurePlan.Kind.ignore) {
-            const conforms = reserveTemp(sliceFacts);
-            emit(&opCopy, conforms, to, arrayValueSize);
-            _code.compareSlices(conforms, from, elementSize);
-            compileBoundsHook(conforms, BoundsCheck.sliceCopy, null, loc);
-        }
-
-        _code.copyElements(to, from, elementSize);
+        if (plan.kind == FailurePlan.Kind.ignore)
+            return _code.copyElements(to, from, elementSize);
+        const conforms = reserveTemp(sliceFacts);
+        _code.copyConformingElements(
+            to,
+            from,
+            elementSize,
+            conforms,
+            () => compileBoundsHook(
+                conforms,
+                BoundsCheck.sliceCopy,
+                /*extraArgs*/ null,
+                loc,
+            ),
+        );
     }
 
     // dmd's `blockAssign` gives `v` the element type, even when the
@@ -9638,13 +9644,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         Arg[] extraArgs,
         in Loc loc,
     ) {
-        // The writer sets those of the file and the line.
-        Arg[CodeWriter.numFileLineArguments] ofFileAndLine;
-        _code.callFileLineHook(
-            planOf(_bytecode._staticWorld.plans, hook),
-            ofFileAndLine[] ~ extraArgs,
+        // `auto`: the call site keeps a mutable copy.
+        auto fileAndLine = _code.fileAndLine(
             _bytecode.adoptedString(loc.filename),
             loc.linnum,
+        );
+        _code.callHook(
+            planOf(_bytecode._staticWorld.plans, hook),
+            fileAndLine[] ~ extraArgs,
         );
     }
 

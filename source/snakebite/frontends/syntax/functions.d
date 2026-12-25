@@ -11,7 +11,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, FunctionAttributes, Node, ParameterStorage, PassedAs, Qualifiers,
-    Template, Visibility;
+    Safety, Template, Visibility;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
@@ -68,8 +68,7 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, "a variable of a module");
     head.typeStart = parser.token.start;
-    const hasType =
-        !parser.token.isName || parser.peek != Token.Kind.parenOpen;
+    const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
         if (!startsDeclaration(parser)) {
             parser.fail;
@@ -159,8 +158,7 @@ package TemplateIndex functionAfterName(
 
     // `auto`: `skipGroup` moves it.
     auto lexer = parser.lexerAfterToken;
-    const isTemplate = lexer.skipGroup
-        && lexer.next == Token.Kind.parenOpen;
+    const isTemplate = lexer.skipGroup && lexer.next == Token.Kind.parenOpen;
     const form = isTemplate
         ? Template.Form.functionTemplate
         : Template.Form.function_;
@@ -180,7 +178,9 @@ package TemplateIndex functionAfterName(
     else
         record.parameters = record.parametersEnd = parser.nextNode;
 
-    if (isMember && !head.attributes.isStatic)
+    const isStatic =
+        head.attributes.isStatic || parser.outerAttributes.isStatic;
+    if (isMember && !isStatic)
         record.thisSlot = newSlot(parser, thisIdentifier);
 
     record.type = parser.nextNode;
@@ -654,23 +654,15 @@ private bool readNamedAttribute(
     ref FunctionAttributes attributes,
 ) @safe {
     parser.advance;
-    const hasSafety =
-        attributes.isSafe || attributes.isTrusted || attributes.isSystem;
     with (Identifiers.WellKnown) switch (parser.token.identifier.value) {
         case safe_.value:
-            if (hasSafety)
-                parser.fail;
-            attributes.isSafe = true;
+            addSafety(parser, attributes, Safety.safe);
             break;
         case trusted_.value:
-            if (hasSafety)
-                parser.fail;
-            attributes.isTrusted = true;
+            addSafety(parser, attributes, Safety.trusted);
             break;
         case system_.value:
-            if (hasSafety)
-                parser.fail;
-            attributes.isSystem = true;
+            addSafety(parser, attributes, Safety.system);
             break;
         case nogc_.value:
             addAttribute(parser, attributes.isNogc);
@@ -733,6 +725,18 @@ package FunctionAttributes attributesOfGroup(ref Parser parser) @safe {
 }
 
 
+// D does not permit two attributes that say what the safety is.
+private void addSafety(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    in Safety safety,
+) @safe {
+    if (attributes.safety != Safety.inferred)
+        return parser.fail;
+    attributes.safety = safety;
+}
+
+
 // The parameters that a call gives an argument, with their parentheses.
 private void calledWith(ref Parser parser, ref Template record) @safe {
     record.calledWith = parser.nextNode;
@@ -753,6 +757,30 @@ private void calledWith(ref Parser parser, ref Template record) @safe {
     }
     parser.expect(Token.Kind.parenClose);
     record.calledWithEnd = parser.nextNode;
+    showParameters(parser, record);
+}
+
+
+// D looks up a name in the parameters of a function only in its constraint and
+// in its body, not in its types and in its default arguments.
+private void showParameters(ref Parser parser, in Template record) @safe {
+    if (parser.isInvalid)
+        return;
+    // Not `auto`, which is `const` here: it goes over the parameters.
+    NodeIndex index = record.calledWith;
+    while (index != record.calledWithEnd) {
+        const node = parser.node(index);
+        const identifier = parser.identifierOf(node.memberSlot);
+        // Two parameters with one name are an error, and one can have the name
+        // of a parameter of the template, which it then hides.
+        if (!identifier.isNone && !parser.ownSlotOf(identifier).isNone)
+            parser.notImplementedAt(
+                parser.positionOf(index),
+                "two parameters of a function with one name",
+            );
+        parser.showSlot(node.memberSlot);
+        index = node.end;
+    }
 }
 
 
@@ -821,7 +849,6 @@ private bool parameter(ref Parser parser) @safe {
         parser.missingAtToken("this parameter of a function");
     else
         parser.fail;
-    const start = parser.token.start;
     const identifier = parser.token.isName
         ? parser.identifier
         : IdentifierNumber.init;
@@ -838,14 +865,8 @@ private bool parameter(ref Parser parser) @safe {
     if (parser.isInvalid)
         return false;
 
-    // Two parameters with one name are an error, and one can have the name of
-    // a parameter of the template, which it then hides.
-    if (!identifier.isNone && !parser.ownSlotOf(identifier).isNone)
-        parser.notImplementedAt(
-            start,
-            "two parameters of a function with one name",
-        );
-    const slot = newSlot(parser, identifier, TemplateName.Kind.other);
+    const slot = newSlot(parser, identifier, TemplateName.Kind.variable);
+    parser.hideSlot(slot);
     // `auto`: it gets what the text says.
     auto node = parser.node(parameter);
     passedAs.hasStorage = storage != ParameterStorage.init;

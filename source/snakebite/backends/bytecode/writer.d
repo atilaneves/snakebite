@@ -16,6 +16,7 @@ import snakebite.backends.bytecode.relocation: Place, Reloc;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
+import snakebite.ffi.callplan: CallPlan;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.language.operators.integral: ShiftPlan;
@@ -23,6 +24,7 @@ import snakebite.memory.arrays: Arrays;
 import snakebite.native.address: Address, Target;
 import snakebite.native.signature: Signature;
 import snakebite.native.value: CastKind, TypeFacts;
+import snakebite.stack.frames: ReturnPlace;
 import snakebite.stack.hostcall: HostCallLayout;
 import std.typecons: Nullable;
 
@@ -549,19 +551,27 @@ package(snakebite) struct CodeWriter {
             reduceToNot(left, bool.sizeof);
     }
 
-    // Replaces the slice at `left`, a copy, with the byte that says whether an
-    // assignment of the elements of the slice at `right` to its elements is
-    // valid: they have one length and no common memory.
-    package(snakebite) void compareSlices(
-        in size_t left,
-        in size_t right,
+    // Copies the elements of the slice at `source` to those of the one at
+    // `target` when D permits it: they have one length and no common memory.
+    // The byte at `conforms`, where there is space for a slice, then says yes.
+    // `check` writes the code that does not go on when it says no.
+    package(snakebite) void copyConformingElements(Check)(
+        in size_t target,
+        in size_t source,
         in size_t elementSize,
+        in size_t conforms,
+        scope Check check,
     ) {
-        emit(&opSlicesConform, left, right, elementSize);
+        import snakebite.native.value: arrayValueSize;
+
+        copyValue(conforms, target, arrayValueSize);
+        emit(&opSlicesConform, conforms, source, elementSize);
+        check();
+        copyElements(target, source, elementSize);
     }
 
     // Copies the elements of the slice at `source` to those of the one at
-    // `target`, for which `compareSlices` says yes.
+    // `target`, with no check.
     package(snakebite) void copyElements(
         in size_t target,
         in size_t source,
@@ -632,6 +642,16 @@ package(snakebite) struct CodeWriter {
         }
     }
 
+    // The frame slot whose address `place` is at or after, or null for a place
+    // in the frame.
+    package(snakebite) static Destination slotOfAddress(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        return place.isFrameOperand
+            ? Destination.init
+            : Destination(place.addressSlotOf);
+    }
+
     // The frame slot that holds the address of `place` already, or null.
     package(snakebite) static Destination slotWithAddressOf(in size_t place)
         @safe @nogc nothrow pure
@@ -660,15 +680,29 @@ package(snakebite) struct CodeWriter {
         emit(&opConstant, destination, addConstant(address), size_t.sizeof);
     }
 
-    // Writes the address of the element `index` of the slice at `array`, whose
-    // elements have `stride` bytes, to the frame at `destination`.
+    // Writes the address of the element `index`, whose size is `stride`, to the
+    // frame at `destination`. `base` says what `array` is.
     package(snakebite) void loadElementAddress(
         in size_t destination,
+        in IndexBase base,
         in size_t array,
         in size_t stride,
         in size_t index,
     ) {
-        emit(&opIndexSlice, destination, array, stride, index);
+        final switch (base) with (IndexBase) {
+            case slice:
+                return emit(&opIndexSlice, destination, array, stride, index);
+            case staticArray:
+                return emit(&opIndexStatic, destination, array, stride, index);
+            case pointer:
+                return emit(
+                    &opIndexPointer,
+                    destination,
+                    array,
+                    stride,
+                    index,
+                );
+        }
     }
 
     // Ends the program with an `AssertError` unless one of the `width` bytes
@@ -684,18 +718,10 @@ package(snakebite) struct CodeWriter {
         emit(&opAssert, place, code.assertSites.length - 1, width);
     }
 
-    // How many arguments the call of a hook has for the file and the line.
-    package(snakebite) enum numFileLineArguments = 2;
-
-    // Calls a druntime hook, which has the call plan `plan`. The hook takes the
-    // file and the line of a check that failed, and then other arguments.
-    // `arguments` has them all; this sets the first `numFileLineArguments`.
-    package(snakebite) void callFileLineHook(
-        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
-        Arg[] arguments,
-        in Address fileName,
-        in size_t line,
-    ) {
+    // The first arguments of a druntime hook that takes the file and the line
+    // of a check that failed.
+    package(snakebite) Arg[2] fileAndLine(in Address fileName, in size_t line)
+    {
         const fileOffset = reserveTemporary(pointerFacts);
         emit(&opConstant, fileOffset, addConstant(fileName), size_t.sizeof);
         const lineOffset = reserveTemporary(pointerFacts);
@@ -705,8 +731,17 @@ package(snakebite) struct CodeWriter {
             addConstant(cast(long) line),
             uint.sizeof,
         );
-        arguments[0] = Arg(fileOffset, 0, size_t.sizeof);
-        arguments[1] = Arg(lineOffset, 0, uint.sizeof);
+        return [
+            Arg(fileOffset, /*calleeOffset*/ 0, size_t.sizeof),
+            Arg(lineOffset, /*calleeOffset*/ 0, uint.sizeof),
+        ];
+    }
+
+    // Calls a druntime hook, which has the call plan `plan`.
+    package(snakebite) void callHook(
+        const(CallPlan)* plan,
+        Arg[] arguments,
+    ) {
         ++code.hookSites;
         callNative(plan, arguments, /*returnWidth*/ 0, discardResult);
     }
@@ -909,6 +944,14 @@ package(snakebite) struct CodeWriter {
         );
     }
 
+    // The place where the caller wants the result, for a function that makes it
+    // there. The caller always gives storage: see `ReturnPlace.bind`.
+    package(snakebite) size_t returnPlace() {
+        if (_returnSlot == size_t.max)
+            _returnSlot = code.reserveTemp(pointerFacts);
+        return placeBehind(_returnSlot);
+    }
+
     // Returns the value at `place`, or nothing.
     package(snakebite) void returnValue(in size_t place, in size_t width) {
         emit(&opReturn, unused, place, width);
@@ -1045,9 +1088,14 @@ package(snakebite) struct CodeWriter {
             return;
         // A call takes the address 0 for a result that nothing uses, and a
         // write through a null pointer has to fail. An instruction before the
-        // last one can run before the frame has the address.
+        // last one can run before the frame has the address. The frame has the
+        // address of the result of the function from the start, and it is not
+        // 0.
+        const isOfFunction = _returnSlot != size_t.max
+            && destination == placeBehind(_returnSlot);
         const isDirect = isInFrame(destination)
             || destination == discardResult
+            || isOfFunction
             || (instruction == lastInstruction
                 && code.instructions.data[instruction].handler
                     !is windowCallHandler(noPlace));
@@ -1150,7 +1198,7 @@ package(snakebite) struct CodeWriter {
     // `resultPlace` is where it writes its result for the caller.
     private Function withFacts(
         Shape shape,
-        in imported!"snakebite.stack.frames".ReturnPlace resultPlace,
+        in ReturnPlace resultPlace,
     ) {
         // `auto`: it gets the parts that the code itself does not give.
         auto result = Function(
@@ -1195,7 +1243,6 @@ package(snakebite) struct CodeWriter {
         ref FunctionArrays arrays,
     ) {
         import snakebite.backends.bytecode.emitted: chooseHandlers;
-        import snakebite.stack.frames: ReturnPlace;
 
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");

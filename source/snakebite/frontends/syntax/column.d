@@ -76,7 +76,8 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
     }
 
     // Keeps only the items of now when the result goes.
-    package(snakebite.frontends) auto truncatedAtEnd() @safe @nogc nothrow pure
+    package(snakebite.frontends) auto truncatedAtEnd() return
+        @safe @nogc nothrow pure
     {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 

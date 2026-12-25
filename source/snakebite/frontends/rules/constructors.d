@@ -8,13 +8,23 @@ private:
 
 
 import snakebite.frontends.rules.aggregates: Aggregate;
-import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.elaboration: Scope;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.reading: FieldsSet;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation: DotParts, Node, SlotUse;
+
+
+// Whether the template `index` is a constructor.
+package bool isConstructor(in Scope scope_, in TemplateIndex index)
+    @safe @nogc nothrow pure
+{
+    const name = scope_.template_(index).name;
+    return !name.isNone
+        && scope_.identifierOf(name) == Identifiers.WellKnown.__ctor_;
+}
 
 
 // Whether the source of `reading` is in a constructor itself.
@@ -22,10 +32,9 @@ package bool isInConstructor(Reading)(ref Reading reading) {
     if (reading.source.instance.isNone)
         return false;
     const template_ =
-        reading.elaboration.templateOf(reading.source.instance);
-    return template_.isFunction && !template_.name.isNone
-        && reading.source.identifierOf(template_.name)
-            == Identifiers.WellKnown.__ctor_;
+        reading.elaboration.instance(reading.source.instance).template_;
+    return reading.source.template_(template_).isFunction
+        && isConstructor(reading.source, template_);
 }
 
 
@@ -93,18 +102,16 @@ private FieldIndex fieldOfThis(Reading)(
 
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.slot || kind == Node.Kind.name) {
-        const meaning =
-            meaningOf(*reading.elaboration, reading.source, node);
-        const isOfWith = meaning.isField
-            && !subjectFor(
-                reading,
-                node,
-                (in Type type) =>
-                    type.unqualified == typeOfStruct(reading).unqualified,
-            ).isNull;
-        if (isOfWith)
+        const meaning = meaningOf(*reading.elaboration, reading.source, node);
+        if (!meaning.isField)
             return FieldIndex.init;
-        return meaning.isField ? meaning.field : FieldIndex.init;
+        const own = typeOfStruct(reading).unqualified;
+        const subject = subjectFor(
+            reading,
+            node,
+            (in Type type) => type.unqualified == own,
+        );
+        return subject.isNull ? meaning.field : FieldIndex.init;
     }
     if (kind != Node.Kind.dot)
         return FieldIndex.init;
@@ -164,14 +171,9 @@ package Meaning constructorOfThis(Reading)(
 
 // Stops at the constructor at `node` if a field has a type with no initial
 // value and the body does not surely give the field one.
-package void checkFieldsSet(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.aggregates: demandFields, hasDefault;
+package void checkFieldsSet(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.aggregates: canBeAbsent, demandFields;
     import snakebite.frontends.rules.contexts: hasContext;
-    import snakebite.frontends.rules.layouts: innermost;
-    import snakebite.frontends.rules.typetable: isAggregate;
 
     if (reading.isInvalid || !reading.isOfConstructor)
         return;
@@ -180,10 +182,9 @@ package void checkFieldsSet(Reading)(
     uint number;
     foreach (index; demandFields(*elaboration, typeOfStruct(reading)).indices) {
         const field = number++;
-        const type =
-            innermost(elaboration.types, elaboration.field(index).type);
-        const needsValue = elaboration.kindOf(type).isAggregate
-            && (!hasDefault(*elaboration, type) || hasContext(reading, type));
+        const type = elaboration.field(index).type;
+        const needsValue = hasContext(reading, type)
+            || !canBeAbsent(*elaboration, typeOfStruct(reading), index);
         const isSet = field < FieldsSet.maxNumFields
             && reading.fieldsSet.hasAll(field);
         if (needsValue && !isSet)
