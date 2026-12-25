@@ -910,7 +910,9 @@ package(snakebite.frontends) struct Template {
     private uint _firstName;
     private uint _numNames;
 
-    package(snakebite.frontends) bool isAggregate() const @safe @nogc nothrow pure {
+    package(snakebite.frontends) bool isAggregate() const
+        @safe @nogc nothrow pure
+    {
         return form == Form.struct_ || form == Form.union_;
     }
 

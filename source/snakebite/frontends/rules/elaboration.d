@@ -198,7 +198,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package auto constantOf(
         in imported!"snakebite.frontends.rules.value".Value value,
     ) {
-        import snakebite.frontends.rules.initials: writeInitial, writeText, writeWord;
+        import snakebite.frontends.rules.initials:
+            writeInitial, writeText, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
 
         return _lookup.constant(
@@ -449,7 +450,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package DeclaredIndex addDeclaredType(in Scope scope_, in NodeIndex node)
         @safe nothrow pure
     {
-        return _declaredTypes.put(DeclaredType(scope_.module_, scope_.instance, node));
+        return _declaredTypes
+            .put(DeclaredType(scope_.module_, scope_.instance, node));
     }
 
     package ref const(DeclaredType) declaredType(in Type type) const return

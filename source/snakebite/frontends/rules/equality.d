@@ -38,7 +38,7 @@ package Value comparisonOfOthers(Reading)(
             BasicType.bool_,
         );
     }
-    const same = sameTypes(reading, node, operands);
+    const same = sameTypes(reading, node, operands, isIdentity);
     if (reading.isInvalid)
         return Value.init;
     const place = isIdentity
@@ -55,9 +55,8 @@ private Operands sameTypes(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Operands operands,
+    in bool isIdentity,
 ) {
-    import snakebite.frontends.rules.entities: sliceOfArray;
-
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
     const left = operands.left;
@@ -77,16 +76,13 @@ private Operands sameTypes(Reading)(
         || (leftKind == TypeTable.Kind.dynamicArray
             && rightKind == TypeTable.Kind.staticArray);
     if (isMixed) {
-        const isLeft = leftKind == TypeTable.Kind.staticArray;
-        // The slice does not leave the function.
-        const isSafe = reading.findings.isSafe;
-        const sliced = Operands(
-            isLeft ? sliceOfArray(reading, left, node) : left,
-            isLeft ? right : sliceOfArray(reading, right, node),
-        );
-        reading.findings.isSafe = isSafe;
-        return sameTypes(reading, node, sliced);
+        const slices = sliced(reading, node, operands);
+        return sameTypes(reading, node, slices, isIdentity);
     }
+    // `is` compares where two static arrays are.
+    if (isIdentity && leftKind == TypeTable.Kind.staticArray
+            && rightKind == TypeTable.Kind.staticArray)
+        return sliced(reading, node, operands);
     const isSame = withNoQualifiers(*elaboration, left.type)
         == withNoQualifiers(*elaboration, right.type);
     const isKnown = leftKind == TypeTable.Kind.dynamicArray
@@ -94,6 +90,27 @@ private Operands sameTypes(Reading)(
     if (!isSame || !isKnown)
         reading.notImplemented(node, "a comparison of these two types");
     return operands;
+}
+
+
+// The operands with a slice in the place of each static array.
+private Operands sliced(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.entities: sliceOfArray;
+
+    // The slices do not leave the function.
+    const isSafe = reading.findings.isSafe;
+    Value slice(in Value value) {
+        const isArray = reading.elaboration.kindOf(value.type)
+            == TypeTable.Kind.staticArray;
+        return isArray ? sliceOfArray(reading, value, node) : value;
+    }
+    const result = Operands(slice(operands.left), slice(operands.right));
+    reading.findings.isSafe = isSafe;
+    return result;
 }
 
 

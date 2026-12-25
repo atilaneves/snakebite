@@ -12,7 +12,7 @@ import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
     commonType, factsOf, normalised, promoted;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -65,7 +65,14 @@ private Operands operandsAfter(Reading)(
     in NodeIndex right,
 ) {
     Operands operands;
-    operands.left = keptBefore(reading, left, right);
+    // Compiled code finds and reads a struct or a static array only when it
+    // compares it, after the right operand ran.
+    const kind = reading.elaboration.kindOf(left.type);
+    const isInMemory = left.isShared
+        && (kind == TypeTable.Kind.staticArray || kind.isAggregate);
+    operands.left = isInMemory
+        ? left
+        : keptBefore(reading, left, right);
     operands.right = reading.settled(anyOperand(reading, right));
     return operands;
 }
@@ -374,8 +381,8 @@ private imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
         case bitOr: return Arithmetic.bitOr;
         case bitXor: return Arithmetic.bitXor;
         case none, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
-                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual, identical, notIdentical,
-                negate, plus, complement, concatenate:
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                identical, notIdentical, negate, plus, complement, concatenate:
             internalFailure("this operator is not an arithmetic one");
     }
 }
@@ -497,7 +504,8 @@ shiftOf(in Operator operator) @safe @nogc nothrow pure {
         case unsignedShiftRight: return ShiftPlan.Operator.unsignedRight;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, lessThan, lessOrEqual, greaterThan, greaterOrEqual,
-                equal, notEqual, identical, notIdentical, negate, plus, complement, concatenate:
+                equal, notEqual, identical, notIdentical, negate, plus,
+                complement, concatenate:
             internalFailure("this operator is not a shift");
     }
 }

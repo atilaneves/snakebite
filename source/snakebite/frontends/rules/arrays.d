@@ -152,7 +152,8 @@ private void assignElements(Reading)(
     reading.findings.isSafe = isSafe;
     if (reading.isInvalid)
         return;
-    const isSame = withNoQualifiers(*elaboration, elaboration.nextOf(source.type))
+    const from = elaboration.nextOf(source.type);
+    const isSame = withNoQualifiers(*elaboration, from)
         == withNoQualifiers(*elaboration, element);
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");

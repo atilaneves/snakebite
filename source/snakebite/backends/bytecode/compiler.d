@@ -965,8 +965,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opLessThanUnsigned, opLoadBitfield, opLoadIndirect, opMultiply,
         opNegate, opNotEqual, opRangeEnd, opTemporaryArm, opTemporaryArmAddress,
         opTemporaryBegin, opTemporaryEnd, opTemporaryRegister,
-        opTemporarySuspend,
-        opStaticAddress, opStaticLoad, opStaticStore,
+        opTemporarySuspend, opStaticAddress, opStaticLoad, opStaticStore,
         opStoreBitfield, opStoreIndirect, opSubtract, opThrow, opZero,
         opTlsAddress, opTlsLoad, opTlsStore;
     import snakebite.language.checks: FailurePlan;

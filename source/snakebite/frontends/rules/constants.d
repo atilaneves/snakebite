@@ -22,8 +22,8 @@ package Value folded(in Operator operator, in Value operand)
         case plus: return operand;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
-                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual, identical, notIdentical,
-                concatenate:
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                identical, notIdentical, concatenate:
             internalFailure("this operator does not have one operand");
     }
 }

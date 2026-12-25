@@ -85,15 +85,16 @@ private Nullable!Named namedAt(Lookup)(
         case instance:
             return namedByInstance(elaboration, scope_, node);
         case basicType, parameter, absent, break_, continue_, plainName,
-                otherLiteral, string_, dollar, obsoleteType, typeKeyword, templateRecord,
-                importedName, functionLiteral, foreachForm, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                return_, comma, assign, conditional, andAnd, orOr, binary,
-                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, dot, index, slice, arrayLiteral, qualified,
-                pointer, typeof_, vector, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                templateRecord, importedName, functionLiteral, foreachForm,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, return_, comma, assign, conditional, andAnd,
+                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
+                addressOf, dereference, dot, index, slice, arrayLiteral,
+                qualified, pointer, typeof_, vector, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             return Nullable!Named.init;
     }
 }

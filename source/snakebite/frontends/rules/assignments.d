@@ -62,7 +62,8 @@ private Value targetOf(Reading)(
         case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
-                otherLiteral, string_, dollar, functionLiteral, missing, addressOf,
+                otherLiteral, string_, dollar, functionLiteral, missing,
+                addressOf,
                 dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector: {
             reading.target = node;

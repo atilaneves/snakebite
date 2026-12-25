@@ -256,8 +256,8 @@ package Range rangeOf(
             case unsignedShiftRight:
                 return shiftedRight(left.castToUnsigned(maskOf(type)), right);
             case none, negate, plus, complement, lessThan, lessOrEqual,
-                    greaterThan, greaterOrEqual, equal, notEqual, identical, notIdentical,
-                    concatenate:
+                    greaterThan, greaterOrEqual, equal, notEqual, identical,
+                    notIdentical, concatenate:
                 internalFailure("this operator does not have such a range");
         }
     }();

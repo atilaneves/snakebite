@@ -35,9 +35,9 @@ package Meaning moduleDeclaration(Lookup)(
             return declaredEnum(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
-        case basicType, name, parameter, integer, boolean, absent,
-                break_, continue_, slot, plainName, null_, otherLiteral, string_, dollar,
-                obsoleteType, typeKeyword, templateRecord, importedName,
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
@@ -204,10 +204,10 @@ package bool declareOne(Lookup)(
         }
         case missing:
             elaboration.stopAt(scope_, node);
-        case basicType, name, parameter, integer, boolean, absent,
-                break_, continue_, slot, plainName, null_, otherLiteral, string_, dollar,
-                obsoleteType, typeKeyword, templateRecord, functionLiteral,
-                foreachForm, variable, uninitialized, compound,
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord,
+                functionLiteral, foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,

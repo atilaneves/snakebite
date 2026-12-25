@@ -164,11 +164,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
-                otherLiteral, string_, dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, is_, traits, enumType,
-                enumMember, field, templateParameter, aliasAssign,
+                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                templateRecord, functionLiteral, foreachForm, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
+                enumType, enumMember, field, templateParameter, aliasAssign,
                 staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }

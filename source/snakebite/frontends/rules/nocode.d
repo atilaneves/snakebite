@@ -28,12 +28,12 @@ package struct NoCode {
     static foreach (name; [
         "beginFrame", "addDeclared", "loadConstant", "copyValue", "combine",
         "convert", "negate", "complement", "reduceToBool", "reduceToNot",
-        "addPending", "resolve", "resolveHere", "compareBytes", "compareElements",
-        "compareSlices", "copyElements", "fillElements",
-        "returnValue", "returnVoid",
-        "callInWindow", "placeResult", "dropResult", "loadAddress", "loadFixedAddress",
-        "loadWord", "loadElementAddress", "checkAssertion",
-        "callFileLineHook", "discardSince", "trapAtEnd",
+        "addPending", "resolve", "resolveHere", "compareBytes",
+        "compareElements", "compareSlices", "copyElements", "fillElements",
+        "returnValue", "returnVoid", "callInWindow", "placeResult",
+        "dropResult", "loadAddress", "loadFixedAddress", "loadWord",
+        "loadElementAddress", "checkAssertion", "callFileLineHook",
+        "discardSince", "trapAtEnd",
     ])
         mixin("package void ", name, "(Arguments...)(",
             "scope auto ref Arguments) {}");

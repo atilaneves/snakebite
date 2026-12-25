@@ -116,10 +116,9 @@ package Discarded discarded(Reading)(
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, binary, not:
-        case null_, otherLiteral, string_, dollar, functionLiteral, missing, addressOf,
-                dereference, index, slice,
-                arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector:
+        case null_, otherLiteral, string_, dollar, functionLiteral, missing,
+                addressOf, dereference, index, slice, arrayLiteral, is_, traits,
+                basicType, obsoleteType, qualified, pointer, typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, plainName,
