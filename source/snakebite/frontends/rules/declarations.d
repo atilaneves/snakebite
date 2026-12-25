@@ -74,8 +74,11 @@ package Meaning constantMeaning(Lookup)(
         oneMeaningOf, Reads, typeAt;
 
     if (scope_.isAbsent(typeNode)) {
-        const value = elaboration.ofOne(
-            meaningOf(elaboration, scope_, valueNode, Reads.whatDecides),
+        const value = oneMeaningOf(
+            elaboration,
+            scope_,
+            valueNode,
+            Reads.whatDecides,
         );
         return value.isValue ? value : Meaning.invalid;
     }
@@ -192,16 +195,40 @@ package Meaning demandMember(Lookup)(
     in Scope scope_,
     in MemberSlot slot,
 ) {
+    const node = memberAt(elaboration, scope_, slot);
+    return node.isNone
+        ? Meaning.unset
+        : declareName(elaboration, scope_, node);
+}
+
+
+// Whether each instance with the block of `scope_` has a declaration for
+// `slot`.
+package bool hasMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in MemberSlot slot,
+) {
+    return !memberAt(elaboration, scope_, slot).isNone;
+}
+
+
+// The declaration for `slot` that is not in a `static if`, or none.
+private NodeIndex memberAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in MemberSlot slot,
+) {
     const template_ = elaboration.instance(scope_.instance).template_;
     const body_ = scope_.bodyOf(template_);
     if (body_.isNone)
-        return Meaning.unset;
+        return NodeIndex.init;
     foreach (node; scope_.children(body_)) {
         const item = scope_.node(node);
         if (item.declaresMember && item.memberSlot == slot)
-            return declareName(elaboration, scope_, node);
+            return node;
     }
-    return Meaning.unset;
+    return NodeIndex.init;
 }
 
 

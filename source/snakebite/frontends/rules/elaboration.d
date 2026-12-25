@@ -69,7 +69,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The sequence whose length `$` is, or no meaning.
     package Meaning indexedSequence;
     // How many instances are being made.
-    package uint depth;
+    package uint numInProgress;
+    // Whether a template made instances that are in each other until the limit
+    // of D. D then refuses the program, whatever asked for the first of them.
+    package(snakebite.frontends) bool hasEndlessTemplate;
+    // How many calls of `enter` have no `leave` yet.
+    private uint _numEntered;
 
     // What the names of one module mean.
     private static struct Names {
@@ -197,6 +202,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             .addRequest(hash, symbol, heldFrom(first), instance);
     }
 
+    // Something asks at `node` for a new instance, for which the rules can ask
+    // for one more. The stack of the process has room for so many of them:
+    // dmd overflows its own one.
+    package void enter(in Scope scope_, in NodeIndex node) @safe {
+        enum maxNumEntered = 1500;
+
+        if (++_numEntered == maxNumEntered)
+            scope_.notImplemented(node, "so many templates in each other");
+    }
+
+    package void leave() @safe @nogc nothrow pure {
+        --_numEntered;
+    }
+
     package void answer(in RequestIndex index, in InstanceIndex instance)
         @safe @nogc nothrow pure
     {
@@ -304,6 +323,24 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _declaredTypes[meanings.declarationOf(type)];
     }
 
+    // Records that the rules are reading the fields of `aggregate` or its
+    // layout, or that this is done. Returns what was recorded before.
+    package bool setBeingRead(in Type aggregate, in bool isBeingRead)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it changes.
+        auto declaration = &_declaredTypes[meanings.declarationOf(aggregate)];
+        const before = declaration._isBeingRead;
+        declaration._isBeingRead = isBeingRead;
+        return before;
+    }
+
+    package bool isBeingRead(in Type aggregate) const
+        @safe @nogc nothrow pure
+    {
+        return declaredType(aggregate)._isBeingRead;
+    }
+
     // What the rules ask for the source.
 
     package ModuleIndex importedModule(
@@ -384,4 +421,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 package struct DeclaredType {
     package ModuleIndex module_;
     package NodeIndex node;
+    // Whether the rules are reading the fields of the aggregate or its layout.
+    private bool _isBeingRead;
 }

@@ -31,8 +31,10 @@ package Meaning traitsMeaning(Lookup)(
         case isSame_.value:
             return areSame(elaboration, scope_, arguments);
         case isTemplate_.value: {
-            const meaning = firstOf(elaboration, scope_, arguments);
-            return Meaning.ofBool(meaning.isSymbol);
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            return meaning.isValid
+                ? Meaning.ofBool(meaning.isSymbol)
+                : meaning;
         }
         case getAliasThis_.value:
             return aliasThis(elaboration, scope_, arguments);
@@ -53,7 +55,7 @@ package Meaning traitsMeaning(Lookup)(
         case isAssociativeArray_.value:
             return each!isAssociativeArray(elaboration, scope_, arguments);
         case isZeroInit_.value: {
-            const meaning = firstOf(elaboration, scope_, arguments);
+            const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)
                 return Meaning.invalid;
             return Meaning.ofBool(
@@ -83,17 +85,19 @@ private Meaning compiles(Lookup)(
 }
 
 
-// What the first argument means.
-private Meaning firstOf(Lookup)(
+// What the argument means of a trait that has one, or `Meaning.invalid`. A
+// sequence is as many arguments as it has items.
+private Meaning onlyOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
-
-    return arguments.empty
-        ? Meaning.invalid
-        : oneMeaningOf(elaboration, scope_, arguments.front);
+    const first = elaboration.numHeld;
+    scope(exit) elaboration.releaseFrom(first);
+    if (!holdArguments(elaboration, scope_, arguments))
+        return Meaning.invalid;
+    const held = elaboration.heldFrom(first);
+    return held.length == 1 ? held[0] : Meaning.invalid;
 }
 
 
@@ -105,7 +109,8 @@ private Meaning namedMember(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
-    if (!firstOf(elaboration, scope_, arguments).isValid)
+    if (arguments.empty
+            || !meaningOf(elaboration, scope_, arguments.front).isValid)
         return Meaning.invalid;
     const names = scope_.childrenAfter(node, arguments.front);
     if (names.empty || !meaningOf(elaboration, scope_, names.front).isValid)
@@ -223,16 +228,65 @@ private Meaning areSame(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    enum numCompared = 2;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.samevalues: areSameValues;
+    import std.algorithm.searching: any;
 
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
-    if (!holdArguments(elaboration, scope_, arguments))
+    // `auto`: it goes to the second argument and past it.
+    auto nodes = arguments.save;
+    if (nodes.empty)
         return Meaning.invalid;
-    const compared = elaboration.heldFrom(first);
-    return compared.length == numCompared
-        ? Meaning.ofBool(compared[0] == compared[1])
-        : Meaning.invalid;
+    const firstNode = nodes.front;
+    nodes.popFront;
+    if (nodes.empty)
+        return Meaning.invalid;
+    const secondNode = nodes.front;
+    nodes.popFront;
+    if (!nodes.empty)
+        return Meaning.invalid;
+
+    const first = meaningOf(elaboration, scope_, firstNode);
+    const second = meaningOf(elaboration, scope_, secondNode);
+    if (!first.isValid || !second.isValid)
+        return Meaning.invalid;
+    if (first != second)
+        // D compares the items of a sequence, so one item is the sequence.
+        return Meaning.ofBool(
+            isOnlyItem(elaboration, scope_, first, second, secondNode)
+                || isOnlyItem(elaboration, scope_, second, first, firstNode),
+        );
+    if (first.isSequence
+            && elaboration.itemsOf(first).any!(item => item.isValue))
+        scope_.notImplemented(
+            secondNode,
+            "`__traits(isSame)` of two sequences with a value",
+        );
+    return Meaning.ofBool(
+        !first.isValue
+            || areSameValues(elaboration, scope_, firstNode, secondNode),
+    );
+}
+
+
+// Whether `item`, which `node` means, is the only item of `sequence`.
+private bool isOnlyItem(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning sequence,
+    in Meaning item,
+    in NodeIndex node,
+) {
+    if (!sequence.isSequence || item.isSequence)
+        return false;
+    const items = elaboration.itemsOf(sequence);
+    if (items.length != 1 || items[0] != item)
+        return false;
+    if (item.isValue)
+        scope_.notImplemented(
+            node,
+            "`__traits(isSame)` of a sequence and a value",
+        );
+    return true;
 }
 
 
@@ -243,7 +297,7 @@ private Meaning aliasThis(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: checkFields;
 
-    const meaning = firstOf(elaboration, scope_, arguments);
+    const meaning = onlyOf(elaboration, scope_, arguments);
     if (!meaning.isValid)
         return meaning;
     if (meaning.isType) {
@@ -292,7 +346,7 @@ private bool startsAsZero(Lookup)(
                 scope_.notImplemented(node, "the initial value of this enum");
             return elaboration.valueOf(first).bits == 0;
         }
-        case struct_, union_, functionLiteral:
+        case struct_, union_, functionLiteral, placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }
 }

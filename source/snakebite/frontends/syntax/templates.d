@@ -254,6 +254,10 @@ package TemplateIndex templateDeclaration(
         parser.expect(Token.Kind.parenOpen);
         parser.wholeExpression;
         parser.expect(Token.Kind.parenClose);
+        // The block does not see the names that the constraint declares.
+        const numSlots = parser.templates.position.numSlots;
+        foreach (slot; list.numParameters .. numSlots)
+            parser.templates.hide(MemberSlot(slot));
     } else
         parser.absent;
 
@@ -364,8 +368,14 @@ private ParameterUse parameter(alias slotOf)(
     use.slot = slotOf(parser, identifier);
     if (parser.accept(Token.Kind.ellipsis))
         use.kind = ParameterUse.Kind.sequence;
-    optionalPart(parser, Token.Kind.colon);
-    optionalPart(parser, Token.Kind.assign);
+    if (parser.accept(Token.Kind.colon))
+        parser.typeOrConditional;
+    else
+        parser.absent;
+    if (parser.accept(Token.Kind.assign))
+        parser.typeOrAssignment;
+    else
+        parser.absent;
     parser.syntax.nodes[parameter].parameterUse = use;
     parser.close(parameter);
     if (!parser.isInvalid)
@@ -379,15 +389,6 @@ private bool endsName(in Token next) @safe @nogc nothrow pure {
     return next == Token.Kind.comma || next == Token.Kind.parenClose
         || next == Token.Kind.colon || next == Token.Kind.assign
         || next == Token.Kind.ellipsis;
-}
-
-
-// The part of a parameter that comes after `separator`.
-private void optionalPart(ref Parser parser, in Token.Kind separator) @safe {
-    if (parser.accept(separator))
-        parser.typeOrAssignment;
-    else
-        parser.absent;
 }
 
 

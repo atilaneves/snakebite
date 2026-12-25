@@ -94,6 +94,10 @@ package(snakebite.frontends) struct Parser {
     // Whether the text is in an expression or a type.
     private bool _isInExpression;
 
+    // Whether the text is in an operand of `typeof` or of
+    // `__traits(compiles)`, but not in a function literal there.
+    private bool _isInTrial;
+
     // `syntax` has the source, and gets what the parser reads.
     package(snakebite.frontends) this(
         Representation* syntax,
@@ -121,6 +125,27 @@ package(snakebite.frontends) struct Parser {
 
     package Validity validity() const {
         return _validity;
+    }
+
+    package bool isInTrial() const {
+        return _isInTrial;
+    }
+
+    // Reads the operand of `typeof`.
+    package void typeofOperand() {
+        trial!wholeExpression;
+    }
+
+    // Reads an operand of `__traits(compiles)`.
+    package void compilesOperand() {
+        trial!typeOrAssignment;
+    }
+
+    private void trial(alias read)() {
+        const outer = _isInTrial;
+        scope(exit) _isInTrial = outer;
+        _isInTrial = true;
+        read;
     }
 
     // Goes to `position`, and reads the token there.
@@ -771,6 +796,11 @@ package(snakebite.frontends) struct Parser {
         fullExpression!assignment;
     }
 
+    // As `typeOrAssignment`, for a part that a `=` can come after.
+    package void typeOrConditional() {
+        fullExpression!conditional;
+    }
+
     package void wholeType() {
         fullExpression!type;
     }
@@ -1153,6 +1183,9 @@ package(snakebite.frontends) struct Parser {
         if (_token == Token.Kind.parenClose)
             missing("a function literal");
         const isComma = nested!expression;
+        // `(T value) => value`: what came before is the type of a parameter.
+        if (_token.isName || _token == Token.Kind.ellipsis)
+            missing("a function literal");
         expect(Token.Kind.parenClose);
         if (_validity == Validity.invalid)
             return;

@@ -109,6 +109,9 @@ package struct TypeTable {
         // The type of a function literal. Nothing is known of it but that it
         // is a type.
         functionLiteral,
+
+        // It stands for the types that a parameter of a template can be.
+        placeholder,
     }
 
     private static struct Entry {
@@ -120,7 +123,7 @@ package struct TypeTable {
         private Type key;
         // Of a type that a source declares.
         private DeclaredIndex declaration;
-        // Of a static array.
+        // Of a static array. For a placeholder it is the number of it.
         private ulong length;
     }
 
@@ -170,7 +173,7 @@ package struct TypeTable {
     }
 
     package DeclaredIndex declarationOf(in Type type) const @nogc
-    in (kindOf(type) >= Kind.enum_)
+    in (isDeclared(kindOf(type)))
     {
         return _entries[type.index].declaration;
     }
@@ -183,7 +186,7 @@ package struct TypeTable {
         // `auto`: what is in it gets the qualifiers.
         auto entry = _entries[type.index];
         final switch (entry.kind) with (Kind) {
-            case basic, enum_, struct_, union_, functionLiteral:
+            case basic, enum_, struct_, union_, functionLiteral, placeholder:
                 return Type(type.index, all);
             case pointer, dynamicArray, associativeArray:
                 entry.next = qualified(entry.next, all);
@@ -232,7 +235,7 @@ package struct TypeTable {
         in DeclaredIndex declaration,
         in Type base = Type.init,
     )
-    in (kind >= Kind.enum_)
+    in (isDeclared(kind))
     {
         const Entry entry = {
             kind: kind,
@@ -240,6 +243,29 @@ package struct TypeTable {
             declaration: declaration,
         };
         return Type(intern(entry), Qualifiers.none);
+    }
+
+    private static bool isDeclared(in Kind kind) @nogc {
+        return kind >= Kind.enum_ && kind <= Kind.functionLiteral;
+    }
+
+    // Two placeholders are the same type when their numbers are equal.
+    package Type placeholder(in uint number) {
+        const Entry entry = { kind: Kind.placeholder, length: number };
+        return Type(intern(entry), Qualifiers.none);
+    }
+
+    // Whether `inout` is in the type, or in what it is made of with `[]` or
+    // `*`.
+    package bool hasInout(in Type type) {
+        if (type.qualifiers & Qualifiers.inout_)
+            return true;
+        final switch (kindOf(type)) with (Kind) {
+            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+                return false;
+            case pointer, dynamicArray, staticArray, associativeArray:
+                return hasInout(nextOf(type));
+        }
     }
 
     // The place of `entry`, which the table gets when it is new.

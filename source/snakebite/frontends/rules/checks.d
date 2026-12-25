@@ -5,7 +5,6 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.syntax.numbers: ModuleIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Declaration, Node;
@@ -51,7 +50,7 @@ private bool isValid(Lookup)(
     in Scope scope_,
     in Declaration declaration,
 ) {
-    import snakebite.frontends.rules.aggregates: checkFields;
+    import snakebite.frontends.rules.aggregates: isInItself;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.names: moduleMeaningAt;
 
@@ -76,7 +75,6 @@ private bool isValid(Lookup)(
         return false;
     if (kind == Node.Kind.enumType)
         return hasValidMembers(elaboration, meaning.type);
-    if (kind == Node.Kind.aggregate)
-        checkFields(elaboration, meaning.type);
-    return true;
+    return kind != Node.Kind.aggregate
+        || !isInItself(elaboration, meaning.type);
 }

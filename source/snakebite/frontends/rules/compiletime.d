@@ -62,13 +62,27 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case basicType:
             return Meaning(Type(item.type));
         case qualified: {
-            const type = childType(elaboration, scope_, node);
-            return type.isNull
-                ? Meaning.invalid
-                : Meaning(elaboration.qualified(type.get, item.qualifiers));
+            const child = scope_.firstChild(node);
+            const type = typeAt(elaboration, scope_, child);
+            if (!type.isNull)
+                return Meaning(
+                    elaboration.qualified(type.get, item.qualifiers),
+                );
+            // dmd accepts some of these, such as `const(void[int]*)`, although
+            // it refuses `void[int]*`.
+            if (hasNext(scope_.node(child).kind))
+                scope_.notImplemented(
+                    node,
+                    "a qualifier on a type that is not valid",
+                );
+            return Meaning.invalid;
         }
         case pointer: {
-            const next = childType(elaboration, scope_, node);
+            const child = scope_.firstChild(node);
+            // D has no pointer to a sequence, also not to one type in it.
+            if (meaningOf(elaboration, scope_, child).isSequence)
+                return Meaning.invalid;
+            const next = typeAt(elaboration, scope_, child);
             return next.isNull
                 ? Meaning.invalid
                 : Meaning(elaboration.pointerTo(next.get));
@@ -146,13 +160,25 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
 }
 
 
-// What the node at `node` means where D needs one thing: see `ofOne`.
+// Whether a node of the kind `kind` can make a type from another type.
+private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
+    return kind == Node.Kind.pointer || kind == Node.Kind.slice
+        || kind == Node.Kind.index;
+}
+
+
+// What the node at `node` means where D needs one thing. A sequence of one
+// item is not that item: D permits it in some of these places only.
 package Meaning oneMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Reads reads = Reads.all,
 ) {
-    return elaboration.ofOne(meaningOf(elaboration, scope_, node));
+    const meaning = meaningOf(elaboration, scope_, node, reads);
+    if (meaning.isSequence)
+        scope_.notImplemented(node, "a sequence in the place of one thing");
+    return meaning;
 }
 
 
@@ -167,16 +193,6 @@ package Nullable!Type typeAt(Lookup)(
 }
 
 
-// The type that the first child of the node at `parent` is.
-private Nullable!Type childType(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex parent,
-) {
-    return typeAt(elaboration, scope_, scope_.firstChild(parent));
-}
-
-
 // Whether the condition at `node` is true, or null when it is not valid.
 package Nullable!bool truthOf(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -184,8 +200,7 @@ package Nullable!bool truthOf(Lookup)(
     in NodeIndex node,
     in Reads reads = Reads.whatDecides,
 ) {
-    const meaning =
-        elaboration.ofOne(meaningOf(elaboration, scope_, node, reads));
+    const meaning = oneMeaningOf(elaboration, scope_, node, reads);
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
@@ -262,7 +277,15 @@ private Meaning typeOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const meaning = meaningOf(elaboration, scope_, scope_.firstChild(node));
+    import snakebite.frontends.rules.checking: checkedType;
+
+    const child = scope_.firstChild(node);
+    // The type of an expression such as `1 / 0` needs no value of it.
+    if (scope_.node(child).isOperator) {
+        const type = checkedType(elaboration, scope_, child);
+        return type.isNull ? Meaning.invalid : Meaning(type.get);
+    }
+    const meaning = meaningOf(elaboration, scope_, child);
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type:
             return Meaning.invalid;
@@ -299,7 +322,10 @@ private Meaning indexed(Lookup)(
     if (!base.isType)
         return Meaning.invalid;
 
-    const index = oneMeaningOf(elaboration, scope_, parts.index);
+    const index = meaningOf(elaboration, scope_, parts.index);
+    // D has no table whose keys are a sequence.
+    if (index.isSequence)
+        return Meaning.invalid;
     if (index.isType) {
         // Neither the keys nor the values of a table can be `void`.
         const isTable = !base.type.isAny(BasicType.void_)
@@ -309,9 +335,55 @@ private Meaning indexed(Lookup)(
             : Meaning.invalid;
     }
     const length = sizeOf(elaboration, scope_, index, parts.index);
-    return length.isNull
-        ? Meaning.invalid
-        : Meaning(elaboration.staticArrayOf(base.type, length.get));
+    if (length.isNull)
+        return Meaning.invalid;
+    if (isTooLarge(elaboration, scope_, node, base.type, length.get))
+        return Meaning.invalid;
+    return Meaning(elaboration.staticArrayOf(base.type, length.get));
+}
+
+
+// Whether `length` elements of the type `element` are more than D permits for
+// a static array.
+private bool isTooLarge(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type element,
+    in ulong length,
+) {
+    import core.checkedint: mulu;
+    import snakebite.frontends.rules.layouts: layoutOf;
+
+    if (!isMeasured(elaboration, element))
+        return false;
+    enum ulong greatestSize = int.max;
+    const layout = layoutOf(elaboration, scope_, node, element);
+    bool isOverflow;
+    const size = mulu(layout.size, length, isOverflow);
+    return isOverflow || size > greatestSize;
+}
+
+
+// Whether D looks at the size of the type `element` when it makes an array of
+// it.
+private bool isMeasured(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type element,
+) {
+    final switch (elaboration.kindOf(element)) with (TypeTable.Kind) {
+        case basic:
+            return element.basic != BasicType.null_;
+        case struct_, union_:
+            // An aggregate has no size yet where one of its fields is read.
+            return !elaboration.isBeingRead(element);
+        case enum_:
+            return isMeasured(elaboration, elaboration.nextOf(element));
+        case pointer, dynamicArray, staticArray, associativeArray:
+            return true;
+        case functionLiteral, placeholder:
+            return false;
+    }
 }
 
 
@@ -442,7 +514,7 @@ private Meaning literalMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.requests: isValidLiteral;
 
-    if (!isValidLiteral(elaboration, scope_, scope_.node(node).template_))
+    if (!isValidLiteral(elaboration, scope_, node))
         return Meaning.invalid;
     const type = elaboration.declared(
         TypeTable.Kind.functionLiteral,

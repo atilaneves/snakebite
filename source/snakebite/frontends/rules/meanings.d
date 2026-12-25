@@ -183,14 +183,6 @@ package struct Meanings {
     {
         return _sequences[meaning.index];
     }
-
-    // A sequence of one item means that item where D needs one thing.
-    package Meaning ofOne(in Meaning meaning) const @nogc {
-        if (!meaning.isSequence)
-            return meaning;
-        const items = itemsOf(meaning);
-        return items.length == 1 ? items[0] : Meaning.invalid;
-    }
 }
 
 

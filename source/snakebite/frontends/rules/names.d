@@ -7,10 +7,10 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, DeclarationIndex, IdentifierNumber, ModuleIndex,
-    NameIndex, NodeIndex, TemplateIndex;
+    ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
+    TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Declaration, Representation, SlotUse, Visibility;
+    Declaration, SlotUse, Visibility;
 
 
 private enum orderOfAnalysis =

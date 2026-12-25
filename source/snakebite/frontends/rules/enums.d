@@ -9,7 +9,7 @@ import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, EnumMemberParts, EnumTypeParts;
+    BasicType, Children, EnumMemberParts, EnumTypeParts, Node;
 import std.typecons: nullable, Nullable;
 
 
@@ -42,16 +42,46 @@ private Nullable!Type baseOf(Lookup)(
     const members = scope_.childrenAfter(node, typeNode);
     if (members.empty)
         scope_.notImplemented(node, "an enum with no members");
-    if (!scope_.isAbsent(typeNode))
-        return typeAt(elaboration, scope_, typeNode);
+    if (!scope_.isAbsent(typeNode)) {
+        const type = typeAt(elaboration, scope_, typeNode);
+        // dmd: "enum base type must not be `void`".
+        return !type.isNull && type.get.isAny(BasicType.void_)
+            ? Nullable!Type.init
+            : type;
+    }
     // The first member gives the type of all of them.
     const first = scope_.parts!EnumMemberParts(members.front);
     if (scope_.isAbsent(first.value))
         return Type(BasicType.int_).nullable;
+    checkNames(elaboration, scope_, members, first.value);
     const value = meaningOf(elaboration, scope_, first.value);
     return value.isValue
         ? elaboration.valueOf(value).type.nullable
         : Nullable!Type.init;
+}
+
+
+// Stops when a name in the value at `valueNode` is the one of a member of the
+// enum: the members see each other.
+private void checkNames(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children members,
+    in NodeIndex valueNode,
+) {
+    foreach (item; scope_.tree(valueNode)) {
+        if (item.kind != Node.Kind.name && item.kind != Node.Kind.slot)
+            continue;
+        const identifier = scope_.identifierOf(item.name);
+        foreach (member; members.save) {
+            const name = scope_.parts!EnumMemberParts(member).name;
+            if (scope_.identifierAt(name) == identifier)
+                scope_.notImplemented(
+                    valueNode,
+                    "an enum member in the value of another one",
+                );
+        }
+    }
 }
 
 
@@ -149,10 +179,13 @@ private Meaning valueWhere(Lookup, IsWanted)(
     // The value of a member that the source gives none: the one after the
     // member before it. Null when the type has no such value.
     // `auto`: each member changes it.
-    auto next = nullable(0UL);
+    auto next = startsAtZero(elaboration, base)
+        ? nullable(0UL)
+        : Nullable!ulong.init;
     foreach (member; members.nodes) {
         const valueNode = scope_.parts!EnumMemberParts(member).value;
         if (!scope_.isAbsent(valueNode)) {
+            checkNames(elaboration, scope_, members.nodes, valueNode);
             const value = convertedMeaning(
                 elaboration,
                 scope_,
@@ -166,13 +199,36 @@ private Meaning valueWhere(Lookup, IsWanted)(
         } else if (next.isNull)
             scope_.notImplemented(
                 member,
-                "an enum member after the greatest value of its type",
+                "an enum member whose value does not follow from another one",
             );
         if (isWanted(members.identifierOf(member)))
             return elaboration.ofValue(TypedValue(enum_, next.get));
         next = following(base, next.get);
     }
     return Meaning.unset;
+}
+
+
+// Whether the first member of an enum with values of the type `base` has the
+// value zero when the source gives it none. dmd refuses such a member of the
+// other types.
+private bool startsAtZero(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type base,
+) {
+    import snakebite.frontends.rules.typeconversions: isArithmetic;
+
+    final switch (elaboration.kindOf(base)) with (TypeTable.Kind) {
+        case basic:
+            return base.basic.isArithmetic;
+        case enum_:
+            return startsAtZero(elaboration, elaboration.nextOf(base));
+        case pointer:
+            return true;
+        case dynamicArray, staticArray, associativeArray, struct_, union_,
+                functionLiteral, placeholder:
+            return false;
+    }
 }
 
 

@@ -11,7 +11,9 @@ import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    IsParts, Node, Operator, Qualifiers, TemplateParameterParts, TypeKeyword;
+    BasicType, IsParts, Node, Operator, ParameterUse, Qualifiers,
+    TypeKeyword;
+import std.typecons: nullable, Nullable;
 
 
 // The answer of the `is()` at `node`. The names that it declares get their
@@ -21,22 +23,19 @@ package Meaning isMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime: meaningOf;
 
     const parts = scope_.parts!IsParts(node);
     const meaning = meaningOf(elaboration, scope_, parts.type);
-    const tested = elaboration.ofOne(meaning);
-    if (meaning.isSequence && !tested.isValid)
+    if (meaning.isSequence)
         return ofSequence(elaboration, scope_, node, meaning);
-    if (!tested.isType)
+    if (!meaning.isType)
         return Meaning.ofBool(false);
-    const type = tested.type;
+    const type = meaning.type;
     // Then the test only asks if there is a type.
     if (scope_.isAbsent(parts.pattern)) {
-        if (!scope_.isAbsent(parts.name)) {
-            const slot = scope_.node(parts.name).slotUse.slot;
-            elaboration.bind(scope_, slot, tested);
-        }
+        if (!scope_.isAbsent(parts.name))
+            declareName(elaboration, scope_, parts.name, meaning);
         return Meaning.ofBool(true);
     }
 
@@ -48,36 +47,84 @@ package Meaning isMeaning(Lookup)(
         const keyword = pattern.typeKeyword;
         const isYes = isOfKind(elaboration, type, keyword);
         if (isYes && !scope_.isAbsent(parts.name)) {
-            const slot = scope_.node(parts.name).slotUse.slot;
             const named = keyword == TypeKeyword.enum_
                 ? elaboration.nextOf(type)
                 : type;
-            elaboration.bind(scope_, slot, Meaning(named));
+            declareName(elaboration, scope_, parts.name, Meaning(named));
         }
         return Meaning.ofBool(isYes);
     }
-    const parameters = Parameters(
-        scope_,
-        scope_.childrenAfter(node, parts.pattern),
-    );
-    if (!scope_.isAbsent(parts.name) || !parameters.isEmpty)
-        return Meaning.ofBool(
-            matches(elaboration, parts, parameters, isEqual, type),
-        );
+    if (hasNames(scope_, node, parts))
+        return matches(elaboration, scope_, node, parts, isEqual, type);
 
-    const target = typeAt(elaboration, scope_, parts.pattern);
-    if (target.isNull)
+    const target = meaningOf(elaboration, scope_, parts.pattern);
+    if (target.isSequence && isOfTypes(elaboration, target))
+        // Only a type with no values converts to a sequence of types.
+        return Meaning.ofBool(!isEqual && type.isAny(BasicType.noreturn_));
+    if (!target.isType)
         // Unlike an error in the tested type, this one is an error of the
         // program.
         return Meaning.invalid;
     return Meaning.ofBool(
         isEqual
-            ? type == target.get
-            : conversionOf(elaboration, type, target.get) != Match.none,
+            ? type == target.type
+            : conversionOf(elaboration, type, target.type) != Match.none,
     );
 }
 
 
+// Gives the name at `node`, which an `is()` declares, its meaning.
+private void declareName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
+    const slot = scope_.node(node).slotUse.slot;
+    const before = elaboration.meaningIn(scope_, slot);
+    checkIsNew(elaboration, scope_, node, slot, before);
+    elaboration.bind(scope_, slot, meaning);
+}
+
+
+// Stops when the instance has another declaration of the name at `node`, which
+// an `is()` declares in `slot`. `before` is what the slot meant before the
+// `is()`. D refuses the program or the expression then.
+private void checkIsNew(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in MemberSlot slot,
+    in Meaning before,
+) {
+    import snakebite.frontends.rules.declarations: hasMember;
+
+    if (before != Meaning.unset || hasMember(elaboration, scope_, slot))
+        scope_.notImplemented(node, "a second declaration of this name");
+}
+
+
+// Whether the `is()` at `node` declares a name.
+private bool hasNames(in Scope scope_, in NodeIndex node, in IsParts parts)
+    @safe @nogc nothrow pure
+{
+    return !scope_.isAbsent(parts.name)
+        || !scope_.childrenAfter(node, parts.pattern).empty;
+}
+
+
+private bool isOfTypes(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Meaning sequence,
+) {
+    import std.algorithm.searching: all;
+
+    return elaboration.itemsOf(sequence).all!(item => item.isType);
+}
+
+
+// As `isMeaning`, when the tested type is `sequence`. D reads a sequence of
+// types as one type, which is not the type of its only item.
 private Meaning ofSequence(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -85,36 +132,70 @@ private Meaning ofSequence(Lookup)(
     in Meaning sequence,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import std.algorithm.searching: all;
 
-    const parts = scope_.parts!IsParts(node);
-    const isOnlyEqual = scope_.isAbsent(parts.name)
-        && scope_.node(node).operator == Operator.equal
-        && scope_.childrenAfter(node, parts.pattern).empty
-        && scope_.node(parts.pattern).kind != Node.Kind.typeKeyword;
-    if (!isOnlyEqual)
-        scope_.notImplemented(node, "this `is()` of a sequence");
-    if (!elaboration.itemsOf(sequence).all!(item => item.isType))
+    if (!isOfTypes(elaboration, sequence))
         return Meaning.ofBool(false);
+    const parts = scope_.parts!IsParts(node);
+    if (scope_.isAbsent(parts.pattern)) {
+        if (!scope_.isAbsent(parts.name))
+            declareName(elaboration, scope_, parts.name, sequence);
+        return Meaning.ofBool(true);
+    }
+    if (scope_.node(parts.pattern).kind == Node.Kind.typeKeyword
+            || hasNames(scope_, node, parts))
+        scope_.notImplemented(node, "this `is()` of a sequence");
+    const target = meaningOf(elaboration, scope_, parts.pattern);
+    if (target.isType)
+        return Meaning.ofBool(false);
+    if (!target.isSequence || !isOfTypes(elaboration, target))
+        return Meaning.invalid;
     return Meaning.ofBool(
-        meaningOf(elaboration, scope_, parts.pattern) == sequence,
+        scope_.node(node).operator == Operator.equal
+            ? sequence == target
+            : converts(elaboration, sequence, target),
     );
 }
 
 
-// Whether `type` matches the pattern of an `is()` with the parts `parts`. The
-// name and the parameters get their meaning only when it does.
-private bool matches(Lookup)(
+// Whether each type of the sequence `from` converts to the one of `to` in the
+// same place.
+private bool converts(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Meaning from,
+    in Meaning to,
+) {
+    const length = elaboration.itemsOf(from).length;
+    if (elaboration.itemsOf(to).length != length)
+        return false;
+    foreach (i; 0 .. length) {
+        const source = elaboration.itemsOf(from)[i].type;
+        const target = elaboration.itemsOf(to)[i].type;
+        if (conversionOf(elaboration, source, target) == Match.none)
+            return false;
+    }
+    return true;
+}
+
+
+// Whether `type` matches the pattern of the `is()` at `node`, which has the
+// parts `parts`. The name and the parameters get their meaning only when it
+// does.
+private Meaning matches(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in IsParts parts,
-    in Parameters parameters,
     in bool isEqual,
     in Type type,
 ) {
-    const scope_ = parameters.scope_;
     const nameSlot = scope_.isAbsent(parts.name)
         ? MemberSlot.init
         : scope_.node(parts.name).slotUse.slot;
+    const parameters = Parameters(
+        scope_,
+        scope_.childrenAfter(node, parts.pattern),
+        nameSlot,
+    );
 
     // The slots keep what they mean now for the answer no: another `is()` can
     // have the same names.
@@ -125,25 +206,15 @@ private bool matches(Lookup)(
     foreach (parameter; parameters.nodes.save)
         open(elaboration, scope_, slotAt(scope_, parameter));
 
-    const match =
-        deduced(elaboration, parameters, parts.pattern, type);
-    bool isMatch = match == Match.exact || (match != Match.none && !isEqual);
-    foreach (parameter; parameters.nodes.save) {
-        const declared = scope_.parts!TemplateParameterParts(parameter);
-        if (!scope_.isAbsent(declared.specialisation))
-            scope_.notImplemented(
-                parameter,
-                "a specialisation of a parameter of an `is()`",
-            );
-        const meaning =
-            elaboration.meaningIn(scope_, slotAt(scope_, parameter));
-        isMatch = isMatch && meaning != Meaning.open;
-    }
-    if (isMatch) {
+    const isMatch = areMatched(elaboration, parameters, parts, isEqual, type);
+    if (isMatch.isNull)
+        return Meaning.invalid;
+    if (isMatch.get) {
+        checkNames(elaboration, parameters, parts, outer);
         if (!nameSlot.isNone
                 && elaboration.meaningIn(scope_, nameSlot) == Meaning.open)
             elaboration.bind(scope_, nameSlot, Meaning(type));
-        return true;
+        return Meaning.ofBool(true);
     }
 
     const saved = elaboration.heldFrom(outer);
@@ -156,7 +227,69 @@ private bool matches(Lookup)(
             slotAt(scope_, parameter),
             saved[numDone++],
         );
-    return false;
+    return Meaning.ofBool(false);
+}
+
+
+// Checks each name that the `is()` with the parts `parts` declares. What their
+// slots meant before it is held from `first` on.
+private void checkNames(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in IsParts parts,
+    in uint first,
+) {
+    const scope_ = parameters.scope_;
+    const saved = elaboration.heldFrom(first);
+    size_t numDone;
+    if (!parameters.name.isNone)
+        checkIsNew(
+            elaboration,
+            scope_,
+            parts.name,
+            parameters.name,
+            saved[numDone++],
+        );
+    foreach (parameter; parameters.nodes.save)
+        checkIsNew(
+            elaboration,
+            scope_,
+            parameter,
+            slotAt(scope_, parameter),
+            saved[numDone++],
+        );
+}
+
+
+// Whether `type` matches the pattern and then each of `parameters` has a
+// meaning that matches it. The result is null when the program is not valid.
+private Nullable!bool areMatched(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in IsParts parts,
+    in bool isEqual,
+    in Type type,
+) {
+    import snakebite.frontends.rules.arguments: defaultMatch;
+
+    const match = deduced(elaboration, parameters, parts.pattern, type);
+    if (match == Match.none || (isEqual && match != Match.exact))
+        return false.nullable;
+    const scope_ = parameters.scope_;
+    foreach (parameter; parameters.nodes.save) {
+        const use = scope_.node(parameter).parameterUse;
+        if (use.kind == ParameterUse.Kind.sequence) {
+            const empty = elaboration.ofSequence(/*items*/ null);
+            elaboration.bind(scope_, use.slot, empty);
+            continue;
+        }
+        const own = defaultMatch(elaboration, parameters, parameter);
+        if (own.isNull)
+            return Nullable!bool.init;
+        if (own.get == Match.none)
+            return false.nullable;
+    }
+    return true.nullable;
 }
 
 

@@ -413,6 +413,16 @@ package(snakebite.frontends) struct Node {
         _small = use.packed;
     }
 
+    // Whether the node is an expression that an operator makes from others and
+    // that assigns nothing.
+    package(snakebite.frontends) bool isOperator() const
+        @safe @nogc nothrow pure
+    {
+        return kind == Kind.binary || kind == Kind.unary
+            || kind == Kind.conditional || kind == Kind.cast_
+            || kind == Kind.andAnd || kind == Kind.orOr || kind == Kind.not;
+    }
+
     // Whether the node gives a meaning to a slot of the template that it is
     // in.
     package(snakebite.frontends) bool hasMemberSlot() const

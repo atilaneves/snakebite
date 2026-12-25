@@ -200,7 +200,7 @@ package Value foldedOperands(Lookup)(
     import snakebite.frontends.rules.constants: folded;
 
     const value = folded(operator, operands.left, operands.right);
-    return value.isNull ? reading.invalid : value.get;
+    return value.isNull ? reading.withoutValue(operands.type) : value.get;
 }
 
 
@@ -309,7 +309,7 @@ private Value shift(Lookup)(
     // The type of the result is the one of the left operand alone.
     const type = operands.left.type.promoted;
     if (!isCount(operands.right, type))
-        return reading.invalid;
+        return reading.withoutValue(type);
     const converted = convertedTo(reading, operands, type);
     if (converted.areConstant)
         return foldedOperands(reading, operator, converted);

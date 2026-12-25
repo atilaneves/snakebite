@@ -11,11 +11,56 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NameIndex, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
+import std.typecons: nullable, Nullable;
 
 
-// The meaning of the expression with an operator at `node`. The rules for an
-// expression of a function read it, and nothing uses the code that they write.
+// The meaning of the expression with an operator at `node`.
 package Meaning checkedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const checked = checkedValue(elaboration, scope_, node);
+    if (checked.isNull)
+        return Meaning.invalid;
+    const value = checked.get.value;
+    // An arm of `?:` that is not chosen needs no value.
+    return checked.get.lacksValue && !value.isConstant
+        ? Meaning.invalid
+        : ofChecked(elaboration, scope_, value, node);
+}
+
+
+// The type of the expression with an operator at `node`, or null when it is
+// not valid. The expression can be one that D cannot give a value, such as
+// `1 / 0`.
+package Nullable!Type checkedType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const checked = checkedValue(elaboration, scope_, node);
+    if (checked.isNull)
+        return Nullable!Type.init;
+    const value = checked.get.value;
+    if (!value.isConstant && !checked.get.lacksValue)
+        scope_.notImplemented(node, "the type of this expression");
+    return Type(value.type).nullable;
+}
+
+
+// What the rules know of an expression that nothing runs.
+private struct Checked {
+    private Value value;
+    // Whether an operator in it has operands that give no value.
+    private bool lacksValue;
+}
+
+
+// Reads the expression with an operator at `node`, with the rules for an
+// expression of a function. Nothing uses the code that they write. The result
+// is null when the expression is not valid.
+private Nullable!Checked checkedValue(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -28,8 +73,8 @@ package Meaning checkedMeaning(Lookup)(
     reading.restart(elaboration.unusedWriter, BasicType.void_);
     const value = expression(reading, node);
     return reading.isInvalid
-        ? Meaning.invalid
-        : ofChecked(elaboration, scope_, value, node);
+        ? Nullable!Checked.init
+        : Checked(value, checking.lacksValue).nullable;
 }
 
 
@@ -103,7 +148,7 @@ package(snakebite.frontends) Value valueInFunction(Lookup)(
 
     const meaning = meaningOf(elaboration, scope_, node);
     // It can be the start of a declaration, as in `S* p;`.
-    if (elaboration.ofOne(meaning).isType)
+    if (meaning.isType)
         scope_.notImplemented(node, "a type in an expression");
     return knownValue(elaboration, scope_, meaning, node);
 }
@@ -117,10 +162,11 @@ private Value knownValue(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
-    const one = elaboration.ofOne(meaning);
-    if (!one.isValue)
+    if (meaning.isSequence)
+        scope_.notImplemented(node, "a sequence in an expression");
+    if (!meaning.isValue)
         return Value.init;
-    const value = elaboration.valueOf(one);
+    const value = elaboration.valueOf(meaning);
     if (!value.type.isBasic || !value.type.basic.isOfFunctions)
         scope_.notImplemented(
             node,
@@ -139,6 +185,7 @@ private struct Checking(Lookup) {
 
     private Elaboration!Lookup* _elaboration;
     private Scope _scope;
+    private bool lacksValue;
 
     package Value valueAt(in NodeIndex node) {
         import snakebite.frontends.rules.compiletime: meaningOf;
@@ -154,6 +201,11 @@ private struct Checking(Lookup) {
         in NodeIndex node,
     ) {
         return null;
+    }
+
+    // `typeof` permits it.
+    package bool permitsNoValue() {
+        return lacksValue = true;
     }
 
     // Nothing runs the code, so it needs no constant and no argument.

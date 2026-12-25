@@ -21,29 +21,40 @@ package Meaning memberMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.checking: checkedType;
     import snakebite.frontends.rules.compiletime: meaningOf, ofSize;
     import snakebite.frontends.syntax.representation: DotParts;
 
     const parts = scope_.parts!DotParts(node);
     const name = scope_.identifierAt(parts.name);
+    const isOfType = name == WellKnown.sizeof_
+        || name == WellKnown.alignof_ || name == WellKnown.init_;
+    if (isOfType && scope_.node(parts.base).isOperator) {
+        const type = checkedType(elaboration, scope_, parts.base);
+        return type.isNull
+            ? Meaning.invalid
+            : ofType(elaboration, scope_, node, type.get, name);
+    }
     const base = meaningOf(elaboration, scope_, parts.base);
-    if (base.isSequence && name == WellKnown.length_)
-        return ofSize(elaboration, elaboration.itemsOf(base).length);
-    const one = elaboration.ofOne(base);
-    final switch (one.kind) with (Meaning.Kind) {
-        case none, sequence:
+    final switch (base.kind) with (Meaning.Kind) {
+        case none:
             return Meaning.invalid;
         case type:
-            return ofType(elaboration, scope_, node, one.type, name);
+            return ofType(elaboration, scope_, node, base.type, name);
+        case sequence:
+            if (name == WellKnown.length_)
+                return ofSize(elaboration, elaboration.itemsOf(base).length);
+            // D gives a sequence no size, also when it has one item.
+            if (name == WellKnown.sizeof_ || name == WellKnown.alignof_)
+                return Meaning.invalid;
+            scope_.notImplemented(node, "this property of a sequence");
         case value: {
-            const isOfType = name == WellKnown.sizeof_
-                || name == WellKnown.alignof_ || name == WellKnown.init_;
             if (!isOfType)
                 scope_.notImplemented(
                     node,
                     "a member of a value at compile time",
                 );
-            const type = elaboration.valueOf(one).type;
+            const type = elaboration.valueOf(base).type;
             return ofType(elaboration, scope_, node, type, name);
         }
         case symbol:
@@ -61,7 +72,8 @@ private Meaning ofType(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: hasMember;
     import snakebite.frontends.rules.compiletime: ofSize;
-    import snakebite.frontends.rules.enums: firstValueOf, memberOf;
+    import snakebite.frontends.rules.enums: memberOf;
+    import snakebite.frontends.rules.layouts: layoutOf;
     import snakebite.frontends.rules.typeconversions: isFloating;
 
     const kind = elaboration.kindOf(type);
@@ -78,9 +90,7 @@ private Meaning ofType(Lookup)(
     // The names of the source are not a closed set.
     switch (name.value) with (WellKnown) {
         case init_.value:
-            return kind == TypeTable.Kind.enum_
-                ? firstValueOf(elaboration, type)
-                : elaboration.ofValue(TypedValue(type, initialBits(type)));
+            return initialValue(elaboration, type);
         case sizeof_.value: {
             const layout = layoutOf(elaboration, scope_, node, type);
             return ofSize(elaboration, layout.size);
@@ -128,6 +138,22 @@ private Meaning ofType(Lookup)(
 }
 
 
+// The value `type.init`.
+package Meaning initialValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.enums: firstValueOf;
+
+    // `void` has no values.
+    if (type.isAny(BasicType.void_))
+        return Meaning.invalid;
+    return elaboration.kindOf(type) == TypeTable.Kind.enum_
+        ? firstValueOf(elaboration, type)
+        : elaboration.ofValue(TypedValue(type, initialBits(type)));
+}
+
+
 // The bits of the initial value of `type`. Those of a type that is not an
 // integer are never read.
 private ulong initialBits(in Type type) @safe @nogc nothrow pure {
@@ -159,73 +185,4 @@ private Limits limitsOf(in BasicType type) @safe @nogc nothrow pure {
     if (facts.isUnsigned)
         return Limits(ulong.min, ulong.max >> numUnusedBits);
     return Limits(long.min >> numUnusedBits, long.max >> numUnusedBits);
-}
-
-
-private struct Layout {
-    private ulong size;
-    private ulong alignment;
-
-    private static Layout of(T)() {
-        return Layout(T.sizeof, T.alignof);
-    }
-}
-
-
-private Layout layoutOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Type type,
-) {
-    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic:
-            return layoutOf(type.basic);
-        case pointer:
-            return Layout.of!(void*);
-        case dynamicArray:
-            return Layout.of!(void[]);
-        case associativeArray:
-            return Layout.of!(int[int]);
-        case enum_:
-            return layoutOf(
-                elaboration,
-                scope_,
-                node,
-                elaboration.nextOf(type),
-            );
-        case staticArray: {
-            const element = layoutOf(
-                elaboration,
-                scope_,
-                node,
-                elaboration.nextOf(type),
-            );
-            return Layout(
-                element.size * elaboration.lengthOf(type),
-                element.alignment,
-            );
-        }
-        case struct_, union_, functionLiteral:
-            scope_.notImplemented(node, "the layout of this type");
-    }
-}
-
-
-private Layout layoutOf(in BasicType type) @safe @nogc nothrow pure {
-    import snakebite.frontends.rules.types: factsOf;
-
-    final switch (type) with (BasicType) {
-        case void_:
-            return Layout.of!void;
-        case null_:
-            return Layout.of!(typeof(null));
-        case noreturn_:
-            return Layout.of!noreturn;
-        case bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
-                ulong_, char_, wchar_, dchar_, float_, double_, real_: {
-            const facts = type.factsOf;
-            return Layout(facts.size, facts.alignment);
-        }
-    }
 }

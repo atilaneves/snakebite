@@ -50,6 +50,8 @@ package CodeWriter.Destination placeAt(in size_t offset)
 //     name `name` at `node` refers to, or null when no declaration has it;
 //   `valueAt(node)`: the value of the expression at `node`, which only its
 //     meaning at compile time gives; it has no value when it is not valid;
+//   `permitsNoValue`: whether an operator whose operands are known, but give no
+//     value, as in `1 / 0`, is valid;
 //   `constant(value, facts)`: the address of a constant;
 //   `arguments(numArguments)`: storage for the arguments of a call.
 package(snakebite.frontends) struct Reading(Lookup) {
@@ -148,6 +150,14 @@ package(snakebite.frontends) struct Reading(Lookup) {
     package Value valueAt(in NodeIndex node) {
         const value = _lookup.valueAt(node);
         return value.isConstant ? value : invalid;
+    }
+
+    // What an operator that gives a value of `type` gives for operands such as
+    // those of `1 / 0`.
+    package Value withoutValue(in BasicType type) {
+        return _lookup.permitsNoValue
+            ? Value.ofPlace(temporary(type), type)
+            : invalid;
     }
 
     package auto arguments(in size_t numArguments) {

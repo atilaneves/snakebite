@@ -44,7 +44,7 @@ package(snakebite) Validity compile(
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.backends.bytecode.vm: Arg;
-    import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+    import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: FunctionType;
     import snakebite.frontends.rules.reading: Reading;
     import snakebite.frontends.rules.value: Value;
@@ -108,7 +108,9 @@ private struct Compilation {
                     && compileBody(reading, block) == Validity.invalid)
                 return Validity.invalid;
         }
-        return addStartData;
+        return _elaboration.hasEndlessTemplate
+            ? Validity.invalid
+            : addStartData;
     }
 
     private Validity compileBody(
@@ -232,6 +234,9 @@ private struct Compilation {
         const scope_ = _elaboration.scopeOf(Modules.root);
         return valueInFunction(_elaboration, scope_, node);
     }
+
+    // The program can run each expression.
+    package(snakebite.frontends) enum permitsNoValue = false;
 
     package(snakebite.frontends) Arg[] arguments(in size_t numArguments) {
         return _arguments.take(numArguments);

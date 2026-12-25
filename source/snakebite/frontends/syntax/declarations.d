@@ -436,14 +436,19 @@ private void enumDeclaration(ref Parser parser) @safe {
 
 
 private void enumType(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
     const enum_ = parser.open(Node.Kind.enumType);
     parser.advance;
     if (!parser.token.isName)
         return missingInstead(parser, enum_, "an enum with no name");
     parser.plainName;
-    if (parser.accept(Token.Kind.colon))
+    if (parser.accept(Token.Kind.colon)) {
+        // A qualifier needs parentheses here.
+        if (hasBareQualifier(parser))
+            return parser.fail;
         parser.wholeType;
-    else
+    } else
         parser.absent;
     if (parser.token == Token.Kind.semicolon)
         parser.missing("an enum with no members");

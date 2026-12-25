@@ -70,9 +70,8 @@ private Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
 // A type, with each suffix. `Parser.wholeType` calls it.
 package void type(ref Parser parser) @safe {
     const first = parser.nextNode;
-    const qualifier = qualifierOf(parser.token);
-    if (qualifier != Qualifiers.none
-            && parser.peek != Token.Kind.parenOpen) {
+    if (hasBareQualifier(parser)) {
+        const qualifier = qualifierOf(parser.token);
         const qualified = parser.open(Node.ofQualified(qualifier));
         parser.advance;
         parser.wholeType;
@@ -89,6 +88,14 @@ package void type(ref Parser parser) @safe {
     else
         parser.fail;
     suffixes(parser, first);
+}
+
+
+// Whether a qualifier with no parentheses after it is at the position, as in
+// `const int`.
+package bool hasBareQualifier(ref Parser parser) @safe {
+    return qualifierOf(parser.token) != Qualifiers.none
+        && parser.peek != Token.Kind.parenOpen;
 }
 
 
@@ -154,7 +161,7 @@ private void typeofPart(ref Parser parser) @safe {
     parser.expect(Token.Kind.parenOpen);
     if (parser.token == Keyword.return_)
         parser.missing("`typeof(return)`");
-    parser.wholeExpression;
+    parser.typeofOperand;
     parser.expect(Token.Kind.parenClose);
     parser.close(typeof_);
 }

@@ -59,6 +59,48 @@ package void checkFields(Lookup)(
 }
 
 
+// Whether a value of `aggregate` has a value of the same type in it, which D
+// does not permit.
+package bool isInItself(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type aggregate,
+) {
+    Type[] seen;
+    return isIn(elaboration, aggregate, aggregate, seen);
+}
+
+
+// Whether a field of `outer`, or of an aggregate in it, has the type
+// `aggregate`. `seen` has the aggregates that the search looked in.
+private bool isIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type aggregate,
+    in Type outer,
+    ref Type[] seen,
+) {
+    import std.algorithm.searching: canFind;
+
+    foreach (field; fieldTypes(elaboration, outer)) {
+        // `auto`: a loop goes to the elements of an array.
+        auto type = field;
+        while (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+            type = elaboration.nextOf(type);
+        const inner = type.unqualified;
+        const kind = elaboration.kindOf(inner);
+        if (kind != TypeTable.Kind.struct_ && kind != TypeTable.Kind.union_)
+            continue;
+        if (inner == aggregate.unqualified)
+            return true;
+        if (seen.canFind(inner))
+            continue;
+        seen ~= inner;
+        if (isIn(elaboration, aggregate, inner, seen))
+            return true;
+    }
+    return false;
+}
+
+
 // The types of the fields of `aggregate`.
 package Type[] fieldTypes(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -66,6 +108,8 @@ package Type[] fieldTypes(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
 
+    const outer = elaboration.setBeingRead(aggregate, /*isBeingRead*/ true);
+    scope(exit) elaboration.setBeingRead(aggregate, outer);
     // `auto`: a loop goes over the nodes.
     auto members = membersOf(elaboration, aggregate);
     const scope_ = members.scope_;

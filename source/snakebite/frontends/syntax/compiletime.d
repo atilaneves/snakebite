@@ -4,6 +4,7 @@ module snakebite.frontends.syntax.compiletime;
 private:
 
 
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
@@ -15,11 +16,15 @@ package void traitsExpression(ref Parser parser) @safe {
     const traits = parser.open(Node.Kind.traits);
     parser.advance;
     parser.expect(Token.Kind.parenOpen);
-    parser.plainName;
+    const name = parser.syntax.identifierOf(parser.plainName);
+    const isTrial = name == Identifiers.WellKnown.compiles_;
     while (parser.accept(Token.Kind.comma)) {
         if (parser.token == Token.Kind.parenClose)
             break;
-        parser.typeOrAssignment;
+        if (isTrial)
+            parser.compilesOperand;
+        else
+            parser.typeOrAssignment;
     }
     parser.expect(Token.Kind.parenClose);
     parser.close(traits);
@@ -37,6 +42,7 @@ package void isExpression(ref Parser parser) @safe {
 
     if (parser.token.isName) {
         const position = parser.token.start;
+        stopInTrial(parser);
         const identifier = parser.identifier;
         const use = SlotUse(/*depth*/ 0, matchedSlot(parser, identifier));
         const name = parser.syntax.nameOf(identifier);
@@ -51,6 +57,15 @@ package void isExpression(ref Parser parser) @safe {
     }
     parser.expect(Token.Kind.parenClose);
     parser.close(is_);
+}
+
+
+// Stops at an `is()` that declares a name in an operand of `typeof` or of
+// `__traits(compiles)`: dmd reads such an operand two times, and refuses the
+// second declaration of the name.
+private void stopInTrial(ref Parser parser) @safe {
+    if (parser.isInTrial)
+        parser.missing("an `is()` in `typeof` that declares a name");
 }
 
 
@@ -75,6 +90,7 @@ private void specification(ref Parser parser, in NodeIndex is_) @safe {
     if (!parser.accept(Token.Kind.comma))
         return;
 
+    stopInTrial(parser);
     const first = parser.nextNode;
     parameters!matchedSlot(parser);
     // A use in the pattern comes before the declaration of the name.
