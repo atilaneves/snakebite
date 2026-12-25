@@ -359,7 +359,9 @@ private Nullable!Match matchedCall(Lookup)(
     }
     if (!arguments.numCalled.isNull) {
         const numCalled = arguments.numCalled.get;
-        if (template_.extraArguments != Template.ExtraArguments.none && hasOthers)
+        const isVariadic =
+            template_.extraArguments != Template.ExtraArguments.none;
+        if (isVariadic && hasOthers)
             scope_.notImplementedAt(
                 scope_.positionOf(template_.calledWith),
                 "the choice of a variadic function",

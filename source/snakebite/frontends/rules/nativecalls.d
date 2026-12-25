@@ -208,8 +208,7 @@ private noreturn stopAtPromoted(Reading)(
     import snakebite.frontends.rules.layouts: missingFor;
     import std.conv: text;
 
-    const value =
-        missingFor(*reading.elaboration, argument.value.type);
+    const value = missingFor(*reading.elaboration, argument.value.type);
     reading.notImplemented(
         argument.node,
         text(value, ", as an argument of a variadic function"),
@@ -218,8 +217,8 @@ private noreturn stopAtPromoted(Reading)(
 
 
 // Writes the call of the compiled function `index`, which returns `type`, with
-// the arguments `given`. Gives what the function returns: the place of a value when
-// it returns one.
+// the arguments `given`. Gives what the function returns: the place of a value
+// when it returns one.
 package Value writeNativeCall(Reading)(
     ref Reading reading,
     in FunctionIndex index,

@@ -751,7 +751,8 @@ private Value invoked(Reading)(
         dropReceiver(reading, node, firstCalled);
     const numGiven = elaboration.callArguments.length - firstCalled;
     const isVariadic = isUntypedVariadicOfC(*template_);
-    if (template_.extraArguments != Template.ExtraArguments.none && !isVariadic)
+    const hasExtra = template_.extraArguments != Template.ExtraArguments.none;
+    if (hasExtra && !isVariadic)
         reading.notImplemented(node, "a call of this variadic function");
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
@@ -871,6 +872,8 @@ private Nullable!Qualifiers inoutOf(Reading)(
     const numTyped = min(numGiven, function_.numParameters);
     foreach (i, ref parameter;
             elaboration.parametersOf(function_)[0 .. numTyped]) {
+        if (!elaboration.hasInout(parameter.type))
+            continue;
         const place = firstCalled + cast(uint) i;
         const actual = qualifiersFor(
             *elaboration,
@@ -1062,12 +1065,19 @@ private Nullable!Qualifiers qualifiersFor(Lookup)(
     if (!elaboration.hasInout(parameter))
         return Nullable!Qualifiers.init;
     // `inout` says nothing of `shared`.
-    const outer = cast(Qualifiers)
-        (argument.qualifiers & ~Qualifiers.shared_);
+    const outer = cast(Qualifiers) (argument.qualifiers & ~Qualifiers.shared_);
     const own = parameter.qualifiers & Qualifiers.inout_
         ? Nullable!Qualifiers(outer)
         : Nullable!Qualifiers.init;
-    if (!hasNext(elaboration, parameter) || !hasNext(elaboration, argument))
+    if (isRef && !own.isNull)
+        return own;
+    const kind = elaboration.kindOf(argument);
+    // A pointer that goes to the function by value can lose its own
+    // qualifiers, so what it points to decides.
+    const isCopied = !isRef && (kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray);
+    const isKnown = !isCopied && !own.isNull;
+    if (isKnown || !kind.hasNext || !elaboration.kindOf(parameter).hasNext)
         return own;
     const next = qualifiersFor(
         elaboration,
@@ -1075,23 +1085,17 @@ private Nullable!Qualifiers qualifiersFor(Lookup)(
         elaboration.nextOf(argument),
         /*isRef*/ true,
     );
-    // A pointer that goes to the function by value can lose its own
-    // qualifiers, so what it points to decides.
-    const kind = elaboration.kindOf(argument);
-    const isCopied = !isRef && (kind == TypeTable.Kind.pointer
-        || kind == TypeTable.Kind.dynamicArray);
-    return next.isNull || (!isCopied && !own.isNull) ? own : next;
+    return next.isNull ? own : next;
 }
 
 
-// Whether `type` is a pointer or an array.
-private bool hasNext(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
+// Whether a type of `kind` is a pointer or an array.
+private bool hasNext(
+    in imported!"snakebite.frontends.rules.typetable".TypeTable.Kind kind,
+) @safe @nogc nothrow pure {
     import snakebite.frontends.rules.typetable: TypeTable;
 
-    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+    final switch (kind) with (TypeTable.Kind) {
         case pointer, dynamicArray, staticArray, associativeArray:
             return true;
         case basic, enum_, struct_, union_, functionLiteral, placeholder:

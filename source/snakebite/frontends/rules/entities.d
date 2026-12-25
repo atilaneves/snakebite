@@ -421,12 +421,15 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// Whether the expression at `node` is the name of a variable or a parameter.
+// Whether the expression at `node` is the name of a variable or a parameter. In
+// D, `this` is not one.
 private bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.constructors: isThis;
 
     const kind = reading.node(node).kind;
     return (kind == Node.Kind.name || kind == Node.Kind.slot)
+        && !isThis(reading, node)
         && meaningOf(*reading.elaboration, reading.source, node).isLocal;
 }
 

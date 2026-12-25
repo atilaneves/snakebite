@@ -244,8 +244,8 @@ package Meaning functionMeaning(Lookup)(
 }
 
 
-// Whether D permits the number of parameters of `template_`, a function, with its
-// attributes.
+// Whether D permits the number of parameters of `template_`, a function, with
+// its attributes.
 private bool hasPermittedParameters(
     in imported!"snakebite.frontends.syntax.representation".Template template_,
 ) @safe @nogc nothrow pure {
@@ -254,15 +254,21 @@ private bool hasPermittedParameters(
 
     // With a `@property`: `a.b = c` calls it with `a` and `c`.
     enum maxNumOfProperty = 2;
-    // A function of C finds the variadic arguments after a parameter.
-    const hasNoStart = template_.extraArguments == Template.ExtraArguments.untyped
-        && template_.numCalledWith == 0
-        && template_.attributes.linkage != Linkage.default_
-        && template_.attributes.linkage != Linkage.d;
-    const isTooLong = template_.attributes.isProperty
-        && (template_.numCalledWith > maxNumOfProperty
-            || template_.extraArguments != Template.ExtraArguments.none);
-    return !hasNoStart && !isTooLong;
+    const attributes = &template_.attributes;
+    final switch (template_.extraArguments) with (Template.ExtraArguments) {
+        case none:
+            return !attributes.isProperty
+                || template_.numCalledWith <= maxNumOfProperty;
+        case untyped: {
+            // A function of C finds them after a parameter.
+            const isOfD = attributes.linkage == Linkage.default_
+                || attributes.linkage == Linkage.d;
+            return !attributes.isProperty
+                && (isOfD || template_.numCalledWith != 0);
+        }
+        case typed:
+            return !attributes.isProperty;
+    }
 }
 
 
@@ -428,12 +434,53 @@ package bool isInferred(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.syntax.representation: Template;
 
     const instance = elaboration.functionAt(index).instance;
-    const template_ = elaboration.templateOf(instance);
-    return template_.form != Template.Form.function_
-        || elaboration.scopeOf(instance).isAbsent(template_.type);
+    const template_ = &elaboration.templateOf(instance);
+    if (template_.block.isNone)
+        return false;
+    const scope_ = elaboration.scopeOf(instance);
+    if (template_.form != Template.Form.function_
+            || scope_.isAbsent(template_.type))
+        return true;
+    const outer = elaboration.instance(instance).outer;
+    if (outer.isNone)
+        return false;
+    const around = &elaboration.templateOf(outer);
+    final switch (around.form) with (Template.Form) {
+        case function_, functionTemplate, literal:
+            return true;
+        case members:
+            return isInTemplate(elaboration, outer)
+                || isInSafe(elaboration, outer);
+        // Only the function that a use of the template stands for.
+        case block:
+            return elaboration.scopeOf(outer).identifierOf(around.name)
+                == scope_.identifierOf(template_.name);
+        case constant, alias_, struct_, union_:
+            return false;
+    }
+}
+
+
+// Whether the function around the struct whose members are `members` says that
+// it is `@safe`.
+private bool isInSafe(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.meanings".InstanceIndex members,
+) {
+    import snakebite.frontends.rules.meanings: InstanceIndex;
+
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = members;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const template_ = &elaboration.templateOf(around);
+        if (template_.isFunction)
+            return template_.attributes.safety == Safety.safe;
+    }
+    return false;
 }
 
 

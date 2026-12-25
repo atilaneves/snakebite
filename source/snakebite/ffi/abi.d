@@ -97,6 +97,8 @@ public struct NativeArgument(T) {
 public imported!"snakebite.ffi.callplan".NativeSignature
 signatureOf(T, Arguments)(NativeCallee!T callee, Arguments arguments) {
     import snakebite.ffi.callplan: NativeSignature;
+    import std.algorithm.iteration: map;
+    import std.array: array;
 
     NativeSignature signature = {
         linkage: callee.linkage,
@@ -105,32 +107,29 @@ signatureOf(T, Arguments)(NativeCallee!T callee, Arguments arguments) {
         variadicCall: callee.isVariadicCall,
     };
     setResult(signature, callee.result, callee.returnsAddress);
-    foreach (argument; arguments)
-        signature.parameters ~= parameterOf(
-            argument.type,
-            argument.isIndirect,
-            argument.isLazy,
-        );
+    signature.parameters = arguments.map!parameterOf.array;
     return signature;
 }
 
 
-// The parameter of a call that takes a value of `type`. A `ref` or an `out`
-// one takes the address of the argument, and a `lazy` one takes a delegate that
-// gives the value.
+// The parameter of a call that takes `argument`. A `ref` or an `out` one takes
+// the address of the argument, and a `lazy` one takes a delegate that gives the
+// value.
 private imported!"snakebite.ffi.callplan".NativeSignature.Parameter
-parameterOf(T)(T type, in bool isIndirect, in bool isLazy) {
+parameterOf(T)(NativeArgument!T argument) {
     import snakebite.ffi.callplan: NativeSignature;
 
-    const isDelegate = isLazy || type.kind == ValueKind.delegate_;
+    // `auto`: a question to a type can change what it is from.
+    auto type = argument.type;
+    const isDelegate = argument.isLazy || type.kind == ValueKind.delegate_;
     NativeSignature.Parameter result = {
-        indirect: isIndirect,
+        indirect: argument.isIndirect,
         isCallback: isDelegate || type.kind == ValueKind.functionPointer,
         isDelegate: isDelegate,
     };
-    if (isLazy)
+    if (argument.isLazy)
         result.shape = lazyPlan;
-    else if (!isIndirect)
+    else if (!argument.isIndirect)
         result.shape = argumentPlanOf(type);
     return result;
 }
