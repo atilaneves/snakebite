@@ -707,8 +707,5 @@ private void returnValue(Reading)(
         reading.findings.isSafe = false;
     if (type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
-    reading.returnLast(
-        reading.addressOf(value.place),
-        TypeFacts.pointer.size,
-    );
+    reading.returnLast(reading.addressOf(value.place), TypeFacts.pointer.size);
 }

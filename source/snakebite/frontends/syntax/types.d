@@ -248,7 +248,6 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
         parser.absent;
     } else {
         const outer = parser.enterBrackets;
-        scope(exit) parser.leaveBrackets(outer);
         __traits(child, parser, readFirst);
         if (parser.accept(Token.Kind.range)) {
             kind = Node.Kind.slice;

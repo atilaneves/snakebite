@@ -752,8 +752,8 @@ package(snakebite) struct CodeWriter {
         resolve(pending, numInstructions);
     }
 
-    // Returns the result of `instruction`, which waits for its place. `facts` is
-    // of that result.
+    // Returns the result of `instruction`, which waits for its place. `facts`
+    // is of that result.
     package(snakebite) void returnResult(
         in size_t instruction,
         in TypeFacts facts,

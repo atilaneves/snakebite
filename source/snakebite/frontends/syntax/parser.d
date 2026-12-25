@@ -289,16 +289,9 @@ package(snakebite.frontends) struct Parser {
         return validity;
     }
 
-    // The parser is between the brackets of an index or a slice. Returns
-    // whether it was in others, for `leaveBrackets`.
-    package bool enterBrackets() @nogc {
-        const isInBrackets = _isInBrackets;
-        _isInBrackets = true;
-        return isInBrackets;
-    }
-
-    package void leaveBrackets(in bool isInBrackets) @nogc {
-        _isInBrackets = isInBrackets;
+    // The text is in the `[]` of an index or a slice until the result goes.
+    package auto enterBrackets() @nogc {
+        return _isInBrackets.setUntilEnd(true);
     }
 
     package noreturn missing(in char[] construct) {
@@ -334,13 +327,13 @@ package(snakebite.frontends) struct Parser {
         // stack has 8 MiB: this is not more than half of it.
         enum maxDepth = 1_000;
 
-        if (++_depth > maxDepth)
+        const outer = _depth.setUntilEnd(_depth + 1);
+        if (_depth > maxDepth)
             missing(text(
                 "more than ",
                 maxDepth,
                 " statements and expressions inside each other",
             ));
-        scope(exit) --_depth;
         return read(arguments);
     }
 
@@ -1340,10 +1333,10 @@ package(snakebite.frontends) struct Parser {
         _nodes.close(literal);
     }
 
-    // The name of a property comes after `int[a]` or a type like it, whose nodes
-    // start at `first`. dmd takes `int[a].name` as a type when there is nothing
-    // else in a text that can be a type or an expression, and no type has this
-    // form.
+    // The name of a property comes after `int[a]` or a type like it, whose
+    // nodes start at `first`. dmd takes `int[a].name` as a type when there is
+    // nothing else in a text that can be a type or an expression, and no type
+    // has this form.
     private void propertyAfterIndex(in NodeIndex first) {
         // `auto`: `next` moves it.
         auto lexer = lexerAfterToken;

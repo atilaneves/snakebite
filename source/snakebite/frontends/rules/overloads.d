@@ -184,7 +184,7 @@ private Nullable!Match matched(Lookup)(
         result = min(result, match.get);
     }
 
-    const truncated = elaboration.locals.truncatedAtEnd;
+    const truncated = elaboration.startLocals;
     if (template_.isFunction) {
         const match = matchedCall(elaboration, parameters, index, arguments);
         if (match.isNull || match.get == Match.none)

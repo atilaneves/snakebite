@@ -135,7 +135,7 @@ package Meaning functionMeaning(Lookup)(
     result.findings.isNogc = attributes.isNogc;
 
     // The type of the function can name its parameters.
-    const truncated = elaboration.locals.truncatedAtEnd;
+    const truncated = elaboration.startLocals;
     const first = elaboration.parameters.length;
     bool hasInoutParameter;
     foreach (node; scope_.calledWith(
@@ -419,7 +419,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         reading.source.template_(template_).numSlots,
     );
 
-    const truncated = elaboration.locals.truncatedAtEnd;
+    const truncated = elaboration.startLocals;
     foreach (i; 0 .. function_.numParameters)
         bindParameter(
             *elaboration,
@@ -509,7 +509,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     // D infers those that the literal does not have.
     reading.needsAttributes = true;
 
-    const truncated = elaboration.locals.truncatedAtEnd;
+    const truncated = elaboration.startLocals;
     const numGiven = numArguments.get(record.numCalledWith);
     if (numGiven > record.numCalledWith)
         return Result.init;

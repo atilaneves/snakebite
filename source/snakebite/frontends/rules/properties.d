@@ -58,7 +58,8 @@ package Meaning memberMeaning(Lookup)(
 }
 
 
-// Whether the property `name` of a value comes from the type of the value alone.
+// Whether the property `name` of a value comes from the type of the value
+// alone.
 package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
     return name == WellKnown.sizeof_ || name == WellKnown.alignof_
         || name == WellKnown.init_;
@@ -135,10 +136,7 @@ package Meaning ofType(Lookup)(
                 break;
             const limits = limitsOf(type.basic);
             return elaboration.ofValue(
-                TypedValue(
-                    type,
-                    name == max_ ? limits.greatest : limits.least,
-                ),
+                TypedValue(type, name == max_ ? limits.greatest : limits.least),
             );
         }
         case min_normal_.value, nan_.value, infinity_.value, epsilon_.value,

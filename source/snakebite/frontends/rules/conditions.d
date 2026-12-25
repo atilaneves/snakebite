@@ -203,8 +203,8 @@ private Condition branchOnLogical(Reading)(
 }
 
 
-// The value of the `&&` or `||` at `node`, of which D does not read the operands
-// after the one that decides. It folds each of the others at once.
+// The value of the `&&` or `||` at `node`, of which D does not read the
+// operands after the one that decides. It folds each of the others at once.
 private Value decided(Reading)(ref Reading reading, in NodeIndex node) {
     Value truthAt(in NodeIndex operandNode) {
         const value = operand(reading, operandNode);

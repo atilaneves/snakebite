@@ -22,7 +22,7 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
-    const truncated = elaboration.callArguments.truncatedAtEnd;
+    const truncated = elaboration.startCallArguments;
     scope held = elaboration.startHolding;
     const firstHeld = held.first;
 
@@ -127,7 +127,7 @@ package Value callWithout(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
-    const truncated = elaboration.callArguments.truncatedAtEnd;
+    const truncated = elaboration.startCallArguments;
     const numArguments = receiver.isNull ? 0 : 1;
     if (!receiver.isNull)
         elaboration

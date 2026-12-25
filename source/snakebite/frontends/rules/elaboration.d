@@ -406,6 +406,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The functions that the rules are reading.
 
+    // The locals from now on are there until the result goes.
+    package auto startLocals() @safe @nogc nothrow pure {
+        return locals.truncatedAtEnd;
+    }
+
+    // As `startLocals`, for the arguments of a call.
+    package auto startCallArguments() @safe @nogc nothrow pure {
+        return callArguments.truncatedAtEnd;
+    }
+
     package LocalIndex addLocal(Local local) @safe nothrow pure {
         return locals.put(local);
     }
