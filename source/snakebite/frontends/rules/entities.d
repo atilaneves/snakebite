@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.aggregates: FieldIndex;
 import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.properties: isOfType;
+import snakebite.frontends.rules.properties: isOfType, isTextOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -435,10 +435,12 @@ private Entity memberAt(Reading)(
     }
     if (!isRuntime(reading, base, named.name))
         return Entity(ofMeaning(reading, base.meaning, node, named.name));
+    const name = named.name;
+    if (!base.isValue && isTextOf(name))
+        reading.notImplemented(node, "the text of what is not a value");
     const own = valueOf(reading, base, named.base);
     if (!own.isUsable)
         return Entity(reading.invalid);
-    const name = named.name;
     const value = holderOf(reading, own, name, node);
     const field = fieldOf(reading, value.type, name);
     if (!field.isNone)

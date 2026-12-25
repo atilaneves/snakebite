@@ -65,7 +65,7 @@ package Value callValue(Reading)(
 
 // Whether `callee` is a function or a template of one. True for what is no
 // template.
-private bool isFunctionTemplate(Lookup)(
+package bool isFunctionTemplate(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning callee,
 ) {

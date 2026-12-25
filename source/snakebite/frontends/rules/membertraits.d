@@ -21,6 +21,7 @@ package Meaning hasMember(Lookup)(
     in Meaning base,
     in Meaning name,
 ) {
+    import snakebite.frontends.rules.calls: isFunctionTemplate;
     import snakebite.frontends.rules.properties: memberNamed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
@@ -28,7 +29,9 @@ package Meaning hasMember(Lookup)(
     if (identifier.isNull)
         return Meaning.invalid;
     // D can also call a function with a value.
-    if (!base.isType && !base.isContainer)
+    const isPlain = base.isType || base.isContainer
+        || (base.isSymbol && !isFunctionTemplate(elaboration, base));
+    if (!isPlain)
         scope_.notImplemented(node, "whether this has a member");
     // An error in the member is an answer.
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);

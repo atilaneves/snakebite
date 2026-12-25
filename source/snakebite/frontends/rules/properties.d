@@ -25,6 +25,7 @@ package Meaning memberNamed(Lookup)(
     in IdentifierNumber name,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.calls: isFunctionTemplate;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.modulenames: partOfPackage;
 
@@ -50,7 +51,11 @@ package Meaning memberNamed(Lookup)(
             return ofType(elaboration, scope_, node, type, name);
         }
         case symbol:
-            scope_.notImplemented(node, "a member of a template");
+            // D can call a function with no `()`, and gives each template a
+            // name.
+            if (isTextOf(name) || isFunctionTemplate(elaboration, base))
+                scope_.notImplemented(node, "a member of a template");
+            return Meaning.invalid;
         case container:
             return memberOfInstance(
                 elaboration,
@@ -306,6 +311,13 @@ private bool isOfEachType(in IdentifierNumber name)
     return name == WellKnown.init_ || name == WellKnown.sizeof_
         || name == WellKnown.alignof_ || name == WellKnown.offsetof_
         || name == WellKnown.mangleof_ || name == WellKnown.stringof_;
+}
+
+
+// Whether the property `name` is a text that D makes from its base, which it
+// does not run or call.
+package bool isTextOf(in IdentifierNumber name) @safe @nogc nothrow pure {
+    return name == WellKnown.mangleof_ || name == WellKnown.stringof_;
 }
 
 
