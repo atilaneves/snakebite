@@ -10,11 +10,12 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, PassedAs, Template;
+    Block, FunctionAttributes, Node, PassedAs, Template, Visibility;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import std.typecons: Nullable;
 
 
 // What the text says of a function before its parameters.
@@ -171,6 +172,12 @@ package TemplateIndex functionAfterName(
         parser.absent;
     }
     record.block = functionBlock(parser);
+    // Without a body, nothing says what it returns. D permits that only for a
+    // template.
+    const hasNoResult =
+        head.result == FunctionHead.Result.inferred && record.block.isNone;
+    if (hasNoResult && !isTemplate)
+        parser.fail;
 
     parser.setTemplate(template_, record);
     finish(parser);
@@ -220,9 +227,13 @@ private enum Place {
 
 // The attributes and the qualifiers at the position, of a function or a field
 // of a struct. False when there is one that this frontend does not have.
+// `visibility` gets the one among them, if any, and D starts a new declaration
+// after it: `start` gets the byte of that declaration.
 package bool readAttributesOfMember(
     ref Parser parser,
     ref FunctionAttributes attributes,
+    ref Nullable!Visibility visibility,
+    ref uint start,
 ) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
@@ -230,12 +241,32 @@ package bool readAttributesOfMember(
     while (true) {
         if (hasBareQualifier(parser))
             readQualifier(parser, attributes, seen);
+        else if (readVisibility(parser, visibility))
+            start = parser.token.start;
         else if (parser.token == Token.Kind.at_
                 && !isNamedAttribute(parser.peek))
             return false;
         else if (!readAttribute(parser, attributes, seen, Place.before))
             return true;
     }
+}
+
+
+// Reads the visibility at the position, if any, of a member of a struct.
+// `visibility` is the one that the member has before that: D does not permit
+// two of them.
+package bool readVisibility(
+    ref Parser parser,
+    ref Nullable!Visibility visibility,
+) @safe {
+    const isPrivate = parser.token == Keyword.private_;
+    if (!isPrivate && parser.token != Keyword.public_)
+        return false;
+    if (!visibility.isNull)
+        parser.fail;
+    visibility = isPrivate ? Visibility.private_ : Visibility.public_;
+    parser.advance;
+    return true;
 }
 
 
@@ -347,8 +378,8 @@ private bool readAttribute(
         case static_:
             attributes.isStatic = true;
             break;
-        // The visibility of a member of a struct is read before, and that of
-        // another function is not here: the skimmer has it. `return` and
+        // `readVisibility` has the visibility of a member of a struct, and the
+        // skimmer has that of another function. `return` and
         // `scope` only say where an address can go.
         case private_, public_, return_, scope_:
             break;

@@ -9,8 +9,9 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, Template;
+    Block, FunctionAttributes, Node, Template, Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import std.typecons: Nullable;
 
 
 // Whether the struct or the union can use the variables of the function that
@@ -58,23 +59,23 @@ package void members(ref Parser parser, in IsStatic isStatic) @safe {
 package void memberDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.declarations: commonDeclaration;
 
-    // `auto`: the text can say something else.
-    auto isPrivate = parser.areMembersPrivate;
-    if (parser.token == Keyword.private_ || parser.token == Keyword.public_) {
-        isPrivate = parser.token == Keyword.private_;
-        parser.advance;
-        // It is for each member after it.
-        if (parser.accept(Token.Kind.colon)) {
-            parser.areMembersPrivate = isPrivate;
-            return;
-        }
+    import snakebite.frontends.syntax.functions: readVisibility;
+
+    Nullable!Visibility visibility;
+    // With a `:`, it is for each member after it.
+    if (readVisibility(parser, visibility) && parser.accept(Token.Kind.colon)) {
+        parser.areMembersPrivate = visibility.get == Visibility.private_;
+        return;
     }
     if (parser.accept(Token.Kind.semicolon))
         return;
     const first = parser.nextNode;
     const isCommon = commonDeclaration(parser);
     if (!isCommon)
-        functionOrFields(parser);
+        functionOrFields(parser, visibility);
+    const isPrivate = visibility.isNull
+        ? parser.areMembersPrivate
+        : visibility.get == Visibility.private_;
     if (isPrivate && !parser.isInvalid)
         makePrivate(parser, first);
 }
@@ -95,15 +96,27 @@ private void makePrivate(ref Parser parser, in NodeIndex first) @safe {
 }
 
 
-private void functionOrFields(ref Parser parser) @safe {
+// `visibility` gets the one that is after another attribute.
+private void functionOrFields(
+    ref Parser parser,
+    ref Nullable!Visibility visibility,
+) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
     import snakebite.frontends.syntax.functions: readAttributesOfMember;
     import snakebite.frontends.syntax.types: startsType;
 
     const start = parser.token.start;
+    // Not `auto`, which is `const` here: it can move.
+    uint declarationStart = start;
     const node = parser.open(Node.Kind.template_);
     FunctionHead head;
-    if (!readAttributesOfMember(parser, head.attributes))
+    const isKnown = readAttributesOfMember(
+        parser,
+        head.attributes,
+        visibility,
+        declarationStart,
+    );
+    if (!isKnown)
         return missingInstead(parser, node, missingMember);
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
@@ -131,7 +144,7 @@ private void functionOrFields(ref Parser parser) @safe {
             const FunctionAttributes onlyQualified = {
                 qualifiers: head.attributes.qualifiers,
             };
-            if (head.attributes != onlyQualified)
+            if (head.attributes != onlyQualified || declarationStart != start)
                 return missingInstead(parser, node, missingMember);
             if (head.typeStart == start)
                 return fieldsAfterType(parser, node, start);
@@ -145,7 +158,7 @@ private void functionOrFields(ref Parser parser) @safe {
         // The parameters are after the type, and it can use them.
         parser.takeBack(type);
         head.result = FunctionHead.Result.typed;
-    } else if (head.typeStart == start)
+    } else if (head.typeStart == declarationStart)
         // Neither a type nor an attribute is before the name.
         return parser.fail;
 
