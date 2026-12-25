@@ -136,7 +136,8 @@ private void functionOrFields(ref Parser parser) @safe {
             return fields(parser);
         }
         head.result = FunctionHead.Result.typed;
-    } else if (head.attributes == FunctionAttributes.init)
+    } else if (head.typeStart == start)
+        // Neither a type nor an attribute is before the name.
         return parser.fail;
 
     if (Identifiers.isOperator(parser.token.identifier))
