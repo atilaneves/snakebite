@@ -214,6 +214,8 @@ package void bracketSuffix(ref Parser parser, in NodeIndex first) @safe {
         parser.absent;
         parser.absent;
     } else {
+        const outer = parser.enterBrackets;
+        scope(exit) parser.leaveBrackets(outer);
         if (parser.typeOrAssignment)
             parser.missing("the type of an associative array");
         if (parser.accept(Token.Kind.range)) {

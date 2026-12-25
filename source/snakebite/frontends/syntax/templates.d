@@ -307,9 +307,16 @@ package TemplateIndex templateDeclaration(
     if (form == Template.Form.block)
         record.block = templateBlock(parser);
     else {
+        // `enum f(T)(T a) {}` is a function.
+        if (parser.token == Token.Kind.parenOpen
+                || parser.token == Token.Kind.braceOpen)
+            parser.missing("a function whose type is `enum`");
         parser.expect(Token.Kind.assign);
         record.value = parser.nextNode;
-        parser.typeOrAssignment;
+        if (form == Template.Form.alias_)
+            aliasedText(parser);
+        else
+            parser.wholeAssignment;
         parser.expect(Token.Kind.semicolon);
     }
 
@@ -324,6 +331,17 @@ package TemplateIndex templateDeclaration(
     finish(parser);
     parser.templates.leave(outer);
     return template_;
+}
+
+
+// What an alias gets. D has no other expression there than these two.
+package void aliasedText(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: startsLiteral;
+
+    if (parser.token == Keyword.__traits_ || startsLiteral(parser))
+        parser.wholeAssignment;
+    else
+        parser.wholeType;
 }
 
 

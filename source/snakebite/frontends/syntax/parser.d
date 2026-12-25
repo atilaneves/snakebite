@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    Block, Node, Operator, Qualifiers, Representation;
+    Block, Node, Operator, Qualifiers, Representation, Template;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
@@ -71,6 +71,8 @@ package(snakebite.frontends) struct Parser {
     private Lexer _lexer;
     private Token _token;
     private bool _isAfterBareName;
+    // Whether a `$` has a meaning.
+    private bool _isInBrackets;
     // The first node of the text that can be a type or an expression, or none
     // when it can only be an expression, and whether it is a type that has a
     // qualifier or a `*`.
@@ -341,6 +343,18 @@ package(snakebite.frontends) struct Parser {
     // template: only such a name takes arguments.
     package bool isAfterBareName() const @nogc {
         return _isAfterBareName;
+    }
+
+    // The parser is between the brackets of an index or a slice. Returns
+    // whether it was in others, for `leaveBrackets`.
+    package bool enterBrackets() @nogc {
+        const isInBrackets = _isInBrackets;
+        _isInBrackets = true;
+        return isInBrackets;
+    }
+
+    package void leaveBrackets(in bool isInBrackets) @nogc {
+        _isInBrackets = isInBrackets;
     }
 
     // The arguments of a template end before the token.
@@ -1270,6 +1284,8 @@ package(snakebite.frontends) struct Parser {
                 return;
 
             case dollar:
+                if (!_isInBrackets)
+                    return dollarOutsideBrackets;
                 addLeaf(Node.Kind.dollar);
                 return;
 
@@ -1323,6 +1339,17 @@ package(snakebite.frontends) struct Parser {
         return name;
     }
 
+    private void dollarOutsideBrackets() {
+        const template_ = templates.position.template_;
+        // The text of a literal is not read with the text around it, which can
+        // have the brackets.
+        const isInLiteral = !template_.isNone
+            && _syntax.template_(template_).form == Template.Form.literal;
+        if (isInLiteral)
+            missing("`$` in a function literal");
+        fail;
+    }
+
     private void parentheses() {
         const position = _token.start;
         const typeStart = _typeStart;
@@ -1337,6 +1364,8 @@ package(snakebite.frontends) struct Parser {
         advance;
         const isComma = nested!expression;
         expect(Token.Kind.parenClose);
+        if (_isType && _token == Token.Kind.parenOpen)
+            missing("a call of a type in parentheses");
         if (_isType && _token != Token.Kind.dot)
             return fail;
         if (_validity == Validity.invalid)

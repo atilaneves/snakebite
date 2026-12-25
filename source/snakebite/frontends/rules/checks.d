@@ -187,6 +187,7 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
     import snakebite.frontends.rules.names: moduleMeaningAt;
     import snakebite.frontends.rules.requests: plainMeaning;
     import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.frontends.syntax.representation: Template;
 
     const scope_ = elaboration.scopeOf(module_);
     const index = scope_.declarationOf(Identifiers.WellKnown.main_);
@@ -200,6 +201,10 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
         declaration.start,
     );
     if (!symbol.isSymbol)
+        return FunctionIndex.init;
+    // `int main()() {}` is a template and no entry point.
+    const template_ = elaboration.symbolOf(symbol).template_;
+    if (scope_.template_(template_).form != Template.Form.function_)
         return FunctionIndex.init;
     const meaning =
         plainMeaning(elaboration, scope_, declaration.node, symbol);

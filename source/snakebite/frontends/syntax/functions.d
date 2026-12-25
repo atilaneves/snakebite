@@ -9,7 +9,7 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, PassedAs, Template;
+    Block, FunctionAttributes, Node, PassedAs, Qualifiers, Template;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
@@ -23,13 +23,14 @@ package void functionDeclaration(ref Parser parser) @safe {
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionAttributes attributes;
-    const hasAttributes = readAttributes(parser, attributes);
+    const hasAttributes = readAttributes(parser, attributes, Place.before);
     const typeStart = parser.token.start;
     const hasType =
         !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
         if (!startsDeclaration(parser))
             return parser.fail;
+        stopAtLoneQualifier(parser);
         // The parameters are after the type, and it can use them.
         const type = parser.nextNode;
         parser.wholeType;
@@ -55,6 +56,19 @@ package void functionDeclaration(ref Parser parser) @safe {
     }
     functionAfterName(parser, name, attributes, hasType, typeStart);
     parser.close(node);
+}
+
+
+// Stops at a function whose type is only a qualifier, as `const f() {}`.
+private void stopAtLoneQualifier(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: qualifierOf;
+
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    const isLone = qualifierOf(parser.token) != Qualifiers.none
+        && lexer.next.isName && lexer.next == Token.Kind.parenOpen;
+    if (isLone)
+        parser.missing("a function whose type is only a qualifier");
 }
 
 
@@ -111,7 +125,7 @@ private void functionAfterName(
         bindTemplateParameters(parser, record.parameters);
 
     calledWith(parser, record);
-    readAttributes(parser, record.attributes);
+    readAttributes(parser, record.attributes, Place.after);
     if (isTemplate)
         constraint(parser, record);
     else {
@@ -155,14 +169,23 @@ private BlockIndex functionBlock(ref Parser parser) @safe {
 }
 
 
+// Where the attributes of a function are.
+private enum Place {
+    before,
+    // After the parameters, where D has less of them.
+    after,
+}
+
+
 // The attributes at the position. Returns whether there is one.
 private bool readAttributes(
     ref Parser parser,
     ref FunctionAttributes attributes,
+    in Place place,
 ) @safe {
     SeenKeywords seen;
     bool isAny;
-    for (; readAttribute(parser, attributes, seen); isAny = true) {}
+    for (; readAttribute(parser, attributes, seen, place); isAny = true) {}
     return isAny;
 }
 
@@ -195,10 +218,13 @@ private bool readAttribute(
     ref Parser parser,
     ref FunctionAttributes attributes,
     ref SeenKeywords seen,
+    in Place place,
 ) @safe {
     if (parser.token == Token.Kind.at_)
         return readNamedAttribute(parser, attributes);
     if (!parser.token.isKeyword)
+        return false;
+    if (place == Place.after && isOnlyBefore(parser.token))
         return false;
     with (Keyword) switch (parser.token.keyword) {
         case pure_:
@@ -225,6 +251,16 @@ private bool readAttribute(
     seen.add(parser);
     parser.advance;
     return true;
+}
+
+
+private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
+    with (Keyword) switch (token.keyword) {
+        case ref_, auto_, private_, public_, static_:
+            return true;
+        default:
+            return false;
+    }
 }
 
 
@@ -395,7 +431,8 @@ package bool startsLiteral(ref Parser parser) @safe {
     const after = lexer.next;
     return after == Token.Kind.arrow || after == Token.Kind.braceOpen
         || after == Token.Kind.at_ || after == Keyword.pure_
-        || after == Keyword.nothrow_;
+        || after == Keyword.nothrow_ || after == Keyword.return_
+        || after == Keyword.scope_;
 }
 
 
@@ -413,7 +450,7 @@ package void functionLiteral(ref Parser parser) @safe {
         parser.skipGroup(lexer);
         parser.moveTo(lexer.position);
         FunctionAttributes attributes;
-        readAttributes(parser, attributes);
+        readAttributes(parser, attributes, Place.after);
     }
     if (parser.token == Token.Kind.arrow) {
         parser.advance;
@@ -441,7 +478,7 @@ package void literalBody(ref Parser parser) @safe {
     record.attributes.isRef = parser.accept(Keyword.ref_);
     if (parser.token == Token.Kind.parenOpen) {
         calledWith(parser, record);
-        readAttributes(parser, record.attributes);
+        readAttributes(parser, record.attributes, Place.after);
     } else
         record.calledWith = record.calledWithEnd = parser.nextNode;
     record.type = record.constraint = parser.nextNode;

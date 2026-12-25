@@ -11,7 +11,7 @@ import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, Node, Template, TypeKeyword;
 import snakebite.frontends.syntax.templates:
-    declaredSlot, newSlot, templateDeclaration;
+    aliasedText, declaredSlot, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import std.typecons: Nullable;
 
@@ -304,7 +304,7 @@ private void aliasAssign(ref Parser parser) @safe {
         parser.missing("an assignment to a name of another scope");
     parser.syntax.nodes[aliasAssign].memberSlot = slot;
     parser.advance;
-    parser.typeOrAssignment;
+    aliasedText(parser);
     parser.expect(Token.Kind.semicolon);
     parser.close(aliasAssign);
 }
@@ -340,7 +340,7 @@ private void aliasDeclaration(ref Parser parser) @safe {
     if (parser.token == Token.Kind.parenOpen)
         return templateAfterName(parser, Template.Form.alias_, alias_, name);
     parser.expect(Token.Kind.assign);
-    parser.typeOrAssignment;
+    aliasedText(parser);
     setSlot(parser, alias_, name);
     parser.expect(Token.Kind.semicolon);
     parser.close(alias_);
