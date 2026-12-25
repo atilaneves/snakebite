@@ -258,9 +258,14 @@ private Nullable!Match matched(Lookup)(
         const place = numDone++;
         const use = scope_.node(node).parameterUse;
         if (use.kind == ParameterUse.Kind.sequence) {
+            // dmd then ignores the arguments for the sequence.
+            const isKnown =
+                elaboration.meaningIn(scope_, use.slot) != Meaning.open;
             const rest = elaboration.heldFrom(arguments.first)
                 [min(place, numArguments) .. numArguments];
-            elaboration.bind(scope_, use.slot, elaboration.ofSequence(rest));
+            if (!isKnown)
+                elaboration
+                    .bind(scope_, use.slot, elaboration.ofSequence(rest));
             if (!isDependent(parameters, use.slot))
                 result = min(result, Match.converts);
             continue;

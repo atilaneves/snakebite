@@ -397,6 +397,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _instances.argumentsOf(index);
     }
 
+    // The arguments in the source that made `instance`.
+    package const(Meaning)[] givenTo(in InstanceIndex instance) const return
+        @safe @nogc nothrow pure
+    {
+        return _instances.givenTo(instance);
+    }
+
     // What the rules at work hold.
 
     package uint numHeld() const @safe @nogc nothrow pure {

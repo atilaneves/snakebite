@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.deduction: Parameters, specialised;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: isDeclaredByName, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
@@ -223,9 +223,6 @@ private Nullable!Match aliasMatch(Lookup)(
     in NodeIndex node,
     in Argument argument,
 ) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.typeconversions: conversionOf;
-
     const scope_ = parameters.scope_;
     const meaning = argument.meaning;
     const special = scope_.parts!TemplateParameterParts(node).specialisation;
@@ -237,27 +234,98 @@ private Nullable!Match aliasMatch(Lookup)(
     if (argument.isAny)
         return Match.none.nullable;
 
+    const isMatch = matchesSpecial(elaboration, parameters, special, meaning);
+    if (isMatch.isNull)
+        return Nullable!Match.init;
+    return isMatch.get
+        ? boundTo(elaboration, scope_, node, meaning, match).nullable
+        : Match.none.nullable;
+}
+
+
+// Whether `meaning` matches the specialisation at `special` of an `alias`
+// parameter. Null when the program is not valid.
+private Nullable!bool matchesSpecial(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex special,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.deduction: matchesInstance;
+    import snakebite.frontends.rules.typeconversions: conversionOf;
+    import snakebite.frontends.syntax.representation: BasicType, Node;
+
+    const scope_ = parameters.scope_;
     const isDeclared = meaning.isType
         && elaboration.kindOf(meaning.type).isDeclaredByName;
-    if (!meaning.isType || isDeclared)
+    // D takes a constant with a name for a symbol, and other values not.
+    const isKnown = meaning.isType || meaning.isSymbol || meaning.isContainer;
+    if (!isKnown)
         scope_.notImplemented(
             special,
             "a specialisation of an `alias` parameter",
         );
-    // dmd does not deduce a parameter from it.
-    if (parameters.areIn(special))
-        scope_.notImplemented(
-            special,
-            "a parameter in the specialisation of an `alias` parameter",
-        );
-    const wanted = typeAt(elaboration, scope_, special);
-    if (wanted.isNull)
-        return Nullable!Match.init;
-    const converts =
-        conversionOf(elaboration, meaning.type, wanted.get) != Match.none;
-    return converts
-        ? boundTo(elaboration, scope_, node, meaning, match).nullable
-        : Match.none.nullable;
+    if (parameters.areIn(special)) {
+        if (scope_.node(special).kind != Node.Kind.instance)
+            scope_.notImplemented(
+                special,
+                "a parameter in the specialisation of an `alias` parameter",
+            );
+        // It converts to each type.
+        if (meaning.isType && meaning.type.isAny(BasicType.noreturn_))
+            return true.nullable;
+        const instance = instanceOf(elaboration, scope_, special, meaning);
+        // Not `auto`, which is `const` here: `nullable` keeps the qualifier.
+        bool isMatch = !instance.isNone
+            && matchesInstance(elaboration, parameters, special, instance);
+        return isMatch.nullable;
+    }
+
+    const wanted = oneMeaningOf(elaboration, scope_, special);
+    if (!wanted.isValid)
+        return Nullable!bool.init;
+    const isWantedDeclared = wanted.isType
+        && elaboration.kindOf(wanted.type).isDeclaredByName;
+    // D compares the symbols, which have no qualifiers. It accepts the one that
+    // the parameter asks for only as a symbol, and not as a type.
+    if (isDeclared && isWantedDeclared) {
+        const isSame =
+            meaning.type.unqualified == wanted.type.unqualified;
+        return isSame ? Nullable!bool.init : false.nullable;
+    }
+    if (isDeclared || !meaning.isType)
+        return (meaning == wanted).nullable;
+    if (!wanted.isType || isWantedDeclared)
+        return Nullable!bool.init;
+    const match = conversionOf(elaboration, meaning.type, wanted.type);
+    return (match != Match.none).nullable;
+}
+
+
+// The instance of a template that `meaning` is, or that it is the member of
+// with the name of the template. None when there is not one.
+private InstanceIndex instanceOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
+    if (meaning.isContainer)
+        return meaning.instance;
+    // `auto`: the kind of the meaning says where it is.
+    auto instance = InstanceIndex.init;
+    if (meaning.isSymbol)
+        instance = elaboration.symbolOf(meaning).instance;
+    else if (elaboration.kindOf(meaning.type).isDeclaredByName)
+        instance = elaboration.declaredType(meaning.type).instance;
+    if (instance.isNone)
+        return instance;
+    const result = elaboration.instance(instance).result;
+    if (result == Meaning.inProgress)
+        scope_.notImplemented(node, "a pattern for this type of an instance");
+    const own = meaning.isType ? Meaning(meaning.type.unqualified) : meaning;
+    return result == own ? instance : InstanceIndex.init;
 }
 
 

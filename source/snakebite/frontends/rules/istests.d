@@ -290,6 +290,9 @@ private Nullable!bool areMatched(Lookup)(
     foreach (parameter; parameters.nodes.save) {
         const use = scope_.node(parameter).parameterUse;
         if (use.kind == ParameterUse.Kind.sequence) {
+            const known = elaboration.meaningIn(scope_, use.slot);
+            if (known != Meaning.open)
+                continue;
             const empty = elaboration.ofSequence(/*items*/ null);
             elaboration.bind(scope_, use.slot, empty);
             continue;

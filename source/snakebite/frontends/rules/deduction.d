@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: combined, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
@@ -545,9 +545,7 @@ private Match ofInstance(Lookup)(
     in Qualifiers outer,
     in Type type,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.typetable: isAggregate;
-    import std.range: walkLength;
 
     if (!elaboration.kindOf(type).isAggregate)
         return Match.none;
@@ -555,37 +553,170 @@ private Match ofInstance(Lookup)(
     if (index.isNone)
         return Match.none;
     const scope_ = parameters.scope_;
-    const instance = elaboration.instance(index);
-    const template_ = elaboration.templateOf(index);
-    const callee = scope_.firstChild(node);
-    if (parameters.areIn(callee))
-        scope_.notImplemented(node, "a parameter that is a template");
-    if (instance.result != Meaning(type.unqualified) || template_.isVariadic)
+    const result = elaboration.instance(index).result;
+    if (result == Meaning.inProgress)
         scope_.notImplemented(node, "a pattern for this type of an instance");
-    const wanted = meaningOf(elaboration, scope_, callee);
-    if (wanted != instance.symbol) {
-        // Two names can be of one template, and an alias can stand for an
-        // instance.
-        if (!wanted.isSymbol || isAlias(elaboration, wanted))
-            scope_.notImplemented(node, "a pattern with an alias");
+    if (result != Meaning(type.unqualified)
+            || !matchesInstance(elaboration, parameters, node, index))
         return Match.none;
-    }
-
-    // `auto`: a loop goes over it.
-    auto patterns = scope_.childrenAfter(node, callee);
-    if (patterns.save.walkLength != template_.numParameters)
-        scope_.notImplemented(node, "a pattern with a default argument");
-    const of = elaboration.scopeOf(index);
-    uint slot;
-    foreach (pattern; patterns) {
-        const argument = elaboration.meaningIn(of, MemberSlot(slot++));
-        const match = ofArgument(elaboration, parameters, pattern, argument);
-        if (match != Match.exact)
-            return match;
-    }
     return outer == type.qualifiers
         ? Match.exact
         : withQualifiers(outer, type, scope_, node);
+}
+
+
+// Whether the instance `index` matches the pattern `a!b` at `node`.
+package bool matchesInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in InstanceIndex index,
+) {
+    import std.algorithm.comparison: min;
+
+    const scope_ = parameters.scope_;
+    const callee = scope_.firstChild(node);
+    if (!isOfTemplate(elaboration, parameters, callee, index))
+        return false;
+
+    scope held = elaboration.startHolding;
+    const first = held.first;
+    holdArguments(elaboration, index);
+    const numArguments = elaboration.numHeld - first;
+
+    uint i;
+    // `auto`: the loop goes over it.
+    auto patterns = scope_.childrenAfter(node, callee);
+    for (; !patterns.empty; ++i) {
+        const pattern = patterns.front;
+        patterns.popFront;
+        const isRest = patterns.empty && isLastSequence(parameters, pattern);
+        if (isRest) {
+            const slot = scope_.node(pattern).slotUse.slot;
+            const items = elaboration.ofSequence(
+                elaboration.heldFrom(first)[min(i, numArguments) .. $],
+            );
+            const known = elaboration.meaningIn(scope_, slot);
+            if (known == Meaning.open)
+                elaboration.bind(scope_, slot, items);
+            return known == Meaning.open || known == items;
+        }
+        if (i >= numArguments)
+            return true;
+        const argument = elaboration.heldFrom(first)[i];
+        if (!matchesArgument(elaboration, parameters, pattern, argument))
+            return false;
+    }
+    return i >= numArguments
+        || haveDefaults(elaboration, elaboration.scopeOf(index), i);
+}
+
+
+// Holds the arguments that dmd keeps for the instance `index`: those in the
+// source, but the value that a value parameter has, and then the default ones.
+private void holdArguments(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex index,
+) {
+    const scope_ = elaboration.scopeOf(index);
+    const numGiven = cast(uint) elaboration.givenTo(index).length;
+    uint i;
+    foreach (node; scope_.parametersOf(
+            elaboration.instance(index).template_)) {
+        const use = scope_.node(node).parameterUse;
+        const isGiven =
+            i < numGiven && use.kind != ParameterUse.Kind.value;
+        if (use.kind == ParameterUse.Kind.sequence && isGiven) {
+            foreach (rest; i .. numGiven)
+                elaboration.hold(elaboration.givenTo(index)[rest]);
+            return;
+        }
+        const argument = isGiven
+            ? elaboration.givenTo(index)[i]
+            : elaboration.meaningIn(scope_, use.slot);
+        elaboration.holdEach(argument);
+        ++i;
+    }
+}
+
+
+// Whether each parameter of the template of `scope_` from the one with the
+// number `first` on has a default. dmd then lets a pattern leave them out, also
+// when the instance has other arguments.
+private bool haveDefaults(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in size_t first,
+) {
+    import snakebite.frontends.syntax.representation: TemplateParameterParts;
+    import std.range: dropExactly;
+
+    const index = elaboration.instance(scope_.instance).template_;
+    const template_ = scope_.template_(index);
+    foreach (node; scope_.parametersOf(index).dropExactly(first)) {
+        const kind = scope_.node(node).parameterUse.kind;
+        if (kind == ParameterUse.Kind.sequence)
+            break;
+        const parts = scope_.parts!TemplateParameterParts(node);
+        if (scope_.isAbsent(parts.default_))
+            return false;
+    }
+    return true;
+}
+
+
+// Whether the pattern at `node` is the last parameter, which takes a sequence.
+private bool isLastSequence(in Parameters parameters, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    const scope_ = parameters.scope_;
+    const item = scope_.node(node);
+    if (!parameters.has(item))
+        return false;
+    // `auto`: the loop changes it.
+    auto last = NodeIndex.init;
+    foreach (parameter; parameters.nodes.save)
+        last = parameter;
+    if (last.isNone)
+        return false;
+    const use = scope_.node(last).parameterUse;
+    return use.slot == item.slotUse.slot
+        && use.kind == ParameterUse.Kind.sequence;
+}
+
+
+// Whether the pattern at `node` can be the template of the instance `index`.
+private bool isOfTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in InstanceIndex index,
+) {
+    import snakebite.frontends.rules.arguments: Argument, argumentMatch;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    const scope_ = parameters.scope_;
+    const symbol = elaboration.instance(index).symbol;
+    if (!parameters.areIn(node)) {
+        const wanted = meaningOf(elaboration, scope_, node);
+        // Two names can be of one template, and an alias can stand for an
+        // instance.
+        if (wanted != symbol
+                && (!wanted.isSymbol || isAlias(elaboration, wanted)))
+            scope_.notImplemented(node, "a pattern with an alias");
+        return wanted == symbol;
+    }
+    const parameter = parameters.at(scope_.node(node).slotUse.slot);
+    if (!parameters.has(scope_.node(node)) || parameter.isNone
+            || elaboration.templateOf(index).isOverloaded)
+        scope_.notImplemented(node, "a parameter that is a template");
+    const match = argumentMatch(
+        elaboration,
+        parameters,
+        parameter,
+        Argument(symbol),
+    );
+    return !match.isNull && match.get != Match.none;
 }
 
 
@@ -615,49 +746,66 @@ private bool isAlias(Lookup)(
 }
 
 
-// Matches the argument `argument` of an instance with the pattern at `node` of
-// one.
-private Match ofArgument(Lookup)(
+// Whether the argument `argument` of an instance matches the pattern at `node`
+// of one.
+private bool matchesArgument(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
     in NodeIndex node,
     in Meaning argument,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
-    import snakebite.frontends.syntax.representation: TemplateParameterParts;
+    import snakebite.frontends.rules.arguments: Argument, argumentMatch;
+    import snakebite.frontends.rules.compiletime: meaningOf;
 
     const scope_ = parameters.scope_;
-    const item = scope_.node(node);
     if (!parameters.areIn(node))
-        return meaningOf(elaboration, scope_, node) == argument
-            ? Match.exact
-            : Match.none;
-    if (argument.isType) {
-        const match = deduced(elaboration, parameters, node, argument.type);
-        if (match != Match.exact && match != Match.none)
-            scope_.notImplemented(node, "a conversion in a pattern");
-        return match;
-    }
-    if (!parameters.has(item) || !argument.isValue)
+        return isArgument(
+            elaboration,
+            scope_,
+            node,
+            argument,
+            meaningOf(elaboration, scope_, node),
+        );
+    if (argument.isType)
+        return deduced(elaboration, parameters, node, argument.type)
+            != Match.none;
+    const item = scope_.node(node);
+    const parameter = parameters.has(item)
+        ? parameters.at(item.slotUse.slot)
+        : NodeIndex.init;
+    if (parameter.isNone)
         scope_.notImplemented(node, "this argument of an instance in a pattern");
-    const slot = item.slotUse.slot;
-    const known = elaboration.meaningIn(scope_, slot);
-    if (known == Meaning.open) {
-        const parameter = parameters.at(slot);
-        if (parameter.isNone || scope_.node(parameter).parameterUse.kind
-                != ParameterUse.Kind.value)
-            scope_.notImplemented(node, "a value for this parameter");
-        const typeNode =
-            scope_.parts!TemplateParameterParts(parameter).type;
-        const isSame = !parameters.areIn(typeNode)
-            && typeAt(elaboration, scope_, typeNode)
-                == elaboration.valueOf(argument).type;
-        if (!isSame)
-            scope_.notImplemented(node, "a value for a parameter of this type");
-        elaboration.bind(scope_, slot, argument);
-        return Match.exact;
-    }
-    return known == argument ? Match.exact : Match.none;
+    const match = argumentMatch(
+        elaboration,
+        parameters,
+        parameter,
+        Argument(argument),
+    );
+    if (match.isNull)
+        scope_.notImplemented(node, "a parameter with no valid type");
+    return match.get != Match.none;
+}
+
+
+// Whether the argument `argument` is `wanted`, which the pattern at `node`
+// means.
+private bool isArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning argument,
+    in Meaning wanted,
+) {
+    if (argument == wanted)
+        return true;
+    // A value can also convert to the type of the argument.
+    const areValues = argument.isValue && wanted.isValue;
+    if (areValues || !wanted.isValid || wanted.isSequence)
+        scope_.notImplemented(node, "this argument of an instance in a pattern");
+    if (!argument.isType || !wanted.isType)
+        return false;
+    return ofType(elaboration, scope_, node, Qualifiers.none, argument.type)
+        != Match.none;
 }
 
 

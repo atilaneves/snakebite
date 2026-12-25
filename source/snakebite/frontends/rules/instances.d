@@ -27,6 +27,8 @@ package struct Instance {
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
+    // The first request that it is for, or none.
+    private RequestIndex _request;
     // The first of its slots in `Instances`, and how many it has.
     private uint _firstSlot;
     private uint _numSlots;
@@ -184,6 +186,17 @@ package struct Instances {
         @nogc
     {
         _requests[index]._instance = instance;
+        if (_items[instance]._request.isNone)
+            _items[instance]._request = index;
+    }
+
+    // The arguments in the source that made the instance. D keeps those of the
+    // first request.
+    package const(Meaning)[] givenTo(in InstanceIndex index) const @nogc
+        return
+    {
+        const request = _items[index]._request;
+        return request.isNone ? null : argumentsOf(request);
     }
 
     // The instance that the request is for, or none when the template is not
