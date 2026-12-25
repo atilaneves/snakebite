@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.layouts: innermost;
 import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, TypedValue, VariableIndex;
@@ -374,8 +375,10 @@ package Value storedVariable(Reading)(
         if (!demandAddress(*reading.elaboration, index))
             return reading.invalid;
         const address = reading.elaboration.variableAt(index)._address;
-        if (variable.isThreadLocal)
+        if (variable.isThreadLocal) {
             reading.loadThreadAddress(place, address);
+            reading.addThreadAddress;
+        }
         else
             reading.loadFixedAddress(place, address);
     }
@@ -398,7 +401,7 @@ private void noteUse(Reading)(
     if (type.qualifiers & Qualifiers.immutable_)
         return;
     if (variable.record.isGshared)
-        reading.findings.isSafe = false;
+        reading.findings.safe = Finding.broken;
     if (variable.isFixed) {
         const fixed = elaboration.qualified(type, Qualifiers.immutable_);
         if (conversionOf(*elaboration, type, fixed) != Match.none)
@@ -407,7 +410,7 @@ private void noteUse(Reading)(
     const isEmpty = elaboration.kindOf(type).isAggregate
         && demandFields(*elaboration, type).numFields == 0;
     if (!isEmpty)
-        reading.findings.isPure = false;
+        reading.findings.pure_ = Finding.broken;
 }
 
 

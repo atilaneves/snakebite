@@ -8,7 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.jumps: endTarget, jumping, startTarget;
 import snakebite.frontends.rules.lifetimes: beginExpression, leave;
 import snakebite.frontends.rules.statements:
-    Exits, Flow, flowSince, statement;
+    ending, Exits, Flow, flowSince, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -132,10 +132,8 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     // For dmd, a `break` with a label does not end the `switch`.
     flow.assumed.falls = flow.assumed.falls || flow.assumed.breaks;
     flow.assumed.breaks = false;
-    if (isFinal) {
-        flow.possible.leaves = true;
-        flow.assumed.leaves = true;
-    }
+    if (isFinal)
+        flow.add(Flow.of(ending));
     result.follow(flow);
     return result;
 }

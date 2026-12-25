@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.expressions: castTo;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators:
     Operands, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
@@ -77,7 +78,7 @@ package Value moved(Reading)(
     // `@safe` code cannot go to memory that nothing says the size of.
     const isMoved = !index.isConstant || index.constant != 0;
     if (isMoved)
-        reading.findings.isSafe = false;
+        reading.findings.safe = Finding.broken;
     const offset = byteOffset(
         reading,
         index,

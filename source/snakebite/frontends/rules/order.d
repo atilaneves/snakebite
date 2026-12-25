@@ -15,9 +15,11 @@
 //   (`visitIdentity`: the arguments of that call run from the last one on).
 //
 // The rules write no code for an operand that is a variable: its value stays
-// where it is, and an instruction reads it there later. When a part has to run
-// after one that follows it in the source, the rules take back its code and
-// read it again.
+// where it is, and an instruction reads it there later. The rules read each
+// part of an expression one time, in the order of the source. When a part has
+// to run after one that follows it, the writer exchanges the code of the two
+// (`CodeWriter.exchange`). A part that runs two times gets a copy of its code
+// (`CodeWriter.repeat`).
 module snakebite.frontends.rules.order;
 
 
@@ -60,8 +62,8 @@ package Value heldBefore(Reading)(
 
 
 // Whether the program can show which of the expressions at `first` and `later`
-// runs first. The code uses a variable and a number where they are, but the name
-// of a variable can mean a function in a `with`.
+// runs first. The code uses a variable and a number where they are, but the
+// name of a variable can mean a function in a `with`.
 package bool isOrderSeen(Reading)(
     ref Reading reading,
     in NodeIndex first,

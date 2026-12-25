@@ -13,6 +13,7 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
@@ -205,6 +206,20 @@ package Value implicitlyConverted(Reading)(
         return value;
     const isInteger = type.isBasic && type.basic.isIntegerOrVoid
         && !type.isAny(BasicType.void_);
+    if (isInteger && value.isConstant && reading.elaboration
+            .kindOf(value.type) == TypeTable.Kind.enum_) {
+        if (value.isChoice)
+            reading.notImplemented(node, "this conversion of a value");
+        // The value of the constant decides, as for one with no enum.
+        const values = reading.elaboration.valuesOf(value.type);
+        if (values.isBasic && reading.elaboration.isOfFunctions(values))
+            return implicitlyConverted(
+                reading,
+                Value.ofConstant(value.constant, values.basic),
+                type,
+                node,
+            );
+    }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
     final switch (implicitConversion(value, type.basic))
@@ -425,7 +440,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             type.get,
         ) != Match.none;
         if (!converts)
-            reading.findings.isSafe = false;
+            reading.findings.safe = Finding.broken;
         // Not `auto`, which is `const` here: it gets the type.
         Value same = value;
         same.type = type.get;
@@ -436,7 +451,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (isPointerOrNull(reading, value) && reading.elaboration
             .kindOf(type.get) == TypeTable.Kind.pointer) {
         if (!isSafeCast(reading, value.type, type.get))
-            reading.findings.isSafe = false;
+            reading.findings.safe = Finding.broken;
         return value.reinterpreted(type.get);
     }
     const basic = type.get.basicOfValues;

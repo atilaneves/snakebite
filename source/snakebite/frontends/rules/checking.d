@@ -299,5 +299,5 @@ package Value valueOfTyped(in TypedValue value) @safe @nogc nothrow pure {
     }
     if (basic.isFloating)
         return Value.ofFloating(value.bits, value.type);
-    return Value.ofText(textOfBits(value.bits), value.type);
+    return Value.ofBits(value.bits, value.type);
 }

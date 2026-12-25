@@ -108,27 +108,20 @@ private Operands operandsInMemory(Reading)(
     const isRightFirst = kind.isAggregate
         && (reading.node(node).operator.isIdentity
             || !needsParts(*elaboration, left.type));
+    const isOnce = isSeen && reading.runsOnceSince(start);
+    const isLeftLate = isSeen && (isRightFirst || !isOnce);
     Operands operands;
-    if (!isSeen)
-        operands.left = reading.settled(left);
-    else if (!isRightFirst && reading.runsOnceSince(start))
+    operands.left = reading.settled(left);
+    if (isOnce && !isLeftLate)
         operands.left = kind == TypeTable.Kind.dynamicArray
-            ? heldBefore(reading, left, parts.right)
-            : placedBefore(reading, left, parts.right);
-    else if (!isRightFirst && !reading.hasCodeSince(start))
-        operands.left = reading.settled(left);
-    else {
-        reading.discardSince(start);
-        operands.right = placedBefore(
-            reading,
-            reading.settled(anyOperand(reading, parts.right)),
-            parts.left,
-        );
-        if (!reading.isInvalid)
-            operands.left = reading.settled(anyOperand(reading, parts.left));
-        return operands;
-    }
+            ? heldBefore(reading, operands.left, parts.right)
+            : placedBefore(reading, operands.left, parts.right);
+    const middle = reading.position;
     operands.right = reading.settled(anyOperand(reading, parts.right));
+    if (isLeftLate && !reading.isInvalid) {
+        operands.right = placedBefore(reading, operands.right, parts.left);
+        reading.exchange(reading.codeSince(start).first, middle);
+    }
     return operands;
 }
 

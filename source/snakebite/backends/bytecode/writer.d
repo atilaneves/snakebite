@@ -1252,11 +1252,111 @@ package(snakebite) struct CodeWriter {
         );
     }
 
+    // A place in the code: the instructions before it, and their records.
+    package(snakebite) struct Position {
+        private size_t _numInstructions;
+        private size_t _numRelocs;
+
+        private Position opBinary(string op)(in Position other) const
+        if (op == "+" || op == "-")
+        {
+            return mixin("Position(_numInstructions ", op,
+                " other._numInstructions, _numRelocs ", op,
+                " other._numRelocs)");
+        }
+    }
+
+    package(snakebite) Position position() const @safe @nogc nothrow pure {
+        return Position(numInstructions, code.relocs.length);
+    }
+
+    // The code of one part of an expression.
+    package(snakebite) struct Part {
+        package(snakebite) Position first;
+        package(snakebite) Position end;
+
+        // Where the part is after `exchange` moved the code of `before`, which
+        // was before it, to a place after it.
+        package(snakebite) Part without(in Part before) const {
+            const moved = before.end - before.first;
+            return Part(first - moved, end - moved);
+        }
+    }
+
+    // Exchanges the code from `first` to `middle` with the code from there to
+    // the end. Each of the two is complete: it jumps only to its own code or to
+    // its end, no result in it waits for a place, and nothing outside jumps
+    // into it. Returns where the first one starts now.
+    package(snakebite) Position exchange(
+        in Position first,
+        in Position middle,
+    ) {
+        import std.algorithm.mutation: bringToFront;
+
+        const end = position;
+        const boundary = first + (end - middle);
+        if (first == middle || middle == end)
+            return boundary;
+        const early = Part(first, middle);
+        const late = Part(middle, end);
+        shift(early, early, boundary);
+        shift(late, late, first);
+        bringToFront(
+            code.instructions.data
+                [first._numInstructions .. middle._numInstructions],
+            code.instructions.data[middle._numInstructions .. $],
+        );
+        bringToFront(
+            code.relocs[first._numRelocs .. middle._numRelocs],
+            code.relocs[middle._numRelocs .. $],
+        );
+        if (_callsEnd > first._numInstructions)
+            _callsEnd = numInstructions;
+        // A jump to the end of a part can go to the end of the code now.
+        _lastTarget = numInstructions;
+        return boundary;
+    }
+
+    // Writes the code of `part` again: the program runs it a second time and
+    // gets its results in the same places. The part is complete, as for
+    // `exchange`, and has no call.
+    package(snakebite) void repeat(in Part part) {
+        const start = position;
+        foreach (i; part.first._numInstructions .. part.end._numInstructions)
+            code.instructions ~= code.instructions[i];
+        foreach (i; part.first._numRelocs .. part.end._numRelocs)
+            if (code.relocs[i].place.section == Place.Section.instruction)
+                code.relocs ~= code.relocs[i];
+        shift(Part(start, position), part, start);
+        _lastTarget = numInstructions;
+    }
+
+    // Makes the code in `part`, which was written at `origin`, right for a
+    // place that starts at `destination`.
+    private void shift(in Part part, in Part origin, in Position destination) {
+        const from = origin.first._numInstructions;
+        const end = origin.end._numInstructions;
+        const to = destination._numInstructions;
+        foreach (ref instruction; code.instructions.data
+                [part.first._numInstructions .. part.end._numInstructions]) {
+            // `auto`: it gets the target.
+            auto target = branchTargetField(instruction);
+            if (target is null)
+                continue;
+            if (*target < from || *target > end)
+                internalFailure("a jump leaves the code that moves");
+            *target = *target - from + to;
+        }
+        foreach (ref reloc; code.relocs
+                [part.first._numRelocs .. part.end._numRelocs])
+            if (reloc.place.section == Place.Section.instruction)
+                reloc.place.index = reloc.place.index - from + to;
+    }
+
     // How much code there is, to take back what comes after it.
     package(snakebite) struct Mark {
-        package(snakebite) size_t numInstructions;
+        package(snakebite) Position position;
         private size_t _numCallSites;
-        private size_t _numRelocs;
         private size_t _lastTarget;
         private size_t _returnSlot;
     }
@@ -1264,9 +1364,8 @@ package(snakebite) struct CodeWriter {
     package(snakebite) Mark mark() @safe @nogc nothrow pure {
         _lastMark = numInstructions;
         return Mark(
-            numInstructions,
+            position,
             code.callSites.data.length,
-            code.relocs.length,
             _lastTarget,
             _returnSlot,
         );
@@ -1280,14 +1379,14 @@ package(snakebite) struct CodeWriter {
         import std.algorithm.comparison: min;
 
         foreach (ref instruction; code.instructions.data
-                [mark.numInstructions .. $])
+                [mark.position._numInstructions .. $])
             _numUnplaced -= instruction.destination == noPlace;
-        code.instructions.truncate(mark.numInstructions);
-        _callsEnd = min(_callsEnd, mark.numInstructions);
+        code.instructions.truncate(mark.position._numInstructions);
+        _callsEnd = min(_callsEnd, mark.position._numInstructions);
         _lastTarget = mark._lastTarget;
         _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);
-        code.relocs = code.relocs[0 .. mark._numRelocs];
+        code.relocs = code.relocs[0 .. mark.position._numRelocs];
     }
 
     // What a complete function holds in addition to its code.

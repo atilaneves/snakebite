@@ -334,9 +334,15 @@ package(snakebite.frontends) struct Value {
     package static Value ofText(in TextIndex text, in Type type) {
         import snakebite.frontends.rules.meanings: bitsOf;
 
+        return ofBits(bitsOf(text), type);
+    }
+
+    // The constant of `type`, which is not a basic type, with `bits`: those of
+    // a text, or those of the number for an enum of numbers.
+    package static Value ofBits(in ulong bits, in Type type) {
         // `auto`: it gets the bits.
         auto value = ofInitial(type);
-        value._payload = bitsOf(text);
+        value._payload = bits;
         return value;
     }
 

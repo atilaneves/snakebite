@@ -39,9 +39,9 @@ package struct NoCode {
 }
 
 
-// Each function of a `CodeWriter` that gives nothing, a truth, or a number,
-// which is a place of storage or of an instruction. It does nothing here, and
-// nothing reads what it gives.
+// Each function of a `CodeWriter` that gives nothing, a truth, a place in the
+// code, or a number, which is a place of storage or of an instruction. It does
+// nothing here, and nothing reads what it gives.
 private mixin template WithNoCode() {
     static foreach (name; __traits(allMembers, CodeWriter)) {
         static if (givesNothing!name)
@@ -60,7 +60,8 @@ private enum bool givesNothing(string name) =
 
 
 private enum bool givesValue(string name) = isRule!name
-    && (is(ResultOf!name == size_t) || is(ResultOf!name == bool));
+    && (is(ResultOf!name == size_t) || is(ResultOf!name == bool)
+        || is(ResultOf!name == CodeWriter.Position));
 
 
 // Whether the rules can call the function `name` of a `CodeWriter`.

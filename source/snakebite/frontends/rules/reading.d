@@ -208,6 +208,8 @@ package struct Reading(Lookup, Writer) {
     private size_t _numThrowing;
     // How many checks the code has that call a hook when they fail.
     private size_t _numChecks;
+    // How many addresses of thread-local variables the code takes.
+    private size_t _numThreadAddresses;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -438,6 +440,7 @@ package struct Reading(Lookup, Writer) {
         private size_t _numThrowing;
         private uint _numLives;
         private size_t _numChecks;
+        private size_t _numThreadAddresses;
     }
 
     package Mark mark() {
@@ -448,6 +451,7 @@ package struct Reading(Lookup, Writer) {
             _numThrowing,
             numLives,
             _numChecks,
+            _numThreadAddresses,
         );
     }
 
@@ -459,20 +463,27 @@ package struct Reading(Lookup, Writer) {
         _numThrowing = mark._numThrowing;
         dropLives(mark._numLives);
         _numChecks = mark._numChecks;
+        _numThreadAddresses = mark._numThreadAddresses;
     }
 
-    // Whether there is an instruction since `mark`.
-    package bool hasCodeSince(in Mark mark) const @safe @nogc nothrow pure {
-        return writer.numInstructions != mark._code.numInstructions;
+    // The code since `mark`.
+    package CodeWriter.Part codeSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return CodeWriter.Part(mark._code.position, writer.position);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd
     // evaluates one time, before its first use: it has an assignment, a call or
-    // a check of a range. dmd evaluates another expression at each use.
+    // a check of a range. dmd evaluates another expression at each use. The
+    // address of a thread-local variable counts as a call: it is one of
+    // `__tls_get_addr` in the position independent code that dmd makes for a
+    // program. A `__gshared` variable needs none.
     package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
         return _numEffects != mark._numEffects
             || _numPureCalls != mark._numPureCalls
-            || _numChecks != mark._numChecks;
+            || _numChecks != mark._numChecks
+            || _numThreadAddresses != mark._numThreadAddresses;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -509,6 +520,11 @@ package struct Reading(Lookup, Writer) {
         return _numThrowing != mark._numThrowing;
     }
 
+    // As above, for all the code that is not taken back.
+    package bool canThrow() const @safe @nogc nothrow pure {
+        return _numThrowing != 0;
+    }
+
     // The code gets a call of a function that can throw.
     package void addThrow() @safe @nogc nothrow pure {
         ++_numThrowing;
@@ -517,6 +533,11 @@ package struct Reading(Lookup, Writer) {
     // The code gets a check that calls a hook when it fails.
     package void addCheck() @safe @nogc nothrow pure {
         ++_numChecks;
+    }
+
+    // The code gets the address of a thread-local variable.
+    package void addThreadAddress() @safe @nogc nothrow pure {
+        ++_numThreadAddresses;
     }
 
     // The code gets an operation with a side effect.
@@ -530,7 +551,7 @@ package struct Reading(Lookup, Writer) {
     package auto keepSafety() @safe @nogc nothrow pure return {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
-        return findings.isSafe.setUntilEnd(findings.isSafe);
+        return findings.safe.setUntilEnd(findings.safe);
     }
 
     // Reads a part that no path of the program reaches. D checks such a part;

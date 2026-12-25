@@ -37,7 +37,9 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (!subject.value.isNull)
         reading.addVariable(/*canCaseSkip*/ false);
     flow.follow(statement(reading, parts.body_));
+    const end = reading.mark;
     endScope(reading, firstLive, flow.possible.falls);
+    flow.addEnd(reading, end);
     endBlock(reading, visible);
     return flow;
 }

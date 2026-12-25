@@ -103,7 +103,9 @@ private Flow counted(Reading, Declare)(
         return Flow.init;
     // `auto`: the end of the loop changes it.
     auto flow = statement(reading, body_);
+    const end = reading.mark;
     endScope(reading, firstLive, flow.possible.falls);
+    flow.addEnd(reading, end);
     endBlock(reading, outer);
     const isContinued = resolveContinues(reading, target);
     if (flow.possible.falls || isContinued) {
