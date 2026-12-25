@@ -236,8 +236,7 @@ private bool readAttribute(
             addAttribute(parser, attributes.isRef);
             break;
         case auto_:
-            // `auto ref`, or a function with no type.
-            attributes.isAuto = parser.peek == ref_;
+            attributes.isAuto = true;
             break;
         // Only a use from another scope reads the visibility, which the
         // skimmer has. `return` and `scope` have no effect on a function that

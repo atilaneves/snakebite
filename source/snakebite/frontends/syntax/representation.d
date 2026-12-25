@@ -929,7 +929,8 @@ package(snakebite.frontends) enum Safety : ubyte {
 package(snakebite.frontends) struct FunctionAttributes {
     // Whether a call gives the place of a value and no copy.
     package(snakebite.frontends) bool isRef;
-    // Whether a call gives a place only when the body does: `auto ref`.
+    // With `isRef`, a call gives a place only when the body does. Without it,
+    // the function must have no type.
     package(snakebite.frontends) bool isAuto;
     package(snakebite.frontends) Safety safety;
     // Each of these is a promise that D checks.

@@ -166,6 +166,8 @@ package Meaning functionMeaning(Lookup)(
     }
 
     if (!scope_.isAbsent(template_.type)) {
+        if (attributes.isAuto && !attributes.isRef)
+            return Meaning.invalid;
         const type = typeAt(elaboration, scope_, template_.type);
         if (type.isNull)
             return Meaning.invalid;
