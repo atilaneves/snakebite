@@ -2168,7 +2168,7 @@ package(snakebite.frontends) struct Children {
     private NodeIndex _child;
     private NodeIndex _end;
 
-    public bool empty() const @safe @nogc nothrow pure {
+    public bool empty() const scope @safe @nogc nothrow pure {
         return _child == _end;
     }
 
@@ -2177,13 +2177,13 @@ package(snakebite.frontends) struct Children {
         return Children(_syntax, _child, _end);
     }
 
-    public NodeIndex front() const
+    public NodeIndex front() const scope
         @safe @nogc nothrow pure
     {
         return _child;
     }
 
-    public void popFront() @safe @nogc nothrow pure {
+    public void popFront() scope @safe @nogc nothrow pure {
         _child = _syntax.after(_child);
     }
 }
