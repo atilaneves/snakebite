@@ -161,9 +161,10 @@ package Meaning functionMeaning(Lookup)(
         if (!isDefaultValid(elaboration, scope_, parameter.get))
             return Meaning.invalid;
         const type = scope_.parts!ParameterParts(node).type;
-        if (!elaboration.isOfFunctions(parameter.get.type))
+        if (!elaboration.isOfFunctions(parameter.get.type)) {
+            checkIsData(elaboration, scope_, type, parameter.get.type);
             result.notRunnable = type;
-        else {
+        } else {
             const facts = factsOf(elaboration, scope_, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
@@ -186,9 +187,10 @@ package Meaning functionMeaning(Lookup)(
                 || holdsAddress(elaboration, scope_, type.get)))
             return Meaning.invalid;
         if (!type.get.isAny(BasicType.void_)
-                && !elaboration.isOfFunctions(type.get))
+                && !elaboration.isOfFunctions(type.get)) {
+            checkIsData(elaboration, scope_, template_.type, type.get);
             result.notRunnable = template_.type;
-        checkIsData(elaboration, scope_, template_.type, type.get);
+        }
         result.findings.returnType = type;
         // Nothing says what the `inout` stands for then.
         if (elaboration.hasInout(type.get) && !hasInoutParameter)
@@ -240,7 +242,6 @@ private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     const type = typeAt(elaboration, scope_, parts.type);
     if (type.isNull || type.get.isAny(BasicType.void_))
         return Nullable!(DeclaredFunction.Parameter).init;
-    checkIsData(elaboration, scope_, parts.type, type.get);
     DeclaredFunction.Parameter parameter = {
         type: type.get,
         slot: scope_.node(node).memberSlot,
@@ -370,9 +371,10 @@ package bool isInferred(Lookup)(
     const template_ = elaboration.templateOf(instance);
     if (template_.block.isNone)
         return false;
+    if (template_.form != Template.Form.function_)
+        return true;
     const scope_ = elaboration.scopeOf(instance);
-    if (template_.form != Template.Form.function_
-            || scope_.isAbsent(template_.type))
+    if (scope_.isAbsent(template_.type))
         return true;
     // Of the functions in a template, dmd infers the one with its name.
     if (template_.outer.isNone)

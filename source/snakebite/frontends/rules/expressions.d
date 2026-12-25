@@ -204,16 +204,16 @@ package Value implicitlyConverted(Reading)(
     const isInteger = type.isBasic && type.basic.isOfFunctions
         && !type.isAny(BasicType.void_);
     // D knows the value of a constant of an enum, as of any other constant.
-    const values = reading.elaboration.valuesOf(value.type);
-    const isMember = isInteger && value.isConstant && values != value.type
-        && values.isBasic && values.basic.isOfFunctions;
-    if (isMember)
-        return implicitlyConverted(
-            reading,
-            Value.ofConstant(value.constant, values.basic),
-            type,
-            node,
-        );
+    if (isInteger && value.isConstant && !value.type.isBasic) {
+        const values = reading.elaboration.valuesOf(value.type);
+        if (values.isBasic && values.basic.isOfFunctions)
+            return implicitlyConverted(
+                reading,
+                Value.ofConstant(value.constant, values.basic),
+                type,
+                node,
+            );
+    }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
     final switch (implicitConversion(value, type.basic))
