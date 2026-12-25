@@ -1,0 +1,129 @@
+module snakebite.frontends.rules.conversions;
+
+
+private:
+
+
+import snakebite.frontends.rules.ranges: Range;
+import snakebite.frontends.rules.value: Conversions, Targets, Value;
+import snakebite.frontends.syntax.representation: BasicType;
+
+
+// Whether D converts `value` to `type` with no cast. `type` is not `void`.
+package Targets.Answer implicitConversion(in Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    // Most values have the type already.
+    return value.type == type && value.isUsable
+        ? Targets.Answer.permitted
+        : conversionsOf(value).asWritten.answerFor(type);
+}
+
+
+// All that D converts `value` to with no cast.
+package Conversions conversionsOf(in Value value) @safe @nogc nothrow pure {
+    if (!value.isUsable)
+        return Conversions.init;
+    // Not `auto`, which is `const` here: it gets the targets of the value
+    // itself.
+    Conversions result = value.conversions;
+    // The arms say what a `?:` converts to, and not its type or its range.
+    if (value.isChoice)
+        return result;
+    const own = value.isConstant
+        ? targetsOfConstant(value.type, value.range)
+        : targetsOfType(value.type) | targetsOfRange(value);
+    result.asWritten = result.asWritten | own;
+    result.operandFolded = result.operandFolded | own;
+    result.folded = result.folded | own;
+    return result;
+}
+
+
+// What D converts `value` to after it casts it to another type. `result` is the
+// value after the cast.
+package Conversions conversionsAfterCast(in Value value, in Value result)
+    @safe @nogc nothrow pure
+{
+    const before = conversionsOf(value);
+    const type = targetsOfType(result.type);
+    if (!value.isChoice) {
+        Conversions after;
+        after.asWritten = type | before.asWritten;
+        after.operandFolded = type | before.folded;
+        // Only its value counts for a constant.
+        if (!result.isConstant)
+            after.folded = before.folded;
+        return after;
+    }
+
+    // D casts each arm of a `?:` alone, and no rule here knows the arms any
+    // more. Nothing is certain but what the result itself shows, unless the
+    // cast keeps the values of the arms.
+    const isKept = value.range.isExact && value.range.fits(result.type);
+    const possible = isKept
+        ? before.asWritten.doubted
+        : targetsWhere!(to => Targets.Answer.undecided);
+    // The type of a folded constant does not always count, so a type that
+    // only the type gives is not certain.
+    const targets = targetsOfConstant(result.type, Range.of(result.type))
+        | targetsOfRange(result) | type.doubted | possible;
+    return Conversions(targets, targets, targets);
+}
+
+
+// D converts a value of an integer type to each integer type that is not
+// narrower. `bool` is narrower than each other type.
+private Targets targetsOfType(in BasicType from) @safe @nogc nothrow pure {
+    return targetsWhere!(
+        to => to == from || (to != BasicType.bool_
+            && (from == BasicType.bool_ || to.sizeOf >= from.sizeOf))
+            ? Targets.Answer.permitted
+            : Targets.Answer.refused
+    );
+}
+
+
+// D also converts a value to a type that has each value of its range.
+private Targets targetsOfRange(in Value value) @safe @nogc nothrow pure {
+    if (!value.range.isExact)
+        return targetsWhere!(to => Targets.Answer.undecided);
+    return targetsWhere!(
+        to => value.range.fits(to)
+            ? Targets.Answer.permitted
+            : Targets.Answer.refused
+    );
+}
+
+
+// D converts a constant of the type `from` that is in `range` to a type that
+// has its value. The sign has no effect for a type with 32 bits or more that
+// is not narrower.
+private Targets targetsOfConstant(in BasicType from, in Range range)
+    @safe @nogc nothrow pure
+{
+    return targetsWhere!(
+        to => to == from || range.fits(to)
+            || (to.sizeOf >= int.sizeof && to.sizeOf >= from.sizeOf)
+            ? Targets.Answer.permitted
+            : Targets.Answer.refused
+    );
+}
+
+
+private Targets targetsWhere(alias answerFor)() @safe @nogc nothrow pure {
+    import std.traits: EnumMembers;
+
+    Targets result;
+    foreach (type; EnumMembers!BasicType)
+        if (type != BasicType.void_)
+            result.add(type, answerFor(type));
+    return result;
+}
+
+
+private size_t sizeOf(in BasicType type) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.types: factsOf;
+
+    return type.factsOf.size;
+}

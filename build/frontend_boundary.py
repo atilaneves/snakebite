@@ -5,6 +5,9 @@ takes node types and enums from `snakebite.frontend.ast` and reaches every
 other dmd function through `snakebite.frontend.compiler.inFrontend`, which
 takes the frontend lock.
 
+The fused frontend, `source/snakebite/frontends/`, reads D without dmd: a
+file in it may import neither dmd nor the frontend package.
+
 Usage: frontend_boundary.py FILE...
        frontend_boundary.py --selftest DIRECTORY
 
@@ -36,6 +39,9 @@ import sys
 PROJECT = pathlib.Path(__file__).resolve().parent.parent
 OWN = ("source/", "tests/", "bench/", "validation/", "acceptance/", "alone/")
 ALLOWED = ("source/snakebite/frontend/", "source/dmd/")
+# The fused frontend, and what it may not import in addition to dmd.
+FUSED = "source/snakebite/frontends/"
+FRONTEND_PACKAGE = "snakebite.frontend"
 # Vendored third-party D code that dub puts on the compile line of each
 # binary. It is not ours to constrain, and it is the only such directory.
 VENDORED = ("vendor/",)
@@ -192,18 +198,23 @@ def _contents(literal):
     return ""
 
 
-def dmd_imports(text):
-    """(line, module) of each dmd module that `text` imports."""
+def _is_in(module, packages):
+    return any(module == package or module.startswith(package + ".")
+               for package in packages)
+
+
+def imports_of(text, packages):
+    """(line, module) of each module of `packages` that `text` imports."""
     checked, strings = code(text)
     for match in _IMPORT.finditer(checked):
         for module in match.group(1).split(","):
             name = module.split("=")[-1].strip()
-            if name == "dmd" or name.startswith("dmd."):
+            if _is_in(name, packages):
                 yield checked.count("\n", 0, match.start()) + 1, name
     for match in _IMPORTED.finditer(checked):
         name = "".join(_contents(strings[int(index)])
                        for index in _LITERAL.findall(match.group(1)) if index)
-        if name == "dmd" or name.startswith("dmd."):
+        if _is_in(name, packages):
             yield checked.count("\n", 0, match.start()) + 1, name
 
 
@@ -230,7 +241,9 @@ def violations(paths, root=PROJECT):
         if relative.startswith(ALLOWED):
             continue
         checked += 1
-        for line, module in dmd_imports(path.read_text()):
+        packages = ("dmd", FRONTEND_PACKAGE) \
+            if relative.startswith(FUSED) else ("dmd",)
+        for line, module in imports_of(path.read_text(), packages):
             found.append((path, line, module))
     return found, unknown, checked
 
@@ -272,6 +285,12 @@ def main(arguments):
             " it unchecked proves nothing. Do not give generated or vendored"
             " D code to the check.\n")
     for path, line, module in found:
+        if _is_in(module, (FRONTEND_PACKAGE,)):
+            sys.stderr.write(
+                f"{path}:{line}: error: imports `{module}`. The fused frontend"
+                f" ({FUSED}) reads D without dmd: it imports nothing from the"
+                " frontend package.\n")
+            continue
         sys.stderr.write(
             f"{path}:{line}: error: imports `{module}`. Only the frontend package"
             " (source/snakebite/frontend/) imports dmd. Take node types and enums"

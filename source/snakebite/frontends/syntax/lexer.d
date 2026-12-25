@@ -1,0 +1,612 @@
+module snakebite.frontends.syntax.lexer;
+
+
+private:
+
+
+import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.numbers: IdentifierNumber;
+import snakebite.frontends.syntax.source: Source;
+import snakebite.frontends.syntax.token: Token;
+
+
+// Gives the tokens of a source file, one for each call of `next`, and skips a
+// block without its tokens.
+package struct Lexer {
+    // `const`: the lexer reads the text only.
+    private const(char)[] _text;
+    private Identifiers* _identifiers;
+    private uint _position;
+    private string _missing;
+
+    package this(Source source, Identifiers* identifiers)
+        @safe @nogc nothrow pure
+    {
+        _text = source.text;
+        _identifiers = identifiers;
+        skipScriptLine;
+    }
+
+    // What the lexer does not have, when that is why a token is malformed or a
+    // block has no end; null when the text is not D.
+    package string missing() const @safe @nogc nothrow pure {
+        return _missing;
+    }
+
+    // `#!` at the start of a file names the program that runs it.
+    private void skipScriptLine() @safe @nogc nothrow pure {
+        if (_text[0] == '#' && at(1) == '!')
+            skipLine;
+    }
+
+    package void moveTo(in uint position) @safe @nogc nothrow pure {
+        _position = position;
+    }
+
+    private char at(in uint distance) const @safe @nogc nothrow pure {
+        const index = _position + distance;
+        return index < _text.length ? _text[index] : Source.end;
+    }
+
+    package Token next() @safe nothrow pure {
+        while (true) {
+            const c = _text[_position];
+            final switch (classes[c]) with (Class) {
+                case space:
+                    ++_position;
+                    continue;
+                case letter:
+                    return word;
+                case digit:
+                    return number;
+                case end:
+                    return Token(Token.Kind.end, _position, _position);
+                case quote:
+                    return quoted(_position);
+                case slash:
+                    if (at(1) != '/' && at(1) != '*' && at(1) != '+')
+                        return symbol;
+                    if (!skipComment)
+                        return malformedToken(_position);
+                    continue;
+                case brace:
+                case other:
+                    return symbol;
+            }
+        }
+    }
+
+    // Moves to the byte after the `}` of the block whose `{` is the byte
+    // before `start`. False if the text has no such `}`.
+    package bool skipBlock(in uint start) @safe @nogc nothrow pure {
+        _position = start;
+        size_t depth = 1;
+        while (true) {
+            const c = _text[_position];
+            final switch (classes[c]) with (Class) {
+                case space:
+                case letter:
+                case digit:
+                case other:
+                    ++_position;
+                    continue;
+                case end:
+                    return false;
+                case quote:
+                    if (!skipQuoted)
+                        return false;
+                    continue;
+                case slash:
+                    if (!skipComment)
+                        return false;
+                    continue;
+                case brace:
+                    ++_position;
+                    depth += c == '{' ? 1 : -1;
+                    if (depth == 0)
+                        return true;
+                    continue;
+            }
+        }
+    }
+
+    private Token malformedToken(in uint start) const @safe @nogc nothrow pure {
+        return Token(Token.Kind.malformed, start, _position);
+    }
+
+    private Token word() @safe nothrow pure {
+        import std.ascii: isASCII;
+
+        const start = _position;
+        Identifiers.Hash hash;
+        bool isAscii = true;
+        do {
+            const c = _text[_position++];
+            isAscii = isAscii && isASCII(c);
+            hash.put(c);
+        } while (classes[_text[_position]] == Class.letter
+            || classes[_text[_position]] == Class.digit);
+
+        const spelling = _text[start .. _position];
+        // The prefixes of a string literal: raw, hexadecimal, delimited or of
+        // tokens, and interpolated.
+        const next = _text[_position];
+        if (spelling.length == 1 && next == '"' && (spelling[0] == 'r'
+                || spelling[0] == 'x' || spelling[0] == 'q'))
+            return quoted(start);
+        if (spelling == "i" && (next == '"' || next == '`')
+                || spelling == "iq" && next == '{') {
+            _missing = interpolatedString;
+            return malformedToken(start);
+        }
+        if (spelling == "q" && next == '{') {
+            if (!skipBlock(_position + 1))
+                return malformedToken(start);
+            return Token(Token.Kind.string_, start, _position);
+        }
+        // `__EOF__` ends the text.
+        if (spelling == "__EOF__")
+            return Token(Token.Kind.end, start, start);
+        if (!isAscii)
+            return Token(Token.Kind.foreignIdentifier, start, _position);
+        return Token(
+            Token.Kind.identifier,
+            start,
+            _position,
+            _identifiers.numberOf(spelling, hash),
+        );
+    }
+
+    private enum interpolatedString = "an interpolated string";
+
+    private Token quoted(in uint start) @safe @nogc nothrow pure {
+        const kind = _text[_position] == '\''
+            ? Token.Kind.character
+            : Token.Kind.string_;
+        if (!skipQuoted)
+            return malformedToken(start);
+        return Token(kind, start, _position);
+    }
+
+    // Moves after the literal that starts with the quote at the position. A
+    // letter before the quote says how the literal is read. False if the
+    // literal has no end.
+    private bool skipQuoted() @safe @nogc nothrow pure {
+        const quote = _text[_position];
+        const prefix =
+            quote == '\'' ? Source.end : prefixBefore(_position);
+        ++_position;
+        if (prefix == 'i') {
+            _missing = interpolatedString;
+            return false;
+        }
+        if (quote == '"' && prefix == 'q')
+            return skipDelimited;
+
+        const hasEscapes = quote != '`' && prefix != 'r';
+        while (_text[_position] != quote) {
+            if (hasEscapes && _text[_position] == '\\')
+                ++_position;
+            if (isAtEnd)
+                return false;
+            ++_position;
+        }
+        ++_position;
+        return true;
+    }
+
+    // Whether a character that ends the text is at the position. No literal
+    // and no comment goes past it.
+    private bool isAtEnd() const @safe @nogc nothrow pure {
+        return classes[_text[_position]] == Class.end;
+    }
+
+    // The one letter that makes the word before the quote at `position`, or
+    // `Source.end`.
+    private char prefixBefore(in uint position) const
+        @safe @nogc nothrow pure
+    {
+        if (position == 0)
+            return Source.end;
+        if (position == 1)
+            return _text[0];
+        const twoBefore = classes[_text[position - 2]];
+        return twoBefore == Class.letter || twoBefore == Class.digit
+            ? Source.end
+            : _text[position - 1];
+    }
+
+    // Moves after a `q"..."` literal, from the byte after its first quote.
+    private bool skipDelimited() @safe @nogc nothrow pure {
+        const open = _text[_position];
+        const start = _position;
+        if (classes[open] == Class.letter) {
+            // The delimiter is an identifier, and ends the text at the start
+            // of a line.
+            while (classes[_text[_position]] == Class.letter
+                    || classes[_text[_position]] == Class.digit)
+                ++_position;
+            const delimiter = _text[start .. _position];
+            while (true) {
+                while (_text[_position] != '\n') {
+                    if (isAtEnd)
+                        return false;
+                    ++_position;
+                }
+                ++_position;
+                const end = _position + delimiter.length;
+                if (end < _text.length && _text[end] == '"'
+                        && _text[_position .. end] == delimiter) {
+                    _position = cast(uint) end + 1;
+                    return true;
+                }
+            }
+        }
+
+        const close = closerOf(open);
+        size_t depth;
+        while (true) {
+            const c = _text[_position];
+            if (isAtEnd)
+                return false;
+            ++_position;
+            if (c == close && close != open) {
+                if (--depth == 0)
+                    break;
+            } else if (c == open) {
+                ++depth;
+                if (close == open && depth == 2)
+                    break;
+            }
+        }
+        return _text[_position++] == '"';
+    }
+
+    // The character that ends a literal whose delimiter is `open`.
+    private static char closerOf(in char open) @safe @nogc nothrow pure {
+        switch (open) {
+            case '(': return ')';
+            case '[': return ']';
+            case '<': return '>';
+            case '{': return '}';
+            default: return open;
+        }
+    }
+
+    private void skipLine() @safe @nogc nothrow pure {
+        while (_text[_position] != '\n' && !isAtEnd)
+            ++_position;
+    }
+
+    // Moves after the comment at the position, or after a `/` that starts
+    // none. False if the comment has no end.
+    private bool skipComment() @safe @nogc nothrow pure {
+        const kind = at(1);
+        if (kind == '/') {
+            skipLine;
+            return true;
+        }
+        if (kind != '*' && kind != '+') {
+            ++_position;
+            return true;
+        }
+
+        // The start and the end of a comment have this many characters.
+        enum markLength = 2;
+
+        _position += markLength;
+        size_t depth = 1;
+        while (!isAtEnd) {
+            if (_text[_position] == kind && at(1) == '/') {
+                _position += markLength;
+                if (--depth == 0)
+                    return true;
+            } else if (kind == '+' && _text[_position] == '/'
+                    && at(1) == '+') {
+                _position += markLength;
+                ++depth;
+            } else
+                ++_position;
+        }
+        return false;
+    }
+
+    private Token number() @safe @nogc nothrow pure {
+        import core.checkedint: addu, mulu;
+        import std.algorithm.comparison: max;
+
+        const start = _position;
+        const base = baseHere;
+        _position += prefixLengthOf(base);
+
+        ulong value;
+        bool isWrong;
+        // The `0` that starts an octal literal is a digit of it.
+        bool hasDigits = base == Base.octal;
+        while (true) {
+            const c = _text[_position];
+            if (c == '_') {
+                ++_position;
+                continue;
+            }
+            const digit = digitOf(c);
+            // `9` is a digit after `0b` too, and then a wrong one.
+            if (digit >= max(base, Base.decimal))
+                break;
+            isWrong = isWrong || digit >= base;
+            value = addu(mulu(value, base, isWrong), digit, isWrong);
+            hasDigits = true;
+            ++_position;
+        }
+        if (isFloating(base))
+            return floatingLiteral(start);
+
+        bool isUnsigned, isLong;
+        while (true) {
+            const c = _text[_position];
+            if (c == 'u' || c == 'U') {
+                isWrong = isWrong || isUnsigned;
+                isUnsigned = true;
+            } else if (c == 'L') {
+                isWrong = isWrong || isLong;
+                isLong = true;
+            } else {
+                isWrong = isWrong || c == 'l';
+                break;
+            }
+            ++_position;
+        }
+        const isDecimal = base == Base.decimal;
+        const type = literalType(value, isDecimal, isUnsigned, isLong);
+        // A decimal `L` literal must be a `long`.
+        isWrong = isWrong || !hasDigits
+            || (base == Base.octal && value >= Base.octal)
+            || (isDecimal && isLong && !isUnsigned && value > long.max);
+        if (isWrong)
+            return malformedToken(start);
+        return Token(
+            Token.Kind.integer,
+            start,
+            _position,
+            IdentifierNumber.init,
+            type,
+            value,
+        );
+    }
+
+    // The base of the integer literal at the position.
+    private Base baseHere() const @safe @nogc nothrow pure {
+        if (_text[_position] != '0')
+            return Base.decimal;
+        switch (at(1)) {
+            case 'x', 'X': return Base.hexadecimal;
+            case 'b', 'B': return Base.binary;
+            // D has an octal literal for a value below 8 only.
+            case '_': return Base.octal;
+            default:
+                return classes[at(1)] == Class.digit
+                    ? Base.octal
+                    : Base.decimal;
+        }
+    }
+
+    // Whether the digits before the position are the start of a floating
+    // literal.
+    private bool isFloating(in Base base) const @safe @nogc nothrow pure {
+        const c = _text[_position];
+        if (c == '.')
+            // `1..2` is a range and `1.max` is a property.
+            return base != Base.binary && at(1) != '.'
+                && classes[at(1)] != Class.letter;
+        if (c == 'p' || c == 'P')
+            return base == Base.hexadecimal;
+        if (c == 'L')
+            return at(1) == 'i';
+        return c == 'i' || (base != Base.hexadecimal
+            && (c == 'e' || c == 'E' || c == 'f' || c == 'F'));
+    }
+
+    // A floating literal, whose value nothing reads yet.
+    private Token floatingLiteral(in uint start) @safe @nogc nothrow pure {
+        while (true) {
+            const c = _text[_position];
+            const isExponent = c == 'e' || c == 'E' || c == 'p' || c == 'P';
+            const isPart = c == '.' || classes[c] == Class.letter
+                || classes[c] == Class.digit;
+            if (!isPart)
+                break;
+            ++_position;
+            if (isExponent && (at(0) == '+' || at(0) == '-'))
+                ++_position;
+        }
+        return Token(Token.Kind.floating, start, _position);
+    }
+
+    // The token of a character that is no letter and no digit, and of the
+    // characters after it that belong to it.
+    private Token symbol() @safe @nogc nothrow pure {
+        const start = _position;
+        const c = _text[_position++];
+        with (Token.Kind) {
+            Token token(in Token.Kind kind, in uint numMore = 0) {
+                _position += numMore;
+                return Token(kind, start, _position);
+            }
+            // An operator, or the same operator with `=` after it.
+            Token withAssign(in Token.Kind plain, in Token.Kind assigning) {
+                return at(0) == '=' ? token(assigning, 1) : token(plain);
+            }
+
+            switch (c) {
+                case '{': return token(braceOpen);
+                case '}': return token(braceClose);
+                case '(': return token(parenOpen);
+                case ')': return token(parenClose);
+                case '[': return token(bracketOpen);
+                case ']': return token(bracketClose);
+                case ';': return token(semicolon);
+                case ',': return token(comma);
+                case ':': return token(colon);
+                case '?': return token(question);
+                case '$': return token(dollar);
+                case '@': return token(at_);
+                case '#':
+                    _missing = "a special token sequence";
+                    return malformedToken(start);
+                case '.':
+                    if (classes[at(0)] == Class.digit)
+                        return floatingLiteral(start);
+                    if (at(0) != '.')
+                        return token(dot);
+                    return at(1) == '.' ? token(ellipsis, 2) : token(range, 1);
+                case '=':
+                    return at(0) == '>'
+                        ? token(arrow, 1)
+                        : withAssign(assign, equal);
+                case '!': return withAssign(bang, notEqual);
+                case '+':
+                    return at(0) == '+'
+                        ? token(increment, 1)
+                        : withAssign(plus, addAssign);
+                case '-':
+                    return at(0) == '-'
+                        ? token(decrement, 1)
+                        : withAssign(minus, subtractAssign);
+                case '*': return withAssign(star, multiplyAssign);
+                case '/': return withAssign(slash, divideAssign);
+                case '%': return withAssign(percent, moduloAssign);
+                case '~': return withAssign(tilde, concatenateAssign);
+                case '^':
+                    if (at(0) != '^')
+                        return withAssign(caret, bitXorAssign);
+                    ++_position;
+                    return withAssign(power, powerAssign);
+                case '&':
+                    return at(0) == '&'
+                        ? token(andAnd, 1)
+                        : withAssign(ampersand, bitAndAssign);
+                case '|':
+                    return at(0) == '|'
+                        ? token(orOr, 1)
+                        : withAssign(pipe, bitOrAssign);
+                case '<':
+                    if (at(0) != '<')
+                        return withAssign(lessThan, lessOrEqual);
+                    ++_position;
+                    return withAssign(shiftLeft, shiftLeftAssign);
+                case '>':
+                    if (at(0) != '>')
+                        return withAssign(greaterThan, greaterOrEqual);
+                    ++_position;
+                    if (at(0) != '>')
+                        return withAssign(shiftRight, shiftRightAssign);
+                    ++_position;
+                    return withAssign(
+                        unsignedShiftRight,
+                        unsignedShiftRightAssign,
+                    );
+                default:
+                    return malformedToken(start);
+            }
+        }
+    }
+}
+
+
+// What a character is for the lexer. `next` and `skipBlock` read the table one
+// time for each character.
+private enum Class : ubyte {
+    // A character that starts no token but itself, or is of no token.
+    other,
+    space,
+    // A letter, `_`, or a byte of a character that is not ASCII.
+    letter,
+    digit,
+    quote,
+    slash,
+    brace,
+    end,
+}
+
+
+private immutable Class[256] classes = () {
+    import std.ascii: isAlpha, isASCII, isDigit;
+
+    Class[256] result;
+    foreach (i, ref class_; result) {
+        const c = cast(char) i;
+        with (Class) switch (c) {
+            case ' ', '\t', '\v', '\f', '\r', '\n': class_ = space; break;
+            case '"', '\'', '`': class_ = quote; break;
+            case '/': class_ = slash; break;
+            case '{', '}': class_ = brace; break;
+            // The two characters that end the text of a D file.
+            case '\0', '\x1A': class_ = end; break;
+            case '_': class_ = letter; break;
+            default:
+                if (isDigit(c))
+                    class_ = digit;
+                else if (isAlpha(c) || !isASCII(c))
+                    class_ = letter;
+        }
+    }
+    return result;
+}();
+
+
+// The base of an integer literal.
+private enum Base : uint {
+    binary = 2,
+    octal = 8,
+    decimal = 10,
+    hexadecimal = 16,
+}
+
+
+// The number of characters that say that a literal has the base `base`.
+private uint prefixLengthOf(in Base base) @safe @nogc nothrow pure {
+    final switch (base) with (Base) {
+        case binary: return "0b".length;
+        case octal: return "0".length;
+        case decimal: return 0;
+        case hexadecimal: return "0x".length;
+    }
+}
+
+
+// The value of the hexadecimal digit `c`, or a greater one than a digit has
+// for another character.
+private uint digitOf(in char c) @safe @nogc nothrow pure {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    // The bit that makes a letter lower case.
+    enum lowerCaseBit = 0x20;
+    const lower = c | lowerCaseBit;
+    return lower >= 'a' && lower <= 'f'
+        ? lower - 'a' + Base.decimal
+        : uint.max;
+}
+
+
+// The first type of the list for the form of the literal that `value` fits.
+private imported!"snakebite.frontends.syntax.representation".BasicType
+literalType(
+    in ulong value,
+    in bool isDecimal,
+    in bool isUnsigned,
+    in bool isLong,
+) @safe @nogc nothrow pure {
+    import snakebite.frontends.syntax.representation: BasicType;
+
+    with (BasicType) {
+        if (isUnsigned)
+            return isLong || value > uint.max ? ulong_ : uint_;
+        if (value > long.max)
+            return ulong_;
+        if (isLong || value > uint.max)
+            return long_;
+        if (value > int.max)
+            return isDecimal ? long_ : uint_;
+        return int_;
+    }
+}

@@ -1,0 +1,144 @@
+module snakebite.frontends.syntax.identifiers;
+
+
+private:
+
+
+import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers: IdentifierNumber;
+import snakebite.frontends.syntax.token: keywords;
+
+
+// The identifiers of one compile. Each spelling has one number, so code after
+// the lexer compares numbers and no text. The keywords have the first ones.
+package(snakebite) struct Identifiers {
+    // Spellings that the rules of D name and that are not keywords, after the
+    // keywords.
+    package(snakebite.frontends) enum WellKnown : IdentifierNumber {
+        main = IdentifierNumber(keywords.length),
+    }
+    private enum string[] wellKnown = ["main"];
+
+    @disable this(this);
+
+    private struct Entry {
+        private uint start;
+        private uint length;
+        private uint hash;
+    }
+
+    private Column!(Entry, IdentifierNumber) _entries;
+    private Column!char _spellings;
+    // A free slot has the number of no identifier.
+    private IdentifierNumber[] _slots;
+
+    // At most half of the slots are in use, so that a search is short.
+    private enum minSlotsPerEntry = 2;
+
+    // A table made with no argument would have no keywords.
+    @disable this();
+
+    // `numExpected` is an estimate of the number of identifiers.
+    package(snakebite) this(in size_t numExpected) @safe nothrow pure {
+        import std.math.algebraic: nextPow2;
+
+        // An estimate of the length of a name.
+        enum meanLength = 8;
+
+        const expected = keywords.length + numExpected;
+        _entries = Column!(Entry, IdentifierNumber)(expected);
+        _spellings = Column!char(meanLength * expected);
+        _slots = new IdentifierNumber[nextPow2(minSlotsPerEntry * expected)];
+        foreach (keyword; keywords)
+            numberOf(keyword, hashOf(keyword));
+        foreach (name; wellKnown)
+            numberOf(name, hashOf(name));
+    }
+
+    // How many identifiers the table has room for.
+    package(snakebite.frontends) size_t capacity() const
+        @safe @nogc nothrow pure
+    {
+        return _slots.length / minSlotsPerEntry;
+    }
+
+    // The hash that `numberOf` takes, one character at a time.
+    package(snakebite.frontends) struct Hash {
+        // The start and the multiplier of the 32-bit FNV-1a hash.
+        private uint _value = 0x811C_9DC5;
+        private enum uint multiplier = 0x0100_0193;
+
+        package(snakebite.frontends) void put(in char c)
+            @safe @nogc nothrow pure
+        {
+            _value = (_value ^ c) * multiplier;
+        }
+    }
+
+    private static Hash hashOf(in char[] spelling) @safe @nogc nothrow pure {
+        import std.utf: byCodeUnit;
+
+        Hash hash;
+        foreach (c; spelling.byCodeUnit)
+            hash.put(c);
+        return hash;
+    }
+
+    // The number of `spelling`, whose hash is `hash`.
+    package(snakebite.frontends) IdentifierNumber numberOf(
+        in char[] spelling,
+        in Hash hash,
+    ) @safe nothrow pure {
+        const mask = _slots.length - 1;
+        size_t index = hash._value & mask;
+        while (!_slots[index].isNone) {
+            const number = _slots[index];
+            if (_entries[number].hash == hash._value
+                    && spellingOf(number) == spelling)
+                return number;
+            index = (index + 1) & mask;
+        }
+
+        const start = _spellings.length;
+        foreach (i; 0 .. spelling.length)
+            _spellings.put(spelling[i]);
+        const number = _entries.put(
+            Entry(start, cast(uint) spelling.length, hash._value),
+        );
+        _slots[index] = number;
+        if (minSlotsPerEntry * _entries.length > _slots.length)
+            grow;
+        return number;
+    }
+
+    package(snakebite.frontends) const(char)[] spellingOf(
+        in IdentifierNumber number,
+    ) const @safe @nogc nothrow pure {
+        const entry = _entries[number];
+        return _spellings.items[entry.start .. entry.start + entry.length];
+    }
+
+    // Whether D keeps the identifier for the compiler: it can declare such a
+    // name with no declaration in the source, such as `__ctfe`.
+    package(snakebite.frontends) bool isReserved(
+        in IdentifierNumber number,
+    ) const @safe @nogc nothrow pure {
+        import std.algorithm.searching: startsWith;
+        import std.utf: byCodeUnit;
+
+        return spellingOf(number).byCodeUnit.startsWith("__".byCodeUnit);
+    }
+
+    private void grow() @safe nothrow pure {
+        enum growthFactor = 2;
+
+        _slots = new IdentifierNumber[growthFactor * _slots.length];
+        const mask = _slots.length - 1;
+        foreach (number, entry; _entries.items) {
+            size_t index = entry.hash & mask;
+            while (!_slots[index].isNone)
+                index = (index + 1) & mask;
+            _slots[index] = IdentifierNumber(cast(uint) number);
+        }
+    }
+}

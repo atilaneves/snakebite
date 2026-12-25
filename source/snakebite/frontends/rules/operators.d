@@ -1,0 +1,470 @@
+module snakebite.frontends.rules.operators;
+
+
+private:
+
+
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.conversions: conversionsOf;
+import snakebite.frontends.rules.expressions:
+    castRange, castTo, keptBefore, lastOperand, operand;
+import snakebite.frontends.rules.ranges: Range, rangeOf;
+import snakebite.frontends.rules.reading: Reading, unplaced;
+import snakebite.frontends.rules.types:
+    commonType, factsOf, normalised, promoted;
+import snakebite.frontends.rules.value: Conversions, Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, OperandParts, Operator;
+
+
+// The two operands of an operator.
+package struct Operands {
+    package Value left;
+    package Value right;
+
+    // The type of both, after the conversion to one type.
+    package BasicType type() const @safe @nogc nothrow pure
+    in (left.type == right.type)
+    {
+        return left.type;
+    }
+
+    package bool areConstant() const @safe @nogc nothrow pure {
+        return left.isConstant && right.isConstant;
+    }
+}
+
+
+// What an operator does with two operands of the type `bool`.
+package enum BoolOperands {
+    promoted,
+    // The bits and the comparisons have a result for them.
+    kept,
+}
+
+
+// Reads the operands of the operator at `node` and converts them to one type.
+package Operands operandsOf(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+    in BoolOperands bools,
+) {
+    const parts = reading.parts!OperandParts(node);
+    const left = operand(reading, parts.left);
+    return unified(reading, operandsAfter(reading, left, parts.right), bools);
+}
+
+
+// Reads the right operand, at `right`, after the left one, which is `left`.
+private Operands operandsAfter(Lookup)(
+    ref Reading!Lookup reading,
+    in Value left,
+    in NodeIndex right,
+) {
+    Operands operands;
+    operands.left = keptBefore(reading, left, right);
+    operands.right = lastOperand(reading, right);
+    return operands;
+}
+
+
+private Operands unified(Lookup)(
+    ref Reading!Lookup reading,
+    in Operands operands,
+    in BoolOperands bools,
+) {
+    if (reading.isInvalid)
+        return Operands.init;
+    const areBool = operands.left.type == BasicType.bool_
+        && operands.right.type == BasicType.bool_;
+    return areBool && bools == BoolOperands.kept
+        ? operands
+        : convertedTo(
+            reading,
+            operands,
+            commonType(operands.left.type, operands.right.type),
+        );
+}
+
+
+private Operands convertedTo(Lookup)(
+    ref Reading!Lookup reading,
+    in Operands operands,
+    in BasicType type,
+) {
+    Operands result;
+    result.left = reading.settled(castTo(reading, operands.left, type));
+    result.right = reading.settled(castTo(reading, operands.right, type));
+    return result;
+}
+
+
+// The value of the operator at `node`.
+package Value binaryValue(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    // `auto`: each operator is the left operand of the next one.
+    auto value = operand(reading, chain.operand);
+    foreach (each; chain) {
+        const right = reading.parts!OperandParts(each).right;
+        const operands = operandsAfter(reading, value, right);
+        if (reading.isInvalid)
+            return Value.init;
+        value = resultOf(reading, reading.node(each).operator, operands);
+    }
+    return value;
+}
+
+
+// Writes the code of `operator` on `operands`, which are not converted yet.
+private Value resultOf(Lookup)(
+    ref Reading!Lookup reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.failure.report: internalFailure;
+
+    final switch (operator.familyOf) with (Family) {
+        case Family.arithmetic:
+            return .arithmetic(
+                reading,
+                operator,
+                unified(reading, operands, BoolOperands.promoted),
+            );
+        case Family.bitwise:
+            return .bitwise(
+                reading,
+                operator,
+                unified(reading, operands, BoolOperands.kept),
+            );
+        case Family.shift:
+            return .shift(reading, operator, operands);
+        case Family.comparison:
+            return .comparison(
+                reading,
+                operator,
+                unified(reading, operands, BoolOperands.kept),
+            );
+        case other:
+            internalFailure("this operator does not have two operands");
+    }
+}
+
+
+private Value arithmetic(Lookup)(
+    ref Reading!Lookup reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    if (operands.areConstant)
+        return foldedOperands(reading, operator, operands);
+    writeArithmetic(reading, operator, operands, unplaced);
+    const type = operands.type;
+    return Value.ofResult(
+        type,
+        rangeOf(operator, operands.left.range, operands.right.range, type),
+    );
+}
+
+
+private Value bitwise(Lookup)(
+    ref Reading!Lookup reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    // `auto`: it gets the conversions.
+    auto result = arithmetic(reading, operator, operands);
+    // D converts the result to each type that it converts both operands to.
+    if (!result.isConstant) {
+        // dmd folds both operands before it looks at them.
+        const targets = conversionsOf(operands.left).folded
+            & conversionsOf(operands.right).folded;
+        result.conversions = Conversions(targets, targets, targets);
+    }
+    return result;
+}
+
+
+package Value foldedOperands(Lookup)(
+    ref Reading!Lookup reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.constants: folded;
+
+    const value = folded(operator, operands.left, operands.right);
+    return value.isNull
+        ? reading.unfoldable(operands.type)
+        : value.get;
+}
+
+
+package void writeArithmetic(Lookup)(
+    ref Reading!Lookup reading,
+    in Operator operator,
+    in Operands operands,
+    in CodeWriter.Destination destination,
+) {
+    import snakebite.backends.bytecode.writer: arithmeticHandler;
+
+    const isUnsigned = operands.type.factsOf.isUnsigned;
+    // `auto`: a handler is a pointer to a function that changes the frame.
+    auto handler = arithmeticHandler(arithmeticOf(operator), isUnsigned);
+    writeCombination(reading, handler, operands, destination);
+}
+
+
+// Writes the instruction of the two-address handler `handler` in its form with
+// a destination of its own.
+package void writeCombination(Lookup, Handler)(
+    ref Reading!Lookup reading,
+    Handler handler,
+    Operands operands,
+    in CodeWriter.Destination destination,
+) {
+    import snakebite.backends.bytecode.writer: swappedForm, threeAddress;
+    import std.algorithm.mutation: swap;
+
+    const width = operands.type.factsOf.size;
+    // `auto`: as `handler`.
+    auto combining = threeAddress(handler);
+    if (operands.left.isConstant)
+        // Only the right operand can be a constant in an instruction.
+        if (auto swapped = swappedForm(combining)) {
+            combining = swapped;
+            swap(operands.left, operands.right);
+        }
+    const left = reading.placeOf(operands.left);
+    if (operands.right.isConstant)
+        reading.combine(
+            combining,
+            destination,
+            left,
+            reading.constantOf(operands.right),
+            width,
+        );
+    else
+        reading.combine(
+            combining,
+            destination,
+            left,
+            operands.right.place,
+            width,
+        );
+}
+
+
+private imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
+    in Operator operator,
+) @safe @nogc nothrow pure {
+    import snakebite.backends.bytecode.writer: Arithmetic;
+    import snakebite.failure.report: internalFailure;
+
+    final switch (operator) with (Operator) {
+        case add: return Arithmetic.add;
+        case subtract: return Arithmetic.subtract;
+        case multiply: return Arithmetic.multiply;
+        case divide: return Arithmetic.divide;
+        case modulo: return Arithmetic.modulo;
+        case bitAnd: return Arithmetic.bitAnd;
+        case bitOr: return Arithmetic.bitOr;
+        case bitXor: return Arithmetic.bitXor;
+        case none, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                negate, plus, complement:
+            internalFailure("this operator is not an arithmetic one");
+    }
+}
+
+
+// What an operator does, as far as its operands and its result depend on it.
+private enum Family {
+    arithmetic,
+    bitwise,
+    shift,
+    comparison,
+    // It does not have two operands.
+    other,
+}
+
+
+private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
+    final switch (operator) with (Operator) {
+        case add, subtract, multiply, divide, modulo:
+            return Family.arithmetic;
+        case bitAnd, bitOr, bitXor:
+            return Family.bitwise;
+        case shiftLeft, shiftRight, unsignedShiftRight:
+            return Family.shift;
+        case lessThan, lessOrEqual, greaterThan, greaterOrEqual, equal,
+                notEqual:
+            return Family.comparison;
+        case none, negate, plus, complement:
+            return Family.other;
+    }
+}
+
+
+package bool isBitwise(in Operator operator) @safe @nogc nothrow pure {
+    return operator.familyOf == Family.bitwise;
+}
+
+
+package bool isShift(in Operator operator) @safe @nogc nothrow pure {
+    return operator.familyOf == Family.shift;
+}
+
+
+package bool isComparison(in Operator operator) @safe @nogc nothrow pure {
+    return operator.familyOf == Family.comparison;
+}
+
+
+private Value shift(Lookup)(
+    ref Reading!Lookup reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.backends.bytecode.writer: shiftHandler;
+    import snakebite.language.operators.integral: ShiftPlan;
+
+    // The type of the result is the one of the left operand alone.
+    const type = operands.left.type.promoted;
+    if (!isCount(operands.right, type))
+        return reading.unfoldable(type);
+    Operands converted;
+    converted.left = reading.settled(castTo(reading, operands.left, type));
+    converted.right =
+        reading.settled(countAs(reading, operands.right, type));
+    if (converted.areConstant)
+        return foldedOperands(reading, operator, converted);
+
+    const plan = ShiftPlan.plain(shiftOf(operator), type.factsOf);
+    writeCombination(reading, shiftHandler(plan), converted, unplaced);
+    // dmd converts each count to `int`.
+    const countRange = castRange(operands.right, BasicType.int_);
+    return Value.ofResult(
+        type,
+        rangeOf(operator, converted.left.range, countRange, type),
+    );
+}
+
+
+// The count `count` of a shift as a value of `type`, the type of the operation.
+// dmd converts each count to `int` first. A shift reads only the low bits of
+// its count, so that matters for a constant alone.
+package Value countAs(Lookup)(
+    ref Reading!Lookup reading,
+    in Value count,
+    in BasicType type,
+) {
+    const converted = count.isConstant
+        ? castTo(reading, count, BasicType.int_)
+        : count;
+    return castTo(reading, converted, type);
+}
+
+
+// Whether `count` can be the count of a shift of a value of `type`: dmd
+// converts it to `int`, and refuses a constant that is negative or not less
+// than the number of bits.
+package bool isCount(in Value count, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    enum bitsPerByte = 8;
+    // A negative count is a great number here.
+    return !count.isConstant
+        || count.constant.normalised(BasicType.int_)
+            < bitsPerByte * type.factsOf.size;
+}
+
+
+package imported!"snakebite.language.operators.integral".ShiftPlan.Operator
+shiftOf(in Operator operator) @safe @nogc nothrow pure {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.language.operators.integral: ShiftPlan;
+
+    final switch (operator) with (Operator) {
+        case shiftLeft: return ShiftPlan.Operator.left;
+        case shiftRight: return ShiftPlan.Operator.right;
+        case unsignedShiftRight: return ShiftPlan.Operator.unsignedRight;
+        case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
+                bitXor, lessThan, lessOrEqual, greaterThan, greaterOrEqual,
+                equal, notEqual, negate, plus, complement:
+            internalFailure("this operator is not a shift");
+    }
+}
+
+
+private Value comparison(Lookup)(
+    ref Reading!Lookup reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.backends.bytecode.writer: comparisonHandler;
+
+    if (operands.areConstant)
+        return foldedOperands(reading, operator, operands);
+    const isUnsigned = operands.type.factsOf.isUnsigned;
+    // `auto`: a handler is a pointer to a function that changes the frame.
+    auto handler = comparisonHandler(comparisonOf(operator), isUnsigned);
+    writeCombination(reading, handler, operands, unplaced);
+    return Value.ofResult(BasicType.bool_, Range.of(BasicType.bool_));
+}
+
+
+package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
+    in Operator operator,
+) @safe @nogc nothrow pure {
+    import snakebite.backends.bytecode.vm: Comparison;
+    import snakebite.failure.report: internalFailure;
+
+    final switch (operator) with (Operator) {
+        case lessThan: return Comparison.lessThan;
+        case lessOrEqual: return Comparison.lessOrEqual;
+        case greaterThan: return Comparison.greaterThan;
+        case greaterOrEqual: return Comparison.greaterOrEqual;
+        case equal: return Comparison.equal;
+        case notEqual: return Comparison.notEqual;
+        case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
+                bitXor, shiftLeft, shiftRight, unsignedShiftRight, negate,
+                plus, complement:
+            internalFailure("this operator is not a comparison");
+    }
+}
+
+
+package Value unaryValue(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.constants: folded;
+
+    const operator = reading.node(node).operator;
+    const operand = lastOperand(reading, reading.firstChild(node));
+    if (reading.isInvalid)
+        return Value.init;
+    const type = operand.type.promoted;
+    // `auto`: the operator changes it.
+    auto value = castTo(reading, operand, type);
+    if (value.isConstant)
+        return folded(operator, value);
+    if (operator == Operator.plus)
+        return value;
+
+    const range = rangeOf(operator, value.range, type);
+    const place = reading.owned(value).place;
+    const width = type.factsOf.size;
+    if (operator == Operator.negate)
+        reading.negate(place, width);
+    else
+        reading.complement(place, width);
+    // `auto`: it gets the range.
+    auto result = Value.ofPlace(place, type);
+    result.range = range;
+    return result;
+}
