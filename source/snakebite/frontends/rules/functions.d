@@ -420,13 +420,12 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     );
 
     const truncated = elaboration.locals.truncatedAtEnd;
-    foreach (i; 0 .. function_.numParameters) {
-        const parameter =
-            elaboration.parameters[function_.firstParameter + i];
-        const facts = factsOf(elaboration.types, parameter);
-        reading.addDeclared(parameter.offset, facts.size);
-        bindParameter(*elaboration, reading.source, parameter);
-    }
+    foreach (i; 0 .. function_.numParameters)
+        bindParameter(
+            *elaboration,
+            reading.source,
+            elaboration.parameters[function_.firstParameter + i],
+        );
 
     const flow = statement(reading, reading.source.bodyOf(template_));
     if (reading.findings.returnType.isNull)

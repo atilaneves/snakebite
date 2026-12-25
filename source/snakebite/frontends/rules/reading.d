@@ -203,7 +203,7 @@ package struct Reading(Lookup, Writer) {
         private size_t _numThrowing;
     }
 
-    package Mark mark() const {
+    package Mark mark() {
         return Mark(writer.mark, _numEffects, _numPureCalls, _numThrowing);
     }
 
@@ -372,6 +372,15 @@ package struct Reading(Lookup, Writer) {
             writer.placeResult(value.instruction, place);
         else if (value.isUsable)
             writer.copyValue(place, value.place, width);
+    }
+
+    // Returns `value` from the function.
+    package void returnValue(in Value value) {
+        const facts = factsOf(value.type);
+        if (value.isResult)
+            writer.returnResult(value.instruction, facts);
+        else
+            writer.returnLast(placeOf(value), facts.size);
     }
 
     // Nothing uses `value`.

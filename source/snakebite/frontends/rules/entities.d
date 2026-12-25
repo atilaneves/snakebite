@@ -602,8 +602,7 @@ private size_t elementPlace(Reading)(
     static if (!Reading.hasCode)
         return 0;
     else {
-        import snakebite.backends.bytecode.vm:
-            Arg, CompareKind, Comparison;
+        import snakebite.backends.bytecode.vm: CompareKind, Comparison;
         import snakebite.language.call.druntimehook: DruntimeHook;
         import snakebite.native.value: arrayLengthOffset, TypeFacts;
 
@@ -617,20 +616,36 @@ private size_t elementPlace(Reading)(
             length,
             size_t.sizeof,
         ));
-        reading.callFileLineHook(
-            reading.elaboration.planOf(DruntimeHook.indexBounds),
-            [
-                Arg(index, /*offset*/ 0, size_t.sizeof),
-                Arg(length, /*offset*/ 0, size_t.sizeof),
-            ],
-            reading.elaboration.fileNameAddress(reading.source.module_),
-            reading.elaboration.lineOf(reading.source, node),
-        );
+        failBounds(reading, DruntimeHook.indexBounds, [index, length], node);
         reading.resolveHere(inside);
         const address = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadElementAddress(address, array, stride, index);
         return CodeWriter.placeBehind(address);
     }
+}
+
+
+// Calls `hook` for the index or the slice at `node`, which an array does not
+// have. The hook takes the numbers at `places`, and does not return.
+private void failBounds(Reading, size_t numPlaces)(
+    ref Reading reading,
+    in imported!"snakebite.language.call.druntimehook".DruntimeHook hook,
+    in size_t[numPlaces] places,
+    in NodeIndex node,
+) {
+    import snakebite.backends.bytecode.vm: Arg;
+
+    enum numBefore = CodeWriter.numFileLineArguments;
+    // `auto`: it gets its items.
+    auto arguments = reading.elaboration.arguments(numBefore + numPlaces);
+    foreach (i, place; places)
+        arguments[numBefore + i] = Arg(place, /*offset*/ 0, size_t.sizeof);
+    reading.callFileLineHook(
+        reading.elaboration.planOf(hook),
+        arguments,
+        reading.elaboration.fileNameAddress(reading.source.module_),
+        reading.elaboration.lineOf(reading.source, node),
+    );
 }
 
 
@@ -699,8 +714,7 @@ private Value part(Reading)(
 ) {
     const result = reading.temporary(slice.type);
     static if (Reading.hasCode) {
-        import snakebite.backends.bytecode.vm:
-            Arg, CompareKind, Comparison;
+        import snakebite.backends.bytecode.vm: CompareKind, Comparison;
         import snakebite.backends.bytecode.writer:
             Arithmetic, arithmeticHandler, threeAddress;
         import snakebite.language.call.druntimehook: DruntimeHook;
@@ -726,15 +740,11 @@ private Value part(Reading)(
         reading.addPending(outside, branch(low, high, /*jumpWhen*/ false));
         reading.addPending(inside, branch(high, length, /*jumpWhen*/ true));
         reading.resolveHere(outside);
-        reading.callFileLineHook(
-            reading.elaboration.planOf(DruntimeHook.sliceBounds),
-            [
-                Arg(low, /*offset*/ 0, size_t.sizeof),
-                Arg(high, /*offset*/ 0, size_t.sizeof),
-                Arg(length, /*offset*/ 0, size_t.sizeof),
-            ],
-            reading.elaboration.fileNameAddress(reading.source.module_),
-            reading.elaboration.lineOf(reading.source, node),
+        failBounds(
+            reading,
+            DruntimeHook.sliceBounds,
+            [low, high, length],
+            node,
         );
         reading.resolveHere(inside);
         const element = reading.elaboration.nextOf(slice.type);

@@ -332,6 +332,7 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
     in string fileName,
 ) {
     import snakebite.frontends.syntax.source: notImplemented, Source;
+    import std.exception: assumeUnique;
     import std.stdio: File;
 
     // `auto`: a read changes it.
@@ -343,5 +344,5 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
     auto text = new char[cast(size_t) file.size + 1];
     const read = file.rawRead(text[0 .. $ - 1]);
     text[read.length .. $] = Source.end;
-    return Source(fileName, text);
+    return Source(fileName, text.assumeUnique);
 }

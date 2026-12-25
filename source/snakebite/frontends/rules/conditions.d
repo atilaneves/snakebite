@@ -162,7 +162,7 @@ package struct LogicalStart(Reading) {
 
 
 package LogicalStart!Reading logicalStart(Reading)(
-    ref const Reading reading,
+    ref Reading reading,
     in CodeWriter.PendingJumps jumps = CodeWriter.PendingJumps.init,
 ) {
     return LogicalStart!Reading(reading.mark, jumps);

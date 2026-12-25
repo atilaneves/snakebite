@@ -372,7 +372,7 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
     if (item.kind == Node.Kind.otherLiteral) {
         const text = reading.source.plainTextOf(node);
         if (text !is null)
-            return text.idup;
+            return text;
     }
     if (item.kind == Node.Kind.dot) {
         const parts = reading.parts!DotParts(node);
@@ -688,7 +688,7 @@ private void returnValue(Reading)(
                 node,
                 "a function that returns a slice of its parameter",
             );
-        reading.returnValue(reading.placeOf(value), reading.factsOf(type).size);
+        reading.returnValue(value);
         return;
     }
     if (value.isAddressUnknown)
@@ -707,7 +707,7 @@ private void returnValue(Reading)(
         reading.findings.isSafe = false;
     if (type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
-    reading.returnValue(
+    reading.returnLast(
         reading.addressOf(value.place),
         TypeFacts.pointer.size,
     );

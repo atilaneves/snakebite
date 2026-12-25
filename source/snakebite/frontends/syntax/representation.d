@@ -1030,7 +1030,7 @@ package(snakebite.frontends) struct Representation {
         _versions = versions;
     }
 
-    package(snakebite.frontends) const(char)[] text() const
+    package(snakebite.frontends) string text() const
         @safe @nogc nothrow pure
     {
         return source.text;
@@ -1544,8 +1544,8 @@ package(snakebite.frontends) struct Representation {
 
     // The text between the quotation marks of the literal `node`, or null for
     // a literal of another form or with an escape sequence.
-    package(snakebite.frontends) const(char)[] plainTextOf(in NodeIndex node)
-        const @safe @nogc nothrow pure
+    package(snakebite.frontends) string plainTextOf(in NodeIndex node) const
+        @safe @nogc nothrow pure
     {
         const start = _positions[node];
         if (source.text[start] != '"')
