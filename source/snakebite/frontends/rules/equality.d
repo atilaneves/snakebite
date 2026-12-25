@@ -31,7 +31,10 @@ package Value comparisonOfOthers(Reading)(
     static if (!Reading.hasCode) {
         import snakebite.frontends.rules.operators: typedOnly;
 
-        if (canCompare(reading, operands, isOrder))
+        // A constant has a value that an answer can need.
+        const areConstant = operands.left.isConstant
+            && operands.right.isConstant;
+        if (!areConstant && canCompare(reading, operands, isOrder))
             return typedOnly(reading, Type(BasicType.bool_));
     }
     if (isOrder)
