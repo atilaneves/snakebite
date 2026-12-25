@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.lexer: Lexer;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
@@ -515,7 +516,9 @@ package void functionLiteral(ref Parser parser) @safe {
         FunctionAttributes attributes;
         SeenKeywords seen;
         readAttributes(parser, attributes, seen, Place.after);
-    }
+    } else if (parser.token == Token.Kind.braceOpen
+            && !hasStatement(parser.lexerAfterToken))
+        parser.missing("a value in braces");
     if (parser.token == Token.Kind.arrow) {
         parser.advance;
         parser.skipExpression;
@@ -528,6 +531,56 @@ package void functionLiteral(ref Parser parser) @safe {
     record.block = parser.addBlock(Block(start));
     parser.setTemplate(template_, record);
     parser.add(Node.ofLiteral(template_), start);
+}
+
+
+// Whether the block after a `{`, where `lexer` is, has the text of a statement.
+// As dmd, which reads any other `{}` in an initializer as the value of a
+// struct, and not as a function literal.
+private bool hasStatement(Lexer lexer) @safe {
+    // `auto`: each brace changes it.
+    auto numBraces = 1U;
+    // `auto`: each parenthesis changes it. A `)` can come first.
+    auto numParentheses = 0;
+    while (true) {
+        const token = lexer.next;
+        with (Token.Kind) switch (token.kind) {
+            case parenOpen:
+                ++numParentheses;
+                continue;
+            case parenClose:
+                --numParentheses;
+                continue;
+            case braceOpen:
+                ++numBraces;
+                continue;
+            case braceClose:
+                if (--numBraces == 0)
+                    return false;
+                continue;
+            case end, malformed:
+                return false;
+            default:
+        }
+        const isStatement = token == Token.Kind.semicolon
+            || (token.isKeyword && token.keyword.isOfStatement
+                && (token != Keyword.scope_ || numParentheses == 0));
+        if (isStatement && numBraces == 1)
+            return true;
+    }
+}
+
+
+// Whether `keyword` is of a statement that can have no `;`.
+private bool isOfStatement(in Keyword keyword)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.comparison: among;
+
+    with (Keyword)
+        return keyword.among!(asm_, class_, debug_, enum_, if_, interface_,
+            pragma_, scope_, struct_, switch_, synchronized_, try_, union_,
+            version_, while_, with_) != 0;
 }
 
 

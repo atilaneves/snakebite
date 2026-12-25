@@ -25,6 +25,15 @@ package struct Loop {
 }
 
 
+// The code of one part of an expression.
+package struct Code {
+    package CodeWriter.Part place;
+    alias place this;
+    // Whether it has an effect: see `Reading.runsOnceSince`.
+    package bool runsOnce;
+}
+
+
 // What the rules give an instruction for the place of a result that
 // `Reading.store` places later.
 package enum unplaced = CodeWriter.Destination.init;
@@ -71,6 +80,9 @@ package struct Reading(Lookup, Writer) {
     // The expression that an assignment changes, or none. When it is a call
     // with no parentheses, D first looks for a function that takes the value.
     package NodeIndex target;
+    // Where the value of the next expression goes, or null: a literal is made
+    // there.
+    package CodeWriter.Destination wanted;
     // The innermost loop, when the statement is in one.
     package Nullable!Loop loop;
     // The value of `$`, or one with no use when the expression is in no index.
@@ -85,6 +97,9 @@ package struct Reading(Lookup, Writer) {
     // How many calls the code has that dmd takes as able to throw. It takes a
     // call of a function in its own body as one that cannot.
     private size_t _numThrowing;
+    // How many operations the code has for which dmd makes a call or an
+    // assignment that the source does not show.
+    private size_t _numHidden;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -188,7 +203,7 @@ package struct Reading(Lookup, Writer) {
         static if (hasCode) {
             import snakebite.frontends.rules.layouts: stopAtValue;
 
-            if (!elaboration.isOfFunctions(value.type))
+            if (!value.isInteger && !elaboration.isOfFunctions(value.type))
                 stopAtValue(*elaboration, source);
             return elaboration.constantOf(source, value);
         }
@@ -205,10 +220,17 @@ package struct Reading(Lookup, Writer) {
         private size_t _numEffects;
         private size_t _numPureCalls;
         private size_t _numThrowing;
+        private size_t _numHidden;
     }
 
     package Mark mark() {
-        return Mark(writer.mark, _numEffects, _numPureCalls, _numThrowing);
+        return Mark(
+            writer.mark,
+            _numEffects,
+            _numPureCalls,
+            _numThrowing,
+            _numHidden,
+        );
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
@@ -217,6 +239,32 @@ package struct Reading(Lookup, Writer) {
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
+        _numHidden = mark._numHidden;
+    }
+
+    // The code since `mark`.
+    package Code codeSince(in Mark mark) const @safe @nogc nothrow pure {
+        const place = CodeWriter.Part(mark._code.position, writer.position);
+        return Code(place, runsOnceSince(mark));
+    }
+
+    // Writes `code` again, for a second evaluation of its expression.
+    package void repeat(in Code code) {
+        import snakebite.failure.report: internalFailure;
+
+        if (code.runsOnce)
+            internalFailure("an expression with an effect runs again");
+        writer.repeat(code.place);
+    }
+
+    // Whether the code since `mark` is an expression that `el_same` of dmd
+    // evaluates one time, before its first use: it has an assignment or a call,
+    // also one that the source does not show (`addHidden`). dmd evaluates
+    // another expression at each use.
+    package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
+        return _numEffects != mark._numEffects
+            || _numPureCalls != mark._numPureCalls
+            || _numHidden != mark._numHidden;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -253,9 +301,25 @@ package struct Reading(Lookup, Writer) {
         ++_numThrowing;
     }
 
+    // The code gets an operation for which dmd makes a call or an assignment
+    // that the source does not show: a check calls a hook when it fails, and a
+    // comparison of memory calls `memcmp`.
+    package void addHidden() @safe @nogc nothrow pure {
+        ++_numHidden;
+    }
+
     // The code gets an operation with a side effect.
     package void addEffect() @safe @nogc nothrow pure {
         ++_numEffects;
+    }
+
+    // What the code does until the result goes does not count for the question
+    // whether the function can be `@safe`: an address that the rules take, and
+    // that does not leave the expression.
+    package auto keepSafety() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return findings.isSafe.setUntilEnd(findings.isSafe);
     }
 
     // Reads a part that no path of the program reaches. D checks such a part;
@@ -314,6 +378,13 @@ package struct Reading(Lookup, Writer) {
         return Value.ofConstant(/*constant*/ 0, type);
     }
 
+    // Takes what `wanted` says, which is for one expression only.
+    package CodeWriter.Destination takeWanted() @safe @nogc nothrow pure {
+        const place = wanted;
+        wanted = unplaced;
+        return place;
+    }
+
     // The value `value` as one that can go into a window that opens now.
     package Value settledForWindow(in Value value) {
         return value.isResult && !writer.canPlaceInWindow(value.instruction)
@@ -370,13 +441,47 @@ package struct Reading(Lookup, Writer) {
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
         static if (hasCode) {
-            const width = factsOf(value.type).size;
-            if (value.isConstant)
-                writer.loadConstant(place, constantOf(value), width);
+            import snakebite.frontends.rules.initials: storeFieldTexts;
+
+            const facts = factsOf(value.type);
+            if (value.isText && isSlice(value.type))
+                storeText(value, place);
+            else if (value.isConstant) {
+                writer.loadConstant(place, constantOf(value), facts.size);
+                if (!value.type.isBasic && !value.isText)
+                    storeFieldTexts(this, value.type, place);
+            }
             else if (value.isResult)
-                writer.placeResult(value.instruction, place);
+                writer.placeResult(value.instruction, place, facts);
             else if (value.isUsable)
-                writer.copyValue(place, value.place, width);
+                writer.copyValue(place, value.place, facts.size);
+        }
+    }
+
+    private bool isSlice(in Type type) {
+        import snakebite.frontends.rules.typetable: TypeTable;
+
+        return elaboration.kindOf(type) == TypeTable.Kind.dynamicArray;
+    }
+
+    // The number of characters of the string constant `value`.
+    package size_t lengthOfText(in Value value) {
+        const size = factsOf(elaboration.nextOf(value.type)).size;
+        return elaboration.textAt(value.text).length / size;
+    }
+
+    private void storeText(in Value value, in size_t place) {
+        import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+
+        static if (hasCode) {
+            writer.loadWord(
+                CodeWriter.placeAfter(place, arrayLengthOffset),
+                lengthOfText(value),
+            );
+            writer.loadFixedAddress(
+                CodeWriter.placeAfter(place, arrayPointerOffset),
+                elaboration.addressOfText(value),
+            );
         }
     }
 

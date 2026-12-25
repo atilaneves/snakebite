@@ -100,12 +100,7 @@ package Meaning convertedMeaning(Lookup)(
         return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)
         return meaning;
-    if (!type.isBasic || !type.basic.isOfFunctions)
-        scope_.notImplemented(
-            node,
-            "a conversion of a value to this type at compile time",
-        );
-    if (type.basic == BasicType.void_)
+    if (type.isAny(BasicType.void_))
         return Meaning.invalid;
 
     // `auto`: the rules change it.
@@ -118,6 +113,11 @@ package Meaning convertedMeaning(Lookup)(
     );
     if (reading.isInvalid)
         return Meaning.invalid;
+    if (!value.isConstant)
+        scope_.notImplemented(
+            node,
+            "a conversion of a value to this type at compile time",
+        );
     return ofValue(elaboration, value);
 }
 
@@ -247,6 +247,8 @@ package Value knownValue(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.meanings: textOfBits;
+
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
@@ -260,5 +262,5 @@ package Value knownValue(Lookup)(
         result.type = value.type;
         return result;
     }
-    return Value.ofInitial(value.type);
+    return Value.ofText(textOfBits(value.bits), value.type);
 }

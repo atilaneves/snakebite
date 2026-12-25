@@ -4,20 +4,31 @@ module snakebite.frontends.rules.calls;
 private:
 
 
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration:
     CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Owner, Value;
+import snakebite.frontends.rules.value: Access, Owner, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
 
 
 // The value of the call at `node`.
-package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
+//
+// A literal of a struct is made at `wanted` if that is a place.
+package Value callValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in CodeWriter.Destination wanted,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.literals: structLiteral;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
     const calleeNode = reading.firstChild(node);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -28,12 +39,30 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
 
     if (reading.node(calleeNode).kind == Node.Kind.functionLiteral)
         return callOfLiteral(reading, node, calleeNode);
-    const callee = calleeOf(reading, calleeNode);
+    // `auto`: an instance of a struct takes the place of the template.
+    auto callee = calleeOf(reading, calleeNode);
     if (reading.isInvalid)
         return Value.init;
-    if (!readArguments(reading, node, calleeNode, firstCalled))
+    if (reading.node(calleeNode).kind == Node.Kind.instance
+            && isAggregateTemplate(*elaboration, callee))
+        callee = meaningOf(*elaboration, reading.source, calleeNode);
+    if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
+        return structLiteral(reading, node, calleeNode, callee.type, wanted);
+    if (!readArguments(reading, node, calleeNode, callee, firstCalled))
         return Value.init;
     return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
+private bool isAggregateTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning callee,
+) {
+    if (!callee.isSymbol)
+        return false;
+    const symbol = elaboration.symbolOf(callee);
+    return elaboration.scopeOf(symbol.module_)
+        .template_(symbol.template_).isAggregate;
 }
 
 
@@ -94,22 +123,17 @@ private bool readArguments(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in NodeIndex calleeNode,
+    in Meaning callee,
     in uint firstCalled,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.order: canAssign;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
-        // D evaluates the arguments from left to right.
-        if (canAssign(reading, argument))
-            foreach (i; firstCalled .. elaboration.callArguments.length) {
-                // `auto`: it gets the value from before the change.
-                auto before = &elaboration.callArguments[i];
-                if (before.value.isShared && before.kept.isNull)
-                    before.kept = reading.owned(before.value);
-            }
+        foreach (i; firstCalled .. elaboration.callArguments.length)
+            if (elaboration.callArguments[i].value.isShared)
+                keepBefore(reading, callee, firstCalled, i, argument);
         const value =
             reading.readFolded(argument, () => anyOperand(reading, argument));
         if (reading.isInvalid)
@@ -119,6 +143,108 @@ private bool readArguments(Reading)(
         elaboration.addCallArgument(CallArgument(value, argument));
     }
     return true;
+}
+
+
+// Makes the argument `index` of a call of `callee`, whose arguments start at
+// `firstCalled`, one that the code of the argument at `later` cannot change.
+private void keepBefore(Reading)(
+    ref Reading reading,
+    in Meaning callee,
+    in uint firstCalled,
+    in uint index,
+    in NodeIndex later,
+) {
+    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const argument = elaboration.callArguments[index];
+    const taken = takenBy(
+        *elaboration,
+        callee,
+        index - firstCalled,
+        argument.value,
+    );
+    final switch (taken) with (Taken) {
+        case value:
+            elaboration.callArguments[index].value =
+                heldBefore(reading, argument.value, later);
+            break;
+        case place:
+            elaboration.callArguments[index].value =
+                placedBefore(reading, argument.value, later);
+            break;
+        case unknown: {
+            if (!argument.kept.isNull)
+                break;
+            const kept = heldBefore(reading, argument.value, later);
+            if (kept.isShared)
+                break;
+            // The function can take the address of what is not there.
+            if (argument.value.access != Access.direct)
+                reading.notImplemented(
+                    argument.node,
+                    "this argument before one that has an effect",
+                );
+            elaboration.callArguments[index].kept = kept;
+            break;
+        }
+    }
+}
+
+
+// What a function takes of an argument: its value, or its place for a `ref`
+// parameter and for a slice of a static array.
+private enum Taken {
+    value,
+    place,
+    // The rules know it only when they know the function.
+    unknown,
+}
+
+
+// What a call of `callee` takes of `argument`, its argument `index`.
+private Taken takenBy(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning callee,
+    in uint index,
+    in Value argument,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import std.range: dropExactly, walkLength;
+
+    const isArray =
+        elaboration.kindOf(argument.type) == TypeTable.Kind.staticArray;
+    if (callee.isFunction) {
+        const function_ = elaboration.functionAt(callee.function_);
+        if (index >= function_.numParameters)
+            return Taken.value;
+        const parameter = elaboration.parametersOf(function_)[index];
+        const isSliced = isArray && elaboration.kindOf(parameter.type)
+            == TypeTable.Kind.dynamicArray;
+        return parameter.isRef || isSliced ? Taken.place : Taken.value;
+    }
+    if (!callee.isSymbol)
+        return Taken.unknown;
+    const symbol = elaboration.symbolOf(callee);
+    const scope_ = elaboration.scopeOf(symbol.module_);
+    bool canBePlace;
+    bool canBeValue;
+    foreach (each; elaboration.overloadsOf(symbol)) {
+        // `auto`: it loses the parameters before the one of the argument.
+        auto parameters = scope_.calledWith(each);
+        if (index >= parameters.save.walkLength)
+            continue;
+        const passedAs =
+            scope_.node(parameters.dropExactly(index).front).passedAs;
+        const isRef = passedAs.isRefFor(argument.hasAddress);
+        canBePlace = canBePlace || isRef || isArray;
+        canBeValue = canBeValue || !isRef;
+    }
+    if (canBePlace && canBeValue)
+        return Taken.unknown;
+    return canBePlace ? Taken.place : Taken.value;
 }
 
 
@@ -354,7 +480,7 @@ private size_t writeCall(Reading)(
         return 0;
     else {
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
-        import snakebite.backends.bytecode.writer: CodeWriter, inWindow;
+        import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
 
@@ -530,6 +656,7 @@ package Nullable!Match matchOf(Lookup)(
     in Type to,
     in bool isRef,
 ) {
+    import snakebite.frontends.rules.strings: isCharacter;
     import snakebite.frontends.rules.typeconversions: conversionOf;
     import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.comparison: min;
@@ -558,7 +685,13 @@ package Nullable!Match matchOf(Lookup)(
     const wanted = elaboration.kindOf(to);
     const isSliced = kind == TypeTable.Kind.staticArray
         && wanted == TypeTable.Kind.dynamicArray;
-    const isCertain = match != Match.none || (kind != wanted && !isSliced);
+    // A string literal has the type that its use needs.
+    const canBeText = kind == TypeTable.Kind.dynamicArray
+        && elaboration.nextOf(from).isCharacter
+        && (wanted == TypeTable.Kind.pointer
+            || wanted == TypeTable.Kind.staticArray);
+    const isCertain = match != Match.none
+        || (kind != wanted && !isSliced && !canBeText);
     return isCertain ? Nullable!Match(match) : Nullable!Match.init;
 }
 
@@ -593,7 +726,7 @@ private Value callOfLiteral(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
-    if (!readArguments(reading, node, literal, firstCalled))
+    if (!readArguments(reading, node, literal, Meaning.init, firstCalled))
         return Value.init;
     const result = checkedLiteral(
         *elaboration,

@@ -52,7 +52,7 @@ private struct Compilation {
     import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.syntax.column: Column;
-    import snakebite.frontends.syntax.numbers: ModuleIndex;
+    import snakebite.frontends.syntax.numbers: ModuleIndex, TextIndex;
     import snakebite.memory.arrays: Arrays;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
@@ -77,6 +77,8 @@ private struct Compilation {
     private Column!Shape _shapes;
     // The names of the source files that a check can print, or null.
     private Column!(Address, ModuleIndex) _fileNames;
+    // The texts of the string literals that the functions use, or null.
+    private Column!(Address, TextIndex) _texts;
 
     // The name of the source file of the program as the program sees it.
     private string _fileName;
@@ -199,23 +201,17 @@ private struct Compilation {
         return _functionNames.keep(spelling).assumeUnique;
     }
 
-    // The address of a constant that has the low bytes of `bits` for each
-    // `elementSize` bytes.
-    package(snakebite.frontends) Address constant(
-        in ulong bits,
-        in size_t elementSize,
+    // The address of a constant with the layout `facts`, whose bytes `write`
+    // sets. They are zero before.
+    package(snakebite.frontends) Address constant(Write)(
         in TypeFacts facts,
+        scope Write write,
     ) {
         import snakebite.native.address: Target;
 
         // `auto`: it gets its bytes.
         auto placed = _module.reserveConstant(facts);
-        // The low bytes of the value come first in memory.
-        const(void)[] bytes = (&bits)[0 .. 1];
-        const numBytes =
-            bytes.length < elementSize ? bytes.length : elementSize;
-        for (size_t start = 0; start < facts.size; start += elementSize)
-            placed.bytes[start .. start + numBytes] = bytes[0 .. numBytes];
+        write(cast(ubyte[]) placed.bytes);
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
     }
 
@@ -230,18 +226,38 @@ private struct Compilation {
     package(snakebite.frontends) Address fileNameAddress(
         in ModuleIndex module_,
     ) {
-        import snakebite.native.address: Target;
+        return keptText(_fileNames, module_, fileNameOf(module_));
+    }
 
-        while (_fileNames.length <= module_.value)
-            _fileNames.put(Address.init);
-        if (_fileNames[module_] == Address.init) {
-            const name = fileNameOf(module_);
-            // `auto`: it gets the bytes of the name, and then a zero.
-            auto copy = _program.store.newString(name.length + 1);
-            copy[0 .. name.length] = cast(const(ubyte)[]) name;
-            _fileNames[module_] = Address(Target.Kind.adoptedString, copy.ptr);
+    // The address of a copy of `text`, which the rules have at `index`.
+    package(snakebite.frontends) Address textAddress(
+        in TextIndex index,
+        in char[] text,
+    ) {
+        return keptText(_texts, index, text);
+    }
+
+    // The address of the copy of `text` that `addresses` has, or gets, at
+    // `index`.
+    private Address keptText(Index)(
+        ref Column!(Address, Index) addresses,
+        in Index index,
+        in char[] text,
+    ) {
+        import snakebite.native.address: Target;
+        import std.string: representation;
+
+        while (addresses.length <= index.value)
+            addresses.put(Address.init);
+        if (addresses[index] == Address.init) {
+            // Native code has a zero after each literal, as wide as the widest
+            // character.
+            // `auto`: it gets the bytes of the text, and then the zeros.
+            auto copy = _program.store.newString(text.length + dchar.sizeof);
+            copy[0 .. text.length] = text.representation;
+            addresses[index] = Address(Target.Kind.adoptedString, copy.ptr);
         }
-        return _fileNames[module_];
+        return addresses[index];
     }
 
     // The start data of the program, whose functions are compiled.

@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.source: Source;
+import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Token;
 
 
@@ -224,84 +225,31 @@ package struct Lexer {
     private bool isWellFormed(in uint start, in uint quote)
         @safe @nogc nothrow pure
     {
+        import snakebite.frontends.syntax.textliterals:
+            characterOf, takeEscape;
+
         // `auto`: each step takes a part.
         auto rest = _text[quote + 1 .. _position - 1];
-        const isCharacter = _text[quote] == '\'';
         if (_text[quote] == '`')
             return true;
         if (start != quote)
             return _text[start] != 'x' || areHexadecimalPairs(rest);
-        if (isCharacter) {
-            if (rest.length == 0 || rest[0] == '\n' || rest[0] == '\r')
-                return false;
-            if (rest[0] != '\\') {
-                // The lexer does not have a check of UTF-8 yet.
-                const isAscii = rest[0] < 0x80;
-                if (!isAscii)
-                    _missing = "a character literal that is not ASCII";
-                return isAscii && rest.length == 1;
-            }
-            return skipEscape(rest) && rest.length == 0;
-        }
+        if (_text[quote] == '\'')
+            return permits(characterOf(_text[quote .. _position]).finding);
         while (rest.length != 0)
             if (rest[0] != '\\')
                 rest = rest[1 .. $];
-            else if (!skipEscape(rest))
+            else if (!permits(takeEscape(rest).finding))
                 return false;
         return true;
     }
 
-    // Takes the escape sequence at the start of `rest` out of it. False when it
-    // is none of D.
-    private bool skipEscape(ref const(char)[] rest)
-        @safe @nogc nothrow pure
-    {
-        import std.utf: isValidDchar;
-
-        enum numBeforeDigits = `\x`.length;
-
-        const kind = rest.length < numBeforeDigits ? Source.end : rest[1];
-        // `auto`: digits change it.
-        auto length = numBeforeDigits;
-        switch (kind) {
-            case '\'', '"', '?', '\\', 'a', 'b', 'f', 'n', 'r', 't', 'v':
-                break;
-            case 'x', 'u', 'U': {
-                // D needs all of them.
-                const numDigits = kind == 'x' ? 2 : kind == 'u' ? 4 : 8;
-                length += numDigits;
-                if (rest.length < length)
-                    return false;
-                uint value;
-                foreach (c; rest[numBeforeDigits .. length]) {
-                    if (digitOf(c) >= Base.hexadecimal)
-                        return false;
-                    value = value * Base.hexadecimal + digitOf(c);
-                }
-                if (kind != 'x' && !isValidDchar(value))
-                    return false;
-                break;
-            }
-            case '0': .. case '7': {
-                enum maxDigits = 3;
-                const start = length - 1;
-                uint value;
-                length = start;
-                while (length < rest.length && length < start + maxDigits
-                        && digitOf(rest[length]) < Base.octal)
-                    value = value * Base.octal + digitOf(rest[length++]);
-                if (value > ubyte.max)
-                    return false;
-                break;
-            }
-            case '&':
-                _missing = "a named character";
-                return false;
-            default:
-                return false;
-        }
-        rest = rest[length .. $];
-        return true;
+    // Whether `finding` permits a literal, whose cause of `missing` is a named
+    // character.
+    private bool permits(in Finding finding) @safe @nogc nothrow pure {
+        if (finding == Finding.missing)
+            _missing = "a named character";
+        return finding == Finding.valid;
     }
 
     private static bool areHexadecimalPairs(in char[] digits)

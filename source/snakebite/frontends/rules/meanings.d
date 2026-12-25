@@ -8,7 +8,7 @@ import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    ModuleIndex, Number, TemplateIndex;
+    ModuleIndex, Number, TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.representation: BasicType;
 
 
@@ -177,6 +177,19 @@ package struct TypedValue {
 }
 
 
+// The bits of a constant of a type that is not an integer: the text of a string
+// constant, or 0 when it has no text and is the initial value of its type.
+package ulong bitsOf(in TextIndex text) @safe @nogc nothrow pure {
+    return text.isNone ? 0 : ulong(text.value) + 1;
+}
+
+
+// The text whose bits `bitsOf` gives, or none.
+package TextIndex textOfBits(in ulong bits) @safe @nogc nothrow pure {
+    return bits == 0 ? TextIndex.init : TextIndex(cast(uint) (bits - 1));
+}
+
+
 // Templates that one name declares in one scope.
 package struct Symbol {
     package ModuleIndex module_;
@@ -198,7 +211,9 @@ package struct Meanings {
     alias types this;
     private Table!TypedValue _values;
     private Table!Symbol _symbols;
-    private Sequences _sequences;
+    private Sequences!Meaning _sequences;
+    // The texts of string values.
+    private Sequences!char _texts;
 
     // Such an object would not have the two values of `bool`.
     @disable this();
@@ -211,7 +226,8 @@ package struct Meanings {
         types = TypeTable(numExpected);
         _values = Table!TypedValue(numExpectedOthers);
         _symbols = Table!Symbol(numExpectedOthers);
-        _sequences = Sequences(numExpectedOthers);
+        _sequences = Sequences!Meaning(numExpectedOthers);
+        _texts = Sequences!char(numExpectedOthers);
         foreach (value; [false, true])
             ofValue(TypedValue(Type(BasicType.bool_), value));
     }
@@ -234,6 +250,24 @@ package struct Meanings {
     in (meaning.isSymbol)
     {
         return _symbols[meaning.index];
+    }
+
+    // The place of the text of a string constant whose characters have the
+    // bytes of `text`.
+    package TextIndex ofText(in char[] text) {
+        return TextIndex(_texts.intern(text));
+    }
+
+    // The text at `index`. It stays where it is only until a new text is made.
+    package const(char)[] textAt(in TextIndex index) const @nogc return
+    in (!index.isNone)
+    {
+        return _texts[index.value];
+    }
+
+    // The place of the text at `left` with the one at `right` after it.
+    package TextIndex joined(in TextIndex left, in TextIndex right) {
+        return ofText(textAt(left) ~ textAt(right));
     }
 
     // The sequence of `items`, none of which is a sequence.
@@ -286,8 +320,8 @@ private struct Table(T) {
 }
 
 
-// Sequences of meanings, each of them one time.
-private struct Sequences {
+// Sequences of `T`, each of them one time.
+private struct Sequences(T) {
     @safe nothrow pure:
 
     private static struct Extent {
@@ -297,7 +331,7 @@ private struct Sequences {
 
     private alias Index = Number!"sequence";
     private Column!(Extent, Index) _extents;
-    private Column!Meaning _items;
+    private Column!T _items;
     private HashIndex!Index _index;
 
     @disable this(this);
@@ -308,18 +342,21 @@ private struct Sequences {
         _index = HashIndex!Index(numExpected);
     }
 
-    private const(Meaning)[] opIndex(in uint index) const @nogc return {
+    private const(T)[] opIndex(in uint index) const @nogc return {
         const extent = _extents[Index(index)];
         return _items.items[extent._start .. extent._start + extent._length];
     }
 
-    private uint intern(in Meaning[] items) {
+    private uint intern(in T[] items) {
         import snakebite.frontends.rules.hashindex: hashOf;
         import snakebite.frontends.syntax.numbertable: mixed;
 
         uint hash;
         foreach (item; items)
-            hash = mixed(hash, hashOf(item));
+            static if (is(T == struct))
+                hash = mixed(hash, hashOf(item));
+            else
+                hash = mixed(hash, item);
         const known =
             _index.find(hash, (in Index index) => this[index.value] == items);
         if (!known.isNone)

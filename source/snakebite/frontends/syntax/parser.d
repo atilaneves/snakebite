@@ -13,6 +13,7 @@ import snakebite.frontends.syntax.representation:
     Block, Node, Operator, Qualifiers, Representation, Template, TemplateName;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
+import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
 import std.typecons: Nullable;
@@ -605,8 +606,10 @@ package(snakebite.frontends) struct Parser {
                         return false;
                     break;
                 case bang:
-                    // `!(a, b)`, or one token.
-                    if (lexer.next == parenOpen && !lexer.skipGroup)
+                    // `!(a, b)`, or one token, but not `!is`.
+                    const argument = lexer.next;
+                    if (argument == Keyword.is_ || argument == Keyword.in_
+                            || (argument == parenOpen && !lexer.skipGroup))
                         return false;
                     break;
                 case bracketOpen:
@@ -986,7 +989,7 @@ package(snakebite.frontends) struct Parser {
         // Whether all that was read is such a comparison.
         bool isComparison;
         while (true) {
-            const operator = operatorOf(token.kind);
+            const operator = operatorAtToken;
             if (operator.isNull)
                 break;
             const level = levelOf(operator.get);
@@ -1011,6 +1014,8 @@ package(snakebite.frontends) struct Parser {
                 first,
                 Node.ofKind(Node.Kind.binary, operator.get),
             );
+            if (operator.get == Operator.notIdentical)
+                advance;
             advance;
             // An operator of the same level does not belong to the right
             // operand: `a - b - c` is `(a - b) - c`.
@@ -1022,10 +1027,20 @@ package(snakebite.frontends) struct Parser {
                 fail;
             isComparison = level == Level.comparison;
         }
-        if (token == Keyword.is_ || token == Keyword.in_
-                || token == Token.Kind.bang)
-            missing("`is`, `in` and their negations");
+        if (token == Keyword.in_ || token == Token.Kind.bang)
+            missing("`in` and its negation");
         return isComparison;
+    }
+
+    // The operator of two operands at the position, when there is one.
+    private Nullable!Operator operatorAtToken() {
+        import std.typecons: nullable;
+
+        if (token == Keyword.is_)
+            return Operator.identical.nullable;
+        return token == Token.Kind.bang && peek == Keyword.is_
+            ? Operator.notIdentical.nullable
+            : operatorOf(token.kind);
     }
 
     // An operator cannot come after a type.
@@ -1231,17 +1246,27 @@ package(snakebite.frontends) struct Parser {
         advance;
     }
 
-    // The name or the `__traits()` at the start of a type.
-    package void primaryOfType() {
+    // The argument of a template that is not in parentheses is one token: the
+    // `*` in `S!int*` is not a part of it.
+    package void singleArgument() {
+        if (!basicTypeOf(token).isNull)
+            return basicPart(this);
+        const isLiteral = token == Token.Kind.integer
+            || token == Token.Kind.floating || token == Token.Kind.character
+            || token == Token.Kind.string_;
+        const isOther = token == Token.Kind.foreignIdentifier
+            || (token.isKeyword && token != Keyword.is_
+                && token != Keyword.__traits_ && token != Keyword.typeof_
+                && token != Keyword.ref_
+                && qualifierOf(token) == Qualifiers.none);
+        if (!token.isName && !isLiteral && !isOther)
+            return fail;
         primary;
     }
 
-    // The argument of a template that is not in parentheses is one token.
-    package void singleArgument() {
-        if (startsType(token))
-            basicPart(this);
-        else
-            primary;
+    // The name or the `__traits()` at the start of a type.
+    package void primaryOfType() {
+        primary;
     }
 
     private void primary() {
@@ -1268,9 +1293,15 @@ package(snakebite.frontends) struct Parser {
                 addName(this, number, position);
                 return;
 
-            case floating, character, string_:
+            case floating:
                 addLeaf(Node.Kind.otherLiteral);
                 return;
+
+            case character:
+                return characterLiteral;
+
+            case string_:
+                return stringLiteral;
 
             case dollar:
                 if (!_isInBrackets)
@@ -1311,6 +1342,42 @@ package(snakebite.frontends) struct Parser {
                 greaterOrEqual, equal, notEqual:
                 fail;
                 return;
+        }
+    }
+
+    private void characterLiteral() {
+        import snakebite.frontends.syntax.textliterals: characterOf;
+
+        const character = characterOf(_syntax.textOf(token));
+        if (!isRead(character.finding))
+            return;
+        const literal = _syntax.addLiteral(character.value);
+        _nodes.add(Node.ofInteger(character.type, literal), token.start);
+        advance;
+    }
+
+    private void stringLiteral() {
+        import snakebite.frontends.syntax.numbers: StringIndex;
+
+        StringIndex index;
+        const string_ = _syntax.addString(_syntax.textOf(token), index);
+        if (!isRead(string_.finding))
+            return;
+        _nodes.add(Node.ofString(index), token.start);
+        advance;
+    }
+
+    // Whether the literal at the position has a value.
+    private bool isRead(in Finding finding) {
+        final switch (finding) with (Finding) {
+            case valid:
+                return true;
+            case invalid:
+                fail;
+                return false;
+            case missing:
+                this.missing("this form of a literal");
+                return false;
         }
     }
 
@@ -1555,7 +1622,7 @@ private Level levelOf(in Operator operator) @safe @nogc nothrow pure {
         case bitXor: return Level.bitXor;
         case bitAnd: return Level.bitAnd;
         case lessThan, lessOrEqual, greaterThan, greaterOrEqual, equal,
-                notEqual:
+                notEqual, identical, notIdentical:
             return Level.comparison;
         case shiftLeft, shiftRight, unsignedShiftRight: return Level.shift;
         case add, subtract, concatenate: return Level.sum;

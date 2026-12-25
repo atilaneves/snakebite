@@ -125,7 +125,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
-        case alias_, enumConstant, importedName, template_, staticAssert:
+        case alias_, enumConstant, importedName, template_, aggregate,
+                staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
@@ -163,11 +164,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
-                otherLiteral, dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, is_, traits, enumType,
-                enumMember, aggregate, field, templateParameter, aliasAssign,
+                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                templateRecord, functionLiteral, foreachForm, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
+                enumType, enumMember, field, templateParameter, aliasAssign,
                 staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
@@ -215,6 +216,7 @@ private Flow staticIfStatement(Reading)(
 
 
 private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
@@ -240,7 +242,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         type = reading.elaboration.qualified(value.type, qualifiers.get);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
-        value = converted(reading, parts.initializer, type);
+        value = valueFor(reading, parts.initializer, type, IsInitial.yes);
     if (reading.isInvalid)
         return;
     checkType(*reading.elaboration, reading.source, node, type);
@@ -256,7 +258,9 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         value = initialOf(reading, type);
 
     const item = reading.node(node);
-    const place = reading.reserveVariable(reading.factsOf(type));
+    const place = value.isNew
+        ? value.place
+        : reading.reserveVariable(reading.factsOf(type));
     if (item.kind != Node.Kind.uninitialized)
         reading.store(value, place);
     // `auto`: it can get a value.
@@ -310,9 +314,11 @@ private Type typeOfVariable(Reading)(ref Reading reading, in NodeIndex node) {
 
 // The value of a variable of `type` that the text gives none.
 private Value initialOf(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.properties: initialBits;
+
     // `auto`: it gets the qualifiers.
     auto value = type.isBasic
-        ? Value.ofConstant(/*constant*/ 0, type.basic)
+        ? Value.ofConstant(type.initialBits, type.basic)
         : Value.ofInitial(type);
     value.type = type;
     return value;
@@ -320,12 +326,12 @@ private Value initialOf(Reading)(ref Reading reading, in Type type) {
 
 
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.expressions: operand;
+    import snakebite.frontends.rules.conditions: conditionAt;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
-    const value = operand(reading, parts.condition);
+    const value = conditionAt(reading, parts.condition);
     if (reading.isInvalid)
         return Flow.init;
     if (value.assignment != Assignment.none)
@@ -368,11 +374,8 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
         const left = messageAt(reading, parts.left);
         return left ~ messageAt(reading, parts.right);
     }
-    if (item.kind == Node.Kind.otherLiteral) {
-        const text = reading.source.plainTextOf(node);
-        if (text !is null)
-            return text;
-    }
+    if (item.kind == Node.Kind.string_)
+        return reading.source.stringOf(item).idup;
     if (item.kind == Node.Kind.dot) {
         const parts = reading.parts!DotParts(node);
         if (reading.source.identifierAt(parts.name)

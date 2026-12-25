@@ -99,8 +99,10 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case otherLiteral:
             scope_.notImplemented(
                 node,
-                "a string, character or floating point value at compile time",
+                "a floating point value at compile time",
             );
+        case string_:
+            return stringMeaning(elaboration, scope_, item);
         case not: {
             const operand = scope_.firstChild(node);
             const truth = truthOf(elaboration, scope_, operand);
@@ -129,6 +131,25 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                 staticIf, staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
     }
+}
+
+
+// The value of the string literal `item`.
+private Meaning stringMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Node item,
+) {
+    import snakebite.frontends.rules.meanings: bitsOf;
+    import snakebite.frontends.rules.strings: stringTypeOf, transcoded;
+
+    const postfix = scope_.postfixOf(item);
+    const element = postfix == BasicType.void_ ? BasicType.char_ : postfix;
+    const text = transcoded(elaboration, scope_.stringOf(item), element);
+    const type = stringTypeOf(elaboration, element);
+    return text.isNone
+        ? Meaning.invalid
+        : elaboration.ofValue(TypedValue(type, bitsOf(text)));
 }
 
 
@@ -646,7 +667,7 @@ private bool canBeDereferenced(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.rules.aggregates: checkFields;
+    import snakebite.frontends.rules.aggregates: demandFields;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
@@ -657,7 +678,7 @@ private bool canBeDereferenced(Lookup)(
             return canBeDereferenced(elaboration, elaboration.nextOf(type));
         case struct_, union_:
             // A field is no operator.
-            checkFields(elaboration, type);
+            demandFields(elaboration, type);
             return false;
         case pointer, functionLiteral, placeholder:
             return true;

@@ -9,8 +9,8 @@ import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
-import snakebite.frontends.rules.expressions: castTo, expression;
-import snakebite.frontends.rules.types: commonType, promoted;
+import snakebite.frontends.rules.expressions: assigned, castTo, expression;
+import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -56,16 +56,14 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, prefixStep:
-            return dropped(Use.effect);
-        case call: {
-            const result = dropped(Use.effect);
-            return reading.isPureCall(node)
-                ? Discarded(result.value, Use.call)
-                : result;
+        case assign: {
+            const value = assigned(reading, node, Kept.none);
+            reading.drop(value);
+            return Discarded(value.withNoUse, Use.effect);
         }
-        case name, slot, dot, moduleScope, instance: {
-            // It can call a function with no parentheses.
+        case call, name, slot, dot, moduleScope, instance: {
+            // A name can be a call of a function, and a call the literal of a
+            // struct.
             const start = reading.mark;
             const result = dropped(Use.useless);
             if (reading.isPureCall(node))
@@ -74,10 +72,9 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 ? Discarded(result.value, Use.effect)
                 : result;
         }
-        case postfixStep:
-            // Nothing uses the old value.
+        case prefixStep, postfixStep:
             return Discarded(
-                step(reading, node, Kept.newValue).withNoUse,
+                step(reading, node, Kept.none).withNoUse,
                 Use.effect,
             );
         case comma:
@@ -118,10 +115,9 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, binary, not:
-        case null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
-                dereference, index, slice,
-                arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector:
+        case null_, otherLiteral, string_, dollar, functionLiteral, missing,
+                addressOf, dereference, index, slice, arrayLiteral, is_, traits,
+                basicType, obsoleteType, qualified, pointer, typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, plainName,
@@ -275,7 +271,7 @@ private Discarded discardedConditional(Reading)(
         return Discarded(Value.init, Use.accepted);
     const type = firstType == secondType
         ? firstType
-        : commonType(firstType, secondType);
+        : commonTypeOfArms(firstType, secondType);
     const firstArm = discardedCast(reading, first, type);
     const secondArm = discardedCast(reading, second, type);
     // One arm with an effect is enough, unless a cast to the common type

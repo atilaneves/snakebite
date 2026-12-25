@@ -22,7 +22,6 @@ package Meaning moduleDeclaration(Lookup)(
     in DeclarationIndex index,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.aggregates: aggregateType;
     import snakebite.frontends.rules.enums: declaredEnum = enumType;
     import std.conv: text;
 
@@ -30,17 +29,15 @@ package Meaning moduleDeclaration(Lookup)(
     const node = scope_.declaration(index).node;
     const kind = scope_.node(node).kind;
     final switch (kind) with (Node.Kind) {
-        case alias_, enumConstant, template_:
+        case alias_, enumConstant, template_, aggregate:
             return declared(elaboration, scope_, node);
         case enumType:
             return declaredEnum(elaboration, scope_, node);
-        case aggregate:
-            return aggregateType(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
-        case basicType, name, parameter, integer, boolean, absent,
-                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
-                obsoleteType, typeKeyword, templateRecord, importedName,
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
@@ -61,6 +58,7 @@ private Meaning declared(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.aggregates: aggregateType;
     import std.conv: text;
 
     const kind = scope_.node(node).kind;
@@ -77,6 +75,8 @@ private Meaning declared(Lookup)(
             const value = scope_.parts!AliasParts(node).value;
             return aliasedMeaning(elaboration, scope_, value);
         }
+        case aggregate:
+            return aggregateType(elaboration, scope_, node);
         case enumConstant: {
             const parts = scope_.parts!EnumConstantParts(node);
             return constantMeaning(
@@ -87,16 +87,16 @@ private Meaning declared(Lookup)(
             );
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, dollar,
-                obsoleteType, typeKeyword, templateRecord, importedName,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, missing, variable, uninitialized,
                 compound, expression, if_, while_, do_, for_, return_, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumType,
-                enumMember, aggregate, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                enumMember, field, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -210,12 +210,19 @@ package bool declareOne(Lookup)(
     in IsConditional isConditional = IsConditional.no,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.aggregates: isValidAggregate;
     import std.conv: text;
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
         case alias_, enumConstant, template_, importedName:
             return declareMember(elaboration, scope_, node, isConditional);
+        case aggregate:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && isValidAggregate(
+                    elaboration,
+                    elaboration.meaningIn(scope_, item.memberSlot).type,
+                );
         case aliasAssign: {
             const value = scope_.firstChild(node);
             const meaning = aliasedMeaning(elaboration, scope_, value);
@@ -240,16 +247,16 @@ package bool declareOne(Lookup)(
         }
         case missing:
             elaboration.stopAt(scope_, node);
-        case basicType, name, parameter, integer, boolean, absent,
-                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
-                obsoleteType, typeKeyword, templateRecord, functionLiteral,
-                foreachForm, variable, uninitialized, compound,
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord,
+                functionLiteral, foreachForm, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                typeof_, vector, is_, traits, enumType, enumMember, aggregate,
-                field, templateParameter, assert_:
+                typeof_, vector, is_, traits, enumType, enumMember, field,
+                templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

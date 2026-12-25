@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
 
 
@@ -162,6 +163,25 @@ package enum Owner : ubyte {
 }
 
 
+// How an instruction gets to the storage of a value.
+package enum Access : ubyte {
+    direct,
+    // Through a pointer that nothing changes. It can be null.
+    behindPointer,
+    // Through a pointer that is itself in a variable.
+    behindVariable,
+}
+
+
+// The owner of what a value refers to that has parts that refer to storage of
+// `left` and of `right`.
+package Owner joined(in Owner left, in Owner right) @safe @nogc nothrow pure {
+    if (left == right || right == Owner.other)
+        return left;
+    return left == Owner.other ? right : Owner.unknown;
+}
+
+
 // What the rules know of an expression after they read it: its type, and
 // where its value is. No tree of the expression is kept.
 package(snakebite.frontends) struct Value {
@@ -180,10 +200,9 @@ package(snakebite.frontends) struct Value {
 
     // The bits of a constant, as `normalised` gives them, the storage operand
     // of a stored value, or the instruction that makes a result. For a constant
-    // of a type that is not an integer it is 0, and the value is the initial
-    // one of the type. The rules copy a value for each operand, so this is no
-    // `SumType`: such a field makes D assign the whole value field by field and
-    // not as one block.
+    // of a type that is not an integer it is what `bitsOf` gives. The rules
+    // copy a value for each operand, so this is no `SumType`: such a field
+    // makes D assign the whole value field by field and not as one block.
     private ulong _payload;
     package Type type;
     package Addressable addressable;
@@ -196,6 +215,13 @@ package(snakebite.frontends) struct Value {
     // changes when that does, and no instruction may use the storage for
     // something else.
     package bool isShared;
+    package Access access;
+    // Whether the storage was made for this value alone, so that a variable
+    // can take it. This is the value of a literal with more than one part: D
+    // folds the constants of one.
+    package bool isNew;
+    // The values that an integer can have, or the lengths that a slice can
+    // have.
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -252,6 +278,30 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // The string constant of `type` with the text at `text`, or the initial
+    // value of `type` for none. A static array has the text itself.
+    package static Value ofText(in TextIndex text, in Type type) {
+        import snakebite.frontends.rules.meanings: bitsOf;
+
+        // `auto`: it gets the bits.
+        auto value = ofInitial(type);
+        value._payload = bitsOf(text);
+        return value;
+    }
+
+    package bool isText() const {
+        return isConstant && !type.isBasic && _payload != 0;
+    }
+
+    // The place of the text of a string constant.
+    package TextIndex text() const
+    in (isText)
+    {
+        import snakebite.frontends.rules.meanings: textOfBits;
+
+        return textOfBits(_payload);
+    }
+
     package static Value ofPlace(in size_t place, in BasicType type) {
         return ofPlace(place, Type(type));
     }
@@ -262,6 +312,14 @@ package(snakebite.frontends) struct Value {
         value._location = Location.stored;
         value.type = type;
         value.range = rangeOf(type);
+        return value;
+    }
+
+    // The value of a literal, whose storage at `place` has no other use.
+    package static Value ofNew(in size_t place, in Type type) {
+        // `auto`: it gets the storage.
+        auto value = ofPlace(place, type);
+        value.isNew = true;
         return value;
     }
 
@@ -287,7 +345,7 @@ package(snakebite.frontends) struct Value {
     private static Range rangeOf(in Type type) {
         return type.isBasic && type.basic.isOfFunctions
             ? Range.of(type.basic)
-            : Range.init;
+            : Range.of(BasicType.ulong_);
     }
 
     // A value of `type` that nothing uses and that is no constant.
@@ -304,6 +362,8 @@ package(snakebite.frontends) struct Value {
         value._payload = place;
         value._location = Location.stored;
         value.isShared = false;
+        value.access = Access.direct;
+        value.isNew = false;
         value.dropAddress;
         value.owner = Owner.other;
         return value;
@@ -319,6 +379,20 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // The same slice, whose length is always `length`.
+    package Value withLength(in ulong length) const {
+        // Not `auto`, which is `const` here: it gets the length.
+        Value value = this;
+        value.range = Range.ofConstant(length, BasicType.ulong_);
+        return value;
+    }
+
+    // Whether the lengths that two slices can have include one that is equal.
+    package bool canHaveLengthOf(in Value other) const {
+        return range.least <= other.range.greatest
+            && other.range.least <= range.greatest;
+    }
+
     // The same value when its code is there but nothing uses it.
     package Value withNoUse() const {
         if (isConstant)
@@ -328,14 +402,26 @@ package(snakebite.frontends) struct Value {
         value._payload = 0;
         value._location = Location.nowhere;
         value.isShared = false;
+        value.access = Access.direct;
         return value;
     }
 
-    // The same value, which something can change that can change `other`.
+    // The same value as a part of the storage of `other`.
     package Value withStorageOf(in Value other) const {
         // Not `auto`, which is `const` here: it gets the storage.
         Value value = this;
         value.isShared = other.isShared;
+        value.access = other.access;
+        return value;
+    }
+
+    // The same variable, whose storage is also at `place`: it gets there
+    // through a pointer that nothing changes.
+    package Value withFixedAddress(in size_t place) const {
+        // Not `auto`, which is `const` here: it gets the place.
+        Value value = this;
+        value._payload = place;
+        value.access = Access.behindPointer;
         return value;
     }
 

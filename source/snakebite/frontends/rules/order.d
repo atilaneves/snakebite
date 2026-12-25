@@ -1,18 +1,54 @@
-// D evaluates the operands of an operator and the arguments of a call from
-// left to right. The rules write no code for an operand that is a variable:
-// its value stays where it is, and an instruction reads it there later. Before
-// the rules read what comes after such an operand, they ask this module to
-// load what the code after it can change.
+// The order in which the parts of an expression run. It is the one of the code
+// that dmd makes, from its glue layer (`e2ir.d`) and its backend:
+//
+// - An operator and a call run their operands from left to right (`optelem` of
+//   `cgelem.d`, `visitCall`). An operand counts as it is when its turn comes.
+//   So does the base of an index of a pointer (`visitIndex`).
+// - The place that an assignment changes, the base of a slice and the left one
+//   of two arrays under `==` run first only when they have an effect: `el_same`
+//   of `elem.d` makes a temporary for such an expression. Another expression
+//   is read where the code uses it, which is after the other part (`cdeq`,
+//   `visitSlice`, `visitEqual`).
+// - The base of an index that has a check runs after the index, because the
+//   check comes first and has the length on its right (`visitIndex`).
+// - The right one of two structs that `memcmp` compares runs first
+//   (`visitIdentity`: the arguments of that call run from the last one on).
+// - The value of an assignment is read from the place that it changed. The code
+//   finds the place again after the store when that has no effect
+//   (`visitAssign`, `toElemBinAssign`).
+//
+// An effect is a call, an assignment or a read of a `shared` variable
+// (`el_sideeffect` of `elem.d`), also in the code that dmd adds: the check of
+// an index and the comparison of memory are calls.
+//
+// The rules write no code for an operand that is a variable: its value stays
+// where it is, and an instruction reads it there later. The rules read each
+// part of an expression one time, in the order of the source. When a part has
+// to run after one that follows it, the writer exchanges the code of the two
+// (`CodeWriter.exchange`). A part that runs two times gets a copy of its code
+// (`CodeWriter.repeat`).
 module snakebite.frontends.rules.order;
 
 
 private:
 
 
-import snakebite.frontends.rules.typetable: TypeTable;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: Node;
+import snakebite.frontends.syntax.representation:
+    BasicType, DotParts, Node, OperandParts, Operator;
+import std.typecons: nullable, Nullable;
+
+
+// Whether dmd can run an operand that has no effect and can fail, a division,
+// before the operand on its left.
+package enum Division {
+    inOrder,
+    // `optelem` changes the sides of an operator that permits it, so that the
+    // operand with the longer code runs first.
+    first,
+}
 
 
 // The operand `value`, whose value counts, for use after the code of the
@@ -21,9 +57,41 @@ package Value heldBefore(Reading)(
     ref Reading reading,
     in Value value,
     in NodeIndex later,
+    in Division division = Division.inOrder,
 ) {
-    return value.isShared && canAssign(reading, later)
-        ? reading.owned(value)
+    if (!value.isShared)
+        return reading.settled(value);
+    const canFail = value.access != Access.direct;
+    const isLoaded = canAssign(reading, later)
+        || (canFail && canStop(reading, later, division));
+    return isLoaded ? reading.owned(value) : value;
+}
+
+
+// Whether the program can show which of the expressions at `first` and `later`
+// runs first. The code uses a variable and a number where they are.
+package bool isOrderSeen(Reading)(
+    ref Reading reading,
+    in NodeIndex first,
+    in NodeIndex later,
+) {
+    const kind = reading.node(first).kind;
+    return Reading.hasCode
+        && kind != Node.Kind.slot && kind != Node.Kind.integer
+        && (canAssign(reading, later)
+            || canStop(reading, later, Division.inOrder));
+}
+
+
+// The operand `value`, whose place counts and not what is there, for use after
+// the code of the expression at `later` ran.
+package Value placedBefore(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex later,
+) {
+    return value.access == Access.behindVariable && canAssign(reading, later)
+        ? value.withFixedAddress(reading.withOwnAddress(value.place))
         : reading.settled(value);
 }
 
@@ -34,9 +102,63 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
     if (!item.assigns)
         return false;
     if (item.kind == Node.Kind.dot)
-        return !isPartOfArray(reading, node);
+        return partType(reading, node).isNull;
     // The parts of an operator say it for the operator.
     return !item.isOperator || anyChild!canAssign(reading, node);
+}
+
+
+// Whether the code of the expression at `node` can end the program or the
+// function in another way than a load from a null pointer does. `division` says
+// if a division counts.
+private bool canStop(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Division division,
+) {
+    bool anyPart() {
+        foreach (child; reading.children(node))
+            if (canStop(reading, child, division))
+                return true;
+        return false;
+    }
+
+    final switch (reading.node(node).kind) with (Node.Kind) {
+        case integer, boolean, null_, otherLiteral, string_, slot, dollar,
+                basicType:
+            return false;
+        case binary, assign:
+            return (division == Division.inOrder && canDivide(reading, node))
+                || anyPart;
+        case unary, conditional, cast_, andAnd, orOr, not, prefixStep,
+                postfixStep, addressOf, dereference:
+            return anyPart;
+        case dot:
+            return partType(reading, node).isNull;
+        // Loading an operand early is right also when nothing can fail.
+        case name, moduleScope, instance, index, slice, call, comma,
+                functionLiteral, missing, arrayLiteral, is_, traits,
+                obsoleteType, qualified, pointer, typeof_, vector:
+        // None of these is an expression.
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, return_, plainName,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
+        case Node.Kind.expression:
+            return true;
+    }
+}
+
+
+// Whether the operator at `node` is a division that can fail. One by a number
+// in the source cannot.
+private bool canDivide(Reading)(ref Reading reading, in NodeIndex node) {
+    const operator = reading.node(node).operator;
+    return (operator == Operator.divide || operator == Operator.modulo)
+        && reading.node(reading.parts!OperandParts(node).right).kind
+            != Node.Kind.integer;
 }
 
 
@@ -51,33 +173,61 @@ private bool anyChild(alias predicate, Reading)(
 }
 
 
-// Whether the expression at `node` has a `$` in it.
+// Whether the expression at `node` has a `$` of the array that it is an index
+// or a bound of. One in an inner index is of the inner array.
 package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
-    return reading.node(node).kind == Node.Kind.dollar
-        || anyChild!hasDollar(reading, node);
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.index || kind == Node.Kind.slice)
+        return hasDollar(reading, reading.firstChild(node));
+    return kind == Node.Kind.dollar || anyChild!hasDollar(reading, node);
 }
 
 
-// Whether `a.b` at `node` is the length or the pointer of an array that is a
-// variable. Another `a.b` can be a call.
-private bool isPartOfArray(Reading)(ref Reading reading, in NodeIndex node) {
+// The type of the expression at `node` when it is a variable, or a field, the
+// length or the pointer of one. Null for each other expression: an `a.b` can
+// also be a call.
+private Nullable!Type partType(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: fieldNamed;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.syntax.identifiers: Identifiers;
-    import snakebite.frontends.syntax.representation: DotParts;
 
     alias WellKnown = Identifiers.WellKnown;
 
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.slot) {
+        const meaning = meaningOf(*elaboration, reading.source, node);
+        return meaning.isLocal
+            ? Nullable!Type(elaboration.locals[meaning.local].type)
+            : Nullable!Type.init;
+    }
+    if (kind != Node.Kind.dot)
+        return Nullable!Type.init;
     const parts = reading.parts!DotParts(node);
+    const base = partType(reading, parts.base);
+    if (base.isNull)
+        return Nullable!Type.init;
+    // `a.b` also goes through a pointer `a`.
+    const holder = elaboration.kindOf(base.get) == TypeTable.Kind.pointer
+        ? elaboration.nextOf(base.get)
+        : base.get;
     const name = reading.source.identifierAt(parts.name);
-    if (name != WellKnown.length_ && name != WellKnown.ptr_)
-        return false;
-    if (reading.node(parts.base).kind != Node.Kind.slot)
-        return false;
-    const base = meaningOf(*reading.elaboration, reading.source, parts.base);
-    if (!base.isLocal)
-        return false;
-    const kind = reading.elaboration
-        .kindOf(reading.elaboration.locals[base.local].type);
-    return kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
+    const holderKind = elaboration.kindOf(holder);
+    if (holderKind.isAggregate) {
+        const field = fieldNamed(*elaboration, holder, name);
+        return field.isNone
+            ? Nullable!Type.init
+            : Nullable!Type(elaboration.field(field).type);
+    }
+    const isArray = holderKind == TypeTable.Kind.dynamicArray
+        || holderKind == TypeTable.Kind.staticArray;
+    if (isArray && name == WellKnown.length_)
+        return Type(BasicType.ulong_).nullable;
+    return isArray && name == WellKnown.ptr_
+        ? elaboration.pointerTo(elaboration.nextOf(holder)).nullable
+        : Nullable!Type.init;
 }

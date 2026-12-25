@@ -177,7 +177,7 @@ private bool isValidNow(Lookup)(
     in Declaration declaration,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.aggregates: hasValidFields, isInItself;
+    import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.declarations: hasValidParameters;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.names: checkMissingName, moduleMeaningAt;
@@ -206,20 +206,19 @@ private bool isValidNow(Lookup)(
         case enumType:
             return hasValidMembers(elaboration, meaning.type);
         case aggregate:
-            return hasValidFields(elaboration, meaning.type)
-                && !isInItself(elaboration, meaning.type);
+            return isValidAggregate(elaboration, meaning.type);
         case alias_, enumConstant, importedName:
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, dollar,
-                obsoleteType, typeKeyword, templateRecord, functionLiteral,
-                foreachForm, missing, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                typeof_, vector, is_, traits, enumMember, field,
-                templateParameter, aliasAssign, staticIf, staticForeach,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord,
+                functionLiteral, foreachForm, missing, variable, uninitialized,
+                compound, expression, if_, while_, do_, for_, return_, comma,
+                assign, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral,
+                qualified, pointer, typeof_, vector, is_, traits, enumMember,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }

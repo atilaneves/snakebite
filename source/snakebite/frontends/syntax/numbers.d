@@ -28,6 +28,9 @@ package(snakebite.frontends) alias NameIndex = Number!"name";
 package(snakebite.frontends) alias IdentifierNumber = Number!"identifier";
 package(snakebite.frontends) alias BlockIndex = Number!"block";
 package(snakebite.frontends) alias LiteralIndex = Number!"literal";
+package(snakebite.frontends) alias StringIndex = Number!"string";
+// The place of the text of a string constant in the texts of one compile.
+package(snakebite.frontends) alias TextIndex = Number!"text";
 // The place of a name among those that a template declares. The parameters of
 // the template are the first ones.
 package(snakebite.frontends) alias MemberSlot = Number!"member";

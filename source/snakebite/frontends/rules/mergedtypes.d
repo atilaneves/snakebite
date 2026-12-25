@@ -48,7 +48,7 @@ package bool isMerged(
             return false;
         }
         case name, parameter, integer, boolean, absent, break_, continue_, slot,
-                plainName, null_, otherLiteral, dollar, obsoleteType,
+                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
                 foreachForm, missing, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
@@ -126,7 +126,7 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
             stopAtKeys(scope_, node);
         }
         case name, parameter, integer, boolean, absent, break_, continue_, slot,
-                plainName, null_, otherLiteral, dollar, obsoleteType,
+                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
                 foreachForm, missing, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
@@ -173,17 +173,17 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                 isInside = true;
                 break;
             case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_, otherLiteral, dollar,
-                    obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, foreachForm, missing, variable,
-                    uninitialized, compound, expression, if_, while_, do_, for_,
-                    return_, comma, assign, conditional, andAnd, orOr, binary,
-                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, moduleScope, dot, instance, arrayLiteral,
-                    typeof_, vector, is_, traits, alias_, enumConstant,
-                    enumType, enumMember, aggregate, field, template_,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_:
+                    continue_, slot, plainName, null_, otherLiteral, string_,
+                    dollar, obsoleteType, typeKeyword, templateRecord,
+                    importedName, functionLiteral, foreachForm, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, return_, comma, assign, conditional, andAnd,
+                    orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                    call, addressOf, dereference, moduleScope, dot, instance,
+                    arrayLiteral, typeof_, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return;
         }
         part = scope_.firstChild(part);

@@ -92,7 +92,7 @@ package Meaning ofType(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.aggregates: hasMember;
+    import snakebite.frontends.rules.aggregates: fieldNamed;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.enums: memberOf;
     import snakebite.frontends.rules.layouts: layoutOf;
@@ -104,7 +104,7 @@ package Meaning ofType(Lookup)(
         if (member != Meaning.unset)
             return member;
     }
-    if (kind.isAggregate && hasMember(elaboration, type, name))
+    if (kind.isAggregate && !fieldNamed(elaboration, type, name).isNone)
         scope_.notImplemented(node, "a member of a struct");
     if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
         const next = elaboration.nextOf(type);

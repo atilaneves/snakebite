@@ -20,7 +20,8 @@ package(snakebite.frontends) Validity parseTemplateBody(
     in TemplateIndex template_,
 ) @safe {
     import snakebite.frontends.syntax.argumentalias: argumentAliasOf;
-    import snakebite.frontends.syntax.declarations: declarationsUntilClose;
+    import snakebite.frontends.syntax.declarations:
+        aggregateOfTemplate, declarationsUntilClose;
     import snakebite.frontends.syntax.functions: literalBody;
 
     const record = parser.template_(template_);
@@ -34,6 +35,8 @@ package(snakebite.frontends) Validity parseTemplateBody(
         const body_ = parser.open(Node.Kind.compound);
         if (record.isFunction)
             parser.statementsUntilClose;
+        else if (record.isAggregate)
+            aggregateOfTemplate(parser, record);
         else
             declarationsUntilClose(parser);
         parser.close(body_);
@@ -286,7 +289,8 @@ package TemplateIndex templateDeclaration(
     templateParameters(parser, record);
 
     // The short forms of `alias` and `enum` have no constraint.
-    if (form == Template.Form.block)
+    const hasBlock = form == Template.Form.block || record.isAggregate;
+    if (hasBlock)
         constraint(parser, record);
     else {
         record.constraint = parser.nextNode;
@@ -298,9 +302,11 @@ package TemplateIndex templateDeclaration(
     else
         parser.typeAt(typeStart.get);
 
-    if (form == Template.Form.block)
+    if (hasBlock) {
+        if (record.isAggregate && parser.token == Token.Kind.semicolon)
+            parser.missing("a struct with no body");
         record.block = templateBlock(parser);
-    else {
+    } else {
         // `enum f(T)(T a) {}` is a function.
         if (parser.token == Token.Kind.parenOpen
                 || parser.token == Token.Kind.braceOpen)

@@ -4,6 +4,7 @@ module snakebite.frontends.rules.expressions;
 private:
 
 
+import snakebite.frontends.rules.arrays: elementsAssignment, literalOf;
 import snakebite.frontends.rules.assignments:
     assignment, compoundAssignment, Kept, step;
 import snakebite.frontends.rules.calls: callValue;
@@ -29,6 +30,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
 
     if (reading.isInvalid)
         return Value.init;
+    const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case integer:
@@ -36,9 +38,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
         case assign:
-            return item.operator == Operator.none
-                ? assignment(reading, node)
-                : compoundAssignment(reading, node);
+            return assigned(reading, node, Kept.newValue);
         case conditional:
             return conditionalValue(reading, node);
         case andAnd, orOr:
@@ -56,7 +56,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case cast_:
             return explicitCast(reading, node);
         case call:
-            return callValue(reading, node);
+            return callValue(reading, node, wanted);
         case comma:
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
@@ -65,11 +65,12 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, slot, dot, index, slice, moduleScope, instance:
+        case name, slot, dot, index, slice, moduleScope, instance, addressOf,
+                dereference:
             return valueOf(reading, entityOf(reading, node), node);
-        case null_, otherLiteral, functionLiteral, missing, addressOf,
-                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector:
+        case null_, otherLiteral, string_, functionLiteral, missing,
+                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
+                pointer, typeof_, vector:
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -81,6 +82,21 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// Writes the assignment at `node` and gives the value that `kept` says.
+package Value assigned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    if (reading.node(node).operator != Operator.none)
+        return compoundAssignment(reading, node, kept);
+    const target = reading.node(reading.firstChild(node));
+    return target.kind == Node.Kind.slice
+        ? elementsAssignment(reading, node)
+        : assignment(reading, node, kept);
 }
 
 
@@ -150,6 +166,11 @@ package Value converted(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
+    if (reading.node(node).kind == Node.Kind.arrayLiteral) {
+        const literal = literalOf(reading, node, type);
+        if (!literal.isNull)
+            return literal.get;
+    }
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     return implicitlyConverted(reading, value, type, node);
 }
@@ -201,8 +222,15 @@ private Value otherConverted(Reading)(
     in Type type,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.rules.strings: convertedText;
+    import snakebite.frontends.rules.typeconversions:
+        conversionOf, Match, withNoQualifiers;
 
+    if (value.isText) {
+        const text = convertedText(reading, value, type, node);
+        if (!text.isNull)
+            return text.get;
+    }
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const from = elaboration.kindOf(value.type);
@@ -211,9 +239,11 @@ private Value otherConverted(Reading)(
     if (match == Match.none) {
         // A new value can become `immutable`, a constant can become an enum,
         // and a slice with a known length a static array.
-        const isUnknown = from == to || to == TypeTable.Kind.enum_
-            || to == TypeTable.Kind.struct_ || to == TypeTable.Kind.union_
+        const isUnknown = to == TypeTable.Kind.enum_
             || to == TypeTable.Kind.staticArray
+            || (from == to
+                && withNoQualifiers(*elaboration, value.type)
+                    == withNoQualifiers(*elaboration, type))
             || (from == TypeTable.Kind.staticArray && !value.hasAddress);
         if (isUnknown && !value.type.isAny(BasicType.void_))
             reading.notImplemented(node, "this conversion of a value");
@@ -301,6 +331,7 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
 
     const parts = reading.parts!CastParts(node);
     const type = typeAt(*reading.elaboration, reading.source, parts.type);
@@ -318,6 +349,14 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         auto same = value.reinterpreted(type.get);
         same.addressable = value.addressable.doubted;
         return same;
+    }
+    if (type.get.isAny(BasicType.bool_) && isPointerOrNull(reading, value))
+        return castTo(reading, value.asWord, BasicType.bool_);
+    if (isPointerOrNull(reading, value) && reading.elaboration
+            .kindOf(type.get) == TypeTable.Kind.pointer) {
+        // It says that the memory has values of another type.
+        reading.findings.isSafe = false;
+        return value.reinterpreted(type.get);
     }
     const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;
     if (!value.isInteger || !isInteger)

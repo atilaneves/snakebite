@@ -25,6 +25,7 @@ import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler,
 import snakebite.language.traversal.lowering: LoweringVisitor;
 import snakebite.language.operators.comparison:
     IdentityPlan, identityPlan, ComparisonPlan, comparisonPlan;
+import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.language.control.condition:
     IfPlan, LogicalPlan, isPlainCondition, isPlainPlace, isRealFloatType;
 import snakebite.language.control.cases:
@@ -955,7 +956,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opBitAnd, opBitOr, opCall, opCallIndirectWindowFrame,
         opCallIndirectWindowIndirect, opCallIndirectWindowDiscard, opCastAs,
         opCastFixedAs, opCastWidenSigned, opCastWidenUnsigned, opComplement,
-        opAlloca, opArrayEqual, opComplex, opComplexNegate, opConstant, opCopy,
+        opAlloca, opComplex, opComplexNegate, opConstant, opCopy,
         opLoadThenCopy, opThenReturn, opEqual, opFloatAbs, opFloatAdd,
         opFloatDivide, opFloatEqual, opFloatGreaterOrEqual, opFloatGreaterThan,
         opFloatLessOrEqual, opFloatLessThan, opFloatModulo, opFloatMultiply,
@@ -965,8 +966,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opLessThanUnsigned, opLoadBitfield, opLoadIndirect, opMultiply,
         opNegate, opNotEqual, opRangeEnd, opTemporaryArm, opTemporaryArmAddress,
         opTemporaryBegin, opTemporaryEnd, opTemporaryRegister,
-        opTemporarySuspend, opSliceCopy, opSliceFill, opSlicesConform,
-        opStaticAddress, opStaticArrayEqual, opStaticLoad, opStaticStore,
+        opTemporarySuspend, opStaticAddress, opStaticLoad, opStaticStore,
         opStoreBitfield, opStoreIndirect, opSubtract, opThrow, opZero,
         opTlsAddress, opTlsLoad, opTlsStore;
     import snakebite.language.checks: FailurePlan;
@@ -3570,17 +3570,23 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         in Loc loc,
     ) {
         import snakebite.language.checks: boundsPlanOf, FailurePlan;
-        import snakebite.native.value: arrayValueSize;
 
         const plan = boundsPlanOf(_bytecode.checks, _function);
-        if (plan.kind != FailurePlan.Kind.ignore) {
-            const conforms = reserveTemp(sliceFacts);
-            emit(&opCopy, conforms, to, arrayValueSize);
-            emit(&opSlicesConform, conforms, from, elementSize);
-            compileBoundsHook(conforms, BoundsCheck.sliceCopy, null, loc);
-        }
-
-        emit(&opSliceCopy, to, from, elementSize);
+        if (plan.kind == FailurePlan.Kind.ignore)
+            return _code.copyElements(to, from, elementSize);
+        const conforms = reserveTemp(sliceFacts);
+        _code.copyConformingElements(
+            to,
+            from,
+            elementSize,
+            conforms,
+            () => compileBoundsHook(
+                conforms,
+                BoundsCheck.sliceCopy,
+                /*extraArgs*/ null,
+                loc,
+            ),
+        );
     }
 
     // dmd's `blockAssign` gives `v` the element type, even when the
@@ -3593,7 +3599,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             loadSliceDescriptor(resolvedTarget, typeFacts(target.type));
         const valueOffset = reserveTemp(elementFacts);
         evalInto(expression.e2, valueOffset, elementFacts.size);
-        emit(&opSliceFill, destSliceOffset, valueOffset, elementFacts.size);
+        _code.fillElements(destSliceOffset, valueOffset, elementFacts.size);
     }
 
     // Resolve the target before evaluating the right operand. DMD's
@@ -7452,9 +7458,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         import snakebite.frontend.ast: EXP;
         import snakebite.native.value: arrayValueSize;
 
-        if (plan.skipCompare) {
-            emit(&opConstant, destOffset,
-                addConstant(expression.op == EXP.identity ? 1 : 0), 1);
+        const isNegated = expression.op == EXP.notIdentity;
+        if (plan.equality.kind == EqualityPlan.Kind.equal) {
+            _code.compareValues(
+                plan.equality,
+                destOffset,
+                destOffset,
+                isNegated,
+            );
             return;
         }
 
@@ -7493,9 +7504,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             evalInto(expression.e1, leftOffset, facts.size);
             evalInto(expression.e2, rightOffset, facts.size);
         }
-        emit(&opStaticArrayEqual, leftOffset, rightOffset, plan.width);
-        if (expression.op == EXP.notIdentity)
-            _code.reduceToNot(leftOffset, bool.sizeof);
+        _code.compareValues(plan.equality, leftOffset, rightOffset, isNegated);
         _code.copyValue(destOffset, leftOffset, 1);
     }
 
@@ -7528,9 +7537,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const rightOffset = reserveTemp(arrayFacts);
         evalArrayValueInto(expression.e2, rightOffset);
 
-        emit(&opArrayEqual, leftOffset, rightOffset, plan.elementSize);
-        if (expression.op == EXP.notEqual)
-            _code.reduceToNot(leftOffset, bool.sizeof);
+        _code.compareValues(
+            EqualityPlan.ofSlices(plan.elementSize),
+            leftOffset,
+            rightOffset,
+            /*isNegated*/ expression.op == EXP.notEqual,
+        );
         _code.copyValue(destOffset, leftOffset, 1);
     }
 
@@ -7587,15 +7599,12 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const rightOffset = reserveTemp(rightFacts);
         evalInto(expression.e2, rightOffset, rightFacts.size);
 
-        if (leftFacts.size != rightFacts.size) {
-            emit(&opConstant, destOffset,
-                addConstant(expression.op == EXP.notEqual), 1);
-            return;
-        }
-
-        emit(&opStaticArrayEqual, leftOffset, rightOffset, leftFacts.size);
-        if (expression.op == EXP.notEqual)
-            _code.reduceToNot(leftOffset, bool.sizeof);
+        _code.compareValues(
+            EqualityPlan.ofArrays(leftFacts.size, rightFacts.size),
+            leftOffset,
+            rightOffset,
+            /*isNegated*/ expression.op == EXP.notEqual,
+        );
         _code.copyValue(destOffset, leftOffset, 1);
     }
 

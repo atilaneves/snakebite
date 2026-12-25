@@ -18,6 +18,7 @@ import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.ffi.callplan: CallPlan;
 import snakebite.language.layout.slots: SlotLayout;
+import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.language.operators.integral: ShiftPlan;
 import snakebite.memory.arrays: Arrays;
 import snakebite.native.address: Address, Target;
@@ -434,13 +435,14 @@ package(snakebite) struct CodeWriter {
         );
     }
 
-    // Copies a value in the frame, unless it is in its place already.
+    // Copies a value, unless it is in its place in the frame already. A copy to
+    // its own place behind a pointer stays: it fails when the pointer is null.
     package(snakebite) void copyValue(
         in size_t destination,
         in size_t source,
         in size_t width,
     ) {
-        if (destination != source)
+        if (destination != source || !isInFrame(destination))
             emit(&opCopy, destination, source, width);
     }
 
@@ -523,6 +525,71 @@ package(snakebite) struct CodeWriter {
         emit(&opLogicalNot, place, unused, width);
     }
 
+    // Replaces the first byte at `left` with the answer whether the values
+    // there and at `right` are equal, as `plan` says, or are not when
+    // `isNegated`.
+    package(snakebite) void compareValues(
+        in EqualityPlan plan,
+        in size_t left,
+        in size_t right,
+        in bool isNegated,
+    ) {
+        final switch (plan.kind) with (EqualityPlan.Kind) {
+            case equal, different: {
+                const answer = (plan.kind == equal) != isNegated;
+                emit(&opConstant, left, addConstant(answer), bool.sizeof);
+                return;
+            }
+            case bytes:
+                emit(&opStaticArrayEqual, left, right, plan.size);
+                break;
+            case elements:
+                emit(&opArrayEqual, left, right, plan.size);
+                break;
+        }
+        if (isNegated)
+            reduceToNot(left, bool.sizeof);
+    }
+
+    // Copies the elements of the slice at `source` to those of the one at
+    // `target` when D permits it: they have one length and no common memory.
+    // The byte at `conforms`, where there is space for a slice, then says yes.
+    // `check` writes the code that does not go on when it says no.
+    package(snakebite) void copyConformingElements(Check)(
+        in size_t target,
+        in size_t source,
+        in size_t elementSize,
+        in size_t conforms,
+        scope Check check,
+    ) {
+        import snakebite.native.value: arrayValueSize;
+
+        copyValue(conforms, target, arrayValueSize);
+        emit(&opSlicesConform, conforms, source, elementSize);
+        check();
+        copyElements(target, source, elementSize);
+    }
+
+    // Copies the elements of the slice at `source` to those of the one at
+    // `target`, with no check.
+    package(snakebite) void copyElements(
+        in size_t target,
+        in size_t source,
+        in size_t elementSize,
+    ) {
+        emit(&opSliceCopy, target, source, elementSize);
+    }
+
+    // Copies the `elementSize` bytes at `value` to each element of the slice at
+    // `target`.
+    package(snakebite) void fillElements(
+        in size_t target,
+        in size_t value,
+        in size_t elementSize,
+    ) {
+        emit(&opSliceFill, target, value, elementSize);
+    }
+
     // The place of the bytes at `displacement` after the ones at `place`.
     package(snakebite) static size_t placeAfter(
         in size_t place,
@@ -537,6 +604,24 @@ package(snakebite) struct CodeWriter {
         @safe @nogc nothrow pure
     {
         return indirectStorage(slot);
+    }
+
+    // `place`, which is at or after an address in a frame slot that the program
+    // can change, as a place whose address the program cannot change.
+    package(snakebite) size_t withOwnAddress(in size_t place)
+    in (!isInFrame(place))
+    {
+        const slot = reserveTemporary(TypeFacts.pointer);
+        copyValue(slot, addressSlotOf(place), size_t.sizeof);
+        return withAddressSlot(place, slot);
+    }
+
+    // Whether `place` is in the frame, and not at an address that the frame
+    // has.
+    package(snakebite) static bool isInFrame(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        return place.isFrameOperand;
     }
 
     // Writes the address of `place` to the frame at `destination`.
@@ -575,6 +660,14 @@ package(snakebite) struct CodeWriter {
 
     package(snakebite) void loadWord(in size_t destination, in long value) {
         emit(&opConstant, destination, addConstant(value), size_t.sizeof);
+    }
+
+    // Writes `address`, a fixed one, to the frame at `destination`.
+    package(snakebite) void loadFixedAddress(
+        in size_t destination,
+        in Address address,
+    ) {
+        emit(&opConstant, destination, addConstant(address), size_t.sizeof);
     }
 
     // Writes the address of the element `index`, whose size is `stride`, to the
@@ -781,7 +874,7 @@ package(snakebite) struct CodeWriter {
         // It is in the frame only when the instruction cannot write the place
         // of the result of the function.
         const place = code.nextStorage(facts);
-        placeResult(instruction, place);
+        placeResult(instruction, place, facts);
         if (returnsInPlace(place, facts.size)) {
             returnVoid;
             return;
@@ -940,12 +1033,28 @@ package(snakebite) struct CodeWriter {
 
     // Gives the result of `instruction`, which waits for it, the place
     // `destination`. Nothing read or wrote that place after the instruction.
+    // `facts` is of that result.
     package(snakebite) void placeResult(
         in size_t instruction,
         in size_t destination,
+        in TypeFacts facts,
     ) {
         if (_isAbandoned)
             return;
+        // A call takes the address 0 for a result that nothing uses, and a
+        // write through a null pointer has to fail. An instruction before the
+        // last one can run before the frame has the address.
+        const isDirect = isInFrame(destination)
+            || destination == discardResult
+            || (instruction == lastInstruction
+                && code.instructions.data[instruction].handler
+                    !is windowCallHandler(noPlace));
+        if (!isDirect) {
+            const result = reserveTemporary(facts);
+            placeResult(instruction, result, facts);
+            copyValue(destination, result, facts.size);
+            return;
+        }
         // `auto`: it gets its destination.
         auto waiting = &code.instructions.data[instruction];
         if (waiting.destination != noPlace)
@@ -969,14 +1078,117 @@ package(snakebite) struct CodeWriter {
         placeResult(
             instruction,
             isCall ? discardResult : reserveTemporary(facts),
+            facts,
         );
+    }
+
+    // A place in the code: the instructions before it, and their records.
+    package(snakebite) struct Position {
+        private size_t _numInstructions;
+        private size_t _numRelocs;
+
+        private Position opBinary(string op)(in Position other) const
+        if (op == "+" || op == "-")
+        {
+            return mixin("Position(_numInstructions ", op,
+                " other._numInstructions, _numRelocs ", op,
+                " other._numRelocs)");
+        }
+    }
+
+    package(snakebite) Position position() const @safe @nogc nothrow pure {
+        return Position(numInstructions, code.relocs.length);
+    }
+
+    // The code of one part of an expression.
+    package(snakebite) struct Part {
+        package(snakebite) Position first;
+        package(snakebite) Position end;
+
+        // Where the part is after `exchange` moved the code of `before`, which
+        // was before it, to a place after it.
+        package(snakebite) Part without(in Part before) const {
+            const moved = before.end - before.first;
+            return Part(first - moved, end - moved);
+        }
+    }
+
+    // Exchanges the code from `first` to `middle` with the code from there to
+    // the end. Each of the two is complete: it jumps only to its own code or to
+    // its end, no result in it waits for a place, and nothing outside jumps
+    // into it. Returns where the first one starts now.
+    package(snakebite) Position exchange(
+        in Position first,
+        in Position middle,
+    ) {
+        import std.algorithm.mutation: bringToFront;
+
+        const end = position;
+        const boundary = first + (end - middle);
+        if (first == middle || middle == end)
+            return boundary;
+        const early = Part(first, middle);
+        const late = Part(middle, end);
+        shift(early, early, boundary);
+        shift(late, late, first);
+        bringToFront(
+            code.instructions.data
+                [first._numInstructions .. middle._numInstructions],
+            code.instructions.data[middle._numInstructions .. $],
+        );
+        bringToFront(
+            code.relocs[first._numRelocs .. middle._numRelocs],
+            code.relocs[middle._numRelocs .. $],
+        );
+        if (_callsEnd > first._numInstructions)
+            _callsEnd = numInstructions;
+        // A jump to the end of a part can go to the end of the code now.
+        _lastTarget = numInstructions;
+        return boundary;
+    }
+
+    // Writes the code of `part` again: the program runs it a second time and
+    // gets its results in the same places. The part is complete, as for
+    // `exchange`, and has no call.
+    package(snakebite) void repeat(in Part part) {
+        const start = position;
+        if (part.first == part.end)
+            return;
+        foreach (i; part.first._numInstructions .. part.end._numInstructions)
+            code.instructions ~= code.instructions[i];
+        foreach (i; part.first._numRelocs .. part.end._numRelocs)
+            if (code.relocs[i].place.section == Place.Section.instruction)
+                code.relocs ~= code.relocs[i];
+        shift(Part(start, position), part, start);
+        _lastTarget = numInstructions;
+    }
+
+    // Makes the code in `part`, which was written at `origin`, right for a
+    // place that starts at `destination`.
+    private void shift(in Part part, in Part origin, in Position destination) {
+        const from = origin.first._numInstructions;
+        const end = origin.end._numInstructions;
+        const to = destination._numInstructions;
+        foreach (ref instruction; code.instructions.data
+                [part.first._numInstructions .. part.end._numInstructions]) {
+            // `auto`: it gets the target.
+            auto target = branchTargetField(instruction);
+            if (target is null)
+                continue;
+            if (*target < from || *target > end)
+                internalFailure("a jump leaves the code that moves");
+            *target = *target - from + to;
+        }
+        foreach (ref reloc; code.relocs
+                [part.first._numRelocs .. part.end._numRelocs])
+            if (reloc.place.section == Place.Section.instruction)
+                reloc.place.index = reloc.place.index - from + to;
     }
 
     // How much code there is, to take back what comes after it.
     package(snakebite) struct Mark {
-        private size_t _numInstructions;
+        package(snakebite) Position position;
         private size_t _numCallSites;
-        private size_t _numRelocs;
         private size_t _lastTarget;
         private size_t _returnSlot;
     }
@@ -984,9 +1196,8 @@ package(snakebite) struct CodeWriter {
     package(snakebite) Mark mark() @safe @nogc nothrow pure {
         _lastMark = numInstructions;
         return Mark(
-            numInstructions,
+            position,
             code.callSites.data.length,
-            code.relocs.length,
             _lastTarget,
             _returnSlot,
         );
@@ -1000,14 +1211,14 @@ package(snakebite) struct CodeWriter {
         import std.algorithm.comparison: min;
 
         foreach (ref instruction; code.instructions.data
-                [mark._numInstructions .. $])
+                [mark.position._numInstructions .. $])
             _numUnplaced -= instruction.destination == noPlace;
-        code.instructions.truncate(mark._numInstructions);
-        _callsEnd = min(_callsEnd, mark._numInstructions);
+        code.instructions.truncate(mark.position._numInstructions);
+        _callsEnd = min(_callsEnd, mark.position._numInstructions);
         _lastTarget = mark._lastTarget;
         _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);
-        code.relocs = code.relocs[0 .. mark._numRelocs];
+        code.relocs = code.relocs[0 .. mark.position._numRelocs];
     }
 
     // What a complete function holds in addition to its code.

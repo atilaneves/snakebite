@@ -99,6 +99,17 @@ private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
 }
 
 
+// `type` with no qualifier in any part of it.
+package Type withNoQualifiers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    enum all = cast(Qualifiers) (Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.shared_ | Qualifiers.inout_);
+    return elaboration.without(type, all);
+}
+
+
 package bool isFloating(in BasicType type) @safe @nogc nothrow pure {
     return type >= BasicType.float_ && type <= BasicType.real_;
 }
@@ -186,23 +197,25 @@ private Match ofAggregate(Lookup)(
     in Type from,
     in Type to,
 ) {
-    import snakebite.frontends.rules.aggregates:
-        checkFields, fieldTypes, isInItself;
+    import snakebite.frontends.rules.aggregates: Aggregate, demandFields;
+    import snakebite.frontends.rules.layouts: measure;
     import std.algorithm.comparison: min;
 
     if (from.unqualified != to.unqualified) {
         // An `alias this` can convert it.
-        checkFields(elaboration, from);
+        demandFields(elaboration, from);
         return Match.none;
     }
     if (canQualify(from.qualifiers, to.qualifiers))
         return Match.qualifies;
-    if (isInItself(elaboration, from))
+    const aggregate = demandFields(elaboration, from);
+    if (measure(elaboration, from) == Aggregate.LayoutState.endless)
         return Match.none;
     const isUnion = elaboration.kindOf(from) == TypeTable.Kind.union_;
     // `auto`: each field can make it worse.
     auto result = Match.qualifies;
-    foreach (field; fieldTypes(elaboration, from)) {
+    foreach (index; aggregate.indices) {
+        const field = elaboration.field(index).type;
         const source = elaboration.qualified(field, from.qualifiers);
         const target = elaboration.qualified(field, to.qualifiers);
         result = min(result, conversionOf(elaboration, source, target));

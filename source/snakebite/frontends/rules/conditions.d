@@ -10,18 +10,22 @@ import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
 import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
-    castRange, castTo, expression, lastOperand, operand;
+    anyOperand, castRange, castTo, expression;
+import snakebite.frontends.rules.equality: comparisonOfOthers;
 import snakebite.frontends.rules.operators:
-    BoolOperands, comparisonOf, foldedOperands, isComparison, operandsOf;
+    BoolOperands, comparisonOf, foldedOperands, isComparison, Operands,
+    operandsOf, unified, wordsOf;
+import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
-import snakebite.frontends.rules.types: commonType, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.types: commonTypeOfArms, factsOf, promoted;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
     Addressable, Assignment, Conversions, doubted, Owner, Truth, truthOf,
     Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, Node, OperandParts, Qualifiers;
+import snakebite.native.value: TypeFacts;
 
 
 // What D knows of a condition after it folded the constants.
@@ -37,9 +41,17 @@ package struct Condition {
 }
 
 
+// The value of the condition at `node` as an integer, whose place stays when
+// more code is written.
+package Value conditionAt(Reading)(ref Reading reading, in NodeIndex node) {
+    const value = anyOperand(reading, node);
+    return reading.settled(asCondition(reading, value, node));
+}
+
+
 package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = reading.firstChild(node);
-    const value = lastOperand(reading, operand);
+    const value = conditionAt(reading, operand);
     checkCondition(reading, value);
     if (reading.isInvalid)
         return Value.init;
@@ -101,7 +113,7 @@ package Condition branchOn(Reading)(
     if (item.kind == Node.Kind.binary && item.operator.isComparison)
         return branchOnComparison(reading, node, jumpWhen, jumps);
 
-    const value = lastOperand(reading, node);
+    const value = conditionAt(reading, node);
     checkCondition(reading, value, place);
     if (reading.isInvalid)
         return Condition.init;
@@ -208,7 +220,7 @@ private Condition branchOnLogical(Reading)(
 // operands after the one that decides. It folds each of the others at once.
 private Value decided(Reading)(ref Reading reading, in NodeIndex node) {
     Value truthAt(in NodeIndex operandNode) {
-        const value = operand(reading, operandNode);
+        const value = conditionAt(reading, operandNode);
         checkCondition(reading, value);
         return castTo(reading, value, BasicType.bool_);
     }
@@ -338,9 +350,16 @@ private Condition branchOnComparison(Reading)(
 
     const operator = reading.node(node).operator;
     // `auto`: a constant on the left goes to the right.
-    auto operands = operandsOf(reading, node, BoolOperands.kept);
+    auto operands = operandsOf(reading, node);
     if (reading.isInvalid)
         return Condition.init;
+    const words = wordsOf(reading, node, operands);
+    if (!words.isNull)
+        operands = words.get;
+    else if (!operands.areIntegers)
+        return branchOnOthers(reading, node, operands, jumpWhen, jumps);
+    else
+        operands = unified(reading, operands, BoolOperands.kept);
     if (operands.areConstant)
         return Condition.of(foldedOperands(reading, operator, operands));
 
@@ -371,6 +390,27 @@ private Condition branchOnComparison(Reading)(
 }
 
 
+// As `branchOn`, for a comparison of `operands` that are arrays or structs.
+private Condition branchOnOthers(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+    in bool jumpWhen,
+    ref CodeWriter.PendingJumps jumps,
+) {
+    const value = comparisonOfOthers(reading, node, operands);
+    if (reading.isInvalid)
+        return Condition.init;
+    if (value.isConstant)
+        return Condition.of(value);
+    reading.addPending(
+        jumps,
+        reading.branch(jumpWhen, value.place, bool.sizeof),
+    );
+    return Condition.init;
+}
+
+
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.source.reads == Reads.whatDecides)
@@ -389,13 +429,14 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const left = branchOnLeft(reading, node, end);
     // Reads the right operand, and converts it.
     Value rightValue() {
-        const value = expression(reading, rightNode);
+        const read = expression(reading, rightNode);
         // One that gives nothing makes the whole expression give nothing.
-        if (!reading.isInvalid && !value.isInteger)
+        if (!reading.isInvalid && !read.isUsable)
             reading.notImplemented(
                 rightNode,
-                "an operand of `&&` or `||` that is not an integer",
+                "an operand of `&&` or `||` that has no value",
             );
+        const value = asCondition(reading, read, rightNode);
         checkCondition(reading, value);
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
@@ -458,7 +499,11 @@ package Value conditionalValue(Reading)(
     // An arm with no value has no place. Nor has `null`, whose type here
     // depends on the other arm.
     size_t place;
-    if (first.isUsable && !isNull) {
+    const isInMemory = first.isUsable && isMemory(reading, first);
+    if (isInMemory) {
+        place = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadAddress(place, reading.placeOf(first));
+    } else if (first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
@@ -477,11 +522,17 @@ package Value conditionalValue(Reading)(
     if (!first.isInteger || !second.isInteger) {
         if (isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
-        const arm = Value.ofPlace(place, first.type);
+        const arm = isInMemory
+            ? Value.ofStorage(CodeWriter.placeBehind(place), first.type)
+                .withFixedAddress(CodeWriter.placeBehind(place))
+            : Value.ofPlace(place, first.type);
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
-        reading.store(second, place);
+        if (isInMemory)
+            reading.loadAddress(place, reading.placeOf(second));
+        else
+            reading.store(second, place);
         reading.resolveHere(afterFirst);
         return value;
     }
@@ -519,6 +570,15 @@ package Value conditionalValue(Reading)(
     reading.store(castTo(reading, storedFirst, type), resultPlace);
     reading.resolveHere(end);
     return result;
+}
+
+
+// Whether a `?:` with the arm `first` gives the place of the arm, and not a
+// copy of the value (`addressElem` of `e2ir.d`): what runs after it can change
+// the value.
+private bool isMemory(Reading)(ref Reading reading, in Value first) {
+    const kind = reading.elaboration.kindOf(first.type);
+    return kind.isAggregate || kind == TypeTable.Kind.staticArray;
 }
 
 
@@ -662,7 +722,7 @@ private Type choiceType(Reading)(
     if (first.type == second.type)
         return first.type;
     if (first.basic != second.basic)
-        return Type(commonType(first.basic, second.basic));
+        return Type(commonTypeOfArms(first.basic, second.basic));
     final switch (first.basic) with (BasicType) {
         case bool_:
             return Type(bool_);

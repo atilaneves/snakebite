@@ -12,9 +12,10 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
     ImportIndex, LiteralIndex, MemberSlot, NameIndex, NodeIndex,
-    TemplateIndex;
+    StringIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.source: Source;
+import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
 import snakebite.frontends.syntax.versions: Versions;
 
@@ -43,12 +44,12 @@ package(snakebite.frontends) enum BasicType : ubyte {
 }
 
 
-// Whether the type is `void`, `bool` or an integer type: the types that the
-// rules for functions have.
+// Whether the type is `void`, `bool`, an integer type or a character type: the
+// basic types that the rules for functions have.
 package(snakebite.frontends) bool isOfFunctions(in BasicType type)
     @safe @nogc nothrow pure
 {
-    return type <= BasicType.ulong_;
+    return type <= BasicType.dchar_;
 }
 
 
@@ -104,6 +105,9 @@ package(snakebite.frontends) enum Operator : ubyte {
     greaterOrEqual,
     equal,
     notEqual,
+    // `is` and `!is`.
+    identical,
+    notIdentical,
     concatenate,
     // Of one operand.
     negate,
@@ -130,7 +134,8 @@ package(snakebite.frontends) struct Node {
         plainName,       // `name`: no scope is searched for it, as after a
                          // `.` and in a declaration
         null_,
-        otherLiteral,    // a string, character or floating point literal
+        otherLiteral,    // a floating point literal
+        string_,         // `string_`
         dollar,
         obsoleteType,    // `cent` or `ucent`: a keyword that names no type
         typeKeyword,     // `typeKeyword`
@@ -236,6 +241,12 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.integer, type, literal.value);
     }
 
+    package static Node ofString(in StringIndex string_)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.string_, /*small*/ 0, string_.value);
+    }
+
     package static Node ofBoolean(in bool truth) @safe @nogc nothrow pure {
         return Node(Kind.boolean, /*small*/ 0, truth);
     }
@@ -338,7 +349,7 @@ package(snakebite.frontends) struct Node {
         final switch (kind) with (Kind) {
             case basicType, name, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_,
-                    otherLiteral, dollar, obsoleteType, typeKeyword,
+                    otherLiteral, string_, dollar, obsoleteType, typeKeyword,
                     templateRecord, importedName, functionLiteral,
                     foreachForm, missing:
                 return false;
@@ -469,16 +480,16 @@ package(snakebite.frontends) struct Node {
             case binary, unary, conditional, cast_, andAnd, orOr, not:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_, otherLiteral, dollar,
-                    obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, foreachForm, missing, variable,
-                    uninitialized, compound, expression, if_, while_, do_, for_,
-                    return_, comma, assign, prefixStep, postfixStep, call,
-                    addressOf, dereference, moduleScope, dot, instance, index,
-                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                    is_, traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    continue_, slot, plainName, null_, otherLiteral, string_,
+                    dollar, obsoleteType, typeKeyword, templateRecord,
+                    importedName, functionLiteral, foreachForm, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, return_, comma, assign, prefixStep, postfixStep,
+                    call, addressOf, dereference, moduleScope, dot, instance,
+                    index, slice, arrayLiteral, qualified, pointer, typeof_,
+                    vector, is_, traits, alias_, enumConstant, enumType,
+                    enumMember, aggregate, field, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -509,16 +520,17 @@ package(snakebite.frontends) struct Node {
             case is_:
                 return ConditionForm.is_;
             case basicType, name, parameter, integer, absent, break_, continue_,
-                    slot, plainName, null_, otherLiteral, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, return_, comma, assign,
-                    binary, unary, prefixStep, postfixStep, cast_, call,
-                    addressOf, dereference, moduleScope, dot, instance, index,
-                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                    traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    slot, plainName, null_, otherLiteral, string_, dollar,
+                    obsoleteType, typeKeyword, templateRecord, importedName,
+                    functionLiteral, foreachForm, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    return_, comma, assign, binary, unary, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, typeof_, vector, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -569,18 +581,18 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     {
         final switch (kind) with (Kind) {
-            case alias_, enumConstant, template_, importedName:
+            case alias_, enumConstant, template_, importedName, aggregate:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_, otherLiteral, dollar,
-                    obsoleteType, typeKeyword, templateRecord, functionLiteral,
-                    foreachForm, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, return_, comma, assign,
-                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                    postfixStep, cast_, call, addressOf, dereference,
-                    moduleScope, dot, instance, index, slice, arrayLiteral,
-                    qualified, pointer, typeof_, vector, is_, traits, enumType,
-                    enumMember, aggregate, field, templateParameter,
+                    continue_, slot, plainName, null_, otherLiteral, string_,
+                    dollar, obsoleteType, typeKeyword, templateRecord,
+                    functionLiteral, foreachForm, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    return_, comma, assign, conditional, andAnd, orOr, binary,
+                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, index, slice,
+                    arrayLiteral, qualified, pointer, typeof_, vector, is_,
+                    traits, enumType, enumMember, field, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
@@ -604,9 +616,15 @@ package(snakebite.frontends) struct Node {
     // template.
     package void becomeTemplate() @safe @nogc nothrow pure
     in (kind == Kind.alias_ || kind == Kind.enumConstant
-        || kind == Kind.template_)
+        || kind == Kind.template_ || kind == Kind.aggregate)
     {
         kind = Kind.template_;
+    }
+
+    private StringIndex string_() const @safe @nogc nothrow pure
+    in (kind == Kind.string_)
+    {
+        return StringIndex(_operand);
     }
 
     private LiteralIndex literal() const @safe @nogc nothrow pure
@@ -776,6 +794,7 @@ package(snakebite.frontends) struct AggregateParts {
 package(snakebite.frontends) struct FieldParts {
     package(snakebite.frontends) NodeIndex type;
     package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex initializer; // can be absent
 }
 
 
@@ -978,6 +997,10 @@ package(snakebite.frontends) struct Template {
         constant,
         // `alias x(T) = value;`
         alias_,
+        // `struct x(T) {}` and `union x(T) {}`: the body of the template has
+        // the declaration of the type, and the block has the fields.
+        struct_,
+        union_,
     }
 
     package(snakebite.frontends) Form form;
@@ -1008,7 +1031,8 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) FunctionAttributes attributes;
     // Of the forms `constant` and `alias_`.
     package(snakebite.frontends) NodeIndex value;
-    // Of the form `block`, or the body of a function. None for a function with
+    // Of the form `block`, of a struct or a union, or the body of a function.
+    // None for a function with
     // no body.
     package(snakebite.frontends) BlockIndex block;
     package(snakebite.frontends) uint numSlots;
@@ -1021,6 +1045,12 @@ package(snakebite.frontends) struct Template {
     // Its names in `Representation`.
     private uint _firstName;
     private uint _numNames;
+
+    package(snakebite.frontends) bool isAggregate() const
+        @safe @nogc nothrow pure
+    {
+        return form == Form.struct_ || form == Form.union_;
+    }
 
     package(snakebite.frontends) bool isFunction() const
         @safe @nogc nothrow pure
@@ -1137,6 +1167,16 @@ package(snakebite.frontends) struct Block {
 }
 
 
+// A string literal of the source.
+private struct String {
+    // Where its text is in the texts of all of them.
+    private uint start;
+    private uint length;
+    // The type of its characters when a letter after it names one, or `void`.
+    private BasicType postfix;
+}
+
+
 package(snakebite.frontends) struct Representation {
     package(snakebite.frontends) Source source;
     private Column!(Node, NodeIndex) _nodes;
@@ -1145,6 +1185,9 @@ package(snakebite.frontends) struct Representation {
     private Column!(uint, NodeIndex) _positions;
     private Column!(IdentifierNumber, NameIndex) _names;
     private Column!(ulong, LiteralIndex) _literals;
+    private Column!(String, StringIndex) _strings;
+    // The texts of the string literals, one after the other.
+    private Column!char _text;
     private Column!(Block, BlockIndex) _blocks;
     private Column!(Declaration, DeclarationIndex) _declarations;
     // The first declaration of the module with each name.
@@ -1563,6 +1606,35 @@ package(snakebite.frontends) struct Representation {
         return _literals.put(value);
     }
 
+    // Adds the string literal `literal`. The result says if it is one.
+    package StringLiteral addString(
+        in char[] literal,
+        out StringIndex index,
+    ) @safe pure {
+        import snakebite.frontends.syntax.textliterals: readString;
+
+        const start = _text.length;
+        const read = readString(literal, _text);
+        index = _strings.put(String(start, _text.length - start, read.postfix));
+        return read;
+    }
+
+    // The text of the string literal `node`, in UTF-8.
+    package(snakebite.frontends) const(char)[] stringOf(in Node node) const
+        @safe @nogc nothrow pure
+    {
+        const string_ = _strings[node.string_];
+        return _text.items[string_.start .. string_.start + string_.length];
+    }
+
+    // The type of the characters that a letter after the string literal `node`
+    // names, or `void`.
+    package(snakebite.frontends) BasicType postfixOf(in Node node) const
+        @safe @nogc nothrow pure
+    {
+        return _strings[node.string_].postfix;
+    }
+
     // The value of the integer literal `node`.
     package(snakebite.frontends) ulong valueOf(in Node node) const
         @safe @nogc nothrow pure
@@ -1681,23 +1753,6 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         return _nodes.items[index.value .. after(index).value];
-    }
-
-    // The text between the quotation marks of the literal `node`, or null for
-    // a literal of another form or with an escape sequence.
-    package(snakebite.frontends) string plainTextOf(in NodeIndex node) const
-        @safe @nogc nothrow pure
-    {
-        const start = _positions[node];
-        if (source.text[start] != '"')
-            return null;
-        foreach (length, c; source.text[start + 1 .. $]) {
-            if (c == '\\' || c == '\n')
-                return null;
-            if (c == '"')
-                return source.text[start + 1 .. start + 1 + length];
-        }
-        return null;
     }
 
     package(snakebite.frontends) noreturn notImplemented(

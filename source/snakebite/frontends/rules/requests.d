@@ -9,10 +9,11 @@ import snakebite.frontends.rules.elaboration:
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.overloads: Arguments;
+import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Node, Template, TemplateParameterParts;
+    Node, Qualifiers, Template, TemplateParameterParts;
 import std.typecons: Nullable;
 
 
@@ -67,6 +68,11 @@ package Meaning calledMeaning(Lookup)(
         // dmd replaces `true ? a : b` with one of its arms.
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
             checkSlice(elaboration, scope_, argument.node, symbol);
+        const value = argument.value;
+        const isNewArray = value.isConstant
+            && elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
+        if (isNewArray)
+            checkImmutable(elaboration, scope_, argument.node, symbol);
     }
     if (areFunctions(elaboration, symbol))
         return chosenFunction(elaboration, scope_, node, symbol, called);
@@ -90,6 +96,37 @@ package Meaning calledMeaning(Lookup)(
 }
 
 
+// Stops when a function that `symbol` means can take the constant at `node`, a
+// static array, as a slice of elements that are `immutable`. D permits that for
+// a new value, and the answer to a request depends only on the types of the
+// arguments.
+private void checkImmutable(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    bool isImmutableSlice(in Scope module_, in NodeIndex type) {
+        // Not `auto`, which is `const` here: it goes to the inner types.
+        NodeIndex each = type;
+        bool isSlice;
+        bool isImmutable;
+        while (true) {
+            const item = module_.node(each);
+            isSlice = isSlice || item.kind == Node.Kind.slice;
+            if (item.kind == Node.Kind.qualified)
+                isImmutable = isImmutable
+                    || item.qualifiers == Qualifiers.immutable_;
+            else if (item.kind != Node.Kind.slice)
+                return isSlice && isImmutable;
+            each = module_.firstChild(each);
+        }
+    }
+    if (anyParameterType!isImmutableSlice(elaboration, symbol))
+        scope_.notImplemented(node, "a new static array as this slice");
+}
+
+
 // Stops when a function that `symbol` means can take the slice at `node` as a
 // static array: D does so when it knows the length of the slice, and the
 // answer to a request depends only on the types of the arguments.
@@ -100,6 +137,22 @@ private void checkSlice(Lookup)(
     in Meaning symbol,
 ) {
     import snakebite.frontends.rules.deduction: withoutQualifiers;
+
+    bool isStaticArray(in Scope module_, in NodeIndex type) {
+        const inner = withoutQualifiers(module_, type).node;
+        return module_.node(inner).kind == Node.Kind.index;
+    }
+    if (anyParameterType!isStaticArray(elaboration, symbol))
+        scope_.notImplemented(node, "a slice as a static array");
+}
+
+
+// Whether `predicate` is true for the type of a parameter of a function that
+// `symbol` means.
+private bool anyParameterType(alias predicate, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning symbol,
+) {
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const set = elaboration.symbolOf(symbol);
@@ -107,10 +160,10 @@ private void checkSlice(Lookup)(
     foreach (each; elaboration.overloadsOf(set))
         foreach (parameter; module_.calledWith(each)) {
             const type = module_.parts!ParameterParts(parameter).type;
-            if (module_.node(withoutQualifiers(module_, type).node).kind
-                    == Node.Kind.index)
-                scope_.notImplemented(node, "a slice as a static array");
+            if (predicate(module_, type))
+                return true;
         }
+    return false;
 }
 
 
@@ -410,7 +463,7 @@ private Meaning resultOf(Lookup)(
             );
         case alias_:
             return aliasedMeaning(elaboration, scope_, template_.value);
-        case block:
+        case block, struct_, union_:
             return memberOfBlock(elaboration, scope_);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);

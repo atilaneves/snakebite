@@ -151,10 +151,8 @@ package void declaration(ref Parser parser) @safe {
         return localImport(parser);
     if (parser.token.isName && parser.peek == Token.Kind.assign)
         return aliasAssign(parser);
-    const isLocalType = parser.token == Keyword.struct_
-        || parser.token == Keyword.union_
-        || (parser.token == Keyword.enum_ && startsEnumType(parser));
-    if (!isLocalType && knownDeclaration(parser))
+    const isLocalEnum = parser.token == Keyword.enum_ && startsEnumType(parser);
+    if (!isLocalEnum && knownDeclaration(parser))
         return;
 
     parser.addMissing(
@@ -503,37 +501,89 @@ private void aggregate(ref Parser parser) @safe {
         : TypeKeyword.struct_;
     const keywordPosition = parser.token.start;
     parser.advance;
-    if (!parser.token.isName || parser.peek != Token.Kind.braceOpen)
+    const next = parser.peek;
+    if (!parser.token.isName
+            || (next != Token.Kind.braceOpen && next != Token.Kind.parenOpen))
         return missingInstead(
             parser,
             aggregate,
-            "a struct with parameters, with no name or with no body",
+            "a struct with no name or with no body",
         );
-    parser.plainName;
+    const name = parser.plainName;
+    if (next == Token.Kind.parenOpen) {
+        const form = keyword == TypeKeyword.union_
+            ? Template.Form.union_
+            : Template.Form.struct_;
+        return templateAfterName(parser, form, aggregate, name);
+    }
     parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
-    while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
-        aggregateMember(parser);
-    parser.expect(Token.Kind.braceClose);
+    // The fields can use the name, as in `S* next;`.
+    setSlot(parser, aggregate, name);
+    fieldsUntilClose(parser);
     parser.close(aggregate);
 }
 
 
-// A field with a type and a name only, or a member that this frontend does not
-// have.
+// The declaration of the struct or the union that the instances of `template_`
+// are. The text is after the `{` of the template.
+package void aggregateOfTemplate(
+    ref Parser parser,
+    in Template template_,
+) @safe {
+    const position = parser.token.start;
+    const aggregate = parser.open(Node.Kind.aggregate);
+    parser.add(Node.ofPlainName(template_.name), position);
+    const keyword = template_.form == Template.Form.union_
+        ? TypeKeyword.union_
+        : TypeKeyword.struct_;
+    parser.add(Node.ofTypeKeyword(keyword), position);
+    fieldsUntilClose(parser);
+    setSlot(parser, aggregate, template_.name);
+    parser.close(aggregate);
+}
+
+
+private void fieldsUntilClose(ref Parser parser) @safe {
+    while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
+        aggregateMember(parser);
+    parser.expect(Token.Kind.braceClose);
+}
+
+
+// Fields of one type, as in `int a, b = 2;`, or a member that this frontend
+// does not have.
 private void aggregateMember(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: startsType;
 
     if (parser.token == Token.Kind.end)
         return parser.fail;
-    const field = parser.open(Node.Kind.field);
-    if (parser.token.isName || startsType(parser.token)) {
-        parser.wholeType;
-        if (parser.token.isName && parser.peek == Token.Kind.semicolon) {
-            parser.plainName;
-            parser.advance;
-            return parser.close(field);
-        }
+    const start = parser.token.start;
+    // `auto`: each name gets a field.
+    auto field = parser.open(Node.Kind.field);
+    if (!parser.token.isName && !startsType(parser.token))
+        return missingInstead(parser, field, missingMember);
+    parser.wholeType;
+    while (true) {
+        const next = parser.peek;
+        const isField = parser.token.isName && (next == Token.Kind.semicolon
+            || next == Token.Kind.comma || next == Token.Kind.assign);
+        if (!isField)
+            return missingInstead(parser, field, missingMember);
+        parser.plainName;
+        if (!parser.accept(Token.Kind.assign))
+            parser.absent;
+        else if (parser.token == Keyword.void_)
+            return missingInstead(parser, field, missingMember);
+        else
+            parser.wholeAssignment;
+        parser.close(field);
+        if (!parser.accept(Token.Kind.comma))
+            return endOfDeclaration(parser);
+        field = parser.open(Node.Kind.field);
+        parser.typeAt(start);
     }
-    missingInstead(parser, field, "this member of a struct");
 }
+
+
+private enum missingMember = "this member of a struct";

@@ -4,11 +4,13 @@ module snakebite.frontends.rules.layouts;
 private:
 
 
+import snakebite.frontends.rules.aggregates:
+    Aggregate, demandFields, hasFixedField, readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
 // The size and the alignment of the values of a type, in bytes.
@@ -84,19 +86,40 @@ private Layout ofAggregate(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Type aggregate,
+    in Type type,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldTypes, isInItself;
+    if (elaboration.isBeingRead(type))
+        scope_.notImplemented(node, "a layout that depends on itself");
+    demandFields(elaboration, type);
+    if (measure(elaboration, type) != Aggregate.LayoutState.known)
+        scope_.notImplemented(node, "the layout of a type that is in itself");
+    return elaboration.aggregateOf(type).layout;
+}
+
+
+// Finds the layout of the aggregate `type`, whose fields are known, and what
+// follows from it. The result is `known` or `endless`.
+package Aggregate.LayoutState measure(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
     import snakebite.native.value: alignUp;
     import std.algorithm.comparison: max;
 
-    if (elaboration.isBeingRead(aggregate))
-        scope_.notImplemented(node, "a layout that depends on itself");
-    elaboration.setBeingRead(aggregate, /*isBeingRead*/ true);
-    scope(exit) elaboration.setBeingRead(aggregate, /*isBeingRead*/ false);
-    if (isInItself(elaboration, aggregate))
-        scope_.notImplemented(node, "the layout of a type that is in itself");
+    const state = elaboration.aggregateOf(type).layoutState;
+    if (state == Aggregate.LayoutState.inProgress)
+        return Aggregate.LayoutState.endless;
+    if (state != Aggregate.LayoutState.unread)
+        return state;
 
+    elaboration.aggregateOf(type).layoutState =
+        Aggregate.LayoutState.inProgress;
+    const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
+    const node = elaboration.declaredType(type).node;
+    const scope_ = elaboration.scopeOfDeclared(type);
+    // `auto`: the fields change it.
+    auto alignment = 1U;
+    ulong end;
     ulong offsetAfter(in ulong end, in uint alignment) {
         const offset = alignUp(end, alignment);
         // dmd counts the bytes in a `uint`.
@@ -104,18 +127,109 @@ private Layout ofAggregate(Lookup)(
             scope_.notImplemented(node, "a layout with so many bytes");
         return offset;
     }
-
-    const isUnion = elaboration.kindOf(aggregate) == TypeTable.Kind.union_;
-    // An aggregate with no fields has one byte. `auto`: the fields change it.
-    auto alignment = 1U;
-    ulong end;
-    foreach (type; fieldTypes(elaboration, aggregate)) {
-        const field = layoutOf(elaboration, scope_, node, type);
-        const offset = isUnion ? 0 : offsetAfter(end, field.alignment);
-        end = max(end, offset + field.size);
-        alignment = max(alignment, field.alignment);
+    // `auto`: as `alignment`.
+    auto isOfFunctions = true;
+    bool canHoldAddress;
+    bool hasFixedField;
+    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+    foreach (index; elaboration.aggregateOf(type).indices) {
+        const field = elaboration.field(index).type;
+        const inner = innermost(elaboration.types, field);
+        if (elaboration.kindOf(inner).isAggregate) {
+            demandFields(elaboration, inner);
+            if (measure(elaboration, inner) != Aggregate.LayoutState.known)
+                return elaboration.aggregateOf(type).layoutState =
+                    Aggregate.LayoutState.endless;
+        }
+        const layout = layoutOf(elaboration, scope_, node, field);
+        const offset = isUnion ? 0 : offsetAfter(end, layout.alignment);
+        elaboration.setFieldOffset(index, offset);
+        end = max(end, offset + layout.size);
+        alignment = max(alignment, layout.alignment);
+        isOfFunctions = isOfFunctions && .isOfFunctions(elaboration, field);
+        hasFixedField = hasFixedField || (field.qualifiers & fixed)
+            || .hasFixedField(elaboration, field);
+        canHoldAddress = canHoldAddress || .canHoldAddress(elaboration, inner);
     }
-    return Layout(offsetAfter(max(end, 1), alignment), alignment);
+    // `auto`: it gets what was found.
+    auto aggregate = &elaboration.aggregateOf(type);
+    // One with no fields has one byte.
+    aggregate.layout = Layout(offsetAfter(max(end, 1), alignment), alignment);
+    aggregate.isOfFunctions = isOfFunctions;
+    aggregate.canHoldAddress = canHoldAddress;
+    aggregate.hasFixedField = hasFixedField;
+    return aggregate.layoutState = Aggregate.LayoutState.known;
+}
+
+
+// `type`, or the type of the elements that are no arrays when it is a static
+// array.
+package Type innermost(ref TypeTable types, Type type) @safe nothrow pure {
+    while (types.kindOf(type) == TypeTable.Kind.staticArray)
+        type = types.nextOf(type);
+    return type;
+}
+
+
+// Whether a value of `type`, which is no static array, can refer to memory.
+private bool canHoldAddress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return type.basic == BasicType.null_;
+        case enum_:
+            return canHoldAddress(elaboration, elaboration.nextOf(type));
+        case struct_, union_:
+            return elaboration.aggregateOf(type).canHoldAddress;
+        case pointer, dynamicArray, associativeArray, staticArray,
+                functionLiteral, placeholder:
+            return true;
+    }
+}
+
+
+// Whether the rules for functions have values of `type`.
+package bool isOfFunctions(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    static import snakebite.frontends.syntax.representation;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return snakebite.frontends.syntax.representation
+                .isOfFunctions(type.basic) && !type.isAny(BasicType.void_);
+        case pointer:
+            return true;
+        case dynamicArray: {
+            const next = elaboration.nextOf(type);
+            // A struct can have a slice of its own type: what else it has
+            // decides.
+            return isBeingMeasured(elaboration, next)
+                || isOfFunctions(elaboration, next);
+        }
+        case staticArray:
+            return elaboration.lengthOf(type) != 0
+                && isOfFunctions(elaboration, elaboration.nextOf(type));
+        case struct_, union_:
+            return readFields(elaboration, type) == Aggregate.State.known
+                && measure(elaboration, type) == Aggregate.LayoutState.known
+                && elaboration.aggregateOf(type).isOfFunctions;
+        case associativeArray, enum_, functionLiteral, placeholder:
+            return false;
+    }
+}
+
+
+private bool isBeingMeasured(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    return elaboration.kindOf(type).isAggregate
+        && elaboration.aggregateOf(type).layoutState
+            == Aggregate.LayoutState.inProgress;
 }
 
 
@@ -148,15 +262,24 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
         case staticArray: {
             const element =
                 .factsOf(elaboration, scope_, elaboration.nextOf(type));
+            const length = cast(size_t) elaboration.lengthOf(type);
             const TypeFacts facts = {
-                size: element.size * cast(size_t) elaboration.lengthOf(type),
+                size: element.size * length,
                 alignment: element.alignment,
                 canHoldAddress: element.canHoldAddress,
             };
             return facts;
         }
-        case associativeArray, enum_, struct_, union_, functionLiteral,
-                placeholder:
+        case struct_, union_: {
+            const aggregate = elaboration.aggregateOf(type);
+            const TypeFacts facts = {
+                size: cast(size_t) aggregate.layout.size,
+                alignment: cast(uint) aggregate.layout.alignment,
+                canHoldAddress: aggregate.canHoldAddress,
+            };
+            return facts;
+        }
+        case associativeArray, enum_, functionLiteral, placeholder:
             stopAtValue(elaboration, scope_);
     }
 }

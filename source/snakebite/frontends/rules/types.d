@@ -57,7 +57,11 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
 
 // The type of an operand of `type` after the integer promotions.
 package BasicType promoted(in BasicType type) @safe @nogc nothrow pure {
-    return type < BasicType.int_ ? BasicType.int_ : type;
+    if (type == BasicType.dchar_)
+        return BasicType.uint_;
+    const isNarrow = type < BasicType.int_ || type == BasicType.char_
+        || type == BasicType.wchar_;
+    return isNarrow ? BasicType.int_ : type;
 }
 
 
@@ -70,6 +74,23 @@ package BasicType commonType(in BasicType left, in BasicType right)
     import std.algorithm.comparison: max;
 
     return max(left.promoted, right.promoted);
+}
+
+
+// The type of a `?:` whose arms have two different types, `first` and
+// `second`.
+package BasicType commonTypeOfArms(in BasicType first, in BasicType second)
+    @safe @nogc nothrow pure
+in (first != second)
+{
+    return first.isCharacter && second.isCharacter
+        ? BasicType.dchar_
+        : commonType(first, second);
+}
+
+
+package bool isCharacter(in BasicType type) @safe @nogc nothrow pure {
+    return type >= BasicType.char_ && type <= BasicType.dchar_;
 }
 
 
