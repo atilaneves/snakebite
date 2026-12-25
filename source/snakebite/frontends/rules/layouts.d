@@ -293,9 +293,12 @@ package noreturn stopAtValue(Lookup)(
 ) {
     scope_.notImplemented(
         elaboration.templateOf(scope_.instance).calledWith,
-        "a value of this type in a function",
+        valueOfOtherType,
     );
 }
+
+
+package enum valueOfOtherType = "a value of this type in a function";
 
 
 // The layout of what a call gives the parameter of the function of `scope_`:

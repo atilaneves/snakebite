@@ -45,15 +45,13 @@ private Value targetOf(Reading)(
             break;
         }
         case assign, prefixStep, conditional, cast_:
-            reading.notImplemented(
-                node,
-                "an assignment to an expression that is no variable",
-            );
+            reading.notImplemented(node, assignmentToValue);
         case unary: {
             // D puts the operand in the place of `+a`, after it converts it.
             if (item.operator != Operator.plus)
                 break;
-            const target = targetOf(reading, reading.firstChild(node), assigned);
+            const operand = reading.firstChild(node);
+            const target = targetOf(reading, operand, assigned);
             if (reading.isInvalid)
                 return Value.init;
             if (target.basic == target.basic.promoted)
@@ -96,6 +94,10 @@ private Value targetOf(Reading)(
     }
     return reading.invalid;
 }
+
+
+package enum assignmentToValue =
+    "an assignment to an expression that is no variable";
 
 
 // Whether the assignment at `node` can change a variable or an element of

@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
+import snakebite.frontends.rules.layouts: valueOfOtherType;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
@@ -304,7 +305,7 @@ package void checkType(Lookup)(
     in Type type,
 ) {
     if (!elaboration.isOfFunctions(type))
-        scope_.notImplemented(node, "a value of this type in a function");
+        scope_.notImplemented(node, valueOfOtherType);
 }
 
 

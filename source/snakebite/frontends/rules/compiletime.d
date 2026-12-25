@@ -13,6 +13,7 @@ import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, IndexParts, IsParts, isOfFunctions, Node,
     OperandParts, Qualifiers, SliceParts, Template;
+import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: nullable, Nullable;
 
 
@@ -177,7 +178,7 @@ package Meaning oneMeaningOf(Lookup)(
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
-        scope_.notImplemented(node, "a field with no value that has it");
+        scope_.notImplemented(node, fieldAlone);
     if (meaning.isRuntime)
         scope_.notImplemented(
             node,
@@ -187,6 +188,9 @@ package Meaning oneMeaningOf(Lookup)(
         ? ofLocal(elaboration, scope_, meaning, node)
         : meaning;
 }
+
+
+package enum fieldAlone = "a field with no value that has it";
 
 
 // The type at `node`, or null when it is not a valid type.
@@ -213,9 +217,12 @@ package Nullable!bool truthOf(Lookup)(
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
     if (!value.type.isBasic || value.type.basic > BasicType.dchar_)
-        scope_.notImplemented(node, "a condition that is not an integer");
+        scope_.notImplemented(node, conditionOfOther);
     return nullable(value.bits != 0);
 }
+
+
+private enum conditionOfOther = "a condition that is not an integer";
 
 
 // Stops when `operand`, which is what the operand at `node` means, is a type.
@@ -343,7 +350,7 @@ private bool isValidDropped(Lookup)(
         return false;
     if (!type.get.isBasic || !type.get.basic.isOfFunctions
             || type.get.basic == BasicType.void_)
-        scope_.notImplemented(node, "a condition that is not an integer");
+        scope_.notImplemented(node, conditionOfOther);
     return true;
 }
 
@@ -420,7 +427,7 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
             if (isPlainFunction(elaboration, meaning))
-                scope_.notImplemented(node, "the type of a function");
+                scope_.notImplemented(node, functionTypeMessage);
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
         case container:

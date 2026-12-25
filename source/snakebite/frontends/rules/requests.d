@@ -245,7 +245,7 @@ package Meaning holdArguments(Lookup)(
     if (!symbol.isSymbol)
         return Meaning.invalid;
     const first = elaboration.numHeld;
-    bool areFields;
+    bool canHaveFields;
     foreach (argument; scope_.childrenAfter(node, templateNode)) {
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
@@ -256,9 +256,9 @@ package Meaning holdArguments(Lookup)(
                 "an argument of a template that is a part of a function",
             );
         elaboration.holdEach(meaning);
-        areFields |= meaning.isField || meaning.isSequence;
+        canHaveFields |= meaning.isField || meaning.isSequence;
     }
-    if (areFields)
+    if (canHaveFields)
         holdFields(elaboration, scope_, node, first);
     return symbol;
 }
@@ -432,7 +432,7 @@ private InstanceIndex sameInstance(Lookup)(
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
     const isOnly =
-        !template_.isOverloaded && !hasSpecialisation(scope_, index);
+        elaboration.hasOneTemplate(set) && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;

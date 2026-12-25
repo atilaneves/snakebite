@@ -518,7 +518,7 @@ private void enumType(ref Parser parser) @safe {
     } else
         parser.absent;
     if (parser.token == Token.Kind.semicolon)
-        parser.missing("an enum with no members");
+        parser.missing(emptyEnum);
     parser.expect(Token.Kind.braceOpen);
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
@@ -526,6 +526,9 @@ private void enumType(ref Parser parser) @safe {
     setSlot(parser, enum_, name);
     parser.close(enum_);
 }
+
+
+package(snakebite.frontends) enum emptyEnum = "an enum with no members";
 
 
 private void enumMember(ref Parser parser) @safe {

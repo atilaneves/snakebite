@@ -22,7 +22,7 @@ package Meaning traitsMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.membertraits:
-        declaredName, hasMember, memberNames, parentOf;
+        declaredName, memberNames, parentOf;
     import snakebite.frontends.rules.checking: readMeaning;
     import std.conv: text;
 
@@ -46,7 +46,7 @@ package Meaning traitsMeaning(Lookup)(
         case getMember_.value:
             return readMeaning(elaboration, scope_, node);
         case hasMember_.value:
-            return withName!hasMember(elaboration, scope_, node, arguments);
+            return hasNamed(elaboration, scope_, node, arguments);
         case allMembers_.value, derivedMembers_.value: {
             // Only a class has members of another type.
             const meaning = onlyOf(elaboration, scope_, arguments);
@@ -76,7 +76,12 @@ package Meaning traitsMeaning(Lookup)(
         case isStaticArray_.value:
             return each!isStaticArray(elaboration, scope_, node, arguments);
         case isAssociativeArray_.value:
-            return each!isAssociativeArray(elaboration, scope_, node, arguments);
+            return each!isAssociativeArray(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+            );
         case isAbstractClass_.value, isFinalClass_.value:
             // No type that the rules have is a class.
             return each!((ref const types, in type) => false)(
@@ -85,15 +90,11 @@ package Meaning traitsMeaning(Lookup)(
                 node,
                 arguments,
             );
+        // No function that the rules have is a member of a class, and the
+        // parser stops at `@disable`.
         case isAbstractFunction_.value, isFinalFunction_.value,
                 isOverrideFunction_.value, isVirtualFunction_.value,
-                isVirtualMethod_.value: {
-            // No function that the rules have is a member of a class.
-            const meaning = onlyOf(elaboration, scope_, arguments);
-            return meaning.isValid ? Meaning.ofBool(false) : meaning;
-        }
-        case isDisabled_.value: {
-            // The parser stops at `@disable`.
+                isVirtualMethod_.value, isDisabled_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             return meaning.isValid ? Meaning.ofBool(false) : meaning;
         }
@@ -314,17 +315,14 @@ private bool isNested(Lookup)(
     in NodeIndex node,
     in Meaning meaning,
 ) {
+    import snakebite.frontends.rules.arguments: instanceAround;
+
     if (isLiteral(elaboration, meaning)) {
         const type = elaboration.valueOf(meaning).type;
         checkIsNoDelegate(elaboration, scope_, node, type);
         return false;
     }
-    const instance = meaning.isType
-        ? elaboration.declaredType(meaning.type).instance
-        : meaning.isSymbol
-            ? elaboration.symbolOf(meaning).instance
-            : InstanceIndex.init;
-    if (!instance.isNone || meaning.isFunction)
+    if (!instanceAround(elaboration, meaning).isNone || meaning.isFunction)
         scope_.notImplemented(node, "this trait of what is in a template");
     return false;
 }
@@ -376,14 +374,16 @@ private Meaning attributes(Lookup)(
 }
 
 
-// What `answer` says of the first argument of the trait at `node` and of the
-// string at compile time that is the second one.
-private Meaning withName(alias answer, Lookup)(
+// Whether the first argument of the trait at `node` has the member whose name
+// is the string that is the second one.
+private Meaning hasNamed(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Children arguments,
 ) {
+    import snakebite.frontends.rules.membertraits: hasMember;
+
     scope held = elaboration.startHolding;
     const first = held.first;
     if (!holdArguments(elaboration, scope_, arguments))
@@ -391,7 +391,7 @@ private Meaning withName(alias answer, Lookup)(
     enum numArguments = 2;
     const items = elaboration.heldFrom(first);
     return items.length == numArguments
-        ? answer(elaboration, scope_, node, items[0], items[1])
+        ? hasMember(elaboration, scope_, node, items[0], items[1])
         : Meaning.invalid;
 }
 
@@ -633,9 +633,9 @@ private bool startsAsZero(Lookup)(
         case staticArray: {
             // dmd reads an enum in an array as the type of its values, also
             // when the first member of the enum is not zero.
-            // Not `auto`, which is `const` here: the loop goes to the
+            // `auto`: the loop goes to the
             // innermost element.
-            Type element = elaboration.nextOf(type);
+            auto element = elaboration.nextOf(type);
             while (elaboration.kindOf(element) == staticArray
                     || elaboration.kindOf(element) == enum_)
                 element = elaboration.nextOf(element);

@@ -91,8 +91,6 @@ private Nullable!Type merged(Lookup)(
     Arm first,
     Arm second,
 ) {
-    alias None = Nullable!Type;
-
     const isSameEnum = first._type.unqualified == second._type.unqualified
         && elaboration.kindOf(first._type) == TypeTable.Kind.enum_;
     if (isSameEnum)
@@ -103,8 +101,8 @@ private Nullable!Type merged(Lookup)(
 
     // The type of the first arm, when the two arms become the same in the
     // course of the search.
-    // Not `auto`, which is `const` here: a change of the arm changes it.
-    Type own = elaboration.valuesOf(first._type);
+    // `auto`: a change of the arm changes it.
+    auto own = elaboration.valuesOf(first._type);
     first._type = own;
     second._type = elaboration.valuesOf(second._type);
     // Each change gives both arms the same qualifiers, or ends the search.
@@ -113,7 +111,7 @@ private Nullable!Type merged(Lookup)(
         const right = second._type;
         if (left.isBasic && right.isBasic && left.basic.isArithmetic
                 && right.basic.isArithmetic)
-            return ofNumbers(elaboration, left, right);
+            return commonTypeOfNumbers(elaboration, left, right);
         if (left == right)
             return own.found;
 
@@ -135,7 +133,7 @@ private Nullable!Type merged(Lookup)(
             const isLast = elaboration.nextOf(left).qualifiers
                 == elaboration.nextOf(right).qualifiers;
             if (isLast)
-                return None.init;
+                return Nullable!Type.init;
         } else {
             const common = ofArrays(elaboration, first, second);
             if (!common.isNull)
@@ -144,7 +142,7 @@ private Nullable!Type merged(Lookup)(
 
         if (leftKind.isAggregate && left.unqualified == right.unqualified) {
             if (!canMerge(left, right))
-                return None.init;
+                return Nullable!Type.init;
             const both = mergedQualifiers(left, right);
             return elaboration.qualified(left.unqualified, both).found;
         }
@@ -155,7 +153,7 @@ private Nullable!Type merged(Lookup)(
             return ofLast(elaboration, first, second);
         const qualifiers = sharedQualifiers(elaboration, first, second);
         if (qualifiers.isNull)
-            return None.init;
+            return Nullable!Type.init;
         first._type = withNext(elaboration, left, qualifiers.get);
         second._type = withNext(elaboration, right, qualifiers.get);
         own = first._type;
@@ -165,7 +163,7 @@ private Nullable!Type merged(Lookup)(
 
 // The type of a `?:` with arms of these types, which are numbers, characters or
 // `bool`s, or null when D has none.
-package Nullable!Type ofNumbers(
+package Nullable!Type commonTypeOfNumbers(
     ref TypeTable types,
     in Type left,
     in Type right,
@@ -275,8 +273,6 @@ private Nullable!Type ofArrays(Lookup)(
     in Arm first,
     in Arm second,
 ) {
-    alias Result = Nullable!Type;
-
     const isLeftArray = elaboration.kindOf(first._type).isArray;
     const isRightArray = elaboration.kindOf(second._type).isArray;
     if (isLeftArray && conversionOf(elaboration, first._type, second._type)
@@ -285,7 +281,7 @@ private Nullable!Type ofArrays(Lookup)(
     if (isRightArray && conversionOf(elaboration, second._type, first._type)
             != Match.none)
         return first._type.found;
-    return Result.init;
+    return Nullable!Type.init;
 }
 
 
@@ -295,8 +291,6 @@ private Nullable!Type ofLast(Lookup)(
     in Arm first,
     in Arm second,
 ) {
-    alias Result = Nullable!Type;
-
     // `null` converts to the same type with any qualifiers.
     const isAlike = elaboration.qualified(first._type, Qualifiers.immutable_)
         == elaboration.qualified(second._type, Qualifiers.immutable_);
@@ -308,14 +302,14 @@ private Nullable!Type ofLast(Lookup)(
         elaboration.kindOf(first._type) == TypeTable.Kind.staticArray
         && elaboration.kindOf(second._type) == TypeTable.Kind.staticArray;
     if (!areStatic)
-        return Result.init;
+        return Nullable!Type.init;
     const slice = elaboration.arrayOf(elaboration.nextOf(first._type));
     if (conversionOf(elaboration, second._type, slice) != Match.none)
         return slice.found;
     const other = elaboration.arrayOf(elaboration.nextOf(second._type));
     return conversionOf(elaboration, first._type, other) != Match.none
         ? other.found
-        : Result.init;
+        : Nullable!Type.init;
 }
 
 

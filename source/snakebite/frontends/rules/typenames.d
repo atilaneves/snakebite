@@ -99,9 +99,12 @@ private string unqualifiedName(Lookup)(
                     .spellingOf(nameOfDeclared(elaboration, type)).idup;
             scope_.notImplemented(node, "the name of a type of an instance");
         case functionLiteral, placeholder:
-            scope_.notImplemented(node, "the name of this type");
+            scope_.notImplemented(node, nameOfOtherType);
     }
 }
+
+
+package enum nameOfOtherType = "the name of this type";
 
 
 // The name in the declaration of the enum, the struct or the union `type`.
@@ -122,11 +125,13 @@ package IdentifierNumber nameOfDeclared(Lookup)(
 }
 
 
-// The name that the module `object` gives a string of such characters.
 private string nameOfString(in BasicType character) @safe pure {
+    import snakebite.language.call.druntimehook:
+        dstringName, stringName, wstringName;
+
     if (character == BasicType.char_)
-        return "string";
-    return character == BasicType.wchar_ ? "wstring" : "dstring";
+        return stringName;
+    return character == BasicType.wchar_ ? wstringName : dstringName;
 }
 
 

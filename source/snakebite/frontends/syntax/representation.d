@@ -1053,9 +1053,6 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) TemplateIndex outer;
     // The next template with the same name in the same scope, or none.
     package(snakebite.frontends) TemplateIndex nextOverload;
-    // Whether it is one of several templates with the same name in the same
-    // scope.
-    package(snakebite.frontends) bool isOverloaded;
     // The node of the first parameter. The others follow it up to
     // `parametersEnd`, and then what is below.
     package(snakebite.frontends) NodeIndex parameters;
@@ -1472,7 +1469,6 @@ package(snakebite.frontends) struct Representation {
         in TemplateIndex next,
     ) @safe @nogc nothrow pure {
         _templates[index].nextOverload = next;
-        _templates[index].isOverloaded = _templates[next].isOverloaded = true;
     }
 
     // Makes `index` the overload after the last template before it that has its

@@ -4,6 +4,7 @@ module snakebite.frontends.rules.arrays;
 private:
 
 
+import snakebite.frontends.rules.assignments: assignmentToValue;
 import snakebite.frontends.rules.entities: FilledSlice;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
@@ -164,10 +165,7 @@ private NodeIndex sliceOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (kind == Node.Kind.slice)
         return sliceOf(reading, base);
     if (kind == Node.Kind.assign && isSlice(reading, base))
-        reading.notImplemented(
-            node,
-            "an assignment to an expression that is no variable",
-        );
+        reading.notImplemented(node, assignmentToValue);
     return node;
 }
 

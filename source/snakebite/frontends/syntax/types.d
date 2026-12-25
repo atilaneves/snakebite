@@ -160,11 +160,15 @@ private void suffixes(
             default:
                 if (parser.token == Keyword.function_
                         || parser.token == Keyword.delegate_)
-                    parser.missing("the type of a function");
+                    parser.missing(functionTypeMessage);
                 return;
         }
     }
 }
+
+
+package(snakebite.frontends) enum functionTypeMessage =
+    "the type of a function";
 
 
 // The part of a type that a keyword starts, with no suffix.
@@ -230,7 +234,7 @@ package void aliased(ref Parser parser) @safe {
         parser.missing("an attribute of an `alias`");
     parser.wholeType;
     if (parser.token == Token.Kind.parenOpen)
-        parser.missing("the type of a function");
+        parser.missing(functionTypeMessage);
 }
 
 

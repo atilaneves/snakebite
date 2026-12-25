@@ -53,7 +53,7 @@ package Value callValue(Reading)(
         // The function in the template can take the rest of the arguments of
         // the template from the call.
         if (!callee.isValid)
-            reading.notImplemented(node, "a call of this template");
+            reading.notImplemented(node, callOfTemplate);
     }
     if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
         return structLiteral(reading, node, calleeNode, callee.type, wanted);
@@ -61,6 +61,9 @@ package Value callValue(Reading)(
         return Value.init;
     return callOf(reading, node, callee, firstExplicit, firstCalled);
 }
+
+
+private enum callOfTemplate = "a call of this template";
 
 
 // Whether `callee` is a function or a template of one. True for what is no
@@ -383,7 +386,7 @@ private Value callOf(Reading)(
     if (!callee.isSymbol)
         return reading.invalid;
     if (!isFunctionTemplate(*elaboration, callee))
-        reading.notImplemented(node, "a call of this template");
+        reading.notImplemented(node, callOfTemplate);
     const called = calledMeaning(
         *elaboration,
         reading.source,

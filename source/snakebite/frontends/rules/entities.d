@@ -5,8 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.aggregates: FieldIndex;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.properties: isOfType, isTextOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Addressable, Owner, Value;
@@ -53,7 +52,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
     final switch (reading.node(node).kind) with (Node.Kind) {
         case dot: {
             const parts = reading.parts!DotParts(node);
-            const Named named = {
+            const NamedMember named = {
                 base: parts.base,
                 name: reading.source.identifierAt(parts.name),
                 nameNode: parts.name,
@@ -105,7 +104,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // The source `a.b`, or `__traits(getMember, a, "b")`.
-private struct Named {
+private struct NamedMember {
     private NodeIndex base;
     private IdentifierNumber name;
     // The node of the name, or none when a string has it.
@@ -115,7 +114,7 @@ private struct Named {
 
 // The member that the `__traits(getMember)` at `node` stands for, or null when
 // D refuses it.
-private Nullable!Named namedByTrait(Reading)(
+private Nullable!NamedMember namedByTrait(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
@@ -128,7 +127,7 @@ private Nullable!Named namedByTrait(Reading)(
         reading.source.childrenAfter(node, reading.firstChild(node));
     enum numArguments = 2;
     if (arguments.save.walkLength != numArguments)
-        return Nullable!Named.init;
+        return Nullable!NamedMember.init;
     const base = arguments.front;
     arguments.popFront;
     // `auto`: the rules change it.
@@ -138,8 +137,8 @@ private Nullable!Named namedByTrait(Reading)(
     const identifier =
         identifierOf(*elaboration, reading.source, node, name);
     return identifier.isNull
-        ? Nullable!Named.init
-        : Nullable!Named(Named(base, identifier.get));
+        ? Nullable!NamedMember.init
+        : Nullable!NamedMember(NamedMember(base, identifier.get));
 }
 
 
@@ -368,7 +367,7 @@ private Value addressAs(Reading)(
 private Entity member(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Named named,
+    in NamedMember named,
 ) {
     if (named.name == Identifiers.WellKnown.offsetof_)
         return offsetOf(reading, node, named);
@@ -386,7 +385,7 @@ private Entity member(Reading)(
 private Entity offsetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Named named,
+    in NamedMember named,
 ) {
     import snakebite.frontends.rules.layouts: layoutOf;
 
@@ -422,7 +421,7 @@ private Entity offsetOf(Reading)(
 private Entity memberAt(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Named named,
+    in NamedMember named,
 ) {
     import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.enums: memberOf;
@@ -538,7 +537,7 @@ private Meaning functionFor(Reading)(
 
     const name = reading.node(nameNode).name;
     const identifier = reading.source.identifierOf(name);
-    // Not `auto`, which is `const` here: it goes out.
+    // `auto`: it goes out.
     auto instance = reading.source.instance;
     while (!instance.isNone) {
         const around = reading.elaboration.instance(instance);

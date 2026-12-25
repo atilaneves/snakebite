@@ -457,9 +457,9 @@ private Bound greatestOfOr(in Range left, in Range right)
 {
     const differing = left.greatest.low ^ right.greatest.low;
     const common = left.greatest.low & right.greatest.low;
-    // Not `auto`, which is `const` here: the search changes the bounds.
-    ulong leftLeast = left.least.low;
-    ulong rightLeast = right.least.low;
+    // `auto`: the search changes the bounds.
+    auto leftLeast = left.least.low;
+    auto rightLeast = right.least.low;
     bool isNegative;
     // The operator `~` of `Bound` can give a range whose bounds are in the
     // wrong order, so each combination of signs can be here.
@@ -501,11 +501,11 @@ private Bound greatestOfOr(in Range left, in Range right)
 private Bound greatestOfAnd(in Range left, in Range right)
     @safe @nogc nothrow pure
 {
-    // Not `auto`, which is `const` here: the search changes the bounds.
-    ulong leftLeast = left.least.low;
-    ulong rightLeast = right.least.low;
-    ulong leftGreatest = left.greatest.low;
-    ulong rightGreatest = right.greatest.low;
+    // `auto`: the search changes the bounds.
+    auto leftLeast = left.least.low;
+    auto rightLeast = right.least.low;
+    auto leftGreatest = left.greatest.low;
+    auto rightGreatest = right.greatest.low;
     ulong result;
     for (auto bit = highestBit; bit != 0; bit >>= 1) {
         if (leftGreatest & rightGreatest & bit) {

@@ -311,11 +311,11 @@ private Value floatingResult(Reading)(
 )
 if (!Reading.hasCode) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.commontypes: ofNumbers;
+    import snakebite.frontends.rules.commontypes: commonTypeOfNumbers;
 
     final switch (operator.familyOf) with (Family) {
         case Family.arithmetic: {
-            const type = ofNumbers(
+            const type = commonTypeOfNumbers(
                 reading.elaboration.types,
                 operands.left.type,
                 operands.right.type,
@@ -373,15 +373,15 @@ private Value resultOfOthers(Reading)(
                 );
             reading.notImplemented(node, "a `~` of arrays");
         case Family.bitwise, Family.shift:
-            reading.notImplemented(
-                node,
-                "an operator on a value that is not an integer",
-            );
+            reading.notImplemented(node, operatorOnOther);
         case other:
             internalFailure("this operator does not have two operands");
             return Value.init;
     }
 }
+
+
+package enum operatorOnOther = "an operator on a value that is not an integer";
 
 
 // The addresses that `operands` are, as integers, for the comparison at `node`,
@@ -718,24 +718,24 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 
 
 package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.typeconversions: isFloating;
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
     const operandNode = reading.firstChild(node);
     static if (!Reading.hasCode) {
-        const any = anyOperand(reading, operandNode);
+        const unsettled = anyOperand(reading, operandNode);
         if (reading.isInvalid)
             return Value.init;
-        if (areFloating(Operands(any, any)))
+        const isReal = unsettled.type.isBasic
+            && unsettled.type.basic.isFloating;
+        if (isReal)
             return operator == Operator.complement
                 ? reading.invalid
-                : typedOnly(reading, any.type);
-        if (!any.isInteger)
-            reading.notImplemented(
-                operandNode,
-                "an operator on a value that is not an integer",
-            );
-        const operand = reading.settled(any);
+                : typedOnly(reading, unsettled.type);
+        if (!unsettled.isInteger)
+            reading.notImplemented(operandNode, operatorOnOther);
+        const operand = reading.settled(unsettled);
     } else
         const operand = lastOperand(reading, operandNode);
     if (reading.isInvalid)

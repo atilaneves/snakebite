@@ -4,6 +4,7 @@ module snakebite.frontends.rules.istests;
 private:
 
 
+import snakebite.frontends.rules.declarations: secondDeclaration;
 import snakebite.frontends.rules.deduction: deduced, Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
@@ -40,7 +41,7 @@ package Meaning isMeaning(Lookup)(
     }
 
     if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
-        scope_.notImplemented(node, "a test of the type of a function");
+        scope_.notImplemented(node, testOfFunctionType);
     const isEqual = scope_.node(node).operator == Operator.equal;
     const pattern = scope_.node(parts.pattern);
     if (pattern.kind == Node.Kind.typeKeyword) {
@@ -73,6 +74,9 @@ package Meaning isMeaning(Lookup)(
             : conversionOf(elaboration, type, target.type) != Match.none,
     );
 }
+
+
+package enum testOfFunctionType = "a test of the type of a function";
 
 
 // What the type at `node` that an `is()` tests means. An error in it is an
@@ -116,8 +120,8 @@ private void checkReadAgain(Lookup)(
 ) {
     if (!meaning.isType)
         return;
-    // Not `auto`, which is `const` here: the loop goes to the inner types.
-    Type part = meaning.type;
+    // `auto`: the loop goes to the inner types.
+    auto part = meaning.type;
     const outer = elaboration.kindOf(part);
     if (outer != TypeTable.Kind.staticArray
             && outer != TypeTable.Kind.dynamicArray)
@@ -157,7 +161,7 @@ private void checkIsNew(Lookup)(
     import snakebite.frontends.rules.declarations: hasMember;
 
     if (before != Meaning.unset || hasMember(elaboration, scope_, slot))
-        scope_.notImplemented(node, "a second declaration of this name");
+        scope_.notImplemented(node, secondDeclaration);
 }
 
 

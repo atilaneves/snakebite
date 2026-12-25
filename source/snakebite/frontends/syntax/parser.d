@@ -4,6 +4,7 @@ module snakebite.frontends.syntax.parser;
 private:
 
 
+import snakebite.frontends.syntax.functions: bitField;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
@@ -16,6 +17,7 @@ import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
+import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: Nullable;
 
 
@@ -689,7 +691,7 @@ package(snakebite.frontends) struct Parser {
         if (token == Token.Kind.parenOpen)
             missing("a function in a function");
         if (token == Token.Kind.colon)
-            missing("a bit field");
+            missing(bitField);
         const hasInitializer = accept(Token.Kind.assign);
         const isUninitialized = hasInitializer && accept(Keyword.void_);
         if (needsValue && (!hasInitializer || isUninitialized))
@@ -1233,7 +1235,7 @@ package(snakebite.frontends) struct Parser {
                 default:
                     if (token == Keyword.function_
                             || token == Keyword.delegate_)
-                        missing("the type of a function");
+                        missing(functionTypeMessage);
                     return;
             }
             isInParentheses = false;

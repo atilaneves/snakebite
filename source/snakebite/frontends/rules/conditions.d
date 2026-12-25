@@ -8,7 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
-import snakebite.frontends.rules.commontypes: commonTypeOf, ofNumbers;
+import snakebite.frontends.rules.commontypes: commonTypeOf, commonTypeOfNumbers;
 import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
@@ -528,7 +528,7 @@ package Value conditionalValue(Reading)(
     }
 
     const resultType =
-        ofNumbers(*reading.elaboration, first.type, second.type);
+        commonTypeOfNumbers(*reading.elaboration, first.type, second.type);
     if (resultType.isNull)
         return reading.invalid;
     const type = resultType.get.basic;
@@ -626,7 +626,11 @@ private Value chosenArm(Reading)(
         value.addressable = chosen.addressable.doubted;
         return value;
     }
-    const type = ofNumbers(*reading.elaboration, chosen.type, other.type);
+    const type = commonTypeOfNumbers(
+        *reading.elaboration,
+        chosen.type,
+        other.type,
+    );
     if (type.isNull)
         return reading.invalid;
     // `auto`: it gets what D knows of the arms.

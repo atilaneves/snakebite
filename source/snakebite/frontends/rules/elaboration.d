@@ -4,12 +4,13 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
-import snakebite.frontends.rules.aggregates: Aggregate, Field, FieldIndex;
+import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
-    FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings, Symbol;
+    FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
+    Symbol;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -236,7 +237,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The address of the text of the string constant `value`.
     package auto addressOfText(
-        in imported!"snakebite.frontends.rules.value".Value value,
+        in Value value,
     ) {
         return _lookup.textAddress(value.text, textAt(value.text));
     }
@@ -318,6 +319,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             symbol.template_,
             symbol.isAlone,
         );
+    }
+
+    // Whether `symbol` stands for all the templates of its name and there is
+    // only one.
+    package bool hasOneTemplate(in Symbol symbol) {
+        const first = scopeOf(symbol.module_).template_(symbol.template_);
+        return !symbol.isAlone && first.nextOverload.isNone;
     }
 
     // The instance that has the slot of `use` in `scope_`.

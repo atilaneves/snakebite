@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, textOfBits;
+import snakebite.frontends.rules.typenames: nameOfOtherType;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -133,7 +134,7 @@ package Meaning declaredName(Lookup)(
                 const isKnown = kind != TypeTable.Kind.functionLiteral
                     && kind != TypeTable.Kind.placeholder;
                 if (!isKnown)
-                    scope_.notImplemented(node, "the name of this type");
+                    scope_.notImplemented(node, nameOfOtherType);
                 return Meaning.invalid;
             }
             return nameMeaning(elaboration, nameOfDeclared(elaboration, type));

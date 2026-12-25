@@ -255,10 +255,7 @@ package struct Reading(Lookup, Writer) {
         if (_numEffects != mark._numEffects)
             return true;
         if (_numPureCalls != mark._numPureCalls)
-            notImplemented(
-                _pureCall,
-                "a call that can have no side effect in this expression",
-            );
+            notImplemented(_pureCall, callWithNoEffect);
         return false;
     }
 
@@ -509,3 +506,7 @@ package struct Reading(Lookup, Writer) {
             : value.place;
     }
 }
+
+
+package enum callWithNoEffect =
+    "a call that can have no side effect in this expression";

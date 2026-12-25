@@ -5,8 +5,9 @@ private:
 
 
 import snakebite.frontends.rules.deduction:
-    checkOnce, Parameters, specialised;
+    checkOnce, Parameters, specialised, typeInProgress;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.istests: testOfFunctionType;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: isDeclaredByName, TypeTable;
@@ -30,15 +31,15 @@ package struct Argument {
         any,
         // Each argument that a parameter with a specialisation can have.
         // `meaning` does not say which.
-        special,
+        specialised,
     }
 
     private bool isAny() const @safe @nogc nothrow pure {
         return kind == Kind.any;
     }
 
-    private bool isSpecial() const @safe @nogc nothrow pure {
-        return kind == Kind.special;
+    private bool isSpecialised() const @safe @nogc nothrow pure {
+        return kind == Kind.specialised;
     }
 }
 
@@ -121,9 +122,9 @@ package bool isDependent(in Parameters parameters, in MemberSlot slot)
         const use = scope_.node(node).parameterUse;
         if (use.slot == slot || use.kind == ParameterUse.Kind.value)
             continue;
-        const special =
+        const pattern =
             scope_.parts!TemplateParameterParts(node).specialisation;
-        if (!scope_.isAbsent(special) && parameters.isIn(slot, special))
+        if (!scope_.isAbsent(pattern) && parameters.isIn(slot, pattern))
             return true;
     }
     return false;
@@ -141,8 +142,8 @@ private Match typeMatch(Lookup)(
     const scope_ = parameters.scope_;
     const slot = scope_.node(node).parameterUse.slot;
     const type = argument.meaning.type;
-    const special = scope_.parts!TemplateParameterParts(node).specialisation;
-    if (scope_.isAbsent(special)) {
+    const pattern = scope_.parts!TemplateParameterParts(node).specialisation;
+    if (scope_.isAbsent(pattern)) {
         // A specialisation is better.
         const isKnown = elaboration.meaningIn(scope_, slot) != Meaning.open;
         return boundTo(
@@ -155,11 +156,11 @@ private Match typeMatch(Lookup)(
     }
     if (argument.isAny)
         return Match.none;
-    if (argument.isSpecial)
-        stopAtOrder(scope_, special);
+    if (argument.isSpecialised)
+        stopAtOrder(scope_, pattern);
     if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
-        scope_.notImplemented(special, "a test of the type of a function");
-    const match = specialised(elaboration, parameters, special, type);
+        scope_.notImplemented(pattern, testOfFunctionType);
+    const match = specialised(elaboration, parameters, pattern, type);
     if (match == Match.none)
         return match;
     const known = elaboration.meaningIn(scope_, slot);
@@ -263,16 +264,16 @@ private Nullable!Match aliasMatch(Lookup)(
 ) {
     const scope_ = parameters.scope_;
     const meaning = argument.meaning;
-    const special = scope_.parts!TemplateParameterParts(node).specialisation;
+    const pattern = scope_.parts!TemplateParameterParts(node).specialisation;
     const match = aliasMatchOf(elaboration, argument);
     if (match == Match.none)
         return Match.none.nullable;
-    if (scope_.isAbsent(special))
+    if (scope_.isAbsent(pattern))
         return boundTo(elaboration, scope_, node, meaning, match).nullable;
     if (argument.isAny)
         return Match.none.nullable;
 
-    const isMatch = matchesSpecial(elaboration, parameters, special, meaning);
+    const isMatch = matchesPattern(elaboration, parameters, pattern, meaning);
     if (isMatch.isNull)
         return Nullable!Match.init;
     return isMatch.get
@@ -281,12 +282,12 @@ private Nullable!Match aliasMatch(Lookup)(
 }
 
 
-// Whether `meaning` matches the specialisation at `special` of an `alias`
+// Whether `meaning` matches the specialisation at `pattern` of an `alias`
 // parameter. Null when the program is not valid.
-private Nullable!bool matchesSpecial(Lookup)(
+private Nullable!bool matchesPattern(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
-    in NodeIndex special,
+    in NodeIndex pattern,
     in Meaning meaning,
 ) {
     import snakebite.frontends.rules.compiletime: oneMeaningOf;
@@ -301,26 +302,26 @@ private Nullable!bool matchesSpecial(Lookup)(
     const isKnown = meaning.isType || meaning.isSymbol || meaning.isContainer;
     if (!isKnown)
         scope_.notImplemented(
-            special,
+            pattern,
             "a specialisation of an `alias` parameter",
         );
-    if (parameters.areIn(special)) {
-        if (scope_.node(special).kind != Node.Kind.instance)
+    if (parameters.areIn(pattern)) {
+        if (scope_.node(pattern).kind != Node.Kind.instance)
             scope_.notImplemented(
-                special,
+                pattern,
                 "a parameter in the specialisation of an `alias` parameter",
             );
         // It converts to each type.
         if (meaning.isType && meaning.type.isAny(BasicType.noreturn_))
             return true.nullable;
-        const instance = instanceOf(elaboration, scope_, special, meaning);
-        // Not `auto`, which is `const` here: `nullable` keeps the qualifier.
-        bool isMatch = !instance.isNone
-            && matchesInstance(elaboration, parameters, special, instance);
+        const instance = instanceOf(elaboration, scope_, pattern, meaning);
+        // `auto`: `nullable` keeps a `const`.
+        auto isMatch = !instance.isNone
+            && matchesInstance(elaboration, parameters, pattern, instance);
         return isMatch.nullable;
     }
 
-    const wanted = oneMeaningOf(elaboration, scope_, special);
+    const wanted = oneMeaningOf(elaboration, scope_, pattern);
     if (!wanted.isValid)
         return Nullable!bool.init;
     const isWantedDeclared = wanted.isType
@@ -351,19 +352,30 @@ private InstanceIndex instanceOf(Lookup)(
 ) {
     if (meaning.isContainer)
         return meaning.instance;
-    // `auto`: the kind of the meaning says where it is.
-    auto instance = InstanceIndex.init;
-    if (meaning.isSymbol)
-        instance = elaboration.symbolOf(meaning).instance;
-    else if (elaboration.kindOf(meaning.type).isDeclaredByName)
-        instance = elaboration.declaredType(meaning.type).instance;
+    const instance = instanceAround(elaboration, meaning);
     if (instance.isNone)
         return instance;
     const result = elaboration.instance(instance).result;
     if (result == Meaning.inProgress)
-        scope_.notImplemented(node, "a pattern for this type of an instance");
+        scope_.notImplemented(node, typeInProgress);
     const own = meaning.isType ? Meaning(meaning.type.unqualified) : meaning;
     return result == own ? instance : InstanceIndex.init;
+}
+
+
+// The instance that has the declaration of the template, the function or the
+// type `meaning`, or none.
+package InstanceIndex instanceAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    if (meaning.isSymbol)
+        return elaboration.symbolOf(meaning).instance;
+    const isDeclared = meaning.isType
+        && elaboration.kindOf(meaning.type).isDeclaredByName;
+    return isDeclared
+        ? elaboration.declaredType(meaning.type).instance
+        : InstanceIndex.init;
 }
 
 

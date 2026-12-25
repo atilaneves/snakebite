@@ -33,7 +33,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         parser.missing("an attribute for all declarations after it");
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
-        parser.notImplementedAt(position, "a variable of a module");
+        parser.notImplementedAt(position, moduleVariable);
     const typeStart = parser.token.start;
     const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
@@ -59,14 +59,41 @@ package void functionDeclaration(ref Parser parser) @safe {
         case parenOpen:
             break;
         case semicolon, assign, comma:
-            parser.notImplementedAt(position, "a variable of a module");
+            parser.notImplementedAt(position, moduleVariable);
         case colon:
-            parser.missing("a bit field");
+            parser.missing(bitField);
         default:
             return parser.fail;
     }
     functionAfterName(parser, nameNode, attributes, seen, hasType, typeStart);
     parser.close(node);
+}
+
+
+package enum bitField = "a bit field";
+
+
+private enum moduleVariable = "a variable of a module";
+
+
+// Whether a token of the kind `kind` cannot be between the start of a function
+// and its name. A type or an attribute can have each other token.
+private bool isNotBeforeName(in Token.Kind kind) @safe @nogc nothrow pure {
+    import std.algorithm.comparison: among;
+
+    with (Token.Kind)
+        return kind.among!(
+            semicolon,
+            assign,
+            comma,
+            braceOpen,
+            braceClose,
+            colon,
+            end,
+            malformed,
+            parenOpen,
+            bracketOpen,
+        ) != 0;
 }
 
 
@@ -83,18 +110,10 @@ package bool startsFunction(ref Parser parser) @safe {
         const next = lexer.next;
         if (isName && next == Token.Kind.parenOpen)
             break;
-        with (Token.Kind) switch (token.kind) {
-            case at_:
-                if (!isKnownAttribute(next))
-                    return false;
-                break;
-            case semicolon, assign, comma, braceOpen, braceClose, colon, end,
-                    malformed:
-                return false;
-            case parenOpen, bracketOpen:
-                return false;
-            default:
-        }
+        const isOtherAttribute = token == Token.Kind.at_
+            && !isKnownAttribute(next);
+        if (isOtherAttribute || token.kind.isNotBeforeName)
+            return false;
         const isGroup = next == Token.Kind.parenOpen
             || next == Token.Kind.bracketOpen;
         if (isGroup && !lexer.skipGroup)
@@ -284,7 +303,6 @@ private Attribute readAttributes(
     ref SeenKeywords seen,
     in Place place,
 ) @safe {
-    // Not `auto`, which is `const` here: the loop changes it.
     Attribute last;
     while (true) {
         const next = readAttribute(parser, attributes, seen, place);
@@ -486,7 +504,7 @@ private void parameter(
         && (parser.peek == Token.Kind.comma
             || parser.peek == Token.Kind.parenClose);
     if (isUntyped)
-        parser.missing("a function literal with a parameter with no type");
+        parser.missing(untypedParameter);
 
     stopAtTwoQualifiers(parser);
     if (parser.token.isKeyword || parser.token.isName)
@@ -494,7 +512,7 @@ private void parameter(
     else if (parser.token == Token.Kind.foreignIdentifier
             || parser.token == Token.Kind.ellipsis
             || parser.token == Token.Kind.at_ || parser.token == Token.Kind.dot)
-        parser.missingAtToken("this parameter of a function");
+        parser.missingAtToken(otherParameter);
     else
         parser.fail;
     const identifier = parser.token.isName
@@ -502,7 +520,7 @@ private void parameter(
         : IdentifierNumber.init;
     if (parser.token == Token.Kind.ellipsis
             || parser.token == Token.Kind.foreignIdentifier)
-        parser.missingAtToken("this parameter of a function");
+        parser.missingAtToken(otherParameter);
     if (parser.accept(Token.Kind.assign))
         parser.typeOrAssignment;
     else
@@ -518,6 +536,13 @@ private void parameter(
     node.passedAs(passedAs, slot);
     parser.setNode(parameter, node);
 }
+
+
+private enum otherParameter = "this parameter of a function";
+
+
+private enum untypedParameter =
+    "a function literal with a parameter with no type";
 
 
 private bool isInLiteral(ref Parser parser) @safe {
@@ -549,7 +574,7 @@ private bool readStorage(
             attributes.hasMore = true;
             break;
         case in_, out_, lazy_, final_, alias_, this_, static_:
-            parser.missingAtToken("this parameter of a function");
+            parser.missingAtToken(otherParameter);
         default:
             return false;
     }
@@ -689,7 +714,7 @@ package void literalBody(ref Parser parser) @safe {
         readAttributes(parser, record.attributes, seen, Place.after);
     } else {
         if (parser.token.isName)
-            parser.missing("a function literal with a parameter with no type");
+            parser.missing(untypedParameter);
         record.calledWith = record.calledWithEnd = parser.nextNode;
     }
     record.type = record.constraint = parser.nextNode;

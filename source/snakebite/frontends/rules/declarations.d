@@ -359,9 +359,12 @@ private bool declareMember(Lookup)(
         return true;
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
-        scope_.notImplemented(node, "a second declaration of this name");
+        scope_.notImplemented(node, secondDeclaration);
     return false;
 }
+
+
+package enum secondDeclaration = "a second declaration of this name";
 
 
 // Stops when an instance can be without one of the overloads of the template
@@ -452,9 +455,9 @@ private bool isValidParameter(Lookup)(
             checkParameterType(parameters, parts.type);
             return true;
         case alias_:
-            const special = parts.specialisation;
-            return scope_.isAbsent(special) || parameters.areIn(special)
-                || meaningOf(elaboration, scope_, special).isValid;
+            const pattern = parts.specialisation;
+            return scope_.isAbsent(pattern) || parameters.areIn(pattern)
+                || meaningOf(elaboration, scope_, pattern).isValid;
         case sequence:
             return true;
     }
@@ -487,15 +490,18 @@ private void checkParameterType(in Parameters parameters, in NodeIndex node)
         const use = scope_.node(parameter).parameterUse;
         if (use.kind != ParameterUse.Kind.type
                 && parameters.isIn(use.slot, node))
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
     }
     foreach (item; scope_.tree(node))
         if (item.kind != Node.Kind.slot && item.kind != Node.Kind.qualified
                 && item.kind != Node.Kind.pointer
                 && item.kind != Node.Kind.slice
                 && item.kind != Node.Kind.absent)
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
 }
+
+
+private enum typeOfValueParameter = "this type of a value parameter";
 
 
 // Gives the slot of the declaration at `node` its meaning.

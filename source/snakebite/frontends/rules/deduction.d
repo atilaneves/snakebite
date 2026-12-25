@@ -578,12 +578,15 @@ private Match ofInstance(Lookup)(
     const scope_ = parameters.scope_;
     const result = elaboration.instance(index).result;
     if (result == Meaning.inProgress)
-        scope_.notImplemented(node, "a pattern for this type of an instance");
+        scope_.notImplemented(node, typeInProgress);
     return result == Meaning(type.unqualified)
             && matchesInstance(elaboration, parameters, node, index)
         ? Match.exact
         : Match.none;
 }
+
+
+package enum typeInProgress = "a pattern for this type of an instance";
 
 
 // Whether the instance `index` matches the pattern `a!b` at `node`.
@@ -644,8 +647,8 @@ private void holdArguments(Lookup)(
     const scope_ = elaboration.scopeOf(index);
     const numGiven = cast(uint) elaboration.givenTo(index).length;
     uint i;
-    foreach (node; scope_.parametersOf(
-            elaboration.instance(index).template_)) {
+    const template_ = elaboration.instance(index).template_;
+    foreach (node; scope_.parametersOf(template_)) {
         const use = scope_.node(node).parameterUse;
         const isGiven =
             i < numGiven && use.kind != ParameterUse.Kind.value;
@@ -675,7 +678,6 @@ private bool haveDefaults(Lookup)(
     import std.range: dropExactly;
 
     const index = elaboration.instance(scope_.instance).template_;
-    const template_ = scope_.template_(index);
     foreach (node; scope_.parametersOf(index).dropExactly(first)) {
         const kind = scope_.node(node).parameterUse.kind;
         if (kind == ParameterUse.Kind.sequence)
@@ -731,7 +733,7 @@ private bool isOfTemplate(Lookup)(
     }
     const parameter = parameters.at(scope_.node(node).slotUse.slot);
     if (!parameters.has(scope_.node(node)) || parameter.isNone
-            || elaboration.templateOf(index).isOverloaded)
+            || !elaboration.hasOneTemplate(elaboration.symbolOf(symbol)))
         scope_.notImplemented(node, "a parameter that is a template");
     const match = argumentMatch(
         elaboration,
@@ -788,9 +790,12 @@ private bool matchesArgument(Lookup)(
         Argument(argument),
     );
     if (match.isNull)
-        scope_.notImplemented(node, "a parameter with no valid type");
+        scope_.notImplemented(node, invalidParameterType);
     return match.get != Match.none;
 }
+
+
+private enum invalidParameterType = "a parameter with no valid type";
 
 
 // Whether the argument `argument` is `wanted`, which the pattern at `node`
@@ -960,10 +965,7 @@ private Match ofStaticArray(Lookup)(
     const index = scope_.parts!IndexParts(node).index;
     if (!isTable(scope_, node)) {
         if (parameters.areIn(index))
-            scope_.notImplemented(
-                index,
-                "a length that is computed from a parameter",
-            );
+            scope_.notImplemented(index, computedLength);
         // dmd does not compare this length: `int[1]` matches `T[3]`.
         return ofNext(elaboration, parameters, node, outer, type);
     }
@@ -971,6 +973,9 @@ private Match ofStaticArray(Lookup)(
         ? ofNext(elaboration, parameters, node, outer, type)
         : Match.none;
 }
+
+
+private enum computedLength = "a length that is computed from a parameter";
 
 
 // Whether the name or the member at `node` is the length `length`. A
@@ -997,14 +1002,11 @@ private bool isLength(Lookup)(
             Argument(ofSize(elaboration, length)),
         );
         if (match.isNull)
-            scope_.notImplemented(node, "a parameter with no valid type");
+            scope_.notImplemented(node, invalidParameterType);
         return match.get != Match.none;
     }
     if (parameters.areIn(node))
-        scope_.notImplemented(
-            node,
-            "a length that is computed from a parameter",
-        );
+        scope_.notImplemented(node, computedLength);
     const meaning = oneMeaningOf(elaboration, scope_, node);
     if (!meaning.isValid)
         scope_.notImplemented(node, "an index that is not valid");
@@ -1036,8 +1038,8 @@ private Match ofParameter(Lookup)(
     if (own._match == Match.none)
         return own._match;
     // The elements stay `shared` for dmd 2.113 and not for 2.114.
-    const losesShared =
-        (type.qualifiers & Qualifiers.shared_) > (own._rest & Qualifiers.shared_);
+    const losesShared = (type.qualifiers & Qualifiers.shared_)
+        && !(own._rest & Qualifiers.shared_);
     if (losesShared
             && elaboration.kindOf(type) == TypeTable.Kind.staticArray)
         scope_.notImplemented(node, "a static array that loses `shared`");
