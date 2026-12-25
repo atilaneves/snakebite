@@ -2157,7 +2157,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The index after the node at `index` and its descendants.
-    package NodeIndex after(in NodeIndex index) const
+    package(snakebite.frontends) NodeIndex after(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
         const node = _nodes[index];

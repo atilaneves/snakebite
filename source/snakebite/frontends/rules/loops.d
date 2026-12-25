@@ -165,6 +165,7 @@ private Flow overNumbers(Reading)(
     in NodeIndex node,
     in ForeachParts parts,
 ) {
+    import snakebite.frontends.rules.conversions: folded;
     import snakebite.frontends.rules.expressions: anyOperand;
 
     const start = reading.mark;
@@ -185,6 +186,9 @@ private Flow overNumbers(Reading)(
             node,
             "a `foreach` over a range of values that are not integers",
         );
+    // dmd folds the two before it converts them.
+    first = folded(first);
+    end = folded(end);
     const type = typeOfNumbers(reading, parts, first, end);
     if (reading.isInvalid)
         return Flow.init;

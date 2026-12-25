@@ -7,6 +7,7 @@ private:
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.manglednames: MangledName;
@@ -126,6 +127,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
+    // Those of each enum follow each other.
+    private Column!EnumMember _enumMembers;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `knownFunctionOf`. The key is the number of the type.
@@ -617,6 +620,33 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _fields[index].offset = offset;
     }
 
+    // Adds `members`, a range, to the enum at `index`.
+    package void addEnumMembers(Members)(
+        in DeclaredIndex index,
+        scope Members members,
+    ) {
+        _declaredTypes[index].firstEnumMember = _enumMembers.next;
+        foreach (member; members)
+            _enumMembers.put(member);
+        _declaredTypes[index].endOfEnumMembers = _enumMembers.next;
+    }
+
+    package uint numEnumMembersOf(in Type enum_) const
+        @safe @nogc nothrow pure
+    {
+        const declared = &declaredType(enum_);
+        return declared.endOfEnumMembers - declared.firstEnumMember;
+    }
+
+    // An append can move them.
+    package inout(EnumMember)[] enumMembersOf(in Type enum_) inout return
+        @safe @nogc nothrow pure
+    {
+        const declared = &declaredType(enum_);
+        return _enumMembers
+            .items[declared.firstEnumMember .. declared.endOfEnumMembers];
+    }
+
     // As `startLocals`, for the arguments of a call.
     package auto startCallArguments() return
         @safe @nogc nothrow pure
@@ -837,6 +867,9 @@ package struct DeclaredType {
     package NodeIndex node;
     // Of a struct or a union.
     package Aggregate aggregate;
+    // Of an enum.
+    package uint firstEnumMember;
+    package uint endOfEnumMembers;
 }
 
 
@@ -856,15 +889,24 @@ package struct Local {
 }
 
 
-// A `with` statement whose body the rules are reading.
+// A `with` statement whose body the rules are reading, or the value of a member
+// of an enum: a name in it can be one of a member too.
 package struct With {
-    // The function that has it.
+    // The function that has the statement, or the scope of the enum.
     package InstanceIndex instance;
     // The first slot that a declaration in the body can have.
     package MemberSlot firstSlot;
     package Type type;
     // The subject, or null when it is a type.
     package Nullable!Value value;
+    // Where the value of the member of the enum is, or null for a statement.
+    package Nullable!Text enumValue;
+
+    package static struct Text {
+        package ModuleIndex module_;
+        package NodeIndex first;
+        package NodeIndex end;
+    }
 }
 
 

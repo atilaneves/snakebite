@@ -172,19 +172,34 @@ package Value lastNumber(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Whether a value is the result of a function.
+package enum IsReturned : bool {
+    no,
+    yes,
+}
+
+
 // Reads the expression at `node` and converts it to `type` as D does with no
 // cast.
 package Value converted(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type type,
+    in IsReturned isReturned = IsReturned.no,
 ) {
+    import snakebite.frontends.rules.conversions: asResult;
+
     if (reading.node(node).kind == Node.Kind.arrayLiteral) {
         const literal = literalOf(reading, node, type);
         if (!literal.isNull)
             return literal.get;
     }
-    const value = reading.readFolded(node, () => anyOperand(reading, node));
+    // `auto`: a result gets more conversions.
+    auto value = reading.readFolded(node, () => anyOperand(reading, node));
+    // When the value of a result does not convert, dmd tries a cast to the
+    // `immutable` form of its type. For a cast the type is enough.
+    if (isReturned && value.isInteger)
+        value = asResult(value);
     return implicitlyConverted(reading, value, type, node);
 }
 
@@ -204,21 +219,19 @@ package Value implicitlyConverted(Reading)(
         return Value.init;
     if (value.type == type)
         return value;
-    const isInteger = type.isBasic && type.basic.isIntegerOrVoid
-        && !type.isAny(BasicType.void_);
+    const isInteger = isPlainInteger(type);
     if (isInteger && value.isConstant && reading.elaboration
             .kindOf(value.type) == TypeTable.Kind.enum_) {
         if (value.isChoice)
             reading.notImplemented(node, "this conversion of a value");
         // The value of the constant decides, as for one with no enum.
         const values = reading.elaboration.valuesOf(value.type);
-        if (values.isBasic && reading.elaboration.isOfFunctions(values))
-            return implicitlyConverted(
-                reading,
-                Value.ofConstant(value.constant, values.basic),
-                type,
-                node,
-            );
+        if (isPlainInteger(values)) {
+            // `auto`: it gets what a cast shows.
+            auto plain = Value.ofConstant(value.constant, values.basic);
+            plain.conversions = value.conversions;
+            return implicitlyConverted(reading, plain, type, node);
+        }
     }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
@@ -242,6 +255,13 @@ package Value implicitlyConverted(Reading)(
 }
 
 
+// Whether `type` is an integer type and no enum.
+private bool isPlainInteger(in Type type) @safe @nogc nothrow pure {
+    return type.isBasic && type.basic.isIntegerOrVoid
+        && !type.isAny(BasicType.void_);
+}
+
+
 // As above, when `value` or the result is not an integer.
 private Value otherConverted(Reading)(
     ref Reading reading,
@@ -250,6 +270,7 @@ private Value otherConverted(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.strings: convertedText;
+    import snakebite.frontends.rules.value: Targets;
     import snakebite.frontends.rules.typeconversions:
         conversionOf, Match, withNoQualifiers;
 
@@ -268,6 +289,26 @@ private Value otherConverted(Reading)(
         const plain =
             value.reinterpreted(elaboration.nextOf(value.type));
         return implicitlyConverted(reading, plain, type, node);
+    }
+    if (match == Match.none && value.isFloating && isPlainInteger(type)) {
+        // D looks through a cast, as in `int i = cast(float) 7;`.
+        final switch (value.conversions.asWritten.answerFor(type.basic))
+                with (Targets.Answer) {
+            case permitted:
+                // `auto`: it gets the qualifiers.
+                auto number = castTo(reading, value, type.basic);
+                number.type = type;
+                return number;
+            case undecided:
+                reading.notImplemented(
+                    node,
+                    "the range of the values of this expression",
+                );
+            case refused:
+                break;
+        }
+        if (reading.node(node).kind == Node.Kind.conditional)
+            reading.notImplemented(node, "the arms of a `?:` as an integer");
     }
     if (match == Match.none) {
         // A new value can become `immutable`, dmd looks for an enum in the
@@ -290,8 +331,11 @@ private Value otherConverted(Reading)(
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
         reading.notImplemented(node, "a conversion to this type");
     if (value.isNumber && type.basicOfValues.isFloating) {
+        // The type of a cast is enough.
+        const isWritten =
+            !value.isChoice && value.conversions != Value.init.conversions;
         const isRefused = value.isInteger && (value.isConstant
-            ? !isLossless(value, type.basicOfValues)
+            ? !isWritten && !isLossless(value, type.basicOfValues)
             : value.rounded.isInexactIn(type.basicOfValues));
         if (isRefused && value.rounded.isCast)
             reading.notImplemented(node, "the arms of a `?:` after a cast");

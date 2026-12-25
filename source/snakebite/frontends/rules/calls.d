@@ -13,7 +13,7 @@ import snakebite.frontends.rules.lifetimes:
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.nativecalls: GivenArguments;
-import snakebite.frontends.rules.overloads: HasReceiver;
+import snakebite.frontends.rules.overloads: Called, HasReceiver;
 import snakebite.frontends.rules.reading: Effects, Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -1487,6 +1487,44 @@ package Nullable!Match matchOf(Lookup)(
         || (kind == TypeTable.Kind.basic && from.basic.isFloating)
         || (kind != wanted && !isSliced && !canBeText);
     return isCertain ? Nullable!Match(match) : Nullable!Match.init;
+}
+
+
+// How well `argument` goes to a parameter of the type `to`. Null when no rule
+// here knows it.
+package Nullable!Match matchOfCalled(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Called argument,
+    in Type to,
+    in bool isRef,
+) {
+    import snakebite.frontends.rules.conversions: implicitConversion;
+    import snakebite.frontends.rules.floating: isLossless;
+    import snakebite.frontends.rules.value: Targets;
+    import snakebite.frontends.syntax.representation: isIntegerOrVoid;
+
+    const match = matchOf(elaboration, argument.type, to, isRef);
+    const isSameType = !match.isNull && match.get >= Match.qualifies;
+    if (isRef || isSameType || !to.isBasic)
+        return match;
+    if (argument.constant.isNull) {
+        // D looks at the range of a value of a basic type only, but it looks
+        // into a cast to an enum. A variable is no cast.
+        const isEnum =
+            elaboration.kindOf(argument.type) == TypeTable.Kind.enum_;
+        return match.isNull && isEnum && argument.hasAddress
+            ? Match.none.nullable
+            : match;
+    }
+    // The value of a constant decides, and an enum has no effect.
+    const basic = elaboration.valuesOf(argument.type).basic;
+    const number = Value.ofConstant(argument.constant.get.bits, basic);
+    const isPossible = to.basic.isFloating
+        ? isLossless(number, to.basic)
+        : to.basic.isIntegerOrVoid && !to.isAny(BasicType.void_)
+            && implicitConversion(number, to.basic)
+                == Targets.Answer.permitted;
+    return (isPossible ? Match.converts : Match.none).nullable;
 }
 
 

@@ -6,12 +6,36 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
-import snakebite.frontends.rules.members: membersOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, EnumMemberParts, EnumTypeParts, Node, Qualifiers;
+    BasicType, Children, EnumMemberParts, EnumTypeParts, isFloating,
+    isIntegerOrVoid, Node, Qualifiers;
+import snakebite.frontends.syntax.reals: RealBits;
+import std.algorithm.iteration: map;
+import std.algorithm.searching: all;
 import std.typecons: nullable, Nullable;
+
+
+// A member of an enum. The rules read its value one time.
+package struct EnumMember {
+    package enum State : ubyte {
+        unread,
+        inProgress,
+        valid,
+        invalid,
+    }
+
+    package IdentifierNumber name;
+    package NodeIndex node;
+    package State state;
+    // Of the type of the member. A value in the source gives a member those of
+    // the type of the values. A member with no value has the ones of the member
+    // before it, and the first member has none.
+    package Qualifiers qualifiers;
+    // Those of the value: see `TypedValue`.
+    package ulong bits;
+}
 
 
 // The type that the declaration of an enum at `node` makes.
@@ -27,6 +51,10 @@ package Meaning enumType(Lookup)(
     if (base.get.qualifiers & Qualifiers.shared_)
         scope_.notImplemented(node, "an enum of a `shared` type");
     const declaration = elaboration.addDeclaredType(scope_, node);
+    const typeNode = scope_.parts!EnumTypeParts(node).type;
+    elaboration.addEnumMembers(declaration, scope_
+        .childrenAfter(node, typeNode)
+        .map!(member => EnumMember(nameOfMember(scope_, member), member)));
     return Meaning(
         elaboration.declared(TypeTable.Kind.enum_, declaration, base.get),
     );
@@ -65,8 +93,8 @@ private Nullable!Type baseOf(Lookup)(
 }
 
 
-// Stops when a name in the value at `valueNode` is the one of a member of the
-// enum: the members see each other.
+// Stops when a name in the value at `valueNode`, which gives the enum the type of
+// its values, is the one of a member of the enum.
 private void checkNames(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -95,11 +123,10 @@ package Meaning memberOf(Lookup)(
     in Type enum_,
     in IdentifierNumber identifier,
 ) {
-    return valueWhere(
-        elaboration,
-        enum_,
-        (in IdentifierNumber name, in ulong bits) => name == identifier,
-    );
+    foreach (index, ref member; elaboration.enumMembersOf(enum_))
+        if (member.name == identifier)
+            return valueOfMember(elaboration, enum_, cast(uint) index);
+    return Meaning.unset;
 }
 
 
@@ -107,50 +134,39 @@ package Meaning firstValueOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
 ) {
-    return valueWhere(
-        elaboration,
-        enum_,
-        (in IdentifierNumber name, in ulong bits) => true,
-    );
+    return valueOfMember(elaboration, enum_, /*index*/ 0);
 }
 
 
-// `E.max` when `isGreatest`, and else `E.min`, at `node` in `scope_`, for the
-// enum `enum_` that has no member with that name.
+// `E.max` when `isGreatest`, and else `E.min`, for the enum `enum_` that has no
+// member with that name.
 package Meaning limitOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
     in bool isGreatest,
-    in NodeIndex node,
-    in Scope scope_,
 ) {
     import snakebite.frontends.rules.types: factsOf;
-    import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
     const basic = enum_.basicOfValues;
+    // dmd: "has no `.max` property because base type is not an integral type".
     if (!basic.isIntegerOrVoid)
-        scope_.notImplemented(node, "a limit of an enum of this type");
-    const isUnsigned = basic.factsOf.isUnsigned;
+        return Meaning.invalid;
     bool isBefore(in ulong left, in ulong right) {
-        return isUnsigned ? left < right : cast(long) left < cast(long) right;
+        return basic.factsOf.isUnsigned
+            ? left < right
+            : cast(long) left < cast(long) right;
     }
-    // `auto`: each member can change it.
-    auto limit = Nullable!ulong.init;
-    const last = valueWhere(
-        elaboration,
-        enum_,
-        (in IdentifierNumber name, in ulong bits) {
-            const isBetter = limit.isNull || (isGreatest
-                ? isBefore(limit.get, bits)
-                : isBefore(bits, limit.get));
-            if (isBetter)
-                limit = bits;
-            return false;
-        },
-    );
-    return last == Meaning.invalid
-        ? last
-        : elaboration.ofValue(TypedValue(enum_, limit.get));
+    if (!demandMembers(elaboration, enum_))
+        return Meaning.invalid;
+    const members = elaboration.enumMembersOf(enum_);
+    // Not `auto`, which is `const` here: each member can change it.
+    ulong limit = members[0].bits;
+    foreach (ref member; members)
+        if (isGreatest
+                ? isBefore(limit, member.bits)
+                : isBefore(member.bits, limit))
+            limit = member.bits;
+    return elaboration.ofValue(TypedValue(enum_, limit));
 }
 
 
@@ -160,11 +176,8 @@ package bool hasOnly(Lookup, Has)(
     in Type enum_,
     scope Has has,
 ) {
-    return valueWhere(
-        elaboration,
-        enum_,
-        (in IdentifierNumber name, in ulong bits) => !has(bits),
-    ) == Meaning.unset;
+    return demandMembers(elaboration, enum_)
+        && elaboration.enumMembersOf(enum_).all!(member => has(member.bits));
 }
 
 
@@ -175,22 +188,13 @@ package bool hasValidMembers(Lookup)(
 ) {
     import snakebite.frontends.syntax.numbertable: NumberTable;
 
-    // `auto`: a loop goes over the nodes.
-    auto members = membersOf!EnumTypeParts(elaboration, enum_);
     NumberTable!(IdentifierNumber, NodeIndex) memberOfName;
-    foreach (member; members.nodes) {
-        const name = nameOfMember(members.scope_, member);
-        if (!memberOfName.find(name).isNone)
+    foreach (ref member; elaboration.enumMembersOf(enum_)) {
+        if (!memberOfName.find(member.name).isNone)
             return false;
-        memberOfName.add(name, member);
+        memberOfName.add(member.name, member.node);
     }
-    // The walk reads each member before it says that none is wanted.
-    const none = valueWhere(
-        elaboration,
-        enum_,
-        (in IdentifierNumber name, in ulong bits) => false,
-    );
-    return none != Meaning.invalid;
+    return demandMembers(elaboration, enum_);
 }
 
 
@@ -201,64 +205,132 @@ private IdentifierNumber nameOfMember(in Scope scope_, in NodeIndex member)
 }
 
 
-// The value of the first member for whose name and bits `isWanted` says yes.
-private Meaning valueWhere(Lookup, IsWanted)(
+// Reads each member of `enum_`. False when one is not valid.
+private bool demandMembers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
-    scope IsWanted isWanted,
 ) {
-    import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: meaningOf;
-
-    // `auto`: a loop goes over the nodes.
-    auto members = membersOf!EnumTypeParts(elaboration, enum_);
-    const scope_ = members.scope_;
-    const base = elaboration.nextOf(enum_);
-
-    // The value of a member that the source gives none: the one after the
-    // member before it. Null when the type has no such value.
-    // `auto`: each member changes it.
-    auto next = startsAtZero(elaboration, base)
-        ? nullable(0UL)
-        : Nullable!ulong.init;
-    // Of the type of the member. A value in the source gives a member those of
-    // the type of the values. A member with no value has the ones of the member
-    // before it, and the first member has none.
-    Qualifiers qualifiers;
-    foreach (member; members.nodes) {
-        const valueNode = scope_.parts!EnumMemberParts(member).value;
-        if (!scope_.isAbsent(valueNode)) {
-            checkNames(elaboration, scope_, members.nodes, valueNode);
-            const value = convertedMeaning(
-                elaboration,
-                scope_,
-                meaningOf(elaboration, scope_, valueNode),
-                base,
-                valueNode,
-            );
-            if (!value.isValue)
-                return Meaning.invalid;
-            next = elaboration.valueOf(value).bits;
-            qualifiers = base.qualifiers;
-        } else if (next.isNull)
-            scope_.notImplemented(
-                member,
-                "an enum member whose value does not follow from another one",
-            );
-        if (isWanted(nameOfMember(scope_, member), next.get)) {
-            const type = elaboration.qualified(enum_.unqualified, qualifiers);
-            return elaboration.ofValue(TypedValue(type, next.get));
-        }
-        next = following(base, next.get);
-    }
-    return Meaning.unset;
+    foreach (uint index; 0 .. elaboration.numEnumMembersOf(enum_))
+        if (!demandMember(elaboration, enum_, index))
+            return false;
+    return true;
 }
 
 
-// Whether the first member of an enum with values of the type `base` has the
-// value zero when the source gives it none. dmd refuses such a member of the
-// other types.
-private bool startsAtZero(Lookup)(
+private Meaning valueOfMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+    in uint index,
+) {
+    if (!demandMember(elaboration, enum_, index))
+        return Meaning.invalid;
+    const member = elaboration.enumMembersOf(enum_)[index];
+    const type =
+        elaboration.qualified(enum_.unqualified, member.qualifiers);
+    return elaboration.ofValue(TypedValue(type, member.bits));
+}
+
+
+// Reads the value of the member `index` of `enum_`, and the ones before it that
+// it follows from. False when it is not valid.
+private bool demandMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+    in uint index,
+) {
+    const scope_ = elaboration.scopeOfDeclared(enum_);
+    bool isStart(in uint each) {
+        const member = elaboration.enumMembersOf(enum_)[each];
+        return each == 0 || member.state != EnumMember.State.unread
+            || !scope_.isAbsent(
+                scope_.parts!EnumMemberParts(member.node).value,
+            );
+    }
+    // Not `auto`, which is `const` here: it goes to the first one to read.
+    uint next = index;
+    while (!isStart(next))
+        --next;
+    for (; next <= index; ++next) {
+        const state = elaboration.enumMembersOf(enum_)[next].state;
+        // One in progress needs its own value.
+        if (state == EnumMember.State.unread)
+            readMember(elaboration, enum_, next, scope_);
+        if (elaboration.enumMembersOf(enum_)[next].state
+                != EnumMember.State.valid)
+            return false;
+    }
+    return true;
+}
+
+
+private void readMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+    in uint index,
+    in Scope scope_,
+) {
+    elaboration.enumMembersOf(enum_)[index].state = EnumMember.State.inProgress;
+    const base = elaboration.nextOf(enum_);
+    const node = elaboration.enumMembersOf(enum_)[index].node;
+    const valueNode = scope_.parts!EnumMemberParts(node).value;
+    // Not `auto`, which is `const` here: each case changes them.
+    Nullable!ulong bits;
+    Qualifiers qualifiers;
+    if (!scope_.isAbsent(valueNode)) {
+        bits = givenValue(elaboration, enum_, scope_, valueNode);
+        qualifiers = base.qualifiers;
+    } else if (index == 0)
+        bits = startOf(elaboration, base);
+    else {
+        const before = elaboration.enumMembersOf(enum_)[index - 1];
+        qualifiers = before.qualifiers;
+        bits = following(elaboration, scope_, node, base, before.bits);
+    }
+    // `auto`: it gets the value.
+    auto member = &elaboration.enumMembersOf(enum_)[index];
+    member.state = bits.isNull
+        ? EnumMember.State.invalid
+        : EnumMember.State.valid;
+    member.bits = bits.get(0);
+    member.qualifiers = qualifiers;
+}
+
+
+// The bits of the value at `node` that the source gives a member of `enum_`, or
+// null when it is not valid. The members see each other.
+private Nullable!ulong givenValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: convertedMeaning;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.elaboration: With;
+
+    const inside = With(
+        instance: scope_.instance,
+        type: enum_,
+        enumValue: With.Text(scope_.module_, node, scope_.after(node)).nullable,
+    );
+    const inBody = elaboration.startWith(inside);
+    const value = convertedMeaning(
+        elaboration,
+        scope_,
+        meaningOf(elaboration, scope_, node),
+        elaboration.nextOf(enum_),
+        node,
+    );
+    return value.isValue
+        ? elaboration.valueOf(value).bits.nullable
+        : Nullable!ulong.init;
+}
+
+
+// The bits of the value of the first member of an enum with values of the type
+// `base` when the source gives it none: zero. Null when dmd refuses such a
+// member.
+private Nullable!ulong startOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type base,
 ) {
@@ -266,27 +338,55 @@ private bool startsAtZero(Lookup)(
 
     final switch (elaboration.kindOf(base)) with (TypeTable.Kind) {
         case basic:
-            return base.basic.isArithmetic;
+            if (base.basic.isFloating)
+                return elaboration.bitsOf(RealBits.of(0)).nullable;
+            return base.basic.isArithmetic
+                ? 0UL.nullable
+                : Nullable!ulong.init;
         case enum_:
-            return startsAtZero(elaboration, elaboration.nextOf(base));
+            return startOf(elaboration, elaboration.nextOf(base));
         case pointer:
-            return true;
+            return 0UL.nullable;
         case dynamicArray, staticArray, associativeArray, struct_, union_,
                 functionLiteral, function_, parameter, placeholder:
-            return false;
+            return Nullable!ulong.init;
     }
 }
 
 
-// The bits of the value after the one with `bits`, or null when `type` has
-// none.
-private Nullable!ulong following(in Type type, in ulong bits)
-    @safe @nogc nothrow pure
-{
+// The bits of the value after the one with `bits` for the member at `node`, or
+// null when `type` has none: dmd refuses such a member.
+private Nullable!ulong following(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    in ulong bits,
+) {
     import snakebite.frontends.rules.properties: limitsOf;
-    import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
-    if (!type.isBasic || !type.basic.isIntegerOrVoid)
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            break;
+        case struct_, union_:
+            scope_.notImplemented(
+                node,
+                "an enum member whose value follows from one of a struct",
+            );
+        // dmd: "base type is an enum; provide an explicit value". The other
+        // types have no `max`.
+        case enum_, pointer, dynamicArray, staticArray, associativeArray,
+                functionLiteral, function_, parameter, placeholder:
+            return Nullable!ulong.init;
+    }
+    if (type.basic.isFloating) {
+        const value = elaboration.realOf(bits);
+        // dmd: "has inexact value due to loss of precision".
+        return value + 1 == value
+            ? Nullable!ulong.init
+            : elaboration.bitsOf(RealBits.of(value + 1)).nullable;
+    }
+    if (!type.basic.isIntegerOrVoid)
         return Nullable!ulong.init;
     return bits == limitsOf(type.basic).greatest
         ? Nullable!ulong.init

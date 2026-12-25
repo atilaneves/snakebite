@@ -8,7 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.overloads: HasReceiver;
-import snakebite.frontends.rules.properties: isOfType;
+import snakebite.frontends.rules.properties: isOfNumber, isOfType;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Addressable, Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -644,7 +644,8 @@ private Entity memberAt(Reading)(
         reading.discardSince(start);
         return Entity(member);
     }
-    if (isOfType(name)) {
+    const isNumber = reading.elaboration.valuesOf(value.type).isBasic;
+    if (isOfType(name) || (isNumber && isOfNumber(name))) {
         // Nothing runs the value: only its type counts.
         reading.discardSince(start);
         return Entity(ofType(
@@ -908,7 +909,8 @@ private bool isProperty(Reading)(
             return true;
         case dup_.value, idup_.value, tupleof_.value, stringof_.value,
                 mangleof_.value, offsetof_.value, classinfo_.value,
-                keys_.value, values_.value, min_.value, max_.value:
+                keys_.value, values_.value, min_.value, max_.value, re_.value,
+                im_.value:
             reading.notImplemented(node, "this property of a value");
         default:
             return false;

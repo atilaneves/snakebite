@@ -13,7 +13,7 @@ import snakebite.frontends.rules.operators: Operands;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, isFloating, Operator;
@@ -71,9 +71,13 @@ package Value floatingCast(Reading)(
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
         const number = realOf(*elaboration, value);
-        return type.isFloating
-            ? floatingConstant(*elaboration, number, Type(type))
-            : Value.ofConstant(integerOf(number, type), type);
+        if (!type.isFloating)
+            return Value.ofConstant(integerOf(number, type), type);
+        // `auto`: it gets what D knows of `value`.
+        auto constant =
+            floatingConstant(*elaboration, number, Type(type));
+        constant.conversions = conversionsOfOperand(value);
+        return constant;
     }
     const from = value.basic.factsOf;
     const to = type.factsOf;
@@ -82,7 +86,28 @@ package Value floatingCast(Reading)(
     // `auto`: it gets what the rules know of the arms.
     auto result = reading.lastResult(Type(type));
     result.rounded = value.rounded;
+    if (type.isFloating)
+        result.conversions = conversionsOfOperand(value);
     return result;
+}
+
+
+// What D converts `value` to when it looks for it in a cast to a floating point
+// type: it does so for an integer.
+private Conversions conversionsOfOperand(in Value value)
+    @safe @nogc nothrow pure
+{
+    import snakebite.frontends.rules.conversions: conversionsOf;
+
+    if (!value.isInteger)
+        return Conversions.init;
+    const inner = conversionsOf(value);
+    // A constant is no cast any more after dmd folds it.
+    return Conversions(
+        inner.asWritten,
+        inner.folded,
+        value.isConstant ? Value.init.conversions.folded : inner.folded,
+    );
 }
 
 

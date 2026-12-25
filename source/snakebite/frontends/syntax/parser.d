@@ -487,6 +487,9 @@ package(snakebite.frontends) struct Parser {
     private enum Place {
         // Between other statements.
         inBlock,
+        // Between the statements after a `case` or a `default`. It is not a `;`
+        // alone.
+        afterCase,
         // A part of an `if` or of a loop. It is one node, and not a `;` alone.
         inStatement,
     }
@@ -504,7 +507,7 @@ package(snakebite.frontends) struct Parser {
     // block.
     private void statement(in Place place) {
         if (token == Token.Kind.semicolon) {
-            if (place == Place.inStatement)
+            if (place != Place.inBlock)
                 return fail;
             const empty = open(Node.Kind.compound);
             advance;
@@ -1061,7 +1064,7 @@ package(snakebite.frontends) struct Parser {
                     && token != Token.Kind.braceClose
                     && token != Token.Kind.end) {
                 const isBreak = token == Keyword.break_;
-                nested!statement(Place.inBlock);
+                nested!statement(Place.afterCase);
                 if (isBreak && endsAtBreak)
                     break;
             }

@@ -8,6 +8,7 @@ module snakebite.frontends.rules.returns;
 private:
 
 
+import snakebite.frontends.rules.expressions: IsReturned;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     addEndOfResult, construct, endExpression, isCopied, isDestroyed, leave,
@@ -227,7 +228,7 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         return returnValue(
             reading,
             node,
-            converted(reading, operand, returned.get),
+            converted(reading, operand, returned.get, IsReturned.yes),
         );
     const value = expression(reading, operand);
     if (reading.isInvalid)
