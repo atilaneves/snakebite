@@ -2015,6 +2015,9 @@ package(snakebite.frontends) struct Representation {
         return _blocks[_templates[index].block].textStart;
     }
 
+    // The rules call this and the next functions with this pragma for each node
+    // that they read: a call costs more than the work.
+    pragma(inline, true)
     package(snakebite.frontends) Node node(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
@@ -2182,6 +2185,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The first child of the node at `parent`, which has one.
+    pragma(inline, true)
     package(snakebite.frontends) static NodeIndex firstChild(
         in NodeIndex parent,
     ) @safe @nogc nothrow pure {
@@ -2189,6 +2193,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The index after the node at `index` and its descendants.
+    pragma(inline, true)
     package NodeIndex after(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
@@ -2269,6 +2274,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // Whether the source leaves out the part at `index`.
+    pragma(inline, true)
     package(snakebite.frontends) bool isAbsent(in NodeIndex index) const
         @safe @nogc nothrow pure
     {

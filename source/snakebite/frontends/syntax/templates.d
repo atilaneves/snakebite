@@ -208,7 +208,9 @@ private MemberSlot slotInFunction(
         ? TemplateName.Kind.conditional
         : kindOfName;
     const around = parser.templateNameOf(identifier);
-    if (around.isNull || around.get.level != parser.templatePosition.level)
+    const isNew = around.isNull || parser.isDiscarded
+        || around.get.level != parser.templatePosition.level;
+    if (isNew)
         return newSlot(parser, identifier, kind);
 
     // D refuses it only when it analyses the body. An instance can be without

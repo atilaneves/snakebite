@@ -350,6 +350,7 @@ package(snakebite.frontends) struct Modules {
             );
         name(index, partsOf(path));
         placeOf(path)._module = index;
+        _modules[index]._parser.isTrusted = true;
         return index;
     }
 

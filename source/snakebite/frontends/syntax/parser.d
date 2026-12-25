@@ -119,6 +119,8 @@ package(snakebite.frontends) struct Parser {
     package Nullable!Visibility outerVisibility;
     package ConditionIndex outerCondition;
     package bool isDiscarded;
+    // Whether the module is one of a library: another compile accepted it.
+    package(snakebite.frontends) bool isTrusted;
     // The visibility among the attributes of the declaration that the parser
     // reads, or null.
     package Nullable!Visibility ownVisibility;
@@ -489,14 +491,7 @@ package(snakebite.frontends) struct Parser {
     package void branchOfStaticIf() {
         const branch = open(Node.Kind.compound);
         const outer = _isConditional.setUntilEnd(true);
-        if (accept(Token.Kind.braceOpen)) {
-            while (token != Token.Kind.braceClose && token != Token.Kind.end)
-                nested!statement(Place.inBlock);
-            expect(Token.Kind.braceClose);
-        } else if (token == Token.Kind.semicolon)
-            fail;
-        else
-            nested!statement(Place.inBlock);
+        statementsOfBranch;
         _nodes.close(branch);
     }
 
@@ -561,6 +556,7 @@ package(snakebite.frontends) struct Parser {
             case foreach_reverse_:
                 return foreachStatement(this, Node.Kind.foreachReverse);
             case assert_: return assertStatement;
+            case version_, debug_: return versionStatement(place);
             case true_, false_, cast_, is_, null_, __traits_, ref_, this_:
                 return expressionStatement(place);
             case import_:
@@ -849,6 +845,62 @@ package(snakebite.frontends) struct Parser {
         } else
             absent;
         _nodes.close(if_);
+    }
+
+    // `version (a) b else c` or `debug b else c`. The names that a branch
+    // declares are also visible after it.
+    private void versionStatement(in Place place) {
+        import snakebite.frontends.syntax.declarations: versionCondition;
+
+        const isDebug = token == Keyword.debug_;
+        const node = openFor(place);
+        advance;
+        const isTaken = versionCondition(this, isDebug);
+        {
+            const outerElse = _isElseAwaited.setUntilEnd(true);
+            branchOfVersion(isTaken);
+        }
+        if (accept(Keyword.else_)) {
+            branchOfVersion(!isTaken);
+            // See `ifStatement`.
+            if (_isElseAwaited && token != Keyword.else_)
+                fail;
+        }
+        closeFor(node);
+    }
+
+    private void branchOfVersion(in bool isTaken) {
+        if (isTaken)
+            return statementsOfBranch;
+        // Only the syntax counts, and no name of it is visible.
+        const first = nextNode;
+        const outer = _templates.enterBlock;
+        const outerDiscarded = isDiscarded.setUntilEnd(true);
+        statementsOfBranch;
+        _templates.leaveBlock(outer, token.start);
+        if (isInvalid)
+            return;
+        // The file of a library has no error.
+        if (!isTrusted)
+            foreach (index; first.value .. nextNode.value) {
+                const place = NodeIndex(index);
+                if (_syntax.node(place).kind == Node.Kind.missing)
+                    missingAt(place);
+            }
+        takeBack(first);
+    }
+
+    // `{ ... }` or one statement.
+    private void statementsOfBranch() {
+        if (accept(Token.Kind.braceOpen)) {
+            const isElseAwaited = _isElseAwaited.setUntilEnd(false);
+            while (token != Token.Kind.braceClose && token != Token.Kind.end)
+                nested!statement(Place.inBlock);
+            expect(Token.Kind.braceClose);
+        } else if (token == Token.Kind.semicolon)
+            fail;
+        else
+            nested!statement(Place.inBlock);
     }
 
     private void condition() {

@@ -264,13 +264,7 @@ private void versionOfModule(ref Parser parser) @safe {
         parser.advance;
         return parser.expect(Token.Kind.semicolon);
     }
-    // `auto`: the text in the parentheses can change it.
-    auto isTaken = parser.isDebug;
-    if (!isDebug || parser.token == Token.Kind.parenOpen) {
-        parser.expect(Token.Kind.parenOpen);
-        isTaken = readVersion(parser, isDebug);
-        parser.expect(Token.Kind.parenClose);
-    }
+    const isTaken = versionCondition(parser, isDebug);
     const outer = parser.isDiscarded;
     void branch(in bool isInModule) {
         parser.isDiscarded = outer || !isInModule;
@@ -280,6 +274,18 @@ private void versionOfModule(ref Parser parser) @safe {
     branch(isTaken);
     if (parser.accept(Keyword.else_))
         branch(!isTaken);
+}
+
+
+// Reads the condition after a `version`, or after a `debug`, which can have
+// none. Returns whether it is true in the module.
+package bool versionCondition(ref Parser parser, in bool isDebug) @safe {
+    if (isDebug && parser.token != Token.Kind.parenOpen)
+        return parser.isDebug;
+    parser.expect(Token.Kind.parenOpen);
+    const isTaken = readVersion(parser, isDebug);
+    parser.expect(Token.Kind.parenClose);
+    return isTaken;
 }
 
 
