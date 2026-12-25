@@ -55,12 +55,13 @@ package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.order: isOrderSeen;
 
     const parts = reading.parts!OperandParts(node);
-    const isSeen = reading.node(node).operator.isEquality
+    const isEquality = reading.node(node).operator.isEquality;
+    const isSeen = isEquality
         && (isOrderSeen(reading, parts.left, parts.right)
             || isOrderSeen(reading, parts.right, parts.left));
     const start = isSeen ? reading.mark : Reading.Mark.init;
     const left = anyOperand(reading, parts.left);
-    return isComparedInMemory(reading, left, node)
+    return isEquality && isComparedInMemory(reading, left, node)
         ? operandsInMemory(reading, left, node, isSeen, start)
         : operandsAfter(reading, left, node);
 }
@@ -181,19 +182,17 @@ private Operands convertedTo(Reading)(
 
 // The value of the operator at `node`.
 package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
-    if (reading.node(node).operator.isEquality)
-        return resultOfAll(reading, node, operandsOf(reading, node));
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
     // `auto`: each operator is the left operand of the next one.
-    auto value = anyOperand(reading, chain.operand);
-    foreach (each; chain) {
-        const operands = operandsAfter(reading, value, each);
-        value = resultOfAll(reading, each, operands);
-        if (reading.isInvalid)
-            return Value.init;
+    auto operands = operandsOf(reading, chain.front);
+    while (true) {
+        const value = resultOfAll(reading, chain.front, operands);
+        chain.popFront;
+        if (reading.isInvalid || chain.empty)
+            return value;
+        operands = operandsAfter(reading, value, chain.front);
     }
-    return value;
 }
 
 

@@ -164,10 +164,13 @@ private bool anyChild(alias predicate, Reading)(
 }
 
 
-// Whether the expression at `node` has a `$` in it.
+// Whether the expression at `node` has a `$` of the array that it is an index
+// or a bound of. One in an inner index is of the inner array.
 package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
-    return reading.node(node).kind == Node.Kind.dollar
-        || anyChild!hasDollar(reading, node);
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.index || kind == Node.Kind.slice)
+        return hasDollar(reading, reading.firstChild(node));
+    return kind == Node.Kind.dollar || anyChild!hasDollar(reading, node);
 }
 
 

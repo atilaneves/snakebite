@@ -1233,9 +1233,8 @@ private Value part(Reading)(
         .node(reading.parts!SliceParts(node).end).kind == Node.Kind.dollar;
     const isEndInside = isEndKnown || (operands.length.isConstant
         && end.range.greatest <= operands.length.range.least);
-    // The code that dmd makes for `$` is also one that runs once.
-    const needsLength = !operands.length.isConstant && hasLength(reading, node);
-    if (needsLength || !isEndInside
+    // The code that dmd makes for a `$` that is no constant also runs once.
+    if (!operands.length.isConstant || !isEndInside
             || first.range.greatest > end.range.least)
         reading.addCheck;
     static if (Reading.hasCode) {
