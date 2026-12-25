@@ -516,12 +516,9 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
             parser.expect(Token.Kind.comma);
             attributes.symbolName = symbolName(parser);
             break;
-        case printf_.value, scanf_.value:
-            attributes.takesFormat = true;
-            parser.advance;
-            break;
-        // It says how to compile the function.
-        case inline_.value:
+        // They say how to compile the function, and which calls of it get a
+        // message that `bin/sb` does not print.
+        case inline_.value, printf_.value, scanf_.value:
             while (parser.token != Token.Kind.parenClose && !parser.isInvalid)
                 if (parser.token == Token.Kind.parenOpen)
                     parser.skipGroup;

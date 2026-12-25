@@ -691,7 +691,6 @@ private Value invoked(Reading)(
     in uint firstCalled,
     in HasReceiver hasReceiver,
 ) {
-    import snakebite.frontends.rules.formats: checkFormat;
     import snakebite.frontends.rules.functions: isInferred;
     import snakebite.frontends.rules.nativecalls:
         isUntypedVariadicOfC, promoted, writeNativeCall;
@@ -741,8 +740,6 @@ private Value invoked(Reading)(
     }
     if (reading.isInvalid)
         return Value.init;
-    if (template_.attributes.takesFormat)
-        checkFormat(reading, node, firstCalled + function_.numParameters);
     const canBePure = isInferred(*elaboration, index)
         || (function_.findings.isPure && function_.findings.isNothrow);
     if (canBePure)

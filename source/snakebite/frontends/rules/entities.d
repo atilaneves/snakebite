@@ -929,7 +929,7 @@ private Value element(Reading)(
     // Compiled code reads the slice after the index.
     const slice = isSlice
         ? reading.settled(array)
-        : sliceOfArray(reading, array, node);
+        : allOf(reading, array, node);
     const length = lengthBefore(reading, array, slice, only(indexNode));
     const index = boundAt(reading, length, indexNode);
     if (reading.isInvalid)
@@ -1223,8 +1223,22 @@ private Value part(Reading)(
 }
 
 
-// A slice of all elements of the static array `array`.
+// The value of `a[]`, where `a` is the static array `array`.
 package Value sliceOfArray(Reading)(
+    ref Reading reading,
+    in Value array,
+    in NodeIndex node,
+) {
+    // D finds out if such a slice can go to a function in `@safe` code.
+    if (array.owner != Owner.other)
+        reading.findings.isSafe = false;
+    return allOf(reading, array, node);
+}
+
+
+// A slice of all elements of the static array `array`, which the source does
+// not have to ask for.
+private Value allOf(Reading)(
     ref Reading reading,
     in Value array,
     in NodeIndex node,
@@ -1245,9 +1259,6 @@ package Value sliceOfArray(Reading)(
         elaboration.lengthOf(array.type),
     );
     reading.loadAddress(place + arrayPointerOffset, reading.placeOf(array));
-    // D finds out if such a slice can go to a function in `@safe` code.
-    if (array.owner != Owner.other)
-        reading.findings.isSafe = false;
     // `auto`: it gets the owner.
     auto slice = Value.ofPlace(place, type);
     // An array with no address is in a temporary of the function.

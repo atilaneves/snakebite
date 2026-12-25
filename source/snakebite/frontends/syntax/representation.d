@@ -1041,9 +1041,6 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isScope;
     package(snakebite.frontends) bool isReturn;
     package(snakebite.frontends) bool isReturnScope;
-    // Whether D checks the arguments of a call against a format, as `printf`
-    // takes one.
-    package(snakebite.frontends) bool takesFormat;
     // The calling convention, or `default_` when the text names none: it is
     // that of D then.
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
@@ -1083,7 +1080,6 @@ package(snakebite.frontends) struct FunctionAttributes {
         result.isDisabled = isDisabled || outer.isDisabled;
         result.isLive = isLive || outer.isLive;
         result.isExtern = isExtern || outer.isExtern;
-        result.takesFormat = takesFormat || outer.takesFormat;
         return result;
     }
 

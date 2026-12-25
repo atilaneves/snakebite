@@ -172,8 +172,15 @@ package Value promoted(Reading)(
                 Type(uint_),
                 argument.node,
             );
-        case int_, uint_, long_, ulong_, null_:
+        case int_, uint_, long_, ulong_:
             return value;
+        case null_:
+            return implicitlyConverted(
+                reading,
+                value,
+                elaboration.pointerTo(Type(void_)),
+                argument.node,
+            );
         case void_:
             return reading.invalid;
         case noreturn_, float_, double_, real_:
