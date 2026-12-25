@@ -717,6 +717,8 @@ private Flow loopWithTest(Reading)(
     in NodeIndex increment,
     in NodeIndex body_,
 ) {
+    import snakebite.frontends.rules.checking: stopAtTemplate;
+
     Loop loop;
     const start = reading.numInstructions;
     const beforeCondition = reading.mark;
@@ -738,6 +740,7 @@ private Flow loopWithTest(Reading)(
     void readIncrement() {
         const beforeIncrement = reading.mark;
         discarded(reading, increment);
+        stopAtTemplate(reading, increment);
         if (reading.canThrowSince(beforeIncrement))
             flow.addThrow;
     }

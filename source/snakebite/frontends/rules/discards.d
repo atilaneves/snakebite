@@ -44,6 +44,8 @@ package struct Discarded {
 // Reads the expression at `node`, whose value nothing uses.
 package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.checking:
+        stopAtTemplate, stopAtTemplateIn;
     import snakebite.frontends.rules.compiletime: typeAt;
     import std.conv: text;
 
@@ -88,10 +90,13 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             );
         case comma:
             return discardedComma(reading, node);
-        case andAnd, orOr:
-            return discardedLogical(reading, node);
-        case conditional:
-            return discardedConditional(reading, node);
+        case andAnd, orOr, conditional: {
+            const result = item.kind == conditional
+                ? discardedConditional(reading, node)
+                : discardedLogical(reading, node);
+            stopAtTemplateIn(reading, node);
+            return result;
+        }
         case cast_: {
             const parts = reading.parts!CastParts(node);
             const type =
@@ -101,8 +106,10 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 return Discarded.init;
             }
             const operand = discarded(reading, parts.operand);
-            if (type.get.isAny(BasicType.void_))
+            if (type.get.isAny(BasicType.void_)) {
+                stopAtTemplate(reading, parts.operand);
                 return Discarded(Value.init, Use.accepted);
+            }
             if (!isIntegerOrVoid(operand.value)
                     || !type.get.isBasic || !type.get.basic.isOfFunctions)
                 reading.notImplemented(node, castOfOther);

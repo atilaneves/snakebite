@@ -911,11 +911,13 @@ package void checkOnce(Lookup)(
 
 
 // Whether the parser of dmd reads the pattern `a[b]` at `node` as an
-// associative array: `b` can be a type. It can also be a value.
+// associative array: `b` can be a type, and is not in parentheses. It can also
+// be a value.
 private bool isTable(in Scope scope_, in NodeIndex node)
     @safe @nogc nothrow pure
 {
-    return scope_.node(scope_.parts!IndexParts(node).index).canBeType;
+    return !scope_.node(node).isValueAsked
+        && scope_.node(scope_.parts!IndexParts(node).index).canBeType;
 }
 
 

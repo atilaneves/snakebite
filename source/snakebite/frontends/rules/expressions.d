@@ -29,6 +29,7 @@ import snakebite.frontends.syntax.representation:
 // value is.
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import std.conv: text;
 
     if (reading.isInvalid)
@@ -48,10 +49,13 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 ? elementsAssignment(reading, node)
                 : usedAssignment(reading, node);
         }
-        case conditional:
-            return conditionalValue(reading, node);
-        case andAnd, orOr:
-            return logical(reading, node);
+        case conditional, andAnd, orOr: {
+            const value = item.kind == conditional
+                ? conditionalValue(reading, node)
+                : logical(reading, node);
+            stopAtTemplateIn(reading, node);
+            return value;
+        }
         case binary:
             return binaryValue(reading, node);
         case unary:
@@ -403,6 +407,7 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 
 
 private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.checking: stopAtTemplate;
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
@@ -413,6 +418,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return reading.invalid;
     if (type.get.isAny(BasicType.void_)) {
         discarded(reading, parts.operand);
+        stopAtTemplate(reading, parts.operand);
         return Value.init;
     }
     const value = valueOperand(reading, parts.operand);

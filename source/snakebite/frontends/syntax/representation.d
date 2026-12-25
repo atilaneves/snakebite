@@ -317,13 +317,22 @@ package(snakebite.frontends) struct Node {
     }
 
     // An `index` or a `slice` whose end is not known yet. `isInExpression` says
-    // whether D reads it as an expression and never as a type.
-    package static Node ofBrackets(in Kind kind, in bool isInExpression)
-        @safe @nogc nothrow pure
+    // whether D reads it as an expression and never as a type, and
+    // `isValueAsked` whether D reads what is in the brackets so.
+    package static Node ofBrackets(
+        in Kind kind,
+        in bool isInExpression,
+        in bool isValueAsked,
+    ) @safe @nogc nothrow pure
     in (kind == Kind.index || kind == Kind.slice)
     {
-        return Node(kind, isInExpression, /*operand*/ 0);
+        const small = (isInExpression ? inExpressionBit : 0)
+            | (isValueAsked ? valueAskedBit : 0);
+        return Node(kind, small, /*operand*/ 0);
     }
+
+    private enum inExpressionBit = 1;
+    private enum valueAskedBit = 2;
 
     // A leaf that its kind says all of, or a parent whose end is not known yet
     // (`endAt`).
@@ -409,7 +418,15 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     in (kind == Kind.index || kind == Kind.slice)
     {
-        return _small != 0;
+        return (_small & inExpressionBit) != 0;
+    }
+
+    // See `ofBrackets`.
+    package(snakebite.frontends) bool isValueAsked() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.index || kind == Kind.slice)
+    {
+        return (_small & valueAskedBit) != 0;
     }
 
     // The operator of an `is()` is after the type in the text.
