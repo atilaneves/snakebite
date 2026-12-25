@@ -8,7 +8,7 @@ import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    ModuleIndex, Number, TemplateIndex;
+    ImportIndex, ModuleIndex, Number, TemplateIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
@@ -47,6 +47,9 @@ package(snakebite.frontends) struct Meaning {
         container,
         // A field of a struct or of a union, with no value that has it.
         field,
+        module_,
+        // The start of the names of modules, such as `std`.
+        package_,
     }
 
     private enum Absence : uint {
@@ -150,6 +153,22 @@ package(snakebite.frontends) struct Meaning {
     private enum numQualifierBits = 4;
     static assert(Qualifiers.max < 1 << numQualifierBits);
 
+    package static Meaning ofModule(in ModuleIndex module_)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.module_, module_.value);
+    }
+
+    package ModuleIndex module_() const @safe @nogc nothrow pure
+    in (kind == Kind.module_)
+    {
+        return ModuleIndex(index);
+    }
+
+    package bool isPackage() const @safe @nogc nothrow pure {
+        return kind == Kind.package_;
+    }
+
     package bool isField() const @safe @nogc nothrow pure {
         return kind == Kind.field;
     }
@@ -239,6 +258,15 @@ package struct Symbol {
 }
 
 
+// The first parts of the name of a module that a module imports.
+package struct PackageName {
+    // The module with the import.
+    package ModuleIndex module_;
+    package ImportIndex import_;
+    package uint numParts;
+}
+
+
 // The values, symbols and sequences of a compile, each of them one time, and
 // the types.
 package struct Meanings {
@@ -248,6 +276,7 @@ package struct Meanings {
     alias types this;
     private Table!TypedValue _values;
     private Table!Symbol _symbols;
+    private Table!PackageName _packages;
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
@@ -263,6 +292,8 @@ package struct Meanings {
         types = TypeTable(numExpected);
         _values = Table!TypedValue(numExpectedOthers);
         _symbols = Table!Symbol(numExpectedOthers);
+        // Few programs use such a name.
+        _packages = Table!PackageName(/*numExpected*/ 1);
         _sequences = Sequences!Meaning(numExpectedOthers);
         _texts = Sequences!char(numExpectedOthers);
         foreach (value; [false, true])
@@ -287,6 +318,16 @@ package struct Meanings {
     in (meaning.isSymbol)
     {
         return _symbols[meaning.index];
+    }
+
+    package Meaning ofPackage(in PackageName name) {
+        return Meaning(Meaning.Kind.package_, _packages.intern(name));
+    }
+
+    package PackageName packageOf(in Meaning meaning) const @nogc
+    in (meaning.isPackage)
+    {
+        return _packages[meaning.index];
     }
 
     // The bits of a string value whose characters have the bytes of `text`.

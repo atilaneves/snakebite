@@ -161,6 +161,8 @@ private Meaning found(Lookup)(
     in NameIndex name,
     in uint position,
 ) {
+    import snakebite.frontends.rules.modulenames: startOfImport;
+
     const outermost = elaboration.scopeOf(scope_.module_);
     const own = declaredMeaning(elaboration, outermost, name);
     if (own != Meaning.unset)
@@ -169,6 +171,10 @@ private Meaning found(Lookup)(
         scope_.notImplementedAt(position, hiddenName);
 
     const identifier = scope_.identifierOf(name);
+    const start =
+        startOfImport(elaboration, outermost, identifier, position);
+    if (start != Meaning.unset)
+        return start;
     if (elaboration.startsModuleName(identifier))
         scope_.notImplementedAt(position, "the name of a module or a package");
     const imported =
@@ -257,7 +263,7 @@ private bool declaresTemplate(in Scope scope_, in Declaration declaration)
 
 
 // Whether the module has what is in `condition`, which can be none.
-private bool isActive(Lookup)(
+package bool isActive(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in ConditionIndex condition,
@@ -349,7 +355,7 @@ private Meaning importedMeaning(Lookup)(
 
 // What `identifier` means in the module `from` for the module `user`, which
 // imports it. `Meaning.unset` when `user` does not see such a name.
-private Meaning publicMeaning(Lookup)(
+package Meaning publicMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex user,
     in ModuleIndex from,

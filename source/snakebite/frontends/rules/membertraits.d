@@ -141,7 +141,8 @@ package Meaning declaredName(Lookup)(
                 : own.parts!EnumTypeParts(declaration).name;
             return nameMeaning(elaboration, own.identifierAt(name));
         }
-        case value, sequence, function_, local, runtime, container:
+        case value, sequence, function_, local, runtime, container,
+                module_, package_:
             scope_.notImplemented(node, "the name of this");
     }
 }

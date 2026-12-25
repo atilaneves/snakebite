@@ -324,6 +324,8 @@ private Meaning attributes(Lookup)(
             scope_.notImplemented(node, "the attributes of a value");
         case sequence:
             scope_.notImplemented(node, "the attributes of a sequence");
+        case module_, package_:
+            scope_.notImplemented(node, "the attributes of a module");
         case none:
             return Meaning.invalid;
     }
@@ -445,7 +447,7 @@ private Nullable!Type typeOfArgument(Lookup)(
             return meaning.runtimeType.nullable;
         case field:
             return typeOfField(elaboration, meaning).nullable;
-        case none, symbol, sequence, function_, container:
+        case none, symbol, sequence, function_, container, module_, package_:
             return Nullable!Type.init;
     }
 }

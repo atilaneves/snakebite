@@ -26,6 +26,7 @@ package Meaning memberNamed(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.modulenames: partOfPackage;
 
     final switch (base.kind) with (Meaning.Kind) {
         case none:
@@ -60,10 +61,45 @@ package Meaning memberNamed(Lookup)(
             );
         case field:
             return ofField(elaboration, scope_, node, base, name);
+        case module_:
+            return ofModule(elaboration, scope_, node, base, name);
+        case package_:
+            if (isOfEachType(name))
+                scope_.notImplemented(node, "this property of a package");
+            return partOfPackage(
+                elaboration,
+                scope_,
+                node,
+                elaboration.packageOf(base),
+                name,
+            );
         case function_, local, runtime:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
+}
+
+
+// The member `name`, which the node `node` asks for, of a module.
+private Meaning ofModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning module_,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
+    import snakebite.frontends.rules.names: publicMeaning;
+
+    if (isOfType(name))
+        return Meaning.invalid;
+    if (isOfEachType(name))
+        scope_.notImplemented(node, "this property of a module");
+    const meaning =
+        publicMeaning(elaboration, scope_.module_, module_.module_, name);
+    if (meaning == Meaning.inProgress)
+        scope_.notImplemented(node, orderOfAnalysis);
+    return meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 
 

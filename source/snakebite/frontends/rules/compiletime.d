@@ -408,7 +408,7 @@ private Meaning typeOf(Lookup)(
     }
     const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
-        case none, type:
+        case none, type, module_, package_:
             return Meaning.invalid;
         case value:
             return Meaning(elaboration.valueOf(meaning).type);
