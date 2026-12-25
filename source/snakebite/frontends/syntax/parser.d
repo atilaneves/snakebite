@@ -1206,9 +1206,13 @@ package(snakebite.frontends) struct Parser {
         advance;
     }
 
-    // The argument of a template that is not in parentheses is one token.
+    // The argument of a template that is not in parentheses is one token: the
+    // `*` in `S!int*` is not a part of it.
     package void singleArgument() {
-        primary;
+        if (basicTypeOf(token).isNull)
+            primary;
+        else
+            basicPart(this);
     }
 
     private void primary() {
