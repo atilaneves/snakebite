@@ -1272,7 +1272,7 @@ package(snakebite) struct CodeWriter {
     // so no pass moves or removes one. `returnFacts` is of the value that it
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
     // checks of the function for a run while the program compiles.
-    package(snakebite) const(Guard)[] completeInto(
+    package(snakebite) Guard[] completeInto(
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,

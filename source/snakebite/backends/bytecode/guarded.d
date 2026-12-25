@@ -48,6 +48,8 @@ package(snakebite) struct Guard {
     package size_t left;
     package size_t right;
     package size_t width;
+    // The handler that the instruction has without its checks.
+    private Instruction.Handler _handler;
 }
 
 
@@ -72,60 +74,64 @@ package(snakebite) struct GuardedFunction {
     private Function _function;
     static assert(_function.offsetof == 0);
     private Guard[] _guards;
-    // For each instruction, the handler that it has without a check, or null.
-    private Instruction.Handler[] _handlers;
-    // For each instruction, the place in `_guards` of its first check.
-    private uint[] _firstGuards;
     private GuardedHost* _host;
     // What the host knows the function by.
     private uint _key;
 
-    // The copy of `compiled`, which has the checks `guards` in the order of
-    // its instructions. `key` is for `GuardedHost.stop`.
-    package(snakebite) static GuardedFunction* of(
+    // Makes `own` the function with the checks `guards`, which are in the order
+    // of its instructions. Nothing else uses its code or the checks. `key` is
+    // for `GuardedHost.stop`.
+    package(snakebite) this(
+        Function own,
+        Guard[] guards,
+        in uint key,
+        GuardedHost* host,
+    ) {
+        _function = own;
+        _guards = guards;
+        _key = key;
+        _host = host;
+        addGuards;
+    }
+
+    // The copy of `compiled`, which the program can use too. The parameters are
+    // as above.
+    package(snakebite) static GuardedFunction* copyOf(
         const(Function)* compiled,
         in Guard[] guards,
         in uint key,
         GuardedHost* host,
     ) {
-        // `auto`: it gets its parts.
-        auto result = new GuardedFunction;
-        result._function = *cast(Function*) compiled;
-        result._host = host;
-        result._key = key;
-        result._guards = guards.dup;
-        result.copyCode;
-        result.addGuards;
-        return result;
+        // The copy changes only what `copyCode` makes its own.
+        Function own = *cast(Function*) compiled;
+        copyCode(own);
+        return new GuardedFunction(own, guards.dup, key, host);
     }
 
-    private void copyCode() {
-        const original = _function.instructions;
-        _function.instructions = original.dup;
-        const distance = cast(size_t) _function.instructions.ptr
+    private static void copyCode(ref Function function_) {
+        const original = function_.instructions;
+        function_.instructions = original.dup;
+        const distance = cast(size_t) function_.instructions.ptr
             - cast(size_t) original.ptr;
-        foreach (record; _function.targetWords)
-            *targetWordAt(_function.instructions, record) += distance;
-        _function.callSites = _function.callSites.dup;
-        foreach (ref site; _function.callSites)
+        foreach (record; function_.targetWords)
+            *targetWordAt(function_.instructions, record) += distance;
+        function_.callSites = function_.callSites.dup;
+        foreach (ref site; function_.callSites)
             site.fast = CallSite.FastCall.init;
     }
 
     private void addGuards() {
-        const numInstructions = _function.instructions.length;
-        _handlers = new Instruction.Handler[numInstructions];
-        _firstGuards = new uint[numInstructions];
-        foreach (i, guard; _guards) {
+        foreach (ref guard; _guards) {
             // `auto`: it gets its check.
             auto instruction = &_function.instructions[guard.instruction];
             if (guard.kind == Guard.Kind.compiling) {
                 ++instruction.source;
                 continue;
             }
+            // Only the first check of an instruction needs its handler.
             if (instruction.handler is &checkThenRun)
                 continue;
-            _handlers[guard.instruction] = instruction.handler;
-            _firstGuards[guard.instruction] = cast(uint) i;
+            guard._handler = instruction.handler;
             instruction.handler = &checkThenRun;
         }
     }
@@ -144,14 +150,29 @@ package(snakebite) struct GuardedFunction {
     ) {
         // The position of a throw.
         active.pc = pc;
-        const index = pc - _function.instructions.ptr;
-        for (uint i = _firstGuards[index]; i < _guards.length; ++i) {
-            const guard = _guards[i];
+        const index = cast(uint) (pc - _function.instructions.ptr);
+        const first = firstGuardOf(index);
+        foreach (guard; _guards[first .. $]) {
             if (guard.instruction != index)
                 break;
             check(guard, pc, active, frame);
         }
-        return _handlers[index];
+        return _guards[first]._handler;
+    }
+
+    // The place in `_guards` of the first check of the instruction `index`,
+    // which has one.
+    private size_t firstGuardOf(in uint index) const @safe @nogc nothrow pure {
+        size_t start;
+        size_t end = _guards.length;
+        while (start < end) {
+            const middle = start + (end - start) / 2;
+            if (_guards[middle].instruction < index)
+                start = middle + 1;
+            else
+                end = middle;
+        }
+        return start;
     }
 
     private void check(

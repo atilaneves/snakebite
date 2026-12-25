@@ -14,7 +14,9 @@ import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 
 
-// The value at compile time of the expression at `node`.
+// The value at compile time of the expression at `node`. Most expressions need
+// no run, so the code that asks for one stays small.
+pragma(inline, false)
 package Meaning evaluated(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -54,8 +56,12 @@ package Meaning evaluated(Lookup)(
 
     const facts = reading.factsOf(value.type);
     reading.returnValue(value);
-    // Not `ubyte[]`: the GC looks for the addresses in it.
-    auto result = new void[facts.size];
+    // Most results fit here. The GC looks for the addresses in both forms.
+    void*[4] small;
+    // `auto`: the run writes to it.
+    auto result = facts.size <= small.sizeof
+        ? (cast(void[]) small[])[0 .. facts.size]
+        : new void[facts.size];
     if (!elaboration.run(scope_, reading.writer, facts, result))
         return Meaning.invalid;
     return elaboration.ofValue(valueOfBytes(

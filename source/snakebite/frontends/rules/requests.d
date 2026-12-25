@@ -265,8 +265,10 @@ private Meaning argumentMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
 
-    const item = scope_.node(node);
     const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isRuntime)
+        return meaning;
+    const item = scope_.node(node);
     return item.kind == Node.Kind.call || item.isOperator
         ? withValue(elaboration, scope_, meaning, node)
         : meaning;

@@ -213,7 +213,7 @@ private struct Compilation {
             return known;
         const function_ = elaboration.functionAt(index);
         // `auto`: as above.
-        auto made = GuardedFunction.of(
+        auto made = GuardedFunction.copyOf(
             function_.code,
             function_.guards,
             /*key*/ index.value,
@@ -238,7 +238,8 @@ private struct Compilation {
         if (_host.functionFor is null)
             _host = hostOf(elaboration);
         Function code;
-        const guards = writer.completeInto(
+        // `auto`: the checks go to the guarded function.
+        auto guards = writer.completeInto(
             &code,
             facts,
             _program.signatureOf(null),
@@ -248,7 +249,7 @@ private struct Compilation {
         );
         // `auto`: the run changes it.
         auto guarded =
-            GuardedFunction.of(&code, guards, FunctionIndex.init.value, &_host);
+            GuardedFunction(code, guards, FunctionIndex.init.value, &_host);
         // `auto`: it goes back.
         auto outer = _running;
         _running = scope_;

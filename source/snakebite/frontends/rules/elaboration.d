@@ -248,17 +248,23 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The address of the constant `value`.
     package auto constantOf(in Value value) {
-        import snakebite.frontends.rules.initials: writeImage;
+        import snakebite.frontends.rules.initials: writeImage, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.meanings: TypedValue;
 
         return _lookup.constant(
             factsOf(this, value.type),
-            (scope ubyte[] bytes) => writeImage(
-                this,
-                TypedValue(value.type, value.constant),
-                bytes,
-            ),
+            (scope ubyte[] bytes) {
+                // Most constants are integers, so they get the short way.
+                if (value.isInteger)
+                    writeWord(value.constant, bytes);
+                else
+                    writeImage(
+                        this,
+                        TypedValue(value.type, value.constant),
+                        bytes,
+                    );
+            },
         );
     }
 
