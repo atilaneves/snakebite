@@ -11,8 +11,9 @@ import snakebite.ffi.callplanstore: CallPlanStore;
 import snakebite.host.threads: heapNew;
 import snakebite.image.dependency: DependencyImage;
 import snakebite.memory.program: loadedProgramGrows, ProgramMemory;
-import snakebite.native.signature: SignatureTable;
+import snakebite.native.signature: Shape, Signature, SignatureTable;
 import snakebite.native.staticstore: StaticBlocks, StaticStore;
+import snakebite.native.value: TypeFacts;
 import snakebite.stack.tls: TlsSlots;
 import snakebite.start.data: ModuleStart, StartData;
 
@@ -48,6 +49,12 @@ public struct Program {
 
     public bool recordsAddresses() const @safe pure nothrow @nogc {
         return store.recordsAddresses;
+    }
+
+    // The signature of a function whose parameters have the shapes `shapes`
+    // and that is not variadic.
+    package(snakebite) const(Signature)* signatureOf(in Shape[] shapes) {
+        return signatures.intern(shapes, Signature.Variadic.none);
     }
 
     // The interned parameter signatures of the layouts. A `Signature*` of
@@ -161,6 +168,11 @@ public struct Module {
     // initial bytes. The addresses in instructions point into the blocks.
     @setBy("Module.newModule")
     public StaticBlocks blocks;
+
+    // Storage for a constant of a type with `facts`.
+    package(snakebite) auto reserveConstant(in TypeFacts facts) {
+        return blocks.reserve(facts);
+    }
 
     // Each is a heap block that never moves: a call site embeds the address
     // of its callee before the callee is filled. One append per function.

@@ -47,7 +47,7 @@ package Value callValue(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
     }
     if (!children.empty)
         return reading.invalid;
-    reading.addEffect;
+    reading.addCall(type);
 
     // `auto`: the code that is written keeps it.
     auto site = CallSite.guest(type.code, arguments, returnFacts.size);

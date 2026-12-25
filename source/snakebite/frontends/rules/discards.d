@@ -43,6 +43,7 @@ package Discarded discarded(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     // Reads the expression as one whose value something uses.
     Discarded dropped(in Use use) {
@@ -90,7 +91,7 @@ package Discarded discarded(Lookup)(
                 function_, variable, uninitialized, compound, if_, while_,
                 do_, for_, return_:
         case Node.Kind.expression:
-            internalFailure("this node is not an expression");
+            internalFailure(text(item.kind, " is not an expression"));
     }
 }
 
@@ -157,7 +158,7 @@ private Discarded discardedLogical(Lookup)(
         reading.readDropped({ right = discarded(reading, rightNode); });
     else
         right = discarded(reading, rightNode);
-    checkCondition(reading, right.value, rightNode);
+    checkCondition(reading, right.value);
     if (reading.isInvalid)
         return Discarded.init;
     const use = right.use == Use.effect ? Use.accepted : right.use;

@@ -165,7 +165,16 @@ package(snakebite.frontends) struct Node {
     package(snakebite.frontends) bool isParent() const
         @safe @nogc nothrow pure
     {
-        return kind >= Kind.function_;
+        final switch (kind) with (Kind) {
+            case basicType, name, parameter, block, integer, boolean, local,
+                    absent, break_, continue_:
+                return false;
+            case function_, variable, uninitialized, compound, expression,
+                    if_, while_, do_, for_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call:
+                return true;
+        }
     }
 
     // Whether the node itself assigns to its first child.
@@ -291,23 +300,11 @@ package(snakebite.frontends) struct CastParts {
 }
 
 
-// A block: the text between a `{` and its `}` at the level of declarations,
-// or a full module. The parser reads one when something demands it.
+// The body of a function. The parser reads one when something demands it.
 package(snakebite.frontends) struct Block {
-    package(snakebite.frontends) enum Kind : ubyte {
-        module_,
-        functionBody,
-        // A block that nothing demanded: only its ends are known.
-        unread,
-    }
-
-    package(snakebite.frontends) Kind kind;
-    // The block around it; a module is its own parent.
-    package(snakebite.frontends) BlockIndex parent;
-    // The text, without the braces.
+    // The byte after its `{`.
     package(snakebite.frontends) uint textStart;
-    package(snakebite.frontends) uint textEnd;
-    // The node of the function that has the block as its body, or none.
+    // The node of the function that has it.
     package(snakebite.frontends) NodeIndex declaration;
     // None until the block is parsed.
     package(snakebite.frontends) NodeIndex firstNode;
@@ -316,13 +313,13 @@ package(snakebite.frontends) struct Block {
 
 package(snakebite.frontends) struct Representation {
     package(snakebite.frontends) Source source;
-    package Column!(Node, NodeIndex) nodes;
+    private Column!(Node, NodeIndex) _nodes;
     // The byte offset of the first token of each node. Only a message reads
     // it, so it is not in `Node`.
-    package Column!(uint, NodeIndex) positions;
+    private Column!(uint, NodeIndex) _positions;
     private Column!(IdentifierNumber, NameIndex) _names;
     private Column!(ulong, LiteralIndex) _literals;
-    package(snakebite.frontends) Column!(Block, BlockIndex) blocks;
+    private Column!(Block, BlockIndex) _blocks;
     // The declarations of the module.
     private NumberTable!(NameIndex, NodeIndex) _members;
     private NumberTable!(IdentifierNumber, NameIndex) _nameOf;
@@ -342,8 +339,8 @@ package(snakebite.frontends) struct Representation {
         enum bytesPerName = 32;
 
         const numBytes = source.text.length;
-        nodes = typeof(nodes)(numBytes / bytesPerNode);
-        positions = typeof(positions)(numBytes / bytesPerNode);
+        _nodes = typeof(_nodes)(numBytes / bytesPerNode);
+        _positions = typeof(_positions)(numBytes / bytesPerNode);
         _names = typeof(_names)(numBytes / bytesPerName);
         _literals = typeof(_literals)(numBytes / bytesPerName);
     }
@@ -391,7 +388,75 @@ package(snakebite.frontends) struct Representation {
     package(snakebite.frontends) Node node(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
-        return nodes[index];
+        return _nodes[index];
+    }
+
+    // The index that the next node gets.
+    package NodeIndex nextNode() const @safe @nogc nothrow pure {
+        return _nodes.next;
+    }
+
+    // Adds `node`, whose text starts at the byte `position`.
+    package NodeIndex addNode(in Node node, in uint position)
+        @safe nothrow pure
+    {
+        _positions.put(position);
+        return _nodes.put(node);
+    }
+
+    // Adds `numNodes` nodes, which `setNode` then sets.
+    package void addNodes(in size_t numNodes) @safe nothrow pure {
+        _positions.extend(numNodes);
+        _nodes.extend(numNodes);
+    }
+
+    package void setNode(in NodeIndex index, in Node node)
+        @safe @nogc nothrow pure
+    {
+        _nodes[index] = node;
+    }
+
+    // As above, for a node whose text starts at the byte `position`.
+    package void setNode(in NodeIndex index, in Node node, in uint position)
+        @safe @nogc nothrow pure
+    {
+        setNode(index, node);
+        _positions[index] = position;
+    }
+
+    // The byte that the text of the node at `index` starts at.
+    package uint positionOf(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return _positions[index];
+    }
+
+    // The line of the text of the node at `index`.
+    package(snakebite.frontends) size_t lineOf(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return source.lineOf(positionOf(index));
+    }
+
+    package(snakebite.frontends) uint numBlocks() const
+        @safe @nogc nothrow pure
+    {
+        return _blocks.length;
+    }
+
+    package BlockIndex addBlock(in Block block) @safe nothrow pure {
+        return _blocks.put(block);
+    }
+
+    package(snakebite.frontends) Block block(in BlockIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return _blocks[index];
+    }
+
+    // Records that the nodes of the block at `index` start at the next one.
+    package void startBlock(in BlockIndex index) @safe @nogc nothrow pure {
+        _blocks[index].firstNode = nextNode;
     }
 
     package LiteralIndex addLiteral(in ulong value) @safe nothrow pure {
@@ -416,7 +481,7 @@ package(snakebite.frontends) struct Representation {
     private NodeIndex after(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
-        const node = nodes[index];
+        const node = _nodes[index];
         return node.isParent ? node.end : NodeIndex(index.value + 1);
     }
 
@@ -443,11 +508,11 @@ package(snakebite.frontends) struct Representation {
     package(snakebite.frontends) LeftChain leftChain(in NodeIndex last) const
         @safe @nogc nothrow pure
     {
-        const kind = nodes[last].kind;
+        const kind = _nodes[last].kind;
         // Not `auto`, which is `const` here: it goes from each node to its
         // first child.
         NodeIndex child = last;
-        while (nodes[child].kind == kind)
+        while (_nodes[child].kind == kind)
             child = firstChild(child);
         return LeftChain(child, last);
     }
@@ -461,9 +526,9 @@ package(snakebite.frontends) struct Representation {
         import std.algorithm.searching: until;
         import std.range: iota;
 
-        return iota(0U, nodes.length)
+        return iota(0U, _nodes.length)
             .map!(index => NodeIndex(index))
-            .until!(index => nodes[index].kind != Node.Kind.name);
+            .until!(index => _nodes[index].kind != Node.Kind.name);
     }
 
     // The children of the node at `parent`, in their order.
@@ -473,6 +538,14 @@ package(snakebite.frontends) struct Representation {
         return Children(&this, firstChild(parent), after(parent));
     }
 
+    // The node of the name of the function that is declared at `declaration`.
+    package(snakebite.frontends) NodeIndex nameNodeOf(
+        in NodeIndex declaration,
+    ) const @safe @nogc nothrow pure {
+        const returnType = firstChild(declaration);
+        return after(returnType);
+    }
+
     // The parameters of the function that is declared at `declaration`.
     package(snakebite.frontends) auto parameters(in NodeIndex declaration)
         const return @safe nothrow pure
@@ -480,7 +553,7 @@ package(snakebite.frontends) struct Representation {
         import std.algorithm.iteration: filter, map;
 
         return children(declaration)
-            .map!(child => nodes[child])
+            .map!(child => _nodes[child])
             .filter!(child => child.kind == Node.Kind.parameter);
     }
 
@@ -488,7 +561,7 @@ package(snakebite.frontends) struct Representation {
         in NodeIndex node,
         in char[] construct,
     ) const @safe {
-        notImplementedAt(positions[node], construct);
+        notImplementedAt(positionOf(node), construct);
     }
 
     // As above, for the construct at the byte `position` of the text.

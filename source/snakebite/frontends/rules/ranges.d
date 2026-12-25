@@ -251,7 +251,7 @@ private Range rangeAround(in Bound[4] bounds...) @safe @nogc nothrow pure {
 }
 
 
-private Range quotient(in Range dividend, in Range divisor)
+private Range quotient(in Range dividend, Range divisor)
     @safe @nogc nothrow pure
 {
     if (divisor.least.low == 0 && divisor.greatest.low == 0)
@@ -259,13 +259,12 @@ private Range quotient(in Range dividend, in Range divisor)
 
     // A bound of the divisor that is zero moves by one, away from zero for the
     // lower one. dmd changes the low bits alone.
-    Range usable = divisor;
-    if (usable.greatest.low == 0)
-        --usable.greatest.low;
-    else if (usable.least.low == 0)
-        ++usable.least.low;
+    if (divisor.greatest.low == 0)
+        --divisor.greatest.low;
+    else if (divisor.least.low == 0)
+        ++divisor.least.low;
 
-    if (usable.isSplit)
+    if (divisor.isSplit)
         // The divisors nearest to zero give the greatest quotients.
         return rangeAround(
             -dividend.least,
@@ -274,12 +273,12 @@ private Range quotient(in Range dividend, in Range divisor)
             dividend.greatest,
         );
     if (!dividend.least.isNegative && !dividend.greatest.isNegative
-            && !usable.least.isNegative && !usable.greatest.isNegative)
+            && !divisor.least.isNegative && !divisor.greatest.isNegative)
         return Range(
-            dividend.least / usable.greatest,
-            dividend.greatest / usable.least,
+            dividend.least / divisor.greatest,
+            dividend.greatest / divisor.least,
         );
-    return ofCorners!"/"(dividend, usable);
+    return ofCorners!"/"(dividend, divisor);
 }
 
 

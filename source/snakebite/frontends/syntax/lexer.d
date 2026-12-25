@@ -8,7 +8,6 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.source: Source;
 import snakebite.frontends.syntax.token: Token;
-import std.typecons: Nullable;
 
 
 // Gives the tokens of a source file, one for each call of `next`, and skips a
@@ -78,9 +77,8 @@ package struct Lexer {
     }
 
     // Moves to the byte after the `}` of the block whose `{` is the byte
-    // before `start`. Returns the place of that `}`, or null if the text does
-    // not have it.
-    package Nullable!uint skipBlock(in uint start) @safe @nogc nothrow pure {
+    // before `start`. False if the text has no such `}`.
+    package bool skipBlock(in uint start) @safe @nogc nothrow pure {
         _position = start;
         size_t depth = 1;
         while (true) {
@@ -93,20 +91,20 @@ package struct Lexer {
                     ++_position;
                     continue;
                 case end:
-                    return Nullable!uint.init;
+                    return false;
                 case quote:
                     if (!skipQuoted)
-                        return Nullable!uint.init;
+                        return false;
                     continue;
                 case slash:
                     if (!skipComment)
-                        return Nullable!uint.init;
+                        return false;
                     continue;
                 case brace:
-                    const bracePosition = _position++;
+                    ++_position;
                     depth += c == '{' ? 1 : -1;
                     if (depth == 0)
-                        return Nullable!uint(bracePosition);
+                        return true;
                     continue;
             }
         }
@@ -142,7 +140,7 @@ package struct Lexer {
             return malformedToken(start);
         }
         if (spelling == "q" && next == '{') {
-            if (skipBlock(_position + 1).isNull)
+            if (!skipBlock(_position + 1))
                 return malformedToken(start);
             return Token(Token.Kind.string_, start, _position);
         }

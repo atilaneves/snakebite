@@ -22,9 +22,9 @@ package(snakebite) struct Identifiers {
     @disable this(this);
 
     private struct Entry {
-        uint start;
-        uint length;
-        uint hash;
+        private uint start;
+        private uint length;
+        private uint hash;
     }
 
     private Column!(Entry, IdentifierNumber) _entries;

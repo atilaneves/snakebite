@@ -26,6 +26,7 @@ package Value expression(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     if (reading.isInvalid)
         return Value.init;
@@ -71,7 +72,7 @@ package Value expression(Lookup)(
             function_, variable, uninitialized, compound, if_, while_, do_,
             for_, return_:
         case Node.Kind.expression:
-            internalFailure("this node is not an expression");
+            internalFailure(text(item.kind, " is not an expression"));
     }
 }
 

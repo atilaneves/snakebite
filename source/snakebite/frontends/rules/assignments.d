@@ -12,7 +12,7 @@ import snakebite.frontends.rules.operators:
     writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: Local, placeAt, Reading, unplaced;
-import snakebite.frontends.rules.types: commonType, factsOf;
+import snakebite.frontends.rules.types: commonType, factsOf, promoted;
 import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: LocalIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -26,6 +26,7 @@ private LocalIndex targetOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
@@ -50,14 +51,25 @@ private LocalIndex targetOf(Lookup)(
                 node,
                 "an assignment to an expression that is no variable",
             );
-        case integer, boolean, comma, andAnd, orOr, unary, not, postfixStep,
-                call:
+        case unary: {
+            // D puts the operand in the place of `+a`, after it converts it.
+            if (item.operator != Operator.plus)
+                break;
+            const variable = targetOf(reading, reading.firstChild(node));
+            if (reading.isInvalid)
+                return variable;
+            const type = reading.locals[variable].type;
+            if (type == type.promoted)
+                return variable;
+            break;
+        }
+        case integer, boolean, comma, andAnd, orOr, not, postfixStep, call:
             break;
         case basicType, parameter, block, absent, break_, continue_,
                 function_, variable, uninitialized, compound, if_, while_,
                 do_, for_, return_:
         case Node.Kind.expression:
-            internalFailure("this node is not an expression");
+            internalFailure(text(item.kind, " is not an expression"));
     }
     reading.invalid;
     return LocalIndex.init;

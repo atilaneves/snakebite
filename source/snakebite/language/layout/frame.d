@@ -454,7 +454,9 @@ package(snakebite) struct FrameLayout {
         result.name = name;
         foreach (parameter; parameters)
             result.parameters ~= HostCallLayout.Argument.of(
-                parameter.offset, parameter.facts);
+                parameter.offset,
+                parameter.facts,
+            );
         if (hiddenThis.variable !is null) {
             result.hasHiddenThis = true;
             result.hiddenThis = HostCallLayout.Argument(
