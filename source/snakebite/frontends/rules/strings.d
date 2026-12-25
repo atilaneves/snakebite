@@ -100,7 +100,10 @@ package Nullable!Value convertedText(Reading)(
         const isOfArray = kind == TypeTable.Kind.staticArray
             && !elaboration.nextOf(value.type).isCharacter;
         if (isOfArray)
-            reading.notImplemented(node, "this array constant as a static array");
+            reading.notImplemented(
+                node,
+                "this array constant as a static array",
+            );
         return Nullable!Value.init;
     }
 

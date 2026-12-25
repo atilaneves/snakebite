@@ -233,8 +233,6 @@ private struct Compilation {
         in TypeFacts facts,
         scope void[] result,
     ) {
-        import snakebite.frontends.syntax.restored: setUntilEnd;
-
         if (_host.functionFor is null)
             _host = hostOf(elaboration);
         Function code;

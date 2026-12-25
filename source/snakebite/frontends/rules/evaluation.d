@@ -11,20 +11,28 @@ private:
 import snakebite.backends.bytecode.guarded: GuardedFunction;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
+import std.typecons: Nullable;
 
 
-// The value at compile time of the expression at `node`. Most expressions need
-// no run, so the code that asks for one stays small.
+// The value at compile time of the expression at `node`. D needs it as one of
+// the type `wanted`, if that is not null: the run converts it when the type of
+// the expression says that D can, so the value has no part in that answer.
+// Most expressions need no run, so the code that asks for one stays small.
 pragma(inline, false)
 package Meaning evaluated(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
-    import snakebite.frontends.rules.checking: ofValue;
-    import snakebite.frontends.rules.expressions: expression;
+    import snakebite.frontends.rules.checking:
+        isConvertedAsWritten, ofValue;
+    import snakebite.frontends.rules.expressions:
+        converted, expression, implicitlyConverted;
     import snakebite.frontends.rules.images: valueOfBytes;
     import snakebite.frontends.rules.reading: Reading;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
@@ -48,11 +56,18 @@ package Meaning evaluated(Lookup)(
     // The code has no variables: those of a function are not there yet.
     reading.firstOwn = elaboration.locals.next;
 
-    const value = expression(reading, node);
+    const isWritten = !wanted.isNull
+        && isConvertedAsWritten(scope_.node(node), wanted.get);
+    // `auto`: it can get the type `wanted`.
+    auto value = isWritten
+        ? converted(reading, node, wanted.get)
+        : expression(reading, node);
     if (reading.isInvalid || !value.isUsable)
         return Meaning.invalid;
     if (value.isConstant)
         return ofValue(elaboration, value);
+    if (!wanted.isNull && isConvertible(value, wanted.get))
+        value = implicitlyConverted(reading, value, wanted.get, node);
 
     const facts = reading.factsOf(value.type);
     reading.returnValue(value);
@@ -74,16 +89,33 @@ package Meaning evaluated(Lookup)(
 }
 
 
+// Whether D converts `value`, which only a run gives, to the integer type
+// `type`.
+private bool isConvertible(in Value value, in Type type)
+    @safe @nogc nothrow pure
+{
+    import snakebite.frontends.rules.conversions: implicitConversion;
+    import snakebite.frontends.rules.value: Targets;
+    import snakebite.frontends.syntax.representation:
+        BasicType, isOfFunctions;
+
+    return value.isInteger && type.isBasic && type.basic.isOfFunctions
+        && type.basic != BasicType.void_
+        && implicitConversion(value, type.basic) == Targets.Answer.permitted;
+}
+
+
 // `meaning`, which is what the expression at `node` means, or its value when
-// only a run gives it.
+// only a run gives it: see `evaluated`.
 package Meaning withValue(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Meaning meaning,
     in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
 ) {
     return meaning.isRuntime
-        ? evaluated(elaboration, scope_, node)
+        ? evaluated(elaboration, scope_, node, wanted)
         : meaning;
 }
 

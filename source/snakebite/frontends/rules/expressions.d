@@ -75,8 +75,9 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case name, slot, dot, index, slice, moduleScope, instance, addressOf,
                 dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
-        case null_, otherLiteral, string_, functionLiteral, missing,
-                arrayLiteral, is_, basicType, obsoleteType, qualified, pointer,
+        case arrayLiteral:
+            reading.notImplemented(node, "an array literal in an expression");
+        case null_, otherLiteral, string_, functionLiteral, missing, is_, basicType, obsoleteType, qualified, pointer,
                 typeof_, vector:
             return knownAt(reading, node);
 

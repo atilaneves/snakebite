@@ -14,6 +14,7 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
+import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
 
@@ -193,7 +194,7 @@ package struct Reading(Lookup, Writer) {
     }
 
     // The address of the constant `value`.
-    package auto constantOf(in Value value)
+    package Address constantOf(in Value value)
     in (value.isConstant)
     {
         static if (hasCode) {
@@ -204,11 +205,8 @@ package struct Reading(Lookup, Writer) {
             }
             return elaboration.constantOf(value);
         }
-        else {
-            import snakebite.native.address: Address;
-
+        else
             return Address.init;
-        }
     }
 
     // The code up to now, to take back what comes after it.

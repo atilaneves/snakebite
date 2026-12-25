@@ -535,9 +535,9 @@ private bool passArguments(Reading)(
 }
 
 
-// Writes the call of the function `index`, which returns `type`, with the values that
-// `passArguments` made. Gives the place that the function returns, if it
-// returns one.
+// Writes the call of the function `index`, which returns `type`, with the
+// values that `passArguments` made. Gives the place that the function returns,
+// if it returns one.
 private size_t writeCall(Reading)(
     ref Reading reading,
     in FunctionIndex index,

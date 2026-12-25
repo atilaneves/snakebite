@@ -166,17 +166,19 @@ private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
 
 
 // What the node at `node` means where D needs one thing. A sequence of one
-// item is not that item: D permits it in some of these places only.
+// item is not that item: D permits it in some of these places only. `wanted` is
+// as for `evaluated`.
 package Meaning oneMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
 ) {
     import snakebite.frontends.rules.checking: ofLocal;
     import snakebite.frontends.rules.evaluation: evaluated, withValue;
 
     if (scope_.node(node).kind == Node.Kind.call)
-        return evaluated(elaboration, scope_, node);
+        return evaluated(elaboration, scope_, node, wanted);
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
@@ -184,24 +186,27 @@ package Meaning oneMeaningOf(Lookup)(
         scope_.notImplemented(node, "a field with no value that has it");
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
-        : withValue(elaboration, scope_, meaning, node);
+        : withValue(elaboration, scope_, meaning, node, wanted);
 }
 
 
-// As `oneMeaningOf`, where D needs a value. A function that needs no argument
-// gives one.
+// As `oneMeaningOf`, where D needs a value: one of `wanted`, if that is not
+// null. A function that needs no argument gives one.
 package Meaning valueMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
 ) {
     import snakebite.frontends.rules.calls: isFunctionTemplate;
     import snakebite.frontends.rules.evaluation: evaluated;
 
-    const meaning = oneMeaningOf(elaboration, scope_, node);
+    const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
     const isFunction = meaning.isFunction
         || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
-    return isFunction ? evaluated(elaboration, scope_, node) : meaning;
+    return isFunction
+        ? evaluated(elaboration, scope_, node, wanted)
+        : meaning;
 }
 
 

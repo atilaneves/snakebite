@@ -69,12 +69,13 @@ private void copyImage(Lookup)(
             const length =
                 loadUnsigned(start + arrayLengthOffset, size_t.sizeof);
             const element = elaboration.nextOf(type);
+            const size = factsOf(elaboration, element).size;
             const text = textOf(
                 elaboration,
                 scope_,
                 node,
                 element,
-                elementsAt(address, length * factsOf(elaboration, element).size),
+                elementsAt(address, length * size),
             );
             writeWord(length, wordAt(image, arrayLengthOffset));
             writeWord(bitsOf(text), wordAt(image, arrayPointerOffset));
@@ -129,9 +130,10 @@ private const(ubyte)[] elementsAt(in ulong address, in size_t numBytes)
 }
 
 
-private inout(ubyte)[] wordAt(return scope inout(ubyte)[] image, in size_t start)
-    @safe @nogc nothrow pure
-{
+private inout(ubyte)[] wordAt(
+    return scope inout(ubyte)[] image,
+    in size_t start,
+) @safe @nogc nothrow pure {
     return image[start .. start + size_t.sizeof];
 }
 

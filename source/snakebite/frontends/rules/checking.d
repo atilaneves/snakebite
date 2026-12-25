@@ -143,12 +143,9 @@ package Meaning convertedMeaningAt(Lookup)(
             && (kind == TypeTable.Kind.dynamicArray
                 || kind == TypeTable.Kind.staticArray))
         return arrayMeaningAs(elaboration, scope_, node, type);
-    // A `&&`, `||` or `!` converts as its value does.
-    const isWritten = item.conditionForm == Node.ConditionForm.other
-        && item.isOperator && type.isBasic
-        && type.basic.isOfFunctions && type.basic != BasicType.void_;
-    if (!isWritten) {
-        const meaning = valueMeaningOf(elaboration, scope_, node);
+    if (!isConvertedAsWritten(item, type)) {
+        const wanted = Nullable!Type(type);
+        const meaning = valueMeaningOf(elaboration, scope_, node, wanted);
         return convertedMeaning(elaboration, scope_, meaning, type, node);
     }
     // `auto`: the rules change it.
@@ -159,9 +156,19 @@ package Meaning convertedMeaningAt(Lookup)(
         return Meaning.invalid;
     if (value.isConstant)
         return ofValue(elaboration, value);
-    // D converts what the run gives.
-    const result = evaluated(elaboration, scope_, node);
-    return convertedMeaning(elaboration, scope_, result, type, node);
+    return evaluated(elaboration, scope_, node, Nullable!Type(type));
+}
+
+
+// Whether D converts the expression `item` to `type` as it is written, and not
+// its value.
+package bool isConvertedAsWritten(in Node item, in Type type)
+    @safe @nogc nothrow pure
+{
+    // A `&&`, `||` or `!` converts as its value does.
+    return item.conditionForm == Node.ConditionForm.other
+        && item.isOperator && type.isBasic
+        && type.basic.isOfFunctions && type.basic != BasicType.void_;
 }
 
 

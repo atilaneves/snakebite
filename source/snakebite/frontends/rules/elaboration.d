@@ -20,6 +20,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Representation, SlotUse, Template;
 import snakebite.language.call.druntimehook: DruntimeHook;
+import snakebite.native.address: Address;
 import std.typecons: Nullable;
 
 
@@ -247,7 +248,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // The address of the constant `value`.
-    package auto constantOf(in Value value) {
+    package Address constantOf(in Value value) {
         import snakebite.frontends.rules.initials: writeImage, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.meanings: TypedValue;
