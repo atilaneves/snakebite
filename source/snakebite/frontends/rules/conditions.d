@@ -19,7 +19,7 @@ import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.types: commonTypeOfArms, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
     Addressable, Assignment, Conversions, doubted, Owner, Truth, truthOf,
     Value;
@@ -28,6 +28,7 @@ import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, Node, OperandParts, Qualifiers;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
+import snakebite.native.value: TypeFacts;
 
 
 // What D knows of a condition after it folded the constants.
@@ -546,9 +547,7 @@ package Value conditionalValue(Reading)(
 ) {
     import snakebite.frontends.rules.constructors: joinPaths;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
-    import snakebite.frontends.rules.returns:
-        builtAt, IsConstructed, placeForNew;
-    import snakebite.frontends.rules.typetable: isAggregate;
+    import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
@@ -574,18 +573,19 @@ package Value conditionalValue(Reading)(
         reading.notImplemented(node, conditionalOfLives);
     const isInPlace = wantedOfArm(wanted) != Wanted.init && first.isUsable
         && reading.elaboration.kindOf(first.type).isAggregate;
-    if (first.isUsable && !isNull) {
-        if (!isInPlace)
-            place = reading.temporary(first.type);
-        else if (first.isNew)
-            place = first.place;
-        else
-            place =
-                placeForNew(reading, wanted, first.type, IsConstructed.no);
-        const made =
-            isInPlace ? builtAt(reading, first, place) : first;
-        if (!made.isAt(place))
-            reading.store(made, place);
+    const isInMemory =
+        !isInPlace && first.isUsable && isMemory(reading, first);
+    if (isInPlace) {
+        place = first.isNew
+            ? first.place
+            : placeForNew(reading, wanted, first.type, IsConstructed.no);
+        storeBuilt(reading, first, place);
+    } else if (isInMemory) {
+        place = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadAddress(place, reading.placeOf(first));
+    } else if (first.isUsable && !isNull) {
+        place = reading.temporary(first.type);
+        reading.store(first, place);
     }
     CodeWriter.PendingJumps afterFirst;
     reading.addPending(afterFirst, reading.jump);
@@ -607,16 +607,22 @@ package Value conditionalValue(Reading)(
     if (!first.isInteger || !second.isInteger) {
         if (isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
-        const arm = isInPlace
+        const own = isInPlace
             ? Value.ofNew(place, first.type)
             : Value.ofPlace(place, first.type);
+        const inMemory = CodeWriter.placeBehind(place);
+        const arm = isInMemory
+            ? Value.ofStorage(inMemory, first.type).withFixedAddress(inMemory)
+            : own;
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
-        const made =
-            isInPlace ? builtAt(reading, second, place) : second;
-        if (!made.isAt(place))
-            reading.store(made, place);
+        if (isInPlace)
+            storeBuilt(reading, second, place);
+        else if (isInMemory)
+            reading.loadAddress(place, reading.placeOf(second));
+        else
+            reading.store(second, place);
         reading.resolveHere(afterFirst);
         return value;
     }
@@ -654,6 +660,29 @@ package Value conditionalValue(Reading)(
     reading.store(castTo(reading, storedFirst, type), resultPlace);
     reading.resolveHere(end);
     return result;
+}
+
+
+// Whether a `?:` with the arm `first` gives the place of the arm, and not a
+// copy of the value (`addressElem` of `e2ir.d`): what runs after it can change
+// the value.
+private bool isMemory(Reading)(ref Reading reading, in Value first) {
+    const kind = reading.elaboration.kindOf(first.type);
+    return kind.isAggregate || kind == TypeTable.Kind.staticArray;
+}
+
+
+// Builds `value`, an arm of a `?:`, at `place` if it is not there.
+private void storeBuilt(Reading)(
+    ref Reading reading,
+    in Value value,
+    in size_t place,
+) {
+    import snakebite.frontends.rules.returns: builtAt;
+
+    const made = builtAt(reading, value, place);
+    if (!made.isAt(place))
+        reading.store(made, place);
 }
 
 
