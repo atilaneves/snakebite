@@ -1010,9 +1010,8 @@ private Value slicedArray(Reading)(
         return reading.invalid;
     if (reading.isAbsent(reading.parts!SliceParts(node).first))
         return wholeOf(reading, array, node);
-    const isAssigned = false;
     const operands =
-        sliceOperands(reading, array, node, isSeen, start, isAssigned);
+        sliceOperands(reading, array, node, isSeen, start, /*repeated*/ null);
     return reading.isInvalid ? Value.init : part(reading, operands, node);
 }
 
@@ -1026,6 +1025,7 @@ private Value slicedArray(Reading)(
 package struct AssignedSlice {
     private NodeIndex _node;
     private SliceOperands _operands;
+    private RepeatedParts _repeated;
     // Where the code of the slice and the code of the value start.
     private CodeWriter.Position _start;
     private CodeWriter.Position _valueStart;
@@ -1056,28 +1056,28 @@ package struct AssignedSlice {
         const hasBounds = hasBounds(reading, _node);
         const valueEnd = reading.position;
         // The check of the bounds also runs the first bound again.
-        if (hasBounds && !_operands.isFirstOnce
+        if (hasBounds && !_repeated.isFirstOnce
                 && canAssign(reading, reading.parts!SliceParts(_node).end))
             runFirstAgain(reading);
         const before = kept(reading, found(reading));
-        if (_operands.isArrayOnce)
+        if (_repeated.isArrayOnce)
             _operands.slice = kept(reading, _operands.slice);
-        if (_operands.isFirstOnce)
+        if (_repeated.isFirstOnce)
             _operands.first = kept(reading, _operands.first);
         reading.exchange(_valueStart, valueEnd);
 
-        if (!_operands.isArrayOnce) {
-            reading.repeat(_operands.arrayCode);
-            _operands.slice = wholeOf(reading, _operands.array, _node);
+        if (!_repeated.isArrayOnce) {
+            reading.repeat(_repeated.arrayCode);
+            _operands.slice = wholeOf(reading, _repeated.array, _node);
         }
-        if (hasBounds && !_operands.isFirstOnce)
+        if (hasBounds && !_repeated.isFirstOnce)
             runFirstAgain(reading);
         return withLengthOf(reading, before);
     }
 
     private void runFirstAgain(Reading)(ref Reading reading) {
-        reading.repeat(_operands.firstCode);
-        _operands.first = _operands.movableFirst;
+        reading.repeat(_repeated.firstCode);
+        _operands.first = _repeated.first;
     }
 
     private Value found(Reading)(ref Reading reading) {
@@ -1137,9 +1137,14 @@ package AssignedSlice assignedSlice(Reading)(
     result._start = reading.codeSince(start).first;
     if (hasBounds(reading, node)) {
         const isSeen = true;
-        const isAssigned = true;
-        result._operands =
-            sliceOperands(reading, array, node, isSeen, start, isAssigned);
+        result._operands = sliceOperands(
+            reading,
+            array,
+            node,
+            isSeen,
+            start,
+            &result._repeated,
+        );
         if (reading.isInvalid)
             return AssignedSlice.init;
         result._isOnce = hasCheck(reading, result._operands, node);
@@ -1152,9 +1157,9 @@ package AssignedSlice assignedSlice(Reading)(
                 "an assignment to an expression that is no variable",
             );
         const elements = reading.settled(array);
-        result._operands.array = elements;
-        result._operands.arrayCode = reading.codeSince(start);
-        result._operands.isArrayOnce = reading.runsOnceSince(start);
+        result._repeated.array = elements;
+        result._repeated.arrayCode = reading.codeSince(start);
+        result._repeated.isArrayOnce = reading.runsOnceSince(start);
         result._operands.slice =
             reading.settled(wholeOf(reading, elements, node));
         result._operands.first = Value.ofConstant(0, BasicType.ulong_);
@@ -1194,12 +1199,15 @@ private struct SliceOperands {
     private Value length;
     private Value first;
     private Value end;
-    // The rest is there only when the order of the parts can count.
-    //
-    // The array and the first bound where their code leaves them, for code that
-    // runs again.
+}
+
+
+// The array and the first bound of a slice whose elements get a value: a fill
+// runs the code of each again when it has no effect.
+private struct RepeatedParts {
+    // Where their code leaves them.
     private Value array;
-    private Value movableFirst;
+    private Value first;
     private CodeWriter.Part arrayCode;
     private CodeWriter.Part firstCode;
     // Whether they have an effect.
@@ -1210,14 +1218,15 @@ private struct SliceOperands {
 
 // The operands of the slice at `node` of `array`, whose code starts at `start`
 // when `isSeen` says that the order of the array and the bounds can count.
-// `isAssigned` says that the elements get a value.
+// `repeated` gets the parts that can run again. It is null for a slice whose
+// elements get no value.
 private SliceOperands sliceOperands(Reading)(
     ref Reading reading,
     in Value array,
     in NodeIndex node,
     in bool isSeen,
     in Reading.Mark start,
-    in bool isAssigned,
+    scope RepeatedParts* repeated,
 ) {
     import snakebite.frontends.rules.order:
         canAssign, heldBefore, placedBefore;
@@ -1225,48 +1234,64 @@ private SliceOperands sliceOperands(Reading)(
 
     const parts = reading.parts!SliceParts(node);
     const isSlice = isSliceValue(reading, array);
-    const needsLength = hasLength(reading, node);
-    SliceOperands operands;
-    operands.isArrayOnce = isSeen && reading.runsOnceSince(start);
+    const isAssigned = repeated !is null;
+    const isOnce = isSeen && reading.runsOnceSince(start);
+    const isLate = isSeen && !isOnce;
     // `auto`: only an array with an effect is held.
     auto elements = reading.settled(array);
-    if (operands.isArrayOnce)
+    if (isOnce)
         foreach (bound; only(parts.first, parts.end))
             elements = isSlice
                 ? heldBefore(reading, elements, bound)
                 : placedBefore(reading, elements, bound);
-    operands.array = elements;
-    if (isSeen)
-        operands.arrayCode = reading.codeSince(start);
+    // `auto`: the code can move.
+    auto arrayCode =
+        isSeen ? reading.codeSince(start) : CodeWriter.Part.init;
 
+    const needsLength = (isLate || isAssigned || canChange(reading, node))
+        && hasLength(reading, node);
+    SliceOperands operands;
     operands.length = isAssigned && needsLength
         ? kept(reading, lengthOf(reading, elements))
         : lengthBefore(reading, elements, only(parts.first, parts.end));
-    const firstStart = isSeen ? reading.mark : Reading.Mark.init;
-    operands.movableFirst = boundAt(reading, operands.length, parts.first);
-    if (isSeen) {
-        operands.isFirstOnce = reading.runsOnceSince(firstStart);
-        operands.firstCode = reading.codeSince(firstStart);
+    const firstStart = isAssigned ? reading.mark : Reading.Mark.init;
+    const first = boundAt(reading, operands.length, parts.first);
+    if (isAssigned) {
+        repeated.array = elements;
+        repeated.first = first;
+        repeated.isArrayOnce = isOnce;
+        repeated.isFirstOnce = reading.runsOnceSince(firstStart);
+        repeated.firstCode = reading.codeSince(firstStart);
     }
-    operands.first = heldBefore(reading, operands.movableFirst, parts.end);
+    operands.first = heldBefore(reading, first, parts.end);
     operands.end = boundAt(reading, operands.length, parts.end);
     if (reading.isInvalid)
         return operands;
-    if (isSeen && !operands.isArrayOnce) {
-        if (!needsLength) {
-            // The array comes after the bounds.
-            const arrayCode = operands.arrayCode;
-            operands.firstCode = operands.firstCode.without(arrayCode);
-            const boundary = reading.exchange(arrayCode.first, arrayCode.end);
-            operands.arrayCode = CodeWriter.Part(boundary, reading.position);
-        } else if (canAssign(reading, parts.first)
-                || canAssign(reading, parts.end))
-            reading.repeat(operands.arrayCode);
+    if (isLate && needsLength) {
+        if (canChange(reading, node))
+            reading.repeat(arrayCode);
+    } else if (isLate) {
+        // The array comes after the bounds.
+        const boundary = reading.exchange(arrayCode.first, arrayCode.end);
+        if (isAssigned)
+            repeated.firstCode = repeated.firstCode.without(arrayCode);
+        arrayCode = CodeWriter.Part(boundary, reading.position);
     }
+    if (isAssigned)
+        repeated.arrayCode = arrayCode;
     if (!needsLength)
         operands.length = lengthOf(reading, elements);
     operands.slice = reading.settled(wholeOf(reading, elements, node));
     return operands;
+}
+
+
+// Whether a bound of the slice at `node` can change a variable.
+private bool canChange(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.order: canAssign;
+
+    const parts = reading.parts!SliceParts(node);
+    return canAssign(reading, parts.first) || canAssign(reading, parts.end);
 }
 
 
@@ -1293,9 +1318,10 @@ private bool hasCheck(Reading)(
     in NodeIndex node,
 ) {
     // dmd sets a variable for a `$`, also when the length is a constant.
-    return !isEndInside(reading, operands, node)
+    return !operands.length.isConstant
+        || !isEndInside(reading, operands, node)
         || operands.first.range.greatest > operands.end.range.least
-        || !operands.length.isConstant || hasLength(reading, node);
+        || hasLength(reading, node);
 }
 
 
