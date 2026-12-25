@@ -245,7 +245,8 @@ private bool hasValidFields(Lookup)(
     foreach (index; demandFields(elaboration, type).indices) {
         const field = elaboration.field(index);
         const name = field.name;
-        if (field.type.isAny(BasicType.void_) || elaboration.hasInout(field.type))
+        if (field.type.isAny(BasicType.void_)
+                || elaboration.hasInout(field.type))
             return false;
         with (Identifiers.WellKnown) {
             const isProperty =

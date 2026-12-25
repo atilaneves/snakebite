@@ -304,12 +304,47 @@ private Value addressAs(Reading)(
 // `a.b`: a property of a type or a value, or a call of `b` with `a`.
 private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!DotParts(node);
-    if (!isOfType(reading.source.identifierAt(parts.name)))
+    const name = reading.source.identifierAt(parts.name);
+    if (name == Identifiers.WellKnown.offsetof_)
+        return Entity(offsetOf(reading, parts.base));
+    if (!isOfType(name))
         return memberAt(reading, node, parts);
     // Only the type of `a` counts, and nothing runs it.
     Entity result;
     reading.readDropped({ result = memberAt(reading, node, parts); });
     return result;
+}
+
+
+// The offset of the field that the expression at `node` names, in the struct
+// or the union that has it: of a value, of what a pointer points to, or of a
+// type.
+private Value offsetOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.layouts: layoutOf;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (reading.node(node).kind != Node.Kind.dot)
+        reading.notImplemented(node, "`.offsetof` of this expression");
+    const parts = reading.parts!DotParts(node);
+    Entity base;
+    // Only the type of the base counts, and nothing runs it.
+    reading.readDropped({ base = entityOf(reading, parts.base); });
+    if (reading.isInvalid)
+        return Value.init;
+    if (!base.isValue && !base.meaning.isType)
+        reading.notImplemented(node, "`.offsetof` of this expression");
+    const type = base.isValue ? base.value.type : base.meaning.type;
+    const isBehind = base.isValue
+        && elaboration.kindOf(type) == TypeTable.Kind.pointer;
+    const holder = isBehind ? elaboration.nextOf(type) : type;
+    const field =
+        fieldOf(reading, holder, reading.source.identifierAt(parts.name));
+    if (field.isNone)
+        reading.notImplemented(node, "`.offsetof` of what is not a field");
+    // The offset is that of a field in the layout.
+    layoutOf(*elaboration, reading.source, node, holder);
+    return Value.ofConstant(elaboration.field(field).offset, BasicType.ulong_);
 }
 
 

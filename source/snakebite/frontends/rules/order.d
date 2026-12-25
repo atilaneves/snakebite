@@ -60,8 +60,7 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
 // Whether the code of the expression at `node` can end the program or the
 // function in another way than a load from a null pointer does.
 private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
-    const item = reading.node(node);
-    with (Node.Kind) switch (item.kind) {
+    final switch (reading.node(node).kind) with (Node.Kind) {
         // A division can fail, but dmd and ldc do not agree on the order of
         // that and of the load of the other operand.
         case integer, boolean, null_, otherLiteral, string_, slot, dollar,
@@ -73,7 +72,17 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
         case dot:
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
-        default:
+        case name, moduleScope, instance, index, slice, call, comma,
+                functionLiteral, missing, arrayLiteral, is_, traits,
+                obsoleteType, qualified, pointer, typeof_, vector:
+        // None of these is an expression.
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, return_, plainName,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
+        case Node.Kind.expression:
             return true;
     }
 }

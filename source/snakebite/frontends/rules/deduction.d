@@ -639,7 +639,10 @@ private Match ofArgument(Lookup)(
         return match;
     }
     if (!parameters.has(item) || !argument.isValue)
-        scope_.notImplemented(node, "this argument of an instance in a pattern");
+        scope_.notImplemented(
+            node,
+            "this argument of an instance in a pattern",
+        );
     const slot = item.slotUse.slot;
     const known = elaboration.meaningIn(scope_, slot);
     if (known == Meaning.open) {
