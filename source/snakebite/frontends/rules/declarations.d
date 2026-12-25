@@ -646,6 +646,14 @@ private bool declareEachNumber(Lookup)(
         ? from >= to
         : cast(long) from >= cast(long) to;
     const length = isEmpty ? 0 : to - from;
+    // dmd makes an array of all the numbers first. If it can do so depends on
+    // the memory of the machine.
+    enum maxNumbers = 1 << 24;
+    if (length > maxNumbers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over so many numbers",
+        );
     const slot = scope_.node(node).memberSlot;
     foreach (step; 0 .. length) {
         const bits = form.isReverse ? to - 1 - step : from + step;

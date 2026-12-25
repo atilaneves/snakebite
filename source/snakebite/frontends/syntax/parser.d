@@ -1520,6 +1520,7 @@ package(snakebite.frontends) struct Parser {
                     missingAtToken("an expression");
                 const isQualified = qualifierOf(token) != Qualifiers.none;
                 const isBare = hasBareQualifier(this);
+                const isTrait = isQualified && isQualifiedTrait;
                 const isBasic = !basicTypeOf(token).isNull;
                 const first = _nodes.next;
                 basicPart(this);
@@ -1533,10 +1534,27 @@ package(snakebite.frontends) struct Parser {
                 // `const(T).init` or `const(T)(a)`.
                 const isPart = token == Token.Kind.dot
                     || token == Token.Kind.parenOpen;
-                if (isQualified && !isPart)
+                if (isQualified && !isPart) {
+                    // D takes a trait there for a function that it calls.
+                    if (isTrait)
+                        return fail;
                     noteType(first);
+                }
                 return;
         }
+    }
+
+    // Whether the type that starts with the token is a `__traits` with only
+    // qualifiers before it.
+    private bool isQualifiedTrait() {
+        // `auto`: the loop moves it.
+        auto lexer = lexerAfterToken;
+        // Not `auto`, which is `const` here: as `lexer`.
+        Token next = token;
+        while (qualifierOf(next) != Qualifiers.none
+                || next == Token.Kind.parenOpen)
+            next = lexer.next;
+        return next == Keyword.__traits_;
     }
 }
 
