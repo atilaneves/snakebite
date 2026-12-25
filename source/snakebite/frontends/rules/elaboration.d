@@ -88,6 +88,11 @@ package(snakebite.frontends) struct Scope {
 //   `newWriter`: a writer for the code of one function;
 //   `newFunction`: a function with no code yet;
 //   `complete(elaboration, function_, writer)`: gives a function its code;
+//   `putBack(writer)`: takes back a writer whose code nothing needs;
+//   `run(elaboration, scope_, writer, facts, result)`: runs the code of an
+//     expression while the program compiles;
+//   `guardedCopyOf(elaboration, function_)`: the copy of a function for such a
+//     run;
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
 //   `arguments(numArguments)`: storage for the arguments of a call;
@@ -192,6 +197,28 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _lookup.complete(this, _functions[index], writer);
     }
 
+    // Takes back a writer whose code nothing needs any more.
+    package void putBack(Writer)(ref Writer writer) {
+        _lookup.putBack(writer);
+    }
+
+    // Runs the code of `writer`, which gives a value with the layout `facts`,
+    // while the program compiles. The value goes to `result`. False when D
+    // refuses it.
+    package bool run(Writer, Facts)(
+        in Scope scope_,
+        ref Writer writer,
+        in Facts facts,
+        scope void[] result,
+    ) {
+        return _lookup.run(this, scope_, writer, facts, result);
+    }
+
+    // The copy of the compiled function `index` that such a run calls.
+    package auto guardedCopyOf(in FunctionIndex index) {
+        return _lookup.guardedCopyOf(this, index);
+    }
+
     package auto arguments(in size_t numArguments) {
         return _lookup.arguments(numArguments);
     }
@@ -221,20 +248,17 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The address of the constant `value`.
     package auto constantOf(in Value value) {
-        import snakebite.frontends.rules.initials:
-            writeInitial, writeText, writeWord;
+        import snakebite.frontends.rules.initials: writeImage;
         import snakebite.frontends.rules.layouts: factsOf;
+        import snakebite.frontends.rules.meanings: TypedValue;
 
         return _lookup.constant(
             factsOf(this, value.type),
-            (scope ubyte[] bytes) {
-                if (value.isInteger)
-                    writeWord(value.constant, bytes);
-                else if (value.isText)
-                    writeText(textAt(value.text), bytes);
-                else
-                    writeInitial(this, value.type, bytes);
-            },
+            (scope ubyte[] bytes) => writeImage(
+                this,
+                TypedValue(value.type, value.constant),
+                bytes,
+            ),
         );
     }
 
@@ -298,7 +322,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
 
-    package Scope scopeOf(in InstanceIndex index) {
+    package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }

@@ -4,8 +4,10 @@ module snakebite.frontends.rules.entities;
 private:
 
 
+import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.aggregates: FieldIndex;
+import snakebite.frontends.rules.expressions: guardUnknown;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.properties: isOfType, isTextOf;
 import snakebite.frontends.rules.touches:
@@ -15,7 +17,7 @@ import snakebite.frontends.rules.value: Access, Addressable, Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, DotParts, IndexParts, Node, Operator, SliceParts;
+    BasicType, DotParts, IndexParts, Node, Operator, Qualifiers, SliceParts;
 import snakebite.language.call.druntimehook: DruntimeHook;
 import std.typecons: nullable, Nullable;
 
@@ -99,8 +101,10 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
+            if (meaning.isRuntime)
+                return Entity(isCompiling(reading));
             return meaning.isLocal
-                ? Entity(localValue(reading, meaning))
+                ? Entity(localValue(reading, meaning, node))
                 : Entity(meaning);
     }
 }
@@ -145,8 +149,24 @@ private Nullable!Named namedByTrait(Reading)(
 }
 
 
-// The value of the variable or the parameter that `meaning` is.
-private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
+// The value of `__ctfe`, the one name of a value that the compiler has.
+private Value isCompiling(Reading)(ref Reading reading) {
+    // D has it in functions only.
+    if (Reading.hasCode && reading.function_.isNone)
+        return reading.invalid;
+    const place = reading.temporary(BasicType.bool_);
+    reading.loadIsCompiling(place);
+    return Value.ofPlace(place, BasicType.bool_);
+}
+
+
+// The value of the variable or the parameter that `meaning` is, which `node`
+// names.
+private Value localValue(Reading)(
+    ref Reading reading,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
     const local = reading.elaboration.locals[meaning.local];
     // A function literal can return a `ref` to a variable of the function
     // around it.
@@ -159,6 +179,22 @@ private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
         constant.addressable = Addressable.yes;
         constant.owner = owner;
         return constant;
+    }
+    // Only the type of a part that D drops counts.
+    if (Reading.hasCode && !reading.isOwn(meaning.local)
+            && !reading.isDropped) {
+        // The code runs while the program compiles, and only a variable that
+        // cannot change can have a value then.
+        enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+        // A static array has a length that its type gives.
+        const isArray = reading.elaboration.kindOf(local.type)
+            == TypeTable.Kind.staticArray;
+        if (isArray || local.type.qualifiers & fixed)
+            reading.notImplemented(
+                node,
+                "a value that is known only when the program runs",
+            );
+        return reading.invalid;
     }
     const place = local.isRef
         ? CodeWriter.placeBehind(local.place)
@@ -325,6 +361,7 @@ private Value behind(Reading)(
         : Access.behindPointer;
     if (value.type.isAny(BasicType.void_))
         reading.notImplemented(node, "a value behind a pointer to `void`");
+    reading.guardNext(Guard.Kind.pointer, /*fact*/ 0, slot);
     checkRunnable(reading, value, node);
     return value;
 }
@@ -353,6 +390,9 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     if (value.isConstant)
         reading.notImplemented(node, "the address of a constant variable");
     reading.findings.isSafe = false;
+    // `&*a` is `a`, which can be null.
+    if (reading.node(operandNode).kind == Node.Kind.dereference)
+        reading.dropPointerGuard(value.place);
     return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
 }
 
@@ -510,15 +550,27 @@ private Value fieldValue(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     // dmd folds the constants of a literal.
-    if (value.isNew || value.isConstant)
+    if (value.isNew)
         reading.notImplemented(node, "a field of a literal");
     // The offset is that of a field in the layout.
     layoutOf(*elaboration, reading.source, node, value.type);
     const field = elaboration.field(index);
+    if (value.isConstant)
+        return partOfConstant(
+            reading,
+            value,
+            elaboration.qualified(field.type, value.type.qualifiers),
+            cast(size_t) field.offset,
+            node,
+        );
     // D does not permit each access to a pointer that has the storage of
-    // another field in `@safe` code.
-    if (elaboration.kindOf(value.type) == TypeTable.Kind.union_)
+    // another field in `@safe` code, and at compile time only that to the field
+    // that was written last.
+    const isUnion = elaboration.kindOf(value.type) == TypeTable.Kind.union_;
+    if (isUnion) {
         reading.findings.isSafe = false;
+        guardUnknown(reading, node);
+    }
     // `auto`: it gets the owner.
     auto part = Value.ofStorage(
         CodeWriter.placeAfter(
@@ -534,6 +586,36 @@ private Value fieldValue(Reading)(
         part.points = value.points;
     checkRunnable(reading, part, node);
     return part;
+}
+
+
+// The part of the constant `whole` that has the type `type` and starts at the
+// byte `start`. The expression at `node` names it.
+private Value partOfConstant(Reading)(
+    ref Reading reading,
+    in Value whole,
+    in Type type,
+    in size_t start,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.images: partOf;
+    import snakebite.frontends.rules.meanings: TypedValue;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (!elaboration.isOfFunctions(type))
+        reading.notImplemented(node, "this part of a constant");
+    const part = elaboration.ofValue(partOf(
+        *elaboration,
+        TypedValue(whole.type, whole.constant),
+        type,
+        start,
+    ));
+    const value = knownValue(*elaboration, reading.source, part, node);
+    checkRunnable(reading, value, node);
+    return value;
 }
 
 
@@ -773,7 +855,6 @@ private Value element(Reading)(
 ) {
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.order: placedBefore;
-    import snakebite.frontends.rules.strings: characterOf;
     import std.range: only;
 
     const isSlice = reading.elaboration.kindOf(array.type)
@@ -804,7 +885,14 @@ private Value element(Reading)(
                 );
             return reading.invalid;
         }
-        return characterOf(reading, array, index.constant);
+        const next = reading.elaboration.nextOf(array.type);
+        return partOfConstant(
+            reading,
+            array,
+            next,
+            cast(size_t) index.constant * reading.factsOf(next).size,
+            node,
+        );
     }
 
     const type = reading.elaboration.nextOf(array.type);

@@ -297,6 +297,7 @@ package Value compoundAssignment(Reading)(
             return Value.init;
         writeCompoundShift(
             reading,
+            node,
             operator,
             target,
             value,
@@ -337,15 +338,18 @@ private void writeNarrowed(Reading)(
 }
 
 
-// Writes a shift of `target` by `count`, at the size of `type`.
+// Writes the shift of `target` by `count` that the assignment at `node` has, at
+// the size of `type`.
 private void writeCompoundShift(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in Operator operator,
     in Value target,
     in Value count,
     in BasicType type,
     in CodeWriter.Destination destination,
 ) {
+    import snakebite.backends.bytecode.guarded: Guard;
     import snakebite.backends.bytecode.writer: shiftHandler;
     import snakebite.language.operators.integral: ShiftPlan;
     import snakebite.native.value: CastKind;
@@ -366,6 +370,8 @@ private void writeCompoundShift(Reading)(
         operands.left = reading.settled(wide);
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
+    if (!operands.right.isConstant)
+        reading.guardShift(Guard.Kind.compoundShift, node.value);
 }
 
 

@@ -47,12 +47,15 @@ package(snakebite) Validity compile(
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.ffi.plan: PlanCache;
+    import snakebite.backends.bytecode.guarded: GuardedFunction, GuardedHost;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
-    import snakebite.frontends.rules.elaboration: Elaboration;
+    import snakebite.frontends.rules.elaboration: Elaboration, Scope;
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.syntax.column: Column;
-    import snakebite.frontends.syntax.numbers: ModuleIndex, TextIndex;
+    import snakebite.frontends.rules.meanings: FunctionIndex;
+    import snakebite.frontends.syntax.numbers:
+        ModuleIndex, NodeIndex, TextIndex;
     import snakebite.memory.arrays: Arrays;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
@@ -79,6 +82,13 @@ private struct Compilation {
     private Column!(Address, ModuleIndex) _fileNames;
     // The texts of the string literals that the functions use, or null.
     private Column!(Address, TextIndex) _texts;
+
+    // The copies of the functions that ran while the program compiled, or
+    // null.
+    private Column!(GuardedFunction*, FunctionIndex) _guardedFunctions;
+    private GuardedHost _host;
+    // Where the expression is whose code runs now.
+    private Scope _running;
 
     // The name of the source file of the program as the program sees it.
     private string _fileName;
@@ -173,7 +183,7 @@ private struct Compilation {
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
                 : factsOf(elaboration, type));
-        writer.completeInto(
+        function_.guards = writer.completeInto(
             function_.code,
             returnFacts,
             _program.signatureOf(_shapes.items),
@@ -181,8 +191,94 @@ private struct Compilation {
             *_runner,
             _functionArrays,
         );
+        putBack(writer);
+    }
+
+    package(snakebite.frontends) void putBack(ref CodeWriter writer) {
         writer.clear;
         _writers.put(writer);
+    }
+
+    // Functions that run while the program compiles.
+
+    package(snakebite.frontends) GuardedFunction* guardedCopyOf(
+        ref Elaboration!Compilation elaboration,
+        in FunctionIndex index,
+    ) {
+        while (_guardedFunctions.length <= index.value)
+            _guardedFunctions.put(null);
+        // `auto`: the run changes it.
+        auto known = _guardedFunctions[index];
+        if (known !is null)
+            return known;
+        const function_ = elaboration.functionAt(index);
+        // `auto`: as above.
+        auto made = GuardedFunction.of(
+            function_.code,
+            function_.guards,
+            /*key*/ index.value,
+            &_host,
+        );
+        _guardedFunctions[index] = made;
+        return made;
+    }
+
+    // Runs the code of `writer`, which is that of an expression in `scope_`
+    // with a value of the layout `facts`. The value goes to `result`. False
+    // when D refuses it: the run then ended with an exception.
+    package(snakebite.frontends) bool run(
+        ref Elaboration!Compilation elaboration,
+        in Scope scope_,
+        ref CodeWriter writer,
+        in TypeFacts facts,
+        scope void[] result,
+    ) {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        if (_host.functionFor is null)
+            _host = hostOf(elaboration);
+        Function code;
+        const guards = writer.completeInto(
+            &code,
+            facts,
+            _program.signatureOf(null),
+            HostCallLayout.init,
+            *_runner,
+            _functionArrays,
+        );
+        // `auto`: the run changes it.
+        auto guarded =
+            GuardedFunction.of(&code, guards, FunctionIndex.init.value, &_host);
+        // `auto`: it goes back.
+        auto outer = _running;
+        _running = scope_;
+        scope(exit) _running = outer;
+        try
+            _runner.call(guarded.compiled, result.ptr, /*args*/ null);
+        catch (Throwable)
+            // Each error of the called code is one: dmd lets no code of the
+            // program handle a failed `assert`, and prints it.
+            return false;
+        return true;
+    }
+
+    // What a run asks this compile for.
+    private GuardedHost hostOf(ref Elaboration!Compilation elaboration)
+        return
+    {
+        import snakebite.frontends.rules.evaluation: guardedFunction, stopRun;
+
+        // `auto`: the rules change it.
+        auto rules = &elaboration;
+        return GuardedHost(
+            (in uint fact) => guardedFunction(*rules, FunctionIndex(fact)),
+            (in uint key, in uint fact) => stopRun(
+                *rules,
+                _running,
+                FunctionIndex(key),
+                NodeIndex(fact),
+            ),
+        );
     }
 
     // The name of the function. It is a copy: the storage of the identifiers

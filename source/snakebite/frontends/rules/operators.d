@@ -381,6 +381,7 @@ package Nullable!Operands wordsOf(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
+    import snakebite.frontends.rules.expressions: guardUnknown;
     import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
@@ -394,6 +395,11 @@ package Nullable!Operands wordsOf(Reading)(
     if (conversionOf(*elaboration, left, right) == Match.none
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
+    const operator = reading.node(node).operator;
+    // Two addresses have an order at compile time only in one array.
+    if (!operator.isIdentity && operator != Operator.equal
+            && operator != Operator.notEqual)
+        guardUnknown(reading, node);
     return Operands(operands.left.asWord, operands.right.asWord).nullable;
 }
 
@@ -459,6 +465,8 @@ package void writeArithmetic(Reading)(
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = arithmeticHandler(arithmeticOf(operator), isUnsigned);
     writeCombination(reading, handler, operands, destination);
+    if (operator == Operator.divide || operator == Operator.modulo)
+        reading.guardDivision(isUnsigned, operands.right.isConstant);
 }
 
 
@@ -583,6 +591,7 @@ private Value shift(Reading)(
     in Operands operands,
 ) {
     import snakebite.backends.bytecode.writer: shiftHandler;
+    import snakebite.backends.bytecode.guarded: Guard;
     import snakebite.language.operators.integral: ShiftPlan;
 
     // The type of the result is the one of the left operand alone.
@@ -597,6 +606,8 @@ private Value shift(Reading)(
 
     const plan = ShiftPlan.plain(shiftOf(operator), type.factsOf);
     writeCombination(reading, shiftHandler(plan), converted, unplaced);
+    if (!converted.right.isConstant)
+        reading.guardShift(Guard.Kind.shift);
     // dmd converts each count to `int`.
     const countRange = castRange(operands.right, BasicType.int_);
     return reading.lastResult(

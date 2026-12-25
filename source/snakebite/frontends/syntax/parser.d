@@ -446,8 +446,14 @@ package(snakebite.frontends) struct Parser {
     // A branch of a `static if` in a function: `{ ... }` or one statement. It
     // is one node. The text after it can use the names that it declares.
     package void branchOfStaticIf() {
-        const branch = open(Node.Kind.compound);
         const outer = _isConditional.setUntilEnd(true);
+        unscopedStatements;
+    }
+
+    // `{ ... }` or one statement, as one node. The text after it can use the
+    // names that it declares.
+    package void unscopedStatements() {
+        const statements = open(Node.Kind.compound);
         if (accept(Token.Kind.braceOpen)) {
             while (token != Token.Kind.braceClose && token != Token.Kind.end)
                 nested!statement(Place.inBlock);
@@ -456,7 +462,12 @@ package(snakebite.frontends) struct Parser {
             fail;
         else
             nested!statement(Place.inBlock);
-        _nodes.close(branch);
+        _nodes.close(statements);
+    }
+
+    // The body of a loop, as one node: its variables end with it.
+    package void bodyOfLoop() {
+        scopedStatement(_isElseAwaited);
     }
 
     // Where a statement is.
@@ -501,6 +512,7 @@ package(snakebite.frontends) struct Parser {
             case while_: return whileStatement;
             case do_: return doStatement;
             case for_: return forStatement;
+            case foreach_, foreach_reverse_: return foreachStatement;
             case return_: return returnStatement;
             case break_: return jumpStatement(Node.Kind.break_);
             case continue_: return jumpStatement(Node.Kind.continue_);
@@ -541,6 +553,11 @@ package(snakebite.frontends) struct Parser {
 
         const spelling = _syntax.textOf(token);
         addMissing(text("`", spelling, "` in a function"), token.start);
+        skipStatement;
+    }
+
+    // Goes to the end of the statement at the position, which nothing reads.
+    package void skipStatement() {
         while (token != Token.Kind.end) {
             const isEnd = token == Token.Kind.semicolon;
             if (token == Token.Kind.parenOpen
@@ -780,6 +797,17 @@ package(snakebite.frontends) struct Parser {
         scopedStatement(_isElseAwaited);
         _templates.leaveBlock(outer, token.start);
         _nodes.close(for_);
+    }
+
+    private void foreachStatement() {
+        import snakebite.frontends.syntax.declarations:
+            hasPlainLoopNames, loop;
+
+        if (!hasPlainLoopNames(this))
+            return missingStatement;
+        const outer = _templates.enterBlock;
+        loop(this, /*isStatic*/ false);
+        _templates.leaveBlock(outer, token.start);
     }
 
     // `assert(condition, message);`

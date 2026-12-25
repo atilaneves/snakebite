@@ -288,8 +288,19 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.importedName, slot.value, declaration.value);
     }
 
-    package static Node ofForeach(in ForeachUse use) @safe @nogc nothrow pure {
-        return Node(Kind.foreachForm, use.packed, /*operand*/ 0);
+    // `slotsEnd` is the slot after the last one that the loop declares.
+    package static Node ofForeach(in ForeachUse use, in uint slotsEnd)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.foreachForm, use.packed, slotsEnd);
+    }
+
+    // The slot after the last one that the loop declares.
+    package(snakebite.frontends) uint slotsEnd() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.foreachForm)
+    {
+        return _operand;
     }
 
     package static Node ofMissing(in NameIndex construct)
@@ -947,24 +958,33 @@ package(snakebite.frontends) struct PassedAs {
 }
 
 
-// What a `static foreach` says besides its parts.
+// What a `foreach` or a `static foreach` says besides its parts.
 package(snakebite.frontends) struct ForeachUse {
     private enum indexBit = 1;
     private enum reverseBit = 2;
+    private enum staticBit = 4;
 
     // Whether it declares a name for the index of the element.
     package(snakebite.frontends) bool hasIndex;
     // Whether it goes from the last element to the first one.
     package(snakebite.frontends) bool isReverse;
+    // Whether it is a `static foreach`, which has no scope.
+    package(snakebite.frontends) bool isStatic;
 
     private static ForeachUse unpacked(in ushort bits)
         @safe @nogc nothrow pure
     {
-        return ForeachUse((bits & indexBit) != 0, (bits & reverseBit) != 0);
+        return ForeachUse(
+            (bits & indexBit) != 0,
+            (bits & reverseBit) != 0,
+            (bits & staticBit) != 0,
+        );
     }
 
     private uint packed() const @safe @nogc nothrow pure {
-        return (hasIndex ? indexBit : 0) | (isReverse ? reverseBit : 0);
+        return (hasIndex ? indexBit : 0)
+            | (isReverse ? reverseBit : 0)
+            | (isStatic ? staticBit : 0);
     }
 }
 

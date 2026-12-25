@@ -304,6 +304,11 @@ package struct Reading(Lookup, Writer) {
         return isRefused;
     }
 
+    // Whether the rules read such a part.
+    package bool isDropped() const @safe @nogc nothrow pure {
+        return _isUnfolded;
+    }
+
     // Reads, with `read`, a value that D converts to another type or gives to
     // a function. dmd folds the constants of such a value at once, also in a
     // part that it drops later. `node` is of the value.
@@ -394,20 +399,34 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
-        import snakebite.frontends.rules.initials: storeFieldTexts;
+        import snakebite.frontends.rules.images: storeTexts;
 
         const width = factsOf(value.type).size;
         if (value.isText && isSlice(value.type))
             storeText(value, place);
         else if (value.isConstant) {
-            writer.loadConstant(place, constantOf(value), width);
-            if (!value.type.isBasic && !value.isText)
-                storeFieldTexts(this, value.type, place);
+            const constant = constantOf(value);
+            writer.loadConstant(place, constant, width);
+            static if (hasCode)
+                if (!value.type.isBasic)
+                    storeTexts(
+                        this,
+                        value.type,
+                        bytesAt(constant.word, width),
+                        place,
+                    );
         }
         else if (value.isResult)
             writer.placeResult(value.instruction, place, factsOf(value.type));
         else if (value.isUsable)
             writer.copyValue(place, value.place, width);
+    }
+
+    // The bytes of a constant of the program, which never moves.
+    private static const(ubyte)[] bytesAt(in size_t address, in size_t width)
+        @trusted @nogc nothrow pure
+    {
+        return (cast(const(ubyte)*) address)[0 .. width];
     }
 
     private bool isSlice(in Type type) {

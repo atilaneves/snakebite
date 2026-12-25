@@ -172,20 +172,18 @@ package Meaning oneMeaningOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: ofLocal;
+    import snakebite.frontends.rules.evaluation: evaluated, withValue;
 
+    if (scope_.node(node).kind == Node.Kind.call)
+        return evaluated(elaboration, scope_, node);
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
         scope_.notImplemented(node, "a field with no value that has it");
-    if (meaning.isRuntime)
-        scope_.notImplemented(
-            node,
-            "a value at compile time that a function gives",
-        );
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
-        : meaning;
+        : withValue(elaboration, scope_, meaning, node);
 }
 
 

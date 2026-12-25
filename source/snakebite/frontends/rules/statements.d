@@ -7,7 +7,8 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
-import snakebite.frontends.rules.expressions: converted, expression;
+import snakebite.frontends.rules.expressions:
+    converted, expression, guardUnknown;
 import snakebite.frontends.rules.elaboration: Local;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
@@ -16,8 +17,8 @@ import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, Node,
-    OperandParts, Operator, Qualifiers, StaticIfParts, VariableParts,
-    WhileParts;
+    OperandParts, Operator, Qualifiers, StaticForeachParts, StaticIfParts,
+    VariableParts, WhileParts;
 import std.typecons: Nullable;
 
 
@@ -80,6 +81,27 @@ package struct Flow {
         assumed.follow(next.assumed);
     }
 
+    // These are the exits of the body of a loop over a sequence for one
+    // element: a `continue` goes to the next one.
+    private void endIteration() @safe @nogc nothrow pure {
+        foreach (exits; [&possible, &assumed]) {
+            exits.falls = exits.falls || exits.continues;
+            exits.continues = false;
+        }
+    }
+
+    // These are the exits of the bodies of such a loop for all elements: a
+    // `break` goes to the end of the loop. dmd finds that control does not get
+    // there when the body for one element, whichever it is, always leaves the
+    // function: `isAnyLast` says whether there is one.
+    private void endLoop(in bool isAnyLast) @safe @nogc nothrow pure {
+        foreach (exits; [&possible, &assumed]) {
+            exits.falls = exits.falls || exits.breaks;
+            exits.breaks = false;
+        }
+        assumed.falls = !isAnyLast;
+    }
+
     // An expression of the statement can throw.
     private void addThrow() @safe @nogc nothrow pure {
         possible.leaves = true;
@@ -125,6 +147,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
+        case staticForeach:
+            return foreachStatement(reading, node);
         case alias_, enumConstant, importedName, template_, aggregate,
                 staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
@@ -168,8 +192,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumType, enumMember, field, templateParameter, aliasAssign,
-                staticForeach:
+                enumType, enumMember, field, templateParameter, aliasAssign:
             internalFailure(text(kind, " is not a statement"));
     }
 }
@@ -212,6 +235,166 @@ private Flow staticIfStatement(Reading)(
     return reading.isAbsent(chosen)
         ? Flow.of(falling)
         : statement(reading, chosen);
+}
+
+
+// The statements of a loop that the compiler runs, for each element.
+private Flow foreachStatement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.loops: eachElement;
+
+    const source = reading.source;
+    const parts = reading.parts!StaticForeachParts(node);
+    const form = reading.node(parts.form);
+    const isStatic = form.foreachUse.isStatic;
+    const firstSlot =
+        reading.node(node).memberSlot.value + 1 + form.foreachUse.hasIndex;
+    // `auto`: it goes back into the reading.
+    auto outer = reading.loop;
+    CodeWriter.PendingJumps breaks;
+    // `auto`: the elements change it.
+    auto result = Flow.of(falling);
+    size_t numDone;
+    // Whether the body for one of them always leaves the function.
+    bool isAnyLast;
+    bool readElement() {
+        if (numDone++ != 0)
+            forgetNames(reading, node, isStatic, firstSlot, form.slotsEnd);
+        // A `break` in a `static foreach` needs a label.
+        reading.loop = isStatic
+            ? Nullable!Loop.init
+            : Nullable!Loop(Loop(breaks));
+        Flow flow;
+        if (result.possible.falls)
+            flow = statement(reading, parts.body_);
+        else
+            reading.readUnreachable({
+                flow = statement(reading, parts.body_);
+            });
+        if (!isStatic && !reading.isInvalid) {
+            const exits = flow.assumed;
+            isAnyLast = isAnyLast
+                || !(exits.falls || exits.breaks || exits.continues);
+            // `auto`: its jumps get their targets.
+            auto loop = reading.loop.get;
+            reading.resolveHere(loop.continues);
+            breaks = loop.breaks;
+            flow.endIteration;
+        }
+        result.follow(flow);
+        return !reading.isInvalid;
+    }
+    const isValid = eachElement(
+        *reading.elaboration,
+        source,
+        node,
+        &readElement,
+    );
+    reading.loop = outer;
+    if (!isValid)
+        reading.invalid;
+    if (reading.isInvalid)
+        return Flow.init;
+    reading.resolveHere(breaks);
+    if (!isStatic)
+        result.endLoop(isAnyLast);
+    return result;
+}
+
+
+// Makes the names from `firstSlot` up to `slotsEnd`, which the body of the loop
+// at `node` declares, new ones for the next element. The statements after a
+// `static foreach` can use them, so D permits only one element to declare such
+// a name.
+private void forgetNames(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in bool isStatic,
+    in uint firstSlot,
+    in uint slotsEnd,
+) {
+    import snakebite.frontends.syntax.numbers: MemberSlot;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const body_ = reading.parts!StaticForeachParts(node).body_;
+    if (isStatic)
+        checkVisibleNames(reading, body_);
+    // The rules can ask for a part of such a declaration later, when the
+    // names in it mean something else.
+    foreach (item; reading.source.tree(body_))
+        if (item.kind == Node.Kind.template_
+                || item.kind == Node.Kind.aggregate
+                || item.kind == Node.Kind.enumType)
+            reading.notImplemented(
+                node,
+                "a loop at compile time that declares a type or a template",
+            );
+    foreach (slot; firstSlot .. slotsEnd)
+        elaboration.bind(reading.source, MemberSlot(slot), Meaning.unset);
+}
+
+
+// Marks the code as not valid when the statements in `body_`, for the element
+// of a `static foreach` that was read last, declared a name that the code after
+// the loop can use: the next element declares it too.
+private void checkVisibleNames(Reading)(
+    ref Reading reading,
+    in NodeIndex body_,
+) {
+    foreach (child; reading.children(body_)) {
+        const item = reading.node(child);
+        final switch (visibilityOf(item.kind)) with (Visible) {
+            case no:
+                break;
+            case name:
+                reading.invalid;
+                break;
+            case unknown:
+                reading.notImplemented(
+                    child,
+                    "this declaration in a `static foreach` in a function",
+                );
+        }
+    }
+}
+
+
+// Whether the statements after a statement in the same block can use a name
+// that it declares.
+private enum Visible {
+    no,
+    name,
+    // Only some elements can have the declaration, or another one can be its
+    // overload.
+    unknown,
+}
+
+
+private Visible visibilityOf(in Node.Kind kind) @safe @nogc nothrow pure {
+    import snakebite.failure.report: internalFailure;
+
+    final switch (kind) with (Node.Kind) {
+        case variable, uninitialized, alias_, enumConstant, aggregate,
+                enumType:
+            return Visible.name;
+        case staticIf, staticForeach, template_:
+            return Visible.unknown;
+        case compound, expression, if_, while_, do_, for_, return_, break_,
+                continue_, assert_, staticAssert, importedName, missing:
+            return Visible.no;
+        case basicType, name, parameter, integer, boolean, absent, comma,
+                assign, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, slot, plainName, null_,
+                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                templateRecord, functionLiteral, foreachForm, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
+                enumMember, field, templateParameter, aliasAssign:
+            internalFailure("this node is not a statement");
+    }
 }
 
 
@@ -261,7 +444,10 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const place = value.isNew
         ? value.place
         : reading.reserveVariable(reading.factsOf(type));
-    if (item.kind != Node.Kind.uninitialized)
+    if (item.kind == Node.Kind.uninitialized)
+        // D refuses a read of it at compile time.
+        guardUnknown(reading, node);
+    else
         reading.store(value, place);
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);

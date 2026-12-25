@@ -122,6 +122,45 @@ package void checkRunnable(Reading)(
     if (Reading.hasCode && !value.type.isAny(BasicType.null_)
             && !reading.elaboration.isOfFunctions(value.type))
         reading.notImplemented(node, "a value of this type in a function");
+    if (Reading.hasCode && value.isText && !isStatic(reading, value.type))
+        reading.notImplemented(node, "an array constant that a program uses");
+}
+
+
+// Whether a constant of `type` can stay in one place while the program runs. D
+// makes a new array each time for one whose elements are no characters or can
+// change.
+private bool isStatic(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.strings: isCharacter;
+    import std.algorithm.searching: all;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, pointer, associativeArray, enum_, functionLiteral,
+                placeholder:
+            return true;
+        case dynamicArray: {
+            enum constant = Qualifiers.const_ | Qualifiers.immutable_;
+            const next = elaboration.nextOf(type);
+            return next.isCharacter && (next.qualifiers & constant) != 0;
+        }
+        case staticArray:
+            return isStatic(reading, elaboration.nextOf(type));
+        case struct_, union_:
+            return elaboration.aggregateOf(type).indices.all!(index =>
+                isStatic(reading, elaboration.field(index).type)
+            );
+    }
+}
+
+
+// It is not known here whether D permits the operation at `node`, whose code
+// comes next, while the program compiles.
+package void guardUnknown(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.backends.bytecode.guarded: Guard;
+
+    reading.guardNext(Guard.Kind.unknown, node.value);
 }
 
 
@@ -387,6 +426,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             .kindOf(type.get) == TypeTable.Kind.pointer) {
         // It says that the memory has values of another type.
         reading.findings.isSafe = false;
+        guardUnknown(reading, node);
         return value.reinterpreted(type.get);
     }
     const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;

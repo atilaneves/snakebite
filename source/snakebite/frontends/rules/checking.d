@@ -132,6 +132,7 @@ package Meaning convertedMeaningAt(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.evaluation: evaluated;
     import snakebite.frontends.rules.expressions: converted;
 
     const item = scope_.node(node);
@@ -149,9 +150,11 @@ package Meaning convertedMeaningAt(Lookup)(
     checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
-    if (!value.isConstant)
-        stopAtRuntime(scope_, node);
-    return ofValue(elaboration, value);
+    if (value.isConstant)
+        return ofValue(elaboration, value);
+    // D converts what the run gives.
+    const result = evaluated(elaboration, scope_, node);
+    return convertedMeaning(elaboration, scope_, result, type, node);
 }
 
 

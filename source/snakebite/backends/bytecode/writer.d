@@ -11,6 +11,7 @@ private:
 
 import snakebite.backends.bytecode.emitted: CompileBuffer, EmittedCode,
     FinishedCode, pointerFacts, writesReturnPlace;
+import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
 import snakebite.backends.bytecode.runner: Runner;
@@ -236,6 +237,8 @@ package(snakebite) struct CodeWriter {
     // The frame slot that holds the address of the place for the result, or
     // `size_t.max` when no instruction writes to that place.
     private size_t _returnSlot = size_t.max;
+    // The checks for a run while the program compiles.
+    private CompileBuffer!Guard _guards;
     // The records of the instructions, while `completeInto` makes them.
     private CompileBuffer!TargetWord _targetWords;
     private CompileBuffer!CountingSite _countingSites;
@@ -250,13 +253,82 @@ package(snakebite) struct CodeWriter {
         auto code = this.code;
         auto targetWords = _targetWords;
         auto countingSites = _countingSites;
+        auto guards = _guards;
         code.clear;
         targetWords.truncate(0);
         countingSites.truncate(0);
+        guards.truncate(0);
         this = CodeWriter(_program);
         this.code = code;
         _targetWords = targetWords;
         _countingSites = countingSites;
+        _guards = guards;
+    }
+
+    // Gives the next instruction the check `kind` for a run while the program
+    // compiles: see `Guard`.
+    package(snakebite) void guardNext(
+        in Guard.Kind kind,
+        in uint fact = 0,
+        in size_t left = 0,
+    ) {
+        Guard guard = {
+            kind: kind,
+            instruction: cast(uint) numInstructions,
+            fact: fact,
+            left: left,
+        };
+        _guards ~= guard;
+    }
+
+    // Takes back a check that the next instruction has, of the pointer that
+    // `place` is behind: nothing uses the pointer.
+    package(snakebite) void dropPointerGuard(in size_t place) {
+        if (_guards.data.length == 0)
+            return;
+        const last = _guards.data[$ - 1];
+        if (last.kind == Guard.Kind.pointer && last.left == addressSlotOf(place)
+                && last.instruction == numInstructions)
+            _guards.truncate(_guards.data.length - 1);
+    }
+
+    // Gives the last instruction, a division, its check for such a run. Its
+    // right operand can be a constant.
+    package(snakebite) void guardDivision(
+        in bool isUnsigned,
+        in bool isRightConstant,
+    ) {
+        Guard guard = {
+            kind: isUnsigned
+                ? Guard.Kind.unsignedDivision
+                : Guard.Kind.signedDivision,
+            isRightConstant: isRightConstant,
+            instruction: cast(uint) numInstructions - 1,
+        };
+        _guards ~= guard;
+    }
+
+    // As above, for a shift by a count that is not constant. `kind` is one of
+    // the two of a shift, which say what `fact` is.
+    package(snakebite) void guardShift(
+        in Guard.Kind kind,
+        in uint fact = 0,
+    ) {
+        Guard guard = {
+            kind: kind,
+            instruction: cast(uint) numInstructions - 1,
+            fact: fact,
+        };
+        _guards ~= guard;
+    }
+
+    // Writes to `destination` whether the program compiles while the code
+    // runs: one byte.
+    package(snakebite) void loadIsCompiling(in size_t destination) {
+        guardNext(Guard.Kind.compiling);
+        emit(&opConstant, destination, addConstant(false), bool.sizeof);
+        // The guard selects this one.
+        addConstant(true);
     }
 
     // Starts the frame with the storage that the function declares.
@@ -745,6 +817,8 @@ package(snakebite) struct CodeWriter {
         code.callSites ~=
             CallSite.native(plan, arguments, /*returnWidth*/ 0);
         ++code.hookSites;
+        // A hook that takes the place of a failed check.
+        guardNext(Guard.Kind.refused);
         emit(&opCall, discardResult, code.callSites.length - 1, 0);
     }
 
@@ -1097,6 +1171,7 @@ package(snakebite) struct CodeWriter {
         private size_t _numInstructions;
         private size_t _numCallSites;
         private size_t _numRelocs;
+        private size_t _numGuards;
         private size_t _lastTarget;
         private size_t _returnSlot;
     }
@@ -1107,6 +1182,7 @@ package(snakebite) struct CodeWriter {
             numInstructions,
             code.callSites.data.length,
             code.relocs.length,
+            _guards.data.length,
             _lastTarget,
             _returnSlot,
         );
@@ -1128,6 +1204,7 @@ package(snakebite) struct CodeWriter {
         _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);
         code.relocs = code.relocs[0 .. mark._numRelocs];
+        _guards.truncate(mark._numGuards);
     }
 
     // What a complete function holds in addition to its code.
@@ -1193,8 +1270,9 @@ package(snakebite) struct CodeWriter {
     // exception handler, no closure and no context, and makes it ready to run
     // on `runner`. The rules wrote each instruction with its final operands,
     // so no pass moves or removes one. `returnFacts` is of the value that it
-    // returns, or `init`. The function keeps arrays of `arrays`.
-    package(snakebite) void completeInto(
+    // returns, or `init`. The function keeps arrays of `arrays`. Returns the
+    // checks of the function for a run while the program compiles.
+    package(snakebite) const(Guard)[] completeInto(
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,
@@ -1207,6 +1285,8 @@ package(snakebite) struct CodeWriter {
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
         endCode;
+        // The next step changes the operands.
+        findGuardedOperands;
         code.chooseHandlers;
         const resultPlace = _returnSlot == size_t.max
             ? ReturnPlace.init
@@ -1242,6 +1322,24 @@ package(snakebite) struct CodeWriter {
             runner.jitInstance,
         ))
             internalFailure(reason);
+        return arrays.guards.keep(_guards);
+    }
+
+    // Copies the operands that the guards check into them.
+    private void findGuardedOperands() @safe @nogc nothrow pure {
+        foreach (ref guard; _guards.data)
+            final switch (guard.kind) with (Guard.Kind) {
+                case signedDivision, unsignedDivision, shift, compoundShift: {
+                    const instruction =
+                        code.instructions.data[guard.instruction];
+                    guard.left = instruction.source;
+                    guard.right = instruction.sourceWidth;
+                    guard.width = instruction.width;
+                    break;
+                }
+                case call, pointer, refused, unknown, compiling:
+                    break;
+            }
     }
 
     // Dispatch tests no end of the code: the last instruction leaves it, and no
@@ -1266,6 +1364,7 @@ package(snakebite) struct FunctionArrays {
     private Arrays!TargetWord targetWords;
     private Arrays!CountingSite countingSites;
     private Arrays!size_t offsets;
+    private Arrays!Guard guards;
 }
 
 

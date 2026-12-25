@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.expressions: castTo;
+import snakebite.frontends.rules.expressions: castTo, guardUnknown;
 import snakebite.frontends.rules.operators:
     Operands, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
@@ -108,6 +108,7 @@ package Value moved(Reading)(
 ) {
     // D has the range of a memory access to check in `@safe` code.
     reading.findings.isSafe = false;
+    guardUnknown(reading, node);
     const offset = byteOffset(
         reading,
         index,
@@ -173,6 +174,7 @@ private Value difference(Reading)(
     if (operands.left.type.unqualified != operands.right.type.unqualified
             || operands.areConstant)
         reading.notImplemented(node, "a difference of these pointers");
+    guardUnknown(reading, node);
     writeArithmetic(
         reading,
         Operator.subtract,

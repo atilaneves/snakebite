@@ -229,10 +229,40 @@ private void staticIf(ref Parser parser) @safe {
 
 
 private void staticForeach(ref Parser parser) @safe {
-    if (parser.templatePosition.isFunction)
-        parser.missing("a `static foreach` in a function");
-    const isReverse = parser.peek == Keyword.foreach_reverse_;
-    const staticForeach = openAfterTwoKeywords(parser, Node.Kind.staticForeach);
+    if (parser.templatePosition.isFunction && !hasPlainLoopNames(parser)) {
+        parser.addMissing(typedLoopName, parser.token.start);
+        return parser.skipStatement;
+    }
+    parser.advance;
+    loop(parser, /*isStatic*/ true);
+}
+
+
+private enum typedLoopName = "a variable of a `foreach` with a type";
+
+
+// Whether each variable of the `foreach` that starts at the position, or at the
+// token after it, is only a name.
+package bool hasPlainLoopNames(ref Parser parser) @safe {
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    if (parser.token == Keyword.static_)
+        lexer.next;
+    if (lexer.next != Token.Kind.parenOpen || !lexer.next.isName)
+        return false;
+    const afterFirst = lexer.next;
+    return afterFirst == Token.Kind.semicolon
+        || (afterFirst == Token.Kind.comma && lexer.next.isName
+            && lexer.next == Token.Kind.semicolon);
+}
+
+
+// A `foreach` or a `static foreach`, from its keyword `foreach` on. Its
+// variables are only names.
+package void loop(ref Parser parser, in bool isStatic) @safe {
+    const isReverse = parser.token == Keyword.foreach_reverse_;
+    const loop = parser.open(Node.Kind.staticForeach);
+    parser.advance;
     parser.expect(Token.Kind.parenOpen);
 
     const formPosition = parser.token.start;
@@ -240,8 +270,13 @@ private void staticForeach(ref Parser parser) @safe {
     const hasIndex = parser.accept(Token.Kind.comma);
     const element = hasIndex ? loopName(parser) : first;
     parser.expect(Token.Kind.semicolon);
-    const use = ForeachUse(hasIndex, isReverse);
-    parser.add(Node.ofForeach(use), formPosition);
+    const use = ForeachUse(
+        hasIndex: hasIndex,
+        isReverse: isReverse,
+        isStatic: isStatic,
+    );
+    const form = parser.nextNode;
+    parser.add(Node.ofForeach(use, /*slotsEnd*/ 0), formPosition);
     parser.wholeAssignment;
     if (parser.accept(Token.Kind.range))
         parser.wholeAssignment;
@@ -250,25 +285,48 @@ private void staticForeach(ref Parser parser) @safe {
     parser.expect(Token.Kind.parenClose);
 
     // The names are visible in the body, and not in the sequence.
-    const slot = newSlot(parser, element);
-    const indexSlot = hasIndex ? newSlot(parser, first) : MemberSlot.init;
-    blockOrDeclaration(parser);
+    const slot = loopSlot(parser, element);
+    const indexSlot = hasIndex ? loopSlot(parser, first) : MemberSlot.init;
+    if (!parser.templatePosition.isFunction)
+        blockOrDeclaration(parser);
+    else if (isStatic)
+        parser.unscopedStatements;
+    else
+        parser.bodyOfLoop;
     parser.hideSlot(slot);
     if (hasIndex)
         parser.hideSlot(indexSlot);
-    parser.setMemberSlot(staticForeach, slot);
-    parser.close(staticForeach);
+    if (parser.isInvalid)
+        return;
+    parser.setNode(
+        form,
+        Node.ofForeach(use, parser.templatePosition.numSlots),
+    );
+    parser.setMemberSlot(loop, slot);
+    parser.close(loop);
+}
+
+
+private MemberSlot loopSlot(ref Parser parser, in IdentifierNumber name)
+    @safe
+{
+    if (!parser.templatePosition.isFunction)
+        return newSlot(parser, name);
+    const around = parser.templateNameOf(name);
+    // D refuses it only when it analyses the loop.
+    if (!around.isNull
+            && around.get.level == parser.templatePosition.level)
+        parser.missing("a second declaration of this name in a function");
+    return newSlot(parser, name);
 }
 
 
 private IdentifierNumber loopName(ref Parser parser) @safe {
-    enum withType = "a `static foreach` variable with a type";
-
     if (!parser.token.isName)
-        parser.missing(withType);
+        parser.missing(typedLoopName);
     const name = parser.identifier;
     if (parser.token.isName)
-        parser.missing(withType);
+        parser.missing(typedLoopName);
     return name;
 }
 

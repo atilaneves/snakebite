@@ -447,7 +447,7 @@ private Value invoked(Reading)(
         reading.addThrow;
 
     const type = withActual(*elaboration, function_.returnType, actual);
-    const place = writeCall(reading, function_, type, firstCalled);
+    const place = writeCall(reading, index, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;
     return function_.returnsPlace
@@ -535,18 +535,19 @@ private bool passArguments(Reading)(
 }
 
 
-// Writes the call of `function_`, which returns `type`, with the values that
+// Writes the call of the function `index`, which returns `type`, with the values that
 // `passArguments` made. Gives the place that the function returns, if it
 // returns one.
 private size_t writeCall(Reading)(
     ref Reading reading,
-    in DeclaredFunction function_,
+    in FunctionIndex index,
     in Type type,
     in uint firstCalled,
 ) {
     static if (!Reading.hasCode)
         return 0;
     else {
+        import snakebite.backends.bytecode.guarded: Guard;
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.layouts: canHoldAddress;
@@ -555,6 +556,7 @@ private size_t writeCall(Reading)(
 
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
+        const function_ = elaboration.functionAt(index);
         const isVoid = type.isAny(BasicType.void_);
         const valueFacts =
             isVoid ? BasicType.void_.factsOf : reading.factsOf(type);
@@ -579,6 +581,7 @@ private size_t writeCall(Reading)(
         }
         // `auto`: the code that is written keeps it.
         auto site = CallSite.guest(function_.code, arguments, facts.size);
+        reading.guardNext(Guard.Kind.call, index.value);
         if (!returnsPlace) {
             if (isVoid)
                 reading.callInWindow(site, window, discardResult);

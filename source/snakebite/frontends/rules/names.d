@@ -7,11 +7,13 @@ private:
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Declaration, Node, SlotUse, Visibility;
+    BasicType, Declaration, Node, SlotUse, Visibility;
 
 
 // What the slot that the node `node` uses means.
@@ -187,6 +189,11 @@ private Meaning found(Lookup)(
         : publicMeaning(elaboration, scope_.module_, object, identifier);
     if (meaning != Meaning.unset)
         return meaning;
+    if (identifier == Identifiers.WellKnown.__ctfe_)
+        return Meaning.ofRuntime(
+            Type(BasicType.bool_),
+            /*hasAddress*/ false,
+        );
     if (elaboration.isReserved(identifier))
         scope_.notImplementedAt(
             position,
