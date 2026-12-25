@@ -909,14 +909,17 @@ private size_t elementPlace(Reading)(
         return 0;
     else {
         import snakebite.backends.bytecode.vm: IndexBase;
+        import snakebite.frontends.rules.order: hasDollar;
         import snakebite.native.value: TypeFacts;
 
         const stride = reading.factsOf(elaboration.nextOf(array.type)).size;
+        // dmd sets a variable for a `$`, also when the length is a constant.
+        if (isSlice || !isInside(reading, array, index)
+                || hasDollar(reading, reading.parts!IndexParts(node).index))
+            reading.addCheck;
         if (!isSlice && index.isConstant)
             return CodeWriter
                 .placeAfter(array.place, stride * index.constant);
-        if (isSlice || !isInside(reading, array, index))
-            reading.addCheck;
         checkIndex(reading, index, lengthOf(reading, array), node);
         const address = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadElementAddress(
@@ -1231,9 +1234,10 @@ private Value part(Reading)(
         .node(reading.parts!SliceParts(node).end).kind == Node.Kind.dollar;
     const isEndInside = isEndKnown || (operands.length.isConstant
         && end.range.greatest <= operands.length.range.least);
-    // The code that dmd makes for a `$` that is no constant also runs once.
+    // dmd sets a variable for a `$`, also when the length is a constant.
     if (!operands.length.isConstant || !isEndInside
-            || first.range.greatest > end.range.least)
+            || first.range.greatest > end.range.least
+            || hasLength(reading, node))
         reading.addCheck;
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm:
