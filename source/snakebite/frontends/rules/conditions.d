@@ -454,9 +454,11 @@ package Value conditionalValue(Reading)(
     }
 
     const first = expression(reading, parts.first);
-    // An arm with no value has no place.
+    const isNull = first.type.isAny(BasicType.null_);
+    // An arm with no value has no place. Nor has `null`, whose type here
+    // depends on the other arm.
     size_t place;
-    if (first.isUsable) {
+    if (first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
@@ -473,7 +475,7 @@ package Value conditionalValue(Reading)(
     }
 
     if (!first.isInteger || !second.isInteger) {
-        if (first.type.isAny(BasicType.null_))
+        if (isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
         const arm = Value.ofPlace(place, first.type);
         // `auto`: it gets what the rules know of the address.
