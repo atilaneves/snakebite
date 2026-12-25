@@ -13,7 +13,7 @@ import snakebite.frontends.rules.lifetimes:
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Owner, Value;
+import snakebite.frontends.rules.value: Access, Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
@@ -413,7 +413,7 @@ private bool readArguments(Reading)(
     in uint firstCalled,
     in Callee callee,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand, canAssign;
+    import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.typetable: isAggregate;
 
     // `auto`: the rules change it.
@@ -422,32 +422,9 @@ private bool readArguments(Reading)(
     auto number = elaboration.callArguments.length - firstCalled
         - callee.hasReceiver;
     foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
-        // D evaluates the arguments from left to right.
-        if (canAssign(reading, argument))
-            foreach (i; firstCalled .. elaboration.callArguments.length) {
-                // `auto`: it gets the value from before the change.
-                auto before = &elaboration.callArguments[i];
-                if (before.value.isShared && before.kept.isNull) {
-                    if (hasLifetime(reading, before.value.type)) {
-                        const isReceiver =
-                            callee.hasReceiver && i == firstCalled;
-                        const passing = isReceiver
-                            ? Passing.byRef
-                            : passingOf(
-                                *elaboration,
-                                callee.meaning,
-                                i - firstCalled - callee.hasReceiver,
-                            );
-                        if (passing == Passing.unknown)
-                            reading.notImplemented(
-                                argument,
-                                "a change after an argument that is copied",
-                            );
-                        continue;
-                    }
-                    before.kept = reading.owned(before.value);
-                }
-            }
+        foreach (i; firstCalled .. elaboration.callArguments.length)
+            if (elaboration.callArguments[i].value.isShared)
+                keepBefore(reading, callee, firstCalled, i, argument);
         const value =
             reading.readFolded(argument, () => anyOperand(reading, argument));
         if (reading.isInvalid)
@@ -458,8 +435,8 @@ private bool readArguments(Reading)(
         const isCopied = value.isShared
             && elaboration.kindOf(value.type).isAggregate
             && hasLifetime(reading, value.type)
-            && passingOf(*elaboration, callee.meaning, number)
-                == Passing.byValue;
+            && takenBy(*elaboration, callee.meaning, number, value)
+                == Taken.value;
         ++number;
         // D copies it before it evaluates the next one.
         const passed = isCopied
@@ -471,49 +448,126 @@ private bool readArguments(Reading)(
 }
 
 
-// How a parameter takes its argument.
-private enum Passing {
-    byValue,
-    byRef,
-    // The arguments of the call decide it.
+// Makes the argument `index` of a call of `callee`, whose arguments start at
+// `firstCalled`, one that the code of the argument at `later` cannot change.
+private void keepBefore(Reading)(
+    ref Reading reading,
+    in Callee callee,
+    in uint firstCalled,
+    in uint index,
+    in NodeIndex later,
+) {
+    import snakebite.frontends.rules.order:
+        canAssign, heldBefore, placedBefore;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const argument = elaboration.callArguments[index];
+    // The function takes the place of the value that it is called on.
+    const isReceiver = callee.hasReceiver && index == firstCalled;
+    const taken = isReceiver
+        ? Taken.place
+        : takenBy(
+            *elaboration,
+            callee.meaning,
+            index - firstCalled - callee.hasReceiver,
+            argument.value,
+        );
+    if (taken != Taken.place && hasLifetime(reading, argument.value.type)) {
+        // Only the call copies it.
+        if (canAssign(reading, later))
+            reading.notImplemented(
+                later,
+                "a change after an argument that is copied",
+            );
+        return;
+    }
+    final switch (taken) with (Taken) {
+        case value:
+            elaboration.callArguments[index].value =
+                heldBefore(reading, argument.value, later);
+            break;
+        case place:
+            elaboration.callArguments[index].value =
+                placedBefore(reading, argument.value, later);
+            break;
+        case unknown: {
+            if (!argument.kept.isNull)
+                break;
+            const kept = heldBefore(reading, argument.value, later);
+            if (kept.isShared)
+                break;
+            // The function can take the address of what is not there.
+            if (argument.value.access != Access.direct)
+                reading.notImplemented(
+                    argument.node,
+                    "this argument before one that has an effect",
+                );
+            elaboration.callArguments[index].kept = kept;
+            break;
+        }
+    }
+}
+
+
+// What a function takes of an argument: its value, or its place for a `ref`
+// parameter and for a slice of a static array.
+private enum Taken {
+    value,
+    place,
+    // The rules know it only when they know the function.
     unknown,
 }
 
 
-// How the parameter `number` of `callee`, without `this`, takes its argument.
-private Passing passingOf(Lookup)(
+// What a call of `callee` takes of `argument`, its argument `index` without the
+// value that a member is called on.
+private Taken takenBy(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning callee,
-    in uint number,
+    in uint index,
+    in Value argument,
 ) {
     import snakebite.frontends.rules.overloads: overloadAfter;
-    import std.range: drop;
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import std.range: dropExactly, walkLength;
 
-    if (!callee.isSymbol)
-        return Passing.unknown;
-    const symbol = elaboration.symbolOf(callee);
-    const module_ = elaboration.scopeOf(symbol.module_);
-    // `auto`: the first overload gives it a value.
-    auto result = Passing.unknown;
-    // Not `auto`, which is `const` here: it goes over the overloads.
-    TemplateIndex index = symbol.template_;
-    for (; !index.isNone; index = overloadAfter(module_, symbol, index)) {
-        const template_ = module_.template_(index);
-        if (!template_.isFunction)
-            return Passing.unknown;
-        // The call has more arguments than this one takes.
-        if (number >= template_.numCalledWith)
-            continue;
-        const parameter = module_.calledWith(index).drop(number).front;
-        const passedAs = module_.node(parameter).passedAs;
-        if (passedAs.isAuto)
-            return Passing.unknown;
-        const passing = passedAs.isRef ? Passing.byRef : Passing.byValue;
-        if (result != Passing.unknown && result != passing)
-            return Passing.unknown;
-        result = passing;
+    const isArray =
+        elaboration.kindOf(argument.type) == TypeTable.Kind.staticArray;
+    if (callee.isFunction) {
+        const function_ = elaboration.functionAt(callee.function_);
+        const number = index + function_.hasThis;
+        if (number >= function_.numParameters)
+            return Taken.value;
+        const parameter =
+            elaboration.parameters[function_.firstParameter + number];
+        const isSliced = isArray && elaboration.kindOf(parameter.type)
+            == TypeTable.Kind.dynamicArray;
+        return parameter.isRef || isSliced ? Taken.place : Taken.value;
     }
-    return result;
+    if (!callee.isSymbol)
+        return Taken.unknown;
+    const symbol = elaboration.symbolOf(callee);
+    const scope_ = elaboration.scopeOf(symbol.module_);
+    bool canBePlace;
+    bool canBeValue;
+    // Not `auto`, which is `const` here: it goes to each overload.
+    TemplateIndex each = symbol.template_;
+    for (; !each.isNone; each = overloadAfter(scope_, symbol, each)) {
+        // `auto`: it loses the parameters before the one of the argument.
+        auto parameters = scope_.calledWith(each);
+        if (index >= parameters.save.walkLength)
+            continue;
+        const passedAs =
+            scope_.node(parameters.dropExactly(index).front).passedAs;
+        const isRef =
+            passedAs.isRef && (!passedAs.isAuto || argument.hasAddress);
+        canBePlace = canBePlace || isRef || isArray;
+        canBeValue = canBeValue || !isRef;
+    }
+    if (canBePlace && canBeValue)
+        return Taken.unknown;
+    return canBePlace ? Taken.place : Taken.value;
 }
 
 

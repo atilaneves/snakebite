@@ -214,9 +214,10 @@ package(snakebite.frontends) struct Node {
     }
 
     package(snakebite.frontends) Kind kind;
-    // Whether the node or a descendant of it assigns to something. The parser
-    // knows this when it has read the node, so that no rule reads a node
-    // again to find it.
+    // Whether the node, which has children, or a descendant of it can assign to
+    // something. A name can mean a function, which the rules find out. The
+    // parser knows this when it has read the node, so that a rule reads a node
+    // again only when it can.
     package(snakebite.frontends) bool assigns;
     // The second value of a node that has two, or the one of a parent.
     private ushort _small;
@@ -1652,9 +1653,7 @@ package(snakebite.frontends) struct Representation {
 
         const start = _text.length;
         const read = readString(literal, _text);
-        index = _strings.put(
-            String(start, _text.length - start, read.postfix),
-        );
+        index = _strings.put(String(start, _text.length - start, read.postfix));
         return read;
     }
 

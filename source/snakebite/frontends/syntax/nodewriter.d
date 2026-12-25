@@ -44,7 +44,7 @@ package struct NodeWriter {
     private Column!NodeIndex _places;
 
     // The end of the last node that can assign to something. A call can, and
-    // so can a member that is a function.
+    // so can a name of a function.
     private NodeIndex _lastAssignmentEnd = NodeIndex(0);
 
     package this(Representation* syntax) @nogc {
@@ -57,7 +57,10 @@ package struct NodeWriter {
     }
 
     package NodeIndex add(in Node node, in uint position) {
-        return _syntax.addNode(node, position);
+        const index = _syntax.addNode(node, position);
+        if (node.kind == Node.Kind.slot || node.kind == Node.Kind.name)
+            _lastAssignmentEnd = next;
+        return index;
     }
 
     // Ends `parent`, whose last child is the last node.

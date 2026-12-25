@@ -31,7 +31,6 @@ private Value targetOf(Reading)(
     in bool isFirst = false,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.aggregates: hasFixedField;
     import snakebite.frontends.rules.constructors: isInConstructor;
     import std.conv: text;
 
@@ -93,13 +92,8 @@ private Value targetOf(Reading)(
                     node,
                     "an assignment to a constant field in a constructor",
                 );
-            if (!target.hasAddress || (target.type.qualifiers & constant))
+            if (!target.hasAddress || !canChange(reading, target.type, node))
                 break;
-            if (hasFixedField(*reading.elaboration, target.type))
-                reading.notImplemented(
-                    node,
-                    "an assignment to a value with a field that is `const`",
-                );
             return target;
         }
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -113,6 +107,28 @@ private Value targetOf(Reading)(
             internalFailure(text(item.kind, " is not an expression"));
     }
     return reading.invalid;
+}
+
+
+// Whether the assignment at `node` can change a variable or an element of
+// `type`.
+package bool canChange(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: hasFixedField;
+
+    enum constant = Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.inout_;
+    if (type.qualifiers & constant)
+        return false;
+    if (hasFixedField(*reading.elaboration, type))
+        reading.notImplemented(
+            node,
+            "an assignment to a value with a field that is `const`",
+        );
+    return true;
 }
 
 
@@ -167,16 +183,18 @@ private CodeWriter.Destination destinationOf(in Value target)
 }
 
 
-package Value assignment(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constructors: setsFirst;
     import snakebite.frontends.rules.lifetimes: construct, replace;
+    import snakebite.frontends.rules.order: placedBefore;
 
     const parts = reading.parts!AssignParts(node);
     const isFirst = setsFirst(reading, parts.target);
-    const target = targetOf(reading, parts.target, isFirst);
+    const target = placedBefore(
+        reading,
+        targetOf(reading, parts.target, isFirst),
+        parts.value,
+    );
     if (reading.isInvalid)
         return Value.init;
     const value = valueFor(reading, parts.value, target.type, IsInitial.no);
@@ -200,9 +218,15 @@ package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.order: placedBefore;
+
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const target = numberTargetOf(reading, parts.target);
+    const target = placedBefore(
+        reading,
+        numberTargetOf(reading, parts.target),
+        parts.value,
+    );
     if (reading.isInvalid)
         return Value.init;
     if (!target.isInteger) {

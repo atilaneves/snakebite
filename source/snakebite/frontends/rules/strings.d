@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.numbers: NodeIndex, TextIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
@@ -24,10 +24,10 @@ package Type stringTypeOf(Lookup)(
 }
 
 
-// The bits of a string constant with the characters of `text`, which is in
-// UTF-8, as characters of the type `element`: see `Meanings.ofText`. Null when
-// they are not characters, which has an effect only for the wide types.
-package Nullable!uint transcoded(Lookup)(
+// The place of the text with the characters of `text`, which is in UTF-8, as
+// characters of the type `element`. None when they are not characters, which
+// has an effect only for the wide types.
+package TextIndex transcoded(Lookup)(
     ref Elaboration!Lookup elaboration,
     in char[] text,
     in BasicType element,
@@ -37,15 +37,15 @@ package Nullable!uint transcoded(Lookup)(
     import std.conv: to;
 
     // The rules get the text from a literal, which can have any bytes.
-    Nullable!uint as(Wide)() {
+    TextIndex as(Wide)() {
         return text.isUtf8
-            ? elaboration.ofText(cast(const(char)[]) text.to!Wide).nullable
-            : Nullable!uint.init;
+            ? elaboration.ofText(cast(const(char)[]) text.to!Wide)
+            : TextIndex.init;
     }
 
     final switch (element) with (BasicType) {
         case char_:
-            return elaboration.ofText(text).nullable;
+            return elaboration.ofText(text);
         case wchar_:
             return as!wstring;
         case dchar_:
@@ -53,14 +53,15 @@ package Nullable!uint transcoded(Lookup)(
         case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
                 ulong_, float_, double_, real_, null_, noreturn_:
             internalFailure("a string has no elements of this type");
-            return Nullable!uint.init;
+            return TextIndex.init;
     }
 }
 
 
 package bool isCharacter(in Type type) @safe @nogc nothrow pure {
-    return type.isBasic && type.basic >= BasicType.char_
-        && type.basic <= BasicType.dchar_;
+    import snakebite.frontends.rules.types: isCharacter;
+
+    return type.isBasic && type.basic.isCharacter;
 }
 
 
@@ -77,8 +78,7 @@ package Nullable!Value convertedText(Reading)(
     auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(type);
     const isTarget = kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray
-        || kind == TypeTable.Kind.pointer;
+        || kind == TypeTable.Kind.staticArray || kind == TypeTable.Kind.pointer;
     if (!isTarget
             || elaboration.kindOf(value.type) != TypeTable.Kind.dynamicArray)
         return Nullable!Value.init;
@@ -92,38 +92,36 @@ package Nullable!Value convertedText(Reading)(
     if (canChange && !isArray)
         return Nullable!Value.init;
     // `auto`: a literal can get other characters.
-    auto bits = value.constant;
+    auto text = value.text;
     if (elaboration.nextOf(value.type).basic != element.basic) {
         const item = reading.node(node);
         if (item.kind != Node.Kind.string_)
             reading.notImplemented(node, "a conversion of this string");
         if (reading.source.postfixOf(item) != BasicType.void_)
             return reading.invalid.nullable;
-        const other = transcoded(
+        text = transcoded(
             *elaboration,
             reading.source.stringOf(item),
             element.basic,
         );
-        if (other.isNull)
+        if (text.isNone)
             return reading.invalid.nullable;
-        bits = other.get;
     }
-    const text =
-        Value.ofText(bits, elaboration.arrayOf(element));
+    const slice = Value.ofText(text, elaboration.arrayOf(element));
     if (isArray) {
         const isLonger =
-            reading.lengthOfText(text) > elaboration.lengthOf(type);
+            reading.lengthOfText(slice) > elaboration.lengthOf(type);
         // dmd accepts it in some places.
         if (isLonger)
             reading.notImplemented(
                 node,
                 "a string that is longer than its static array",
             );
-        return Value.ofText(bits, type).nullable;
+        return Value.ofText(text, type).nullable;
     }
     return kind == TypeTable.Kind.pointer
-        ? pointerTo(reading, text, type).nullable
-        : Value.ofText(bits, type).nullable;
+        ? pointerTo(reading, slice, type).nullable
+        : Value.ofText(text, type).nullable;
 }
 
 
@@ -155,7 +153,7 @@ package Value characterOf(Reading)(
     const start = cast(size_t) index * size;
     ulong bits;
     enum bitsPerByte = 8;
-    foreach (i, unit; elaboration.textOf(text.constant)[start .. start + size])
+    foreach (i, unit; elaboration.textAt(text.text)[start .. start + size])
         bits |= ulong(unit) << i * bitsPerByte;
     // `auto`: it gets the qualifiers.
     auto character = Value.ofConstant(bits, type.basic);

@@ -294,12 +294,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     } else if (isBraced)
         value = bracedValue(reading, parts.initializer, type);
     else if (!isInitial)
-        value = valueFor(
-            reading,
-            parts.initializer,
-            type,
-            IsInitial.yes,
-        );
+        value = valueFor(reading, parts.initializer, type, IsInitial.yes);
     if (reading.isInvalid)
         return;
     checkType(*reading.elaboration, reading.source, node, type);

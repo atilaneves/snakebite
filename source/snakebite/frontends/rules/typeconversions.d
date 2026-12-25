@@ -212,7 +212,7 @@ private Match ofAggregate(Lookup)(
     if (canQualify(from.qualifiers, to.qualifiers))
         return Match.qualifies;
     const aggregate = demandFields(elaboration, from);
-    if (measure(elaboration, from) == Aggregate.State.invalid)
+    if (measure(elaboration, from) == Aggregate.LayoutState.endless)
         return Match.none;
     // The context is a pointer to what is not `const`.
     if (!aggregate.contextFunction.isNone)

@@ -234,7 +234,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
                 if (value.isInteger)
                     writeWord(value.constant, bytes);
                 else if (value.isText)
-                    writeText(textOf(value.constant), bytes);
+                    writeText(textAt(value.text), bytes);
                 else
                     writeInitial(this, value.type, bytes);
             },
@@ -245,10 +245,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package auto addressOfText(
         in imported!"snakebite.frontends.rules.value".Value value,
     ) {
-        return _lookup.textAddress(
-            cast(uint) value.constant,
-            textOf(value.constant),
-        );
+        return _lookup.textAddress(value.text, textAt(value.text));
     }
 
     // Functions: see `DeclaredFunction`.
@@ -689,7 +686,8 @@ package struct CallArgument {
     package imported!"snakebite.frontends.rules.value".Value value;
     package NodeIndex node;
     // The value when D evaluated the argument, if an argument after it can
-    // change `value`.
+    // change `value` and the rules do not know yet which of the two the
+    // function takes.
     package imported!"std.typecons".Nullable!(
         imported!"snakebite.frontends.rules.value".Value
     ) kept;

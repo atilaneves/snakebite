@@ -77,6 +77,23 @@ package BasicType commonType(in BasicType left, in BasicType right)
 }
 
 
+// The type of a `?:` whose arms have two different types, `first` and
+// `second`.
+package BasicType commonTypeOfArms(in BasicType first, in BasicType second)
+    @safe @nogc nothrow pure
+in (first != second)
+{
+    return first.isCharacter && second.isCharacter
+        ? BasicType.dchar_
+        : commonType(first, second);
+}
+
+
+package bool isCharacter(in BasicType type) @safe @nogc nothrow pure {
+    return type >= BasicType.char_ && type <= BasicType.dchar_;
+}
+
+
 // The bits of `value` as a value of `type`, extended to 64 bits.
 package ulong normalised(in ulong value, in BasicType type)
     @safe @nogc nothrow pure

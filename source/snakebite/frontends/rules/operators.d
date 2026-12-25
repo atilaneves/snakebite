@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, keptBefore, lastOperand;
+    anyOperand, castRange, castTo, lastOperand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
@@ -54,25 +54,30 @@ package enum BoolOperands {
 package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!OperandParts(node);
     const left = anyOperand(reading, parts.left);
-    return operandsAfter(reading, left, parts.right);
+    return operandsAfter(reading, left, node);
 }
 
 
-// Reads the right operand, at `right`, after the left one, which is `left`.
+// Reads the right operand of the operator at `node` after the left one, which
+// is `left`.
 private Operands operandsAfter(Reading)(
     ref Reading reading,
     in Value left,
-    in NodeIndex right,
+    in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+
+    const right = reading.parts!OperandParts(node).right;
     Operands operands;
-    // Compiled code finds and reads a struct or a static array only when it
-    // compares it, after the right operand ran.
+    // Compiled code reads an array or a struct only when it compares it, after
+    // the right operand ran. The compilers do not agree on an `is` of slices.
     const kind = reading.elaboration.kindOf(left.type);
-    const isInMemory = left.isShared
-        && (kind == TypeTable.Kind.staticArray || kind.isAggregate);
+    const isInMemory = (kind == TypeTable.Kind.dynamicArray
+            && !reading.node(node).operator.isIdentity)
+        || kind == TypeTable.Kind.staticArray || kind.isAggregate;
     operands.left = isInMemory
-        ? left
-        : keptBefore(reading, left, right);
+        ? placedBefore(reading, left, right)
+        : heldBefore(reading, left, right);
     operands.right = reading.settled(anyOperand(reading, right));
     return operands;
 }
@@ -117,8 +122,7 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: each operator is the left operand of the next one.
     auto value = anyOperand(reading, chain.operand);
     foreach (each; chain) {
-        const right = reading.parts!OperandParts(each).right;
-        const operands = operandsAfter(reading, value, right);
+        const operands = operandsAfter(reading, value, each);
         if (reading.isInvalid)
             return Value.init;
         if (!operands.areIntegers) {
@@ -214,11 +218,8 @@ private Value resultOfOthers(Reading)(
             if (operands.left.isText && operands.right.isText
                     && operands.left.type == operands.right.type)
                 return Value.ofText(
-                    reading.elaboration.ofText(
-                        reading.elaboration.textOf(operands.left.constant)
-                            ~ reading.elaboration
-                                .textOf(operands.right.constant),
-                    ),
+                    reading.elaboration
+                        .joined(operands.left.text, operands.right.text),
                     operands.left.type,
                 );
             reading.notImplemented(node, "a `~` of arrays");
@@ -413,6 +414,12 @@ private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
         case none, negate, plus, complement:
             return Family.other;
     }
+}
+
+
+// Whether the operator is `is` or `!is`.
+package bool isIdentity(in Operator operator) @safe @nogc nothrow pure {
+    return operator == Operator.identical || operator == Operator.notIdentical;
 }
 
 

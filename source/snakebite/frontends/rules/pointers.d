@@ -53,8 +53,7 @@ package Value pointerArithmetic(Reading)(
     const isMove = operator == Operator.add
         ? (isLeft && operands.right.isInteger)
             || (isRight && operands.left.isInteger)
-        : operator == Operator.subtract && isLeft
-            && operands.right.isInteger;
+        : operator == Operator.subtract && isLeft && operands.right.isInteger;
     if (!isMove)
         reading.notImplemented(
             node,

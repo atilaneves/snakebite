@@ -151,16 +151,16 @@ private Meaning stringMeaning(Lookup)(
     in Scope scope_,
     in Node item,
 ) {
+    import snakebite.frontends.rules.meanings: bitsOf;
     import snakebite.frontends.rules.strings: stringTypeOf, transcoded;
 
     const postfix = scope_.postfixOf(item);
     const element = postfix == BasicType.void_ ? BasicType.char_ : postfix;
-    const bits = transcoded(elaboration, scope_.stringOf(item), element);
-    return bits.isNull
+    const text = transcoded(elaboration, scope_.stringOf(item), element);
+    const type = stringTypeOf(elaboration, element);
+    return text.isNone
         ? Meaning.invalid
-        : elaboration.ofValue(
-            TypedValue(stringTypeOf(elaboration, element), bits.get),
-        );
+        : elaboration.ofValue(TypedValue(type, bitsOf(text)));
 }
 
 
