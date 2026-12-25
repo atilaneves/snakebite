@@ -218,6 +218,8 @@ private Type typeOfConstructed(Reading)(
     in Type type,
     in Meaning constructor,
 ) {
+    import snakebite.frontends.rules.overloads: overloadAfter;
+
     if (type.qualifiers == Qualifiers.none)
         return type;
     // An `immutable` value needs a constructor that keeps no other pointer to
@@ -228,7 +230,7 @@ private Type typeOfConstructed(Reading)(
     auto isKnown = type.qualifiers == Qualifiers.const_;
     // Not `auto`, which is `const` here: it goes over the constructors.
     TemplateIndex index = symbol.template_;
-    for (; !index.isNone; index = module_.template_(index).nextOverload)
+    for (; !index.isNone; index = overloadAfter(module_, symbol, index))
         isKnown = isKnown && module_.template_(index).attributes.qualifiers
             == Qualifiers.none;
     if (!isKnown)
@@ -480,6 +482,7 @@ private Passing passingOf(Lookup)(
     in Meaning callee,
     in uint number,
 ) {
+    import snakebite.frontends.rules.overloads: overloadAfter;
     import std.range: drop;
 
     if (!callee.isSymbol)
@@ -490,7 +493,7 @@ private Passing passingOf(Lookup)(
     auto result = Passing.unknown;
     // Not `auto`, which is `const` here: it goes over the overloads.
     TemplateIndex index = symbol.template_;
-    for (; !index.isNone; index = module_.template_(index).nextOverload) {
+    for (; !index.isNone; index = overloadAfter(module_, symbol, index)) {
         const template_ = module_.template_(index);
         if (!template_.isFunction)
             return Passing.unknown;
@@ -548,6 +551,7 @@ private bool canTakeMore(Lookup)(
     in Meaning callee,
     in uint numArguments,
 ) {
+    import snakebite.frontends.rules.overloads: overloadAfter;
 
     if (callee.isFunction) {
         const function_ = elaboration.functionAt(callee.function_);
@@ -559,7 +563,7 @@ private bool canTakeMore(Lookup)(
     const scope_ = elaboration.scopeOf(symbol.module_);
     // Not `auto`, which is `const` here: it goes to each overload.
     TemplateIndex each = symbol.template_;
-    for (; !each.isNone; each = scope_.template_(each).nextOverload)
+    for (; !each.isNone; each = overloadAfter(scope_, symbol, each))
         if (scope_.template_(each).numCalledWith > numArguments)
             return true;
     return false;
@@ -632,7 +636,8 @@ private Value invoked(Reading)(
     if (!isReady(reading, node, index))
         return reading.invalid;
     const function_ = elaboration.functionAt(index);
-    if (elaboration.templateOf(function_.instance).attributes.isDisabled)
+    const template_ = &elaboration.templateOf(function_.instance);
+    if (template_.attributes.isDisabled)
         return reading.invalid;
     if (function_.hasThis && !hasReceiver)
         return reading.invalid;
@@ -642,7 +647,6 @@ private Value invoked(Reading)(
     if (function_.numParameters < numGiven)
         return reading.invalid;
     static if (Reading.hasCode) {
-        const template_ = elaboration.templateOf(function_.instance);
         if (!function_.notRunnable.isNone || template_.block.isNone)
             reading.notImplemented(
                 node,

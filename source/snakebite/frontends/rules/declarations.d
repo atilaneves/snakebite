@@ -58,6 +58,7 @@ private Meaning declared(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in IsConditional isConditional = IsConditional.no,
 ) {
     import snakebite.frontends.rules.aggregates: aggregateType;
     import snakebite.frontends.rules.enums: declaredEnum = enumType;
@@ -66,7 +67,13 @@ private Meaning declared(Lookup)(
     if (kind == Node.Kind.template_) {
         const template_ = templateOf(scope_, node);
         return elaboration.ofSymbol(
-            Symbol(scope_.module_, template_, scope_.instance),
+            // The other branches of a `static if` can have its overloads.
+            Symbol(
+                scope_.module_,
+                template_,
+                scope_.instance,
+                /*isAlone*/ isConditional,
+            ),
         );
     }
     if (kind == Node.Kind.alias_) {
@@ -261,7 +268,12 @@ private bool declareMember(Lookup)(
         : node;
     const isSecond = isConditional ? isKnown || !first.isNone : first != node;
     if (!isSecond)
-        return isKnown || declareName(elaboration, scope_, node).isValid;
+        return isKnown || declareName(
+            elaboration,
+            scope_,
+            node,
+            isConditional,
+        ).isValid;
     // The first template has the next ones as its overloads.
     if (isTemplate && !first.isNone
             && scope_.node(first).kind == Node.Kind.template_)
@@ -298,7 +310,17 @@ private void checkOverloads(Lookup)(
         if (templateOf(scope_, other) == next)
             next = scope_.template_(next).nextOverload;
     }
-    if (!next.isNone || (isConditional && !isOnly))
+    const hasUnseen = !isConditional && !next.isNone;
+    if (hasUnseen || (isConditional && !isOnly))
+        scope_.notImplemented(node, "an overload in a `static if`");
+    if (!isConditional)
+        return;
+    // Another branch can have a function with this name, but no other branch
+    // that the instance has.
+    const known = elaboration.meaningIn(scope_, slot);
+    const isOther = known.isSymbol
+        && elaboration.symbolOf(known).template_ != template_;
+    if (isOther)
         scope_.notImplemented(node, "an overload in a `static if`");
 }
 
@@ -410,6 +432,7 @@ private Meaning declareName(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in IsConditional isConditional = IsConditional.no,
 ) {
     import snakebite.frontends.rules.aggregates:
         aggregateOfMembers, demandFields;
@@ -430,7 +453,7 @@ private Meaning declareName(Lookup)(
             scope_,
             scope_.declaration(item.importedDeclaration),
         )
-        : declared(elaboration, scope_, node);
+        : declared(elaboration, scope_, node, isConditional);
     elaboration.bind(scope_, item.memberSlot, meaning);
     return meaning;
 }

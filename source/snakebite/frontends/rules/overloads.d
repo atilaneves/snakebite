@@ -84,9 +84,7 @@ package InstanceIndex choose(Lookup)(
     // Not `auto`, which is `const` here: it goes over the overloads.
     TemplateIndex template_ = set.template_;
     for (; !template_.isNone;
-            template_ = set.isAlone
-                ? TemplateIndex.init
-                : module_.template_(template_).nextOverload) {
+            template_ = overloadAfter(module_, set, template_)) {
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
         const match =
@@ -152,6 +150,18 @@ package InstanceIndex choose(Lookup)(
             "the choice of a function that depends on a conversion",
         );
     return isAmbiguous ? InstanceIndex.init : best;
+}
+
+
+// The template that comes after `index` in `set`, or none.
+package TemplateIndex overloadAfter(
+    in Scope scope_,
+    in Symbol set,
+    in TemplateIndex index,
+) @safe @nogc nothrow pure {
+    return set.isAlone
+        ? TemplateIndex.init
+        : scope_.template_(index).nextOverload;
 }
 
 

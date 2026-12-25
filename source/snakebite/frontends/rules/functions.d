@@ -379,7 +379,8 @@ private auto readingOf(Lookup, Writer)(
 // Reads the body of the function `index`, whose instance is the source of
 // `reading`. The result says whether it is valid.
 private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
-    import snakebite.frontends.rules.constructors: checkFieldsSet;
+    import snakebite.frontends.rules.constructors:
+        checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.rules.lifetimes: begin, leave;
     import snakebite.frontends.rules.statements: statement;
@@ -427,6 +428,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             );
     }
     reading.body_ = reading.source.bodyOf(template_);
+    reading.isOfConstructor = isInConstructor(reading);
 
     const flow = statement(reading, reading.body_);
     checkFieldsSet(

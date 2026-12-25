@@ -153,11 +153,11 @@ package void replace(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
     const lifetime = lifetimeOf(reading, target.type);
     if (lifetime.isPlain)
         return reading.store(value, target.place);
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
     if (elaboration.kindOf(target.type) == TypeTable.Kind.staticArray)
         reading.notImplemented(
             node,
@@ -190,7 +190,9 @@ package void endExpression(Reading)(
             node,
             "this use of a value that has a destructor or a postblit",
         );
-    endScope(reading, first, /*isReached*/ true);
+    // Most expressions make nothing that has a destructor.
+    if (reading.elaboration.lives.length != first)
+        endScope(reading, first, /*isReached*/ true);
 }
 
 

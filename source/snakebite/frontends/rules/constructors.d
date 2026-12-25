@@ -35,7 +35,7 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.syntax.representation: Qualifiers;
 
-    if (!isInConstructor(reading))
+    if (!reading.isOfConstructor)
         return false;
     const index = fieldOfThis(reading, node);
     if (index.isNone)
@@ -140,7 +140,10 @@ package Meaning constructorOfThis(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
 
-    if (!isInConstructor(reading) || !isThis(reading, node))
+    // Most callees have another kind of node.
+    const isOfThis = reading.node(node).kind == Node.Kind.slot
+        && reading.isOfConstructor && isThis(reading, node);
+    if (!isOfThis)
         return Meaning.unset;
     if (reading.numBranches != 0 || reading.isConditional
             || !reading.fieldsSet.isEmpty)
@@ -170,7 +173,7 @@ package void checkFieldsSet(Reading)(
     import snakebite.frontends.rules.layouts: innermost;
     import snakebite.frontends.rules.typetable: isAggregate;
 
-    if (reading.isInvalid || !isInConstructor(reading))
+    if (reading.isInvalid || !reading.isOfConstructor)
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;

@@ -73,15 +73,17 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
             return Entity(call.get);
     }
     const meaning = meaningOf(reading.elaboration, reading.source, node);
-    return meaning.isLocal
-        ? Entity(localValue(reading, meaning))
-        : ofMember(reading, meaning, node);
+    if (meaning.isLocal)
+        return Entity(localValue(reading, meaning));
+    return meaning.isField
+        ? ofField(reading, meaning, node)
+        : Entity(meaning);
 }
 
 
 // What `meaning`, which the expression at `node` has, is: a field is one of
 // `this`.
-private Entity ofMember(Reading)(
+private Entity ofField(Reading)(
     ref Reading reading,
     in Meaning meaning,
     in NodeIndex node,
@@ -89,8 +91,6 @@ private Entity ofMember(Reading)(
     import snakebite.frontends.rules.typetable: isAggregate;
     import snakebite.frontends.rules.withs: subjectFor;
 
-    if (!meaning.isField)
-        return Entity(meaning);
     const subject = subjectFor(
         reading,
         node,
@@ -391,8 +391,8 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
 
     const parts = reading.parts!DotParts(node);
     const start = reading.mark;
-    if (reading.source.identifierAt(parts.name)
-            == Identifiers.WellKnown.length_) {
+    const name = reading.source.identifierAt(parts.name);
+    if (name == Identifiers.WellKnown.length_) {
         const fields = valueOfTupleof(reading, parts.base);
         if (reading.isInvalid)
             return Entity(Value.init);
@@ -405,8 +405,7 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
             ));
         }
     }
-    if (reading.source.identifierAt(parts.name)
-            == Identifiers.WellKnown.offsetof_) {
+    if (name == Identifiers.WellKnown.offsetof_) {
         const offset = offsetOf(reading, parts.base);
         if (!offset.isNull)
             return Entity(offset.get);
@@ -414,16 +413,15 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
         return Entity(Value.init);
-    if (!isRuntime(reading, base, parts))
-        return ofMember(
-            reading,
-            ofMeaning(reading, base.meaning, node),
-            node,
-        );
+    if (!isRuntime(reading, base, parts)) {
+        const meaning = ofMeaning(reading, base.meaning, node);
+        return meaning.isField
+            ? ofField(reading, meaning, node)
+            : Entity(meaning);
+    }
     const own = valueOf(reading, base, parts.base);
     if (!own.isUsable)
         return Entity(reading.invalid);
-    const name = reading.source.identifierAt(parts.name);
     const value = holderOf(reading, own, name, node);
     const member = memberIn(reading, value.type, name, node);
     if (member.isField)

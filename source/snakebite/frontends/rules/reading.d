@@ -108,6 +108,8 @@ package struct Reading(Lookup, Writer) {
     package FunctionIndex function_;
     // The body of that function, or none.
     package NodeIndex body_;
+    // Whether this reads the body of a constructor.
+    package bool isOfConstructor;
     // Whether the function returns the place of a value.
     package bool returnsPlace;
     // The expression that an assignment changes, or none. When it is a call

@@ -1281,7 +1281,9 @@ package(snakebite.frontends) struct Parser {
     private void arguments(in Token.Kind end = Token.Kind.parenClose) {
         advance;
         while (token != end) {
-            const isNamed = token.isName && peek == Token.Kind.colon;
+            const isNamed = token.isName
+                && !lexerAfterToken.isAtEndOfArgument
+                && peek == Token.Kind.colon;
             const named =
                 isNamed ? open(Node.Kind.namedArgument) : NodeIndex.init;
             if (isNamed) {
