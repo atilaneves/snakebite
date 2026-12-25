@@ -73,7 +73,7 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
             || !reading.loop.isNull || reading.isConditional))
         reading.notImplemented(
             node,
-            "a value for this field on some paths of a constructor",
+            "a field that some paths of a constructor set",
         );
     const isCertain = reading.numBranches == 0 && !reading.isConditional;
     reading.fieldsSet.add(number, isCertain);

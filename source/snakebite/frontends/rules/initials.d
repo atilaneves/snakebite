@@ -4,16 +4,17 @@ module snakebite.frontends.rules.initials;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: TextIndex;
 
 
-// Writes the initial value of `type`, a type that the rules for functions
-// have, to `bytes`. They are zero.
+// Writes the initial value of `type`, a type that the function of `scope_`
+// has, to `bytes`. They are zero.
 package void writeInitial(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
     scope ubyte[] bytes,
 ) {
@@ -28,14 +29,14 @@ package void writeInitial(Lookup)(
             return;
         case staticArray: {
             const element = elaboration.nextOf(type);
-            const size = factsOf(elaboration, element).size;
+            const size = factsOf(elaboration, scope_, element).size;
             // `auto`: the loop makes it shorter.
             for (auto rest = bytes; rest.length != 0; rest = rest[size .. $])
-                writeInitial(elaboration, element, rest[0 .. size]);
+                writeInitial(elaboration, scope_, element, rest[0 .. size]);
             return;
         }
         case struct_, union_:
-            return writeFields(elaboration, type, bytes);
+            return writeFields(elaboration, scope_, type, bytes);
         case associativeArray, enum_, functionLiteral, placeholder:
             internalFailure("a function has no value of this type");
     }
@@ -44,6 +45,7 @@ package void writeInitial(Lookup)(
 
 private void writeFields(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Type type,
     scope ubyte[] bytes,
 ) {
@@ -54,11 +56,11 @@ private void writeFields(Lookup)(
         const field = elaboration.field(index);
         const initial = initialOf(elaboration, type, index);
         const offset = cast(size_t) field.offset;
-        const end = offset + factsOf(elaboration, field.type).size;
+        const end = offset + factsOf(elaboration, scope_, field.type).size;
         if (field.type.isBasic && initial.isValue)
             writeWord(elaboration.valueOf(initial).bits, bytes[offset .. end]);
         else
-            writeInitial(elaboration, field.type, bytes[offset .. end]);
+            writeInitial(elaboration, scope_, field.type, bytes[offset .. end]);
         // The first field gives a union its value.
         if (elaboration.kindOf(type) == TypeTable.Kind.union_)
             break;

@@ -52,85 +52,87 @@ package enum BoolOperands {
 
 // Reads the operands of the operator at `node`.
 package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.touches: nextTouch;
+    import snakebite.frontends.rules.order: isOrderSeen;
 
     const parts = reading.parts!OperandParts(node);
-    const start = nextTouch(reading);
+    const isEquality = reading.node(node).operator.isEquality;
+    const isSeen = isEquality
+        && (isOrderSeen(reading, parts.left, parts.right)
+            || isOrderSeen(reading, parts.right, parts.left));
+    const start = isSeen ? reading.mark : Reading.Mark.init;
     const left = anyOperand(reading, parts.left);
-    return operandsAfter(reading, left, start, node);
+    return isEquality && isComparedInMemory(reading, left, node)
+        ? operandsInMemory(reading, left, node, isSeen, start)
+        : operandsAfter(reading, left, node);
 }
 
 
 // Reads the right operand of the operator at `node` after the left one, which
-// is `left` and whose code starts at the touch `start`.
+// is `left`.
 private Operands operandsAfter(Reading)(
     ref Reading reading,
     in Value left,
-    in uint start,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.order: heldBefore, placedBefore;
-    import snakebite.frontends.rules.touches:
-        checkBothOrders, checkOrder, nextTouch, noteRead;
+    import snakebite.frontends.rules.order: Division, heldBefore;
 
-    const parts = reading.parts!OperandParts(node);
-    const isUncertain = isReadLate(reading, left, node);
-    if (isUncertain && left.isShared)
-        noteRead(reading, left);
-    const middle = nextTouch(reading);
-    const isInMemory = isComparedInMemory(reading, left, node);
+    const right = reading.parts!OperandParts(node).right;
+    const canSwap = reading.node(node).operator.permitsSwap;
+    const division = canSwap ? Division.first : Division.inOrder;
     Operands operands;
-    operands.left = isInMemory
-        ? placedBefore(reading, left, parts.right)
-        : heldBefore(reading, left, parts.right);
-    operands.right = reading.settled(anyOperand(reading, parts.right));
-    if (reading.isInvalid)
-        return operands;
-    if (isInMemory && isStruct(reading, left))
-        checkBothOrders(reading, start, middle, node);
-    else if (isUncertain)
-        checkOrder(reading, start, middle, node);
+    operands.left = heldBefore(reading, left, right, division);
+    operands.right = reading.settled(anyOperand(reading, right));
     return operands;
 }
 
 
-// Some compilers read the left one of two structs last.
-private bool isStruct(Reading)(ref Reading reading, in Value value) {
-    return reading.elaboration.kindOf(value.type).isAggregate;
-}
-
-
-// Whether some compilers read the left operand `left` of the operator at `node`
-// after the right operand ran, and others before: a variable or a pointer that
-// D compares, or a pointer in a difference. They agree on an array, but not on
-// `a[]`.
-private bool isReadLate(Reading)(
+// As above, for arrays and structs that compiled code compares where they are,
+// after both operands ran. The code of the left operand starts at `start` when
+// `isSeen` says that the order of the operands can count.
+private Operands operandsInMemory(Reading)(
     ref Reading reading,
     in Value left,
     in NodeIndex node,
+    in bool isSeen,
+    in Reading.Mark start,
 ) {
-    import snakebite.frontends.rules.order: canAssign;
-    import snakebite.frontends.rules.pointers: isPointer;
+    import snakebite.frontends.rules.equality: needsParts;
+    import snakebite.frontends.rules.order: heldBefore, placedBefore;
 
-    const operator = reading.node(node).operator;
-    if (!operator.isComparison && operator != Operator.subtract)
-        return false;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
     const parts = reading.parts!OperandParts(node);
-    if (!canAssign(reading, parts.right))
-        return false;
-    const kind = reading.node(parts.left).kind;
-    const isMoved = kind == Node.Kind.binary && isPointer(reading, left);
-    if (!left.isShared && !isMoved && kind != Node.Kind.slice)
-        return false;
-    if (operator == Operator.subtract)
-        return isPointer(reading, left);
-    return kind == Node.Kind.slice || !isComparedInMemory(reading, left, node);
+    const kind = elaboration.kindOf(left.type);
+    const isRightFirst = kind.isAggregate
+        && (reading.node(node).operator.isIdentity
+            || !needsParts(*elaboration, left.type));
+    Operands operands;
+    if (!isSeen)
+        operands.left = reading.settled(left);
+    else if (!isRightFirst && reading.runsOnceSince(start))
+        operands.left = kind == TypeTable.Kind.dynamicArray
+            ? heldBefore(reading, left, parts.right)
+            : placedBefore(reading, left, parts.right);
+    else if (!isRightFirst && !reading.hasCodeSince(start))
+        operands.left = reading.settled(left);
+    else {
+        reading.discardSince(start);
+        operands.right = placedBefore(
+            reading,
+            reading.settled(anyOperand(reading, parts.right)),
+            parts.left,
+        );
+        if (!reading.isInvalid)
+            operands.left = reading.settled(anyOperand(reading, parts.left));
+        return operands;
+    }
+    operands.right = reading.settled(anyOperand(reading, parts.right));
+    return operands;
 }
 
 
 // Whether compiled code reads the left operand `left` of the operator at `node`
-// only when it compares it, after the right operand ran, as it does with an
-// array or a struct. The compilers do not agree on an `is` of slices.
+// where it is, after the right operand ran.
 private bool isComparedInMemory(Reading)(
     ref Reading reading,
     in Value left,
@@ -179,25 +181,33 @@ private Operands convertedTo(Reading)(
 
 // The value of the operator at `node`.
 package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.touches: nextTouch;
-
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
-    const start = nextTouch(reading);
     // `auto`: each operator is the left operand of the next one.
-    auto value = anyOperand(reading, chain.operand);
-    foreach (each; chain) {
-        const operands = operandsAfter(reading, value, start, each);
-        if (reading.isInvalid)
-            return Value.init;
-        if (!operands.areIntegers) {
-            value = resultOfOthers(reading, each, operands);
-            continue;
-        }
-        value = resultOf(reading, reading.node(each).operator, operands);
-        value = value.withQualifiersOf(reading.node(each).operator, operands);
+    auto operands = operandsOf(reading, chain.front);
+    while (true) {
+        const value = resultOfAll(reading, chain.front, operands);
+        chain.popFront;
+        if (reading.isInvalid || chain.empty)
+            return value;
+        operands = operandsAfter(reading, value, chain.front);
     }
-    return value;
+}
+
+
+// The value of the operator at `node` on `operands`.
+private Value resultOfAll(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    if (reading.isInvalid)
+        return Value.init;
+    if (!operands.areIntegers)
+        return resultOfOthers(reading, node, operands);
+    const operator = reading.node(node).operator;
+    return resultOf(reading, operator, operands)
+        .withQualifiersOf(operator, operands);
 }
 
 
@@ -495,6 +505,20 @@ package bool isBitwise(in Operator operator) @safe @nogc nothrow pure {
 
 package bool isShift(in Operator operator) @safe @nogc nothrow pure {
     return operator.familyOf == Family.shift;
+}
+
+
+private bool isEquality(in Operator operator) @safe @nogc nothrow pure {
+    return operator.isIdentity || operator == Operator.equal
+        || operator == Operator.notEqual;
+}
+
+
+// Whether dmd can change the sides of the operator (`OTcommut`). It mirrors a
+// comparison.
+private bool permitsSwap(in Operator operator) @safe @nogc nothrow pure {
+    return operator.isComparison || operator == Operator.add
+        || operator == Operator.multiply || operator.isBitwise;
 }
 
 

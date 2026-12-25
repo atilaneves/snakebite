@@ -372,7 +372,7 @@ private Value bracedValue(Reading)(
     const isOfFields = reading.elaboration.kindOf(type).isAggregate
         && !declares(*reading.elaboration, type, Identifiers.WellKnown.__ctor_);
     if (!isOfFields)
-        reading.notImplemented(node, "`{ a: b }` for this type");
+        reading.notImplemented(node, "`{ a: b }` for no struct of only fields");
     // dmd gives a value in the braces to a constructor of the field.
     foreach (index; demandFields(*reading.elaboration, type).indices) {
         const field = reading.elaboration.field(index).type;

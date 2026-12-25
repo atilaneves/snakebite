@@ -688,7 +688,8 @@ package(snakebite.frontends) struct Parser {
     private void variableAfterType(in NodeIndex variable, in bool needsValue) {
         import snakebite.frontends.syntax.templates: declaredSlot;
 
-        const number = identifier;
+        const isNamed = token != Token.Kind.colon;
+        const number = isNamed ? identifier : IdentifierNumber.init;
         if (token == Token.Kind.parenOpen)
             missing("a function in a function");
         if (token == Token.Kind.colon)

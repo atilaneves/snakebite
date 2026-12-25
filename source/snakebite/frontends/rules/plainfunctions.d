@@ -162,9 +162,7 @@ package bool isNewOverload(Lookup)(
             elaboration.functionAt(other.function_),
         ))
             continue;
-        const attributes = scope_.template_(template_).attributes;
-        if (attributes.saysWhere
-                || scope_.template_(each).attributes != attributes)
+        if (canDiffer(scope_, each, template_))
             scope_.notImplementedAt(
                 scope_.positionOf(node),
                 "two functions with the same parameters",
@@ -172,6 +170,28 @@ package bool isNewOverload(Lookup)(
         return false;
     }
     return true;
+}
+
+
+// Whether D can take two functions with one name and the same types of
+// parameters for different ones, or for one function with one body.
+private bool canDiffer(
+    in Scope scope_,
+    in TemplateIndex first,
+    in TemplateIndex second,
+) @safe {
+    import std.algorithm.searching: any;
+    import std.range: only;
+
+    const attributes = scope_.template_(first).attributes;
+    // D infers the attributes of a function that has no type.
+    return attributes != scope_.template_(second).attributes
+        || only(first, second).any!((index) {
+            const function_ = &scope_.template_(index);
+            return function_.block.isNone || function_.attributes.isStatic
+                || function_.attributes.saysWhere
+                || scope_.isAbsent(function_.type);
+        });
 }
 
 
