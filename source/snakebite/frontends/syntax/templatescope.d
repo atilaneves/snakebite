@@ -87,8 +87,6 @@ package struct TemplateScope {
             // The names of a template can be used before their declarations.
             if (!record.isFunction || name.start <= start)
                 put(name);
-            else
-                break;
         _position = Position(
             template_,
             record.level,
@@ -147,7 +145,8 @@ package struct TemplateScope {
     }
 
     private Place ownStart() const @nogc {
-        size_t start = _names.length;
+        // `auto`: the loop moves it.
+        auto start = _names.length;
         while (start != 0 && _names.items[start - 1].level == _position.level)
             --start;
         return Place(cast(uint) start);
@@ -221,6 +220,17 @@ package struct TemplateScope {
         foreach_reverse (ref name; _names.items)
             if (name.level == _position.level && name.slot == slot) {
                 name.end = end;
+                return;
+            }
+    }
+
+    // The text from the byte `start` on, and no text before it, can use the
+    // name with `slot`, which was hidden.
+    package void show(in MemberSlot slot, in uint start) @nogc {
+        foreach_reverse (ref name; _names.items)
+            if (name.level == _position.level && name.slot == slot) {
+                name.start = start;
+                name.end = uint.max;
                 return;
             }
     }

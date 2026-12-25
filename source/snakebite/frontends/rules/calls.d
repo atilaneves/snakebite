@@ -41,6 +41,7 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
 // template with arguments.
 private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.entities: entityOf;
+    import snakebite.frontends.rules.plainfunctions: areFunctions;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
 
     const kind = reading.node(node).kind;
@@ -48,7 +49,7 @@ private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
         return calledMember(reading, node);
     if (kind == Node.Kind.instance) {
         const template_ = reading.firstChild(node);
-        return reading.node(template_).kind == Node.Kind.dot
+        const callee = reading.node(template_).kind == Node.Kind.dot
             ? holdArguments(
                 *reading.elaboration,
                 reading.source,
@@ -56,6 +57,10 @@ private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
                 calledMember(reading, template_),
             )
             : holdRequest(*reading.elaboration, reading.source, node);
+        // Such a function takes no arguments of a template.
+        const isPlain =
+            callee.isSymbol && areFunctions(*reading.elaboration, callee);
+        return isPlain ? Meaning.invalid : callee;
     }
     const entity = entityOf(reading, node);
     if (reading.isInvalid)
@@ -91,7 +96,8 @@ private bool readArguments(Reading)(
     in NodeIndex calleeNode,
     in uint firstCalled,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand, canAssign;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.order: canAssign;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -118,7 +124,7 @@ private bool readArguments(Reading)(
 
 // The value of a call with no parentheses at `node` of `callee`, which is a
 // symbol or a function.
-package Value callWithout(Reading)(
+package Value callWithoutParentheses(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Meaning callee,
@@ -129,9 +135,10 @@ package Value callWithout(Reading)(
     const firstCalled = elaboration.callArguments.length;
     const truncated = elaboration.startCallArguments;
     const numArguments = receiver.isNull ? 0 : 1;
-    if (!receiver.isNull)
-        elaboration
-            .addCallArgument(CallArgument(receiver.get, reading.firstChild(node)));
+    if (!receiver.isNull) {
+        const argument = CallArgument(receiver.get, reading.firstChild(node));
+        elaboration.addCallArgument(argument);
+    }
     if (node == reading.target
             && canTakeMore(*elaboration, callee, numArguments))
         reading.notImplemented(node, "an assignment that calls a function");
@@ -146,7 +153,7 @@ private bool canTakeMore(Lookup)(
     in Meaning callee,
     in uint numArguments,
 ) {
-    import snakebite.frontends.syntax.numbers: TemplateIndex;
+    import std.algorithm.searching: any;
 
     if (callee.isFunction) {
         const function_ = elaboration.functionAt(callee.function_);
@@ -156,12 +163,9 @@ private bool canTakeMore(Lookup)(
         return false;
     const symbol = elaboration.symbolOf(callee);
     const scope_ = elaboration.scopeOf(symbol.module_);
-    // Not `auto`, which is `const` here: it goes to each overload.
-    TemplateIndex each = symbol.template_;
-    for (; !each.isNone; each = scope_.template_(each).nextOverload)
-        if (scope_.template_(each).numCalledWith > numArguments)
-            return true;
-    return false;
+    return elaboration
+        .overloadsOf(symbol)
+        .any!(each => scope_.template_(each).numCalledWith > numArguments);
 }
 
 
@@ -274,7 +278,7 @@ private Value ofPlaceReturned(
 
 
 // What `inout` in the types of `function_` stands for in the call at `node`,
-// or null when they have none.
+// or null when no argument says it.
 private Nullable!Qualifiers inoutOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -284,16 +288,13 @@ private Nullable!Qualifiers inoutOf(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     Nullable!Qualifiers result;
-    foreach (i; 0 .. elaboration.callArguments.length - firstCalled) {
-        const type =
-            elaboration.parameters[function_.firstParameter + i].type;
-        if (!elaboration.hasInout(type))
+    foreach (i, argument; elaboration.callArguments.items[firstCalled .. $]) {
+        const type = elaboration.parametersOf(function_)[i].type;
+        // `null` says nothing of it.
+        if (!elaboration.hasInout(type)
+                || argument.value.type.isAny(BasicType.null_))
             continue;
-        const actual = qualifiersFor(
-            *elaboration,
-            type,
-            elaboration.callArguments[firstCalled + i].value.type,
-        );
+        const actual = qualifiersFor(*elaboration, type, argument.value.type);
         if (!result.isNull && result.get != actual)
             reading.notImplemented(node, "a call with more than one `inout`");
         result = actual;
@@ -324,11 +325,10 @@ private bool passArguments(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     bool isOfOwn;
-    foreach (i; 0 .. function_.numParameters) {
-        const parameter =
-            elaboration.parameters[function_.firstParameter + i];
+    foreach (i, parameter; elaboration.parametersOf(function_)) {
         const type = withActual(*elaboration, parameter.type, actual);
-        const argument = elaboration.callArguments[firstCalled + i];
+        const place = firstCalled + cast(uint) i;
+        const argument = elaboration.callArguments[place];
         // An array becomes a slice of itself for a parameter that is a slice.
         const isOwn = argument.value.owner != Owner.other
             && (parameter.isRef || argument.value.type != type);
@@ -337,7 +337,7 @@ private bool passArguments(Reading)(
         const value = passed(reading, argument, type, parameter.isRef);
         if (reading.isInvalid)
             return false;
-        elaboration.callArguments[firstCalled + i].value = value;
+        elaboration.callArguments[place].value = value;
     }
     return isOfOwn;
 }
@@ -370,10 +370,9 @@ private size_t writeCall(Reading)(
         const window = reading.windowOf(function_.frame, facts);
         // `auto`: the loop sets them.
         auto arguments = elaboration.arguments(function_.numParameters);
-        foreach (i; 0 .. function_.numParameters) {
-            const parameter =
-                elaboration.parameters[function_.firstParameter + i];
-            const value = elaboration.callArguments[firstCalled + i].value;
+        foreach (i, parameter; elaboration.parametersOf(function_)) {
+            const value =
+                elaboration.callArguments.items[firstCalled + i].value;
             const operand = inWindow(window, parameter.offset);
             const width = reading.factsOf(parameter).size;
             if (parameter.isRef)
@@ -410,8 +409,7 @@ private CallArgument defaultArgument(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const parameter =
-        elaboration.parameters[function_.firstParameter + index];
+    const parameter = elaboration.parametersOf(function_)[index];
     const scope_ = elaboration.scopeOf(function_.instance);
     if (scope_.isAbsent(parameter.default_)) {
         reading.invalid;

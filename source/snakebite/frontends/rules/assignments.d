@@ -191,8 +191,8 @@ package Value compoundAssignment(Reading)(
 }
 
 
-// Writes the low bytes of the result of the last instruction, which has the
-// type `type`, to the variable `target`.
+// Writes the result of the last instruction, which has the type `type`, to the
+// variable `target` with a conversion to the type of `target`.
 private void writeNarrowed(Reading)(
     ref Reading reading,
     in BasicType type,

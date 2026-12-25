@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    castRange, castTo, keptBefore, lastOperand, operand;
+    castRange, castTo, lastOperand, operand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
@@ -63,8 +63,10 @@ private Operands operandsAfter(Reading)(
     in Value left,
     in NodeIndex right,
 ) {
+    import snakebite.frontends.rules.order: heldBefore;
+
     Operands operands;
-    operands.left = keptBefore(reading, left, right);
+    operands.left = heldBefore(reading, left, right);
     operands.right = lastOperand(reading, right);
     return operands;
 }
@@ -488,7 +490,7 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (operator == Operator.plus) {
         value.type = resultType;
-        value.hasAddress = false;
+        value.dropAddress;
         return value;
     }
 
