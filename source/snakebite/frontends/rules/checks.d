@@ -137,6 +137,7 @@ private bool demandStart(Lookup)(
         scope_.module_,
         record.startRole.get,
         meaning.function_,
+        scope_.positionOf(record.calledWith),
     );
     return true;
 }

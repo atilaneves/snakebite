@@ -254,7 +254,7 @@ private bool startsDeclaration(ref Parser parser) @safe {
 // Whether a function that the start of the program calls is at the position: a
 // `unittest`, or a constructor or a destructor of the module with no attribute
 // before it.
-private bool startsStartFunction(ref Parser parser) @safe {
+package bool startsStartFunction(ref Parser parser) @safe {
     if (parser.token == Keyword.unittest_)
         return true;
     if (parser.token != Keyword.static_ && parser.token != Keyword.shared_)
@@ -271,7 +271,7 @@ private bool startsStartFunction(ref Parser parser) @safe {
 
 // Reads the function that `startsStartFunction` found. `head` has the
 // attributes before it.
-private void startFunction(ref Parser parser, ref FunctionHead head) @safe {
+package void startFunction(ref Parser parser, ref FunctionHead head) @safe {
     const hasMore = head.attributes.isStatic || head.attributes.isRef
         || head.attributes.isAuto || head.attributes.isGshared
         || head.attributes.isExtern
@@ -301,7 +301,13 @@ private void startFunction(ref Parser parser, ref FunctionHead head) @safe {
         parser.numberOf(nameOfStartFunction(parser, head.startRole.get, start)),
         start.start,
     );
-    functionAfterName(parser, head);
+    const template_ = functionAfterName(parser, head);
+    if (parser.isInvalid || !parser.template_(template_).block.isNone)
+        return;
+    // Only a `unittest` always has a body.
+    if (head.startRole.get == StartRole.unitTest)
+        return parser.fail;
+    parser.missing("a function with no body that starts the program");
 }
 
 
@@ -376,7 +382,7 @@ package TemplateIndex functionAfterName(
 
     const isStatic =
         head.attributes.isStatic || parser.outerAttributes.isStatic;
-    if (isMember && !isStatic)
+    if (isMember && !isStatic && head.startRole.isNull)
         record.thisSlot = newSlot(parser, thisIdentifier);
 
     record.type = parser.nextNode;
@@ -491,7 +497,7 @@ package bool readAttributesOfMember(
 ) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
-    while (true) {
+    while (!startsStartFunction(parser)) {
         if (hasBareQualifier(parser))
             readQualifier(parser, attributes, seen);
         else if (readVisibility(parser, visibility))
@@ -503,6 +509,7 @@ package bool readAttributesOfMember(
                 == Attribute.none)
             return true;
     }
+    return true;
 }
 
 

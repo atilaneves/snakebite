@@ -75,6 +75,14 @@ private struct Compilation {
     import snakebite.stack.hostcall: HostCallLayout;
     import snakebite.start.data: ModuleStart, StartRole;
 
+    private static struct StartCall {
+        private ModuleIndex _module;
+        // The place of the function in the source file.
+        private uint _position;
+        private StartRole _role;
+        private Function* _code;
+    }
+
     private Program* _program;
     private Runner* _runner;
     private Module* _module;
@@ -100,6 +108,9 @@ private struct Compilation {
 
     // The start data of each root module.
     private ModuleStart[] _starts;
+    // The functions that the start of the program calls, in the order of the
+    // rules.
+    private Column!StartCall _startCalls;
 
     private this(
         Modules* modules,
@@ -372,22 +383,37 @@ private struct Compilation {
         return addresses[index];
     }
 
-    // Adds the function with the code `code` to those that the start of the
-    // program calls.
+    // Adds the function with the code `code`, which is at the byte `position` of
+    // the source file, to those that the start of the program calls.
     package(snakebite.frontends) void addStart(
         in ModuleIndex module_,
         in StartRole role,
         Function* code,
+        in uint position,
     ) {
-        import snakebite.backends.bytecode.runner: StartFunction;
+        _startCalls.put(StartCall(module_, position, role, code));
+    }
 
-        _starts[module_.value].add(role, new StartFunction(_runner, code));
+    // Puts the functions that the start of the program calls into the start
+    // data: those of a module in the order of the text.
+    private void addStartCalls() {
+        import snakebite.backends.bytecode.runner: StartFunction;
+        import std.algorithm.sorting: sort;
+
+        // The rules read a struct before the functions of the module.
+        _startCalls.items.sort!((a, b) => a._module == b._module
+            ? a._position < b._position
+            : a._module.value < b._module.value);
+        foreach (call; _startCalls.items)
+            _starts[call._module.value]
+                .add(call._role, new StartFunction(_runner, call._code));
     }
 
     // The start data of the program, whose functions are compiled.
     private Validity addStartData(ref Elaboration!Compilation elaboration) {
         import snakebite.frontends.fused.startorder: setOrder;
 
+        addStartCalls;
         setOrder(elaboration, *_modules, _starts);
         // Whether an earlier module has a `main`.
         bool hasMain;

@@ -592,7 +592,7 @@ private bool demandBodiesIn(Lookup)(
     in NodeIndex body_,
 ) {
     import snakebite.frontends.rules.compiletime: truthOf;
-    import snakebite.frontends.rules.requests: demandPlain;
+    import snakebite.frontends.rules.requests: demandPlain, plainFunction;
     import snakebite.frontends.syntax.representation: Template, TemplateParts;
 
     foreach (member; scope_.children(body_)) {
@@ -615,8 +615,43 @@ private bool demandBodiesIn(Lookup)(
         const symbol = elaboration.meaningIn(scope_, slot);
         if (!demandPlain(elaboration, scope_, symbol, template_))
             return false;
+        const role = scope_.template_(template_).startRole;
+        if (role.isNull)
+            continue;
+        if (!isInModule(elaboration, scope_))
+            scope_.notImplemented(
+                member,
+                "this function in a struct of a template or of a function",
+            );
+        const function_ = plainFunction(
+            elaboration,
+            scope_,
+            member,
+            elaboration.symbolOf(symbol),
+            template_,
+        );
+        elaboration.addStart(
+            scope_.module_,
+            role.get,
+            function_.function_,
+            scope_.positionOf(member),
+        );
     }
     return true;
+}
+
+
+// Whether the struct with the members of `scope_` is one of a module, or in one
+// that is, and not in a template or a function.
+private bool isInModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex instance = scope_.instance;
+    while (!instance.isNone && elaboration.templateOf(instance).hasMembers)
+        instance = elaboration.instance(instance).outer;
+    return instance.isNone;
 }
 
 
