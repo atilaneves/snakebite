@@ -216,21 +216,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return isOfFunctions(this, type);
     }
 
-    // The address of the constant `value`.
-    package auto constantOf(in Value value) {
+    // The address of the constant `value` in the function of `scope_`.
+    package auto constantOf(in Scope scope_, in Value value) {
         import snakebite.frontends.rules.initials:
             writeInitial, writeText, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
 
         return _lookup.constant(
-            factsOf(this, value.type),
+            factsOf(this, scope_, value.type),
             (scope ubyte[] bytes) {
                 if (value.isInteger)
                     writeWord(value.constant, bytes);
                 else if (value.isText)
                     writeText(textAt(value.text), bytes);
                 else
-                    writeInitial(this, value.type, bytes);
+                    writeInitial(this, scope_, value.type, bytes);
             },
         );
     }
@@ -295,7 +295,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
 
-    package Scope scopeOf(in InstanceIndex index) {
+    package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }

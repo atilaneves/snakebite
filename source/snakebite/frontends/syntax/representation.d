@@ -956,6 +956,20 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isPure;
     package(snakebite.frontends) bool isNothrow;
     package(snakebite.frontends) bool isNogc;
+    package(snakebite.frontends) bool isProperty;
+    // The result can have the address of the object of a member function.
+    package(snakebite.frontends) bool isReturn;
+    // Whether the text has a `static`, or a `scope` or a `return` at a
+    // parameter. Only the test for two equal functions needs to know of them.
+    package(snakebite.frontends) bool hasMore;
+
+    // Whether the function has the same promises as one with `other`.
+    package(snakebite.frontends) bool isSamePromise(
+        in FunctionAttributes other,
+    ) const @safe @nogc nothrow pure {
+        return safety == other.safety && isPure == other.isPure
+            && isNothrow == other.isNothrow && isNogc == other.isNogc;
+    }
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const
