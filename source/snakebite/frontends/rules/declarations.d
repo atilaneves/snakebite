@@ -36,10 +36,12 @@ package Meaning moduleDeclaration(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_,
-                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, variableRecord, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, variableRecord, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
+                caseRange, default_, gotoCase, label, foreach_, foreachReverse,
                 return_, comma, assign, with_, conditional, andAnd, orOr,
                 binary, unary, not, prefixStep, postfixStep, cast_, call,
                 addressOf, dereference, moduleScope, dot, instance, index,
@@ -97,16 +99,19 @@ private Meaning declared(Lookup)(
             );
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_,
-                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, variableRecord, namedArgument,
-                with_, missing, variable, uninitialized, compound, expression,
-                if_, while_, do_, for_, return_, comma, assign, conditional,
-                andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
-                cast_, call, addressOf, dereference, moduleScope, dot, instance,
-                index, slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                is_, traits, enumMember, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, variableRecord, namedArgument, with_, missing,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, return_, comma,
+                assign, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral,
+                qualified, pointer, typeof_, vector, is_, traits, enumMember,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -275,14 +280,16 @@ package bool declareOne(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_,
-                dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, variableRecord, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                return_, comma, assign, with_, conditional, andAnd, orOr,
-                binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, qualified, pointer, namedArgument, typeof_,
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, functionLiteral, foreachForm,
+                variableRecord, variable, uninitialized, compound, expression,
+                if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, return_,
+                comma, assign, with_, conditional, andAnd, orOr, binary, unary,
+                not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, qualified, pointer, namedArgument, typeof_,
                 vector, is_, traits, enumMember, templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),

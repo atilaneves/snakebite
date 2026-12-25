@@ -858,20 +858,22 @@ private Meaning special(Lookup)(
                 case basicType, qualified, pointer, slice, index, slot, name,
                         moduleScope, integer, absent:
                     break;
-                case parameter, boolean, break_, continue_, plainName, null_,
-                        otherLiteral, string_, dollar, obsoleteType,
-                        typeKeyword, templateRecord, importedName,
-                        functionLiteral, foreachForm, variableRecord, missing,
-                        variable, uninitialized, compound, expression, if_,
-                        while_, do_, with_, for_, return_, comma, assign,
-                        conditional, andAnd, orOr, binary, unary, not,
-                        prefixStep, postfixStep, cast_, call, addressOf,
-                        dereference, dot, instance, arrayLiteral, typeof_,
-                        vector, is_, traits, alias_, namedArgument,
-                        enumConstant, enumType, enumMember, aggregate, field,
-                        template_, templateParameter, aliasAssign,
-                        staticVariable, staticIf, staticForeach, staticAssert,
-                        assert_:
+                case parameter, boolean, break_, continue_, breakTo, continueTo,
+                        goto_, gotoDefault, plainName, null_, otherLiteral,
+                        string_, dollar, obsoleteType, typeKeyword,
+                        templateRecord, importedName, functionLiteral,
+                        foreachForm, variableRecord, missing, variable,
+                        uninitialized, compound, expression, if_, while_, do_,
+                        with_, for_, switch_, finalSwitch, case_, caseRange,
+                        default_, gotoCase, label, foreach_, foreachReverse,
+                        return_, comma, assign, conditional, andAnd, orOr,
+                        binary, unary, not, prefixStep, postfixStep, cast_,
+                        call, addressOf, dereference, dot, instance,
+                        arrayLiteral, typeof_, vector, is_, traits, alias_,
+                        namedArgument, enumConstant, enumType, enumMember,
+                        aggregate, field, template_, templateParameter,
+                        aliasAssign, staticVariable, staticIf, staticForeach,
+                        staticAssert, assert_:
                     scope_.notImplemented(
                         node,
                         "the order of two templates with such a"

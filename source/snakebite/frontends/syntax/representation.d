@@ -131,6 +131,10 @@ package(snakebite.frontends) struct Node {
         absent,          // a part that the source leaves out
         break_,
         continue_,
+        breakTo,         // `name`: that of a label
+        continueTo,      // as `breakTo`
+        goto_,           // as `breakTo`
+        gotoDefault,
         slot,            // `slotUse`, `name`: a name that a template declares
         plainName,       // `name`: no scope is searched for it, as after a
                          // `.` and in a declaration
@@ -162,6 +166,15 @@ package(snakebite.frontends) struct Node {
                          // declaration in the body can have
         do_,             // `DoParts`
         for_,            // `ForParts`
+        switch_,         // `SwitchParts`
+        finalSwitch,     // `SwitchParts`
+        case_,           // expression..., compound
+        caseRange,       // `CaseRangeParts`
+        default_,        // compound
+        gotoCase,        // expression or absent
+        label,           // plainName, statement...
+        foreach_,        // `ForeachParts`
+        foreachReverse,  // `ForeachParts`
         return_,         // expression or absent
         assert_,         // `AssertParts`
         comma,           // `OperandParts`
@@ -308,6 +321,13 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.foreachForm, use.packed, /*operand*/ 0);
     }
 
+    // A jump of `kind` to the label `name`.
+    package static Node ofJump(in Kind kind, in NameIndex name)
+        @safe @nogc nothrow pure
+    {
+        return Node(kind, /*small*/ 0, name.value);
+    }
+
     package static Node ofMissing(in NameIndex construct)
         @safe @nogc nothrow pure
     {
@@ -363,23 +383,24 @@ package(snakebite.frontends) struct Node {
 
     private static bool isParentKind(in Kind kind) @safe @nogc nothrow pure {
         final switch (kind) with (Kind) {
-            case basicType, name, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_,
-                    otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                    templateRecord, importedName, functionLiteral,
+            case basicType, name, integer, boolean, absent, break_, continue_,
+                    breakTo, continueTo, goto_, gotoDefault, slot, plainName,
+                    null_, otherLiteral, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
                     foreachForm, variableRecord, missing:
                 return false;
-            case parameter, variable, uninitialized, compound, expression,
-                    if_, while_, with_, do_, for_, return_, assert_, comma,
-                    assign,
+            case parameter, variable, uninitialized, compound, expression, if_,
+                    while_, with_, do_, for_, switch_, finalSwitch, case_,
+                    caseRange, default_, gotoCase, label, foreach_,
+                    foreachReverse, return_, assert_, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
-                    namedArgument,
-                    qualified, pointer, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert:
+                    namedArgument, qualified, pointer, typeof_, vector, is_,
+                    traits, alias_, enumConstant, enumType, enumMember,
+                    aggregate, field, staticVariable, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert:
                 return true;
         }
     }
@@ -421,7 +442,8 @@ package(snakebite.frontends) struct Node {
 
     package(snakebite.frontends) NameIndex name() const @safe @nogc nothrow pure
     in (kind == Kind.name || kind == Kind.slot || kind == Kind.plainName
-        || kind == Kind.missing)
+        || kind == Kind.missing || kind == Kind.breakTo
+        || kind == Kind.continueTo || kind == Kind.goto_)
     {
         return NameIndex(_operand);
     }
@@ -505,17 +527,20 @@ package(snakebite.frontends) struct Node {
             case binary, unary, conditional, cast_, andAnd, orOr, not:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_, otherLiteral, string_,
-                    dollar, obsoleteType, typeKeyword, templateRecord,
-                    importedName, functionLiteral, foreachForm, variableRecord,
-                    namedArgument, with_, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, return_, comma, assign,
-                    prefixStep, postfixStep, call, addressOf, dereference,
-                    moduleScope, dot, instance, index, slice, arrayLiteral,
-                    qualified, pointer, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                    plainName, null_, otherLiteral, string_, dollar,
+                    obsoleteType, typeKeyword, templateRecord, importedName,
+                    functionLiteral, foreachForm, variableRecord, namedArgument,
+                    with_, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, switch_, finalSwitch,
+                    case_, caseRange, default_, gotoCase, label, foreach_,
+                    foreachReverse, return_, comma, assign, prefixStep,
+                    postfixStep, call, addressOf, dereference, moduleScope, dot,
+                    instance, index, slice, arrayLiteral, qualified, pointer,
+                    typeof_, vector, is_, traits, alias_, enumConstant,
+                    enumType, enumMember, aggregate, field, staticVariable,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -546,17 +571,20 @@ package(snakebite.frontends) struct Node {
             case is_:
                 return ConditionForm.is_;
             case basicType, name, parameter, integer, absent, break_, continue_,
-                    slot, plainName, null_, otherLiteral, string_, dollar,
-                    obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, foreachForm, variableRecord, namedArgument,
-                    with_, missing, variable, uninitialized, compound, expression, if_, while_,
-                    do_, for_, return_, comma, assign, binary, unary,
-                    prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, moduleScope, dot, instance, index, slice,
-                    arrayLiteral, qualified, pointer, typeof_, vector, traits,
-                    alias_, enumConstant, enumType, enumMember, aggregate,
-                    field, staticVariable, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    breakTo, continueTo, goto_, gotoDefault, slot, plainName,
+                    null_, otherLiteral, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                    gotoCase, label, foreach_, foreachReverse, return_, comma,
+                    assign, binary, unary, prefixStep, postfixStep, cast_, call,
+                    addressOf, dereference, moduleScope, dot, instance, index,
+                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
+                    traits, alias_, enumConstant, enumType, enumMember,
+                    aggregate, field, staticVariable, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -612,15 +640,18 @@ package(snakebite.frontends) struct Node {
                     field, staticVariable, enumType:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_, otherLiteral, string_,
-                    dollar, obsoleteType, typeKeyword, templateRecord,
-                    functionLiteral, foreachForm, variableRecord, missing,
-                    variable, uninitialized, compound, expression, if_, while_, do_, for_,
-                    return_, comma, assign, conditional, andAnd, orOr, binary,
-                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, moduleScope, dot, instance, index, slice,
-                    arrayLiteral, qualified, pointer, typeof_, vector, is_,
-                    traits, enumMember, namedArgument, with_, templateParameter,
+                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                    plainName, null_, otherLiteral, string_, dollar,
+                    obsoleteType, typeKeyword, templateRecord, functionLiteral,
+                    foreachForm, variableRecord, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                    label, foreach_, foreachReverse, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, typeof_, vector, is_, traits,
+                    enumMember, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
@@ -749,6 +780,32 @@ package(snakebite.frontends) struct ForParts {
     package(snakebite.frontends) NodeIndex initializer; // can be absent
     package(snakebite.frontends) NodeIndex condition; // can be absent
     package(snakebite.frontends) NodeIndex increment; // can be absent
+    package(snakebite.frontends) NodeIndex body_;
+}
+
+
+package(snakebite.frontends) struct SwitchParts {
+    package(snakebite.frontends) NodeIndex condition;
+    package(snakebite.frontends) NodeIndex body_;
+}
+
+
+package(snakebite.frontends) struct CaseRangeParts {
+    package(snakebite.frontends) NodeIndex first;
+    package(snakebite.frontends) NodeIndex last;
+    package(snakebite.frontends) NodeIndex body_;
+}
+
+
+package(snakebite.frontends) struct ForeachParts {
+    // It is a `parameter`, whose type can be absent as that of a variable.
+    package(snakebite.frontends) NodeIndex variable;
+    // As `variable`, or absent: then `variable` is before it in the text and
+    // is the index.
+    package(snakebite.frontends) NodeIndex second;
+    // What the loop goes over, or the first value of `first .. end`.
+    package(snakebite.frontends) NodeIndex subject;
+    package(snakebite.frontends) NodeIndex end; // can be absent
     package(snakebite.frontends) NodeIndex body_;
 }
 

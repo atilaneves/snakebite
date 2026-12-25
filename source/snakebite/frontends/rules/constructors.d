@@ -61,7 +61,7 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
     }
     // The rules of dmd for a place that has more than one path to it.
     if (!isPlain && (reading.fieldsSet.hasSome(number)
-            || !reading.loop.isNull || reading.isConditional))
+            || reading.isInTarget || reading.isConditional))
         reading.notImplemented(
             node,
             "a value for this field on some paths of a constructor",

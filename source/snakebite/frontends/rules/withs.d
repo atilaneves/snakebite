@@ -18,6 +18,7 @@ import std.typecons: Nullable;
 
 
 package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.jumps: endBlock;
     import snakebite.frontends.rules.lifetimes: endScope;
 
     // `auto`: the rules change it.
@@ -33,8 +34,13 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const numOuter = elaboration.withs.length;
     elaboration.withs.put(subject);
     scope(exit) elaboration.withs.truncate(numOuter);
+    const visible = reading.visible;
+    // dmd makes a variable of the subject.
+    if (!subject.value.isNull)
+        reading.addVariable(/*isInitialized*/ true);
     flow.follow(statement(reading, parts.body_));
     endScope(reading, firstLive, flow.possible.falls);
+    endBlock(reading, visible);
     return flow;
 }
 

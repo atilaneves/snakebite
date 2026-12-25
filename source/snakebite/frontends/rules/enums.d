@@ -154,6 +154,20 @@ package Meaning limitOf(Lookup)(
 }
 
 
+// Whether `has` says yes for the bits of the value of each member of `enum_`.
+package bool hasOnly(Lookup, Has)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+    scope Has has,
+) {
+    return valueWhere(
+        elaboration,
+        enum_,
+        (in IdentifierNumber name, in ulong bits) => !has(bits),
+    ) == Meaning.unset;
+}
+
+
 // Whether the members of `enum_` have names of their own and valid values.
 package bool hasValidMembers(Lookup)(
     ref Elaboration!Lookup elaboration,

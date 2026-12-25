@@ -92,18 +92,20 @@ private Nullable!Named namedAt(Lookup)(
             return namedBySlot(elaboration, scope_, item.slotUse);
         case instance:
             return namedByInstance(elaboration, scope_, node);
-        case basicType, parameter, absent, break_, continue_, plainName,
-                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                variableRecord, missing, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, with_, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                dot, index, slice, arrayLiteral, namedArgument, qualified,
-                pointer, typeof_, vector, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+        case basicType, parameter, absent, break_, continue_, breakTo,
+                continueTo, goto_, gotoDefault, plainName, otherLiteral,
+                string_, dollar, obsoleteType, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, variableRecord,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, return_,
+                comma, assign, conditional, andAnd, with_, orOr, binary, unary,
+                not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, dot, index, slice, arrayLiteral, namedArgument,
+                qualified, pointer, typeof_, vector, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             return Nullable!Named.init;
     }
 }

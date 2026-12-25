@@ -56,6 +56,7 @@ package(snakebite.frontends) struct Parser {
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
         functionLiteral, startsLiteral;
+    import snakebite.frontends.syntax.loops: foreachStatement;
     import snakebite.frontends.syntax.templates: addName, addThis;
     import snakebite.frontends.syntax.types:
         basicPart, basicSuffixes, basicTypeOf, bracketSuffix, dotSuffix,
@@ -478,6 +479,8 @@ package(snakebite.frontends) struct Parser {
         _nodes.close(branch);
     }
 
+    private enum EndsAtBreak : bool { no, yes }
+
     // Where a statement is.
     private enum Place {
         // Between other statements.
@@ -514,7 +517,7 @@ package(snakebite.frontends) struct Parser {
         if (!token.isKeyword)
             return startsVariable
                 ? variablesIn(place)
-                : expressionStatement;
+                : expressionStatement(place);
 
         with (Keyword) switch (token.keyword) {
             case if_: return ifStatement;
@@ -525,9 +528,21 @@ package(snakebite.frontends) struct Parser {
             case return_: return returnStatement;
             case break_: return jumpStatement(Node.Kind.break_);
             case continue_: return jumpStatement(Node.Kind.continue_);
+            case goto_: return gotoStatement;
+            case switch_: return switchStatement(Node.Kind.switch_);
+            case final_:
+                if (peek != Keyword.switch_)
+                    break;
+                advance;
+                return switchStatement(Node.Kind.finalSwitch);
+            case case_: return caseStatement(place);
+            case default_: return defaultStatement(place);
+            case foreach_: return foreachStatement(this, Node.Kind.foreach_);
+            case foreach_reverse_:
+                return foreachStatement(this, Node.Kind.foreachReverse);
             case assert_: return assertStatement;
             case true_, false_, cast_, is_, null_, __traits_, ref_, this_:
-                return expressionStatement;
+                return expressionStatement(place);
             case import_:
                 if (peek == Token.Kind.parenOpen)
                     missing("an `import` expression");
@@ -541,7 +556,7 @@ package(snakebite.frontends) struct Parser {
             case typeof_:
                 return startsVariable
                     ? variablesIn(place)
-                    : expressionStatement;
+                    : expressionStatement(place);
             // No statement starts with these.
             case else_, in_: return fail;
             default:
@@ -550,7 +565,7 @@ package(snakebite.frontends) struct Parser {
             // `int(a)` and `int.max` are expressions.
             const next = peek;
             return next == Token.Kind.parenOpen || next == Token.Kind.dot
-                ? expressionStatement
+                ? expressionStatement(place)
                 : variablesIn(place);
         }
         missingStatement;
@@ -936,21 +951,157 @@ package(snakebite.frontends) struct Parser {
     }
 
     private void jumpStatement(in Node.Kind kind) {
-        open(kind);
+        const position = token.start;
         advance;
-        if (token.isName || token == Token.Kind.foreignIdentifier)
-            missing("a jump to a label");
+        if (token.isName || token == Token.Kind.foreignIdentifier) {
+            const isBreak = kind == Node.Kind.break_;
+            jumpToLabel(
+                isBreak ? Node.Kind.breakTo : Node.Kind.continueTo,
+                position,
+            );
+        } else
+            _nodes.add(Node.ofKind(kind), position);
         expect(Token.Kind.semicolon);
     }
 
-    private void expressionStatement() {
+    private void jumpToLabel(in Node.Kind kind, in uint position) {
+        const name = _syntax.nameOf(identifier);
+        _nodes.add(Node.ofJump(kind, name), position);
+    }
+
+    private void gotoStatement() {
+        const position = token.start;
+        advance;
+        if (token == Keyword.default_) {
+            _nodes.add(Node.ofKind(Node.Kind.gotoDefault), position);
+            advance;
+        } else if (accept(Keyword.case_)) {
+            const jump =
+                _nodes.add(Node.ofKind(Node.Kind.gotoCase), position);
+            if (token == Token.Kind.semicolon)
+                absent;
+            else
+                fullExpression!expression;
+            _nodes.close(jump);
+        } else
+            jumpToLabel(Node.Kind.goto_, position);
+        expect(Token.Kind.semicolon);
+    }
+
+    // `name: statement`, at the `:`. The name is an expression statement, whose
+    // node is `statement`: the label takes its place.
+    private void labelStatement(
+        in NodeIndex expression,
+        in IdentifierNumber name,
+        in uint position,
+        in Place place,
+    ) {
+        _nodes.takeBack(expression);
+        const label = _nodes.add(Node.ofKind(Node.Kind.label), position);
+        _nodes.add(Node.ofPlainName(_syntax.nameOf(name)), position);
+        expect(Token.Kind.colon);
+        if (token == Token.Kind.semicolon) {
+            // Also where a `;` alone is no statement.
+            const empty = open(Node.Kind.compound);
+            advance;
+            _nodes.close(empty);
+        } else if (token != Token.Kind.braceClose)
+            nested!statement(place);
+        _nodes.close(label);
+    }
+
+    // A `switch`, at that keyword.
+    private void switchStatement(in Node.Kind kind) {
+        const switch_ = open(kind);
+        advance;
+        condition;
+        scopedStatement;
+        _nodes.close(switch_);
+    }
+
+    // `case a, b:` or `case a: .. case b:`, and the statements after it.
+    private void caseStatement(in Place place) {
+        const case_ = open(Node.Kind.case_);
+        size_t numValues;
+        advance;
+        do {
+            fullExpression!assignment;
+            ++numValues;
+        } while (accept(Token.Kind.comma) && token != Token.Kind.colon);
+        expect(Token.Kind.colon);
+        if (accept(Token.Kind.range)) {
+            if (numValues != 1 || !accept(Keyword.case_))
+                return fail;
+            fullExpression!assignment;
+            expect(Token.Kind.colon);
+            // `auto`: it keeps the rest of the node.
+            auto range = _syntax.node(case_);
+            range.kind = Node.Kind.caseRange;
+            _syntax.setNode(case_, range);
+        }
+        statementsOfCase(place, EndsAtBreak.yes);
+        _nodes.close(case_);
+    }
+
+    private void defaultStatement(in Place place) {
+        const default_ = open(Node.Kind.default_);
+        advance;
+        expect(Token.Kind.colon);
+        statementsOfCase(place, EndsAtBreak.no);
+        _nodes.close(default_);
+    }
+
+    // The statements after `case a:` or `default:`, as one block. D takes the
+    // ones after a `break` as statements of the `switch`, but only for `case`.
+    private void statementsOfCase(in Place place, in EndsAtBreak endsAtBreak) {
+        const outer = _templates.enterBlock;
+        const isConditional = _isConditional;
+        _isConditional = false;
+        const block = open(Node.Kind.compound);
+        if (place == Place.inStatement)
+            nested!statement(Place.inStatement);
+        else
+            while (token != Keyword.case_ && token != Keyword.default_
+                    && token != Token.Kind.braceClose
+                    && token != Token.Kind.end) {
+                const isBreak = token == Keyword.break_;
+                nested!statement(Place.inBlock);
+                if (isBreak && endsAtBreak)
+                    break;
+            }
+        _nodes.close(block);
+        _isConditional = isConditional;
+        _templates.leaveBlock(outer, token.start);
+    }
+
+    // The body of a loop whose variables are in the block that `outer` is
+    // around.
+    package void bodyOfLoop() {
+        scopedStatement;
+    }
+
+    package auto enterBlock() @nogc {
+        return _templates.enterBlock;
+    }
+
+    package void leaveBlock(in TemplateScope.Position outer) {
+        _templates.leaveBlock(outer, token.start);
+    }
+
+    private void expressionStatement(in Place place) {
         const statement = open(Node.Kind.expression);
         const isName = token.isName;
+        const name = token;
         const first = _nodes.next;
         fullExpression!expression;
         const isLoneName = isName && _nodes.next.value == first.value + 1;
         if (isLoneName && token == Token.Kind.colon)
-            missing("a label");
+            return labelStatement(
+                statement,
+                name.identifier,
+                name.start,
+                place,
+            );
         expect(Token.Kind.semicolon);
         _nodes.close(statement);
     }

@@ -490,6 +490,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.rules.lifetimes: begin, leave;
+    import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.native.value: TypeFacts;
 
@@ -517,7 +518,10 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             elaboration.parameters[function_.firstParameter + i],
         );
 
-    scope(exit) elaboration.lives.truncate(reading.firstLive);
+    scope(exit) {
+        elaboration.lives.truncate(reading.firstLive);
+        reading.endFunction;
+    }
     // The first parameter ends first.
     foreach_reverse (i; 0 .. function_.numParameters) {
         const parameter =
@@ -535,6 +539,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     reading.isOfConstructor = isInConstructor(reading);
 
     const flow = statement(reading, reading.body_);
+    endJumps(reading);
     checkFieldsSet(
         reading,
         reading.source.template_(template_).calledWith,
@@ -639,6 +644,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     import snakebite.frontends.rules.calls: takesArgument;
     import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.nocode: NoCode;
+    import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
@@ -697,6 +703,8 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     }
 
     const flow = statement(reading, inner.bodyOf(template_));
+    endJumps(reading);
+    reading.endFunction;
     const isVoid = reading.findings.returnType.isNull;
     if (!isVoid && flow.assumed.falls
             && !reading.findings.returnType.get.isAny(BasicType.void_))

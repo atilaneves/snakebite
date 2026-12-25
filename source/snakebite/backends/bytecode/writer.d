@@ -865,6 +865,11 @@ package(snakebite) struct CodeWriter {
         }
     }
 
+    // The next instruction, to which jumps can go that come later.
+    package(snakebite) size_t targetHere() @safe @nogc nothrow pure {
+        return _lastTarget = numInstructions;
+    }
+
     // As above, for the next instruction as the target.
     package(snakebite) void resolveHere(ref PendingJumps pending) {
         resolve(pending, numInstructions);

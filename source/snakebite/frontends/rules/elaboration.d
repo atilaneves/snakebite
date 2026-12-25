@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
@@ -13,6 +14,7 @@ import snakebite.frontends.rules.instances:
 import snakebite.frontends.rules.meanings:
     FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
     VariableIndex;
+import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.column: Column;
@@ -135,6 +137,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the functions that the rules are reading have to destroy, the
     // innermost last.
     package Column!Live lives;
+    // Of the functions that the rules are reading, the innermost last.
+    package Column!Target targets;
+    package Column!Label labels;
+    package Column!Goto gotos;
+    package Column!Switch switches;
+    package Column!Case cases;
+    package Column!CaseJump caseJumps;
     // The `with` statements that the rules are reading, the innermost last.
     package Column!With withs;
     // The attributes of the function or the function literal that the rules are

@@ -34,6 +34,7 @@ public enum DruntimeHook {
     newArrayUninitialized,
     newArrayZeroed,
     newArrayInitialized,
+    switchError,
 }
 
 
@@ -102,6 +103,18 @@ private immutable Register[5] _assertMessageRegisters = [
     Register(Register.Kind.pointer, 8),
     Register(Register.Kind.unsigned, 4),
 ];
+
+// `core.exception.__switch_errorT(string file, size_t line)`: the `SwitchError`
+// of a `final switch` with no case for its value.
+private immutable Register[3] _switchErrorRegisters = [
+    Register(Register.Kind.unsigned, 8),
+    Register(Register.Kind.pointer, 8),
+    Register(Register.Kind.unsigned, 8),
+];
+
+// druntime always has this instance of the template.
+private immutable string _switchErrorSymbol =
+    imported!"core.exception".__switch_errorT!().mangleof;
 
 // The C runtime's `__assert_fail(const char* assertion, const char* file,
 // uint line, const char* function)` that `-checkaction=C` calls. It is not
@@ -210,6 +223,8 @@ public DruntimeHookSpec specOf(in DruntimeHook hook) @safe @nogc nothrow pure {
             return newArraySpec("_d_newarrayT");
         case newArrayInitialized:
             return newArraySpec("_d_newarrayiT");
+        case switchError:
+            return DruntimeHookSpec(_switchErrorSymbol, _switchErrorRegisters);
     }
 }
 

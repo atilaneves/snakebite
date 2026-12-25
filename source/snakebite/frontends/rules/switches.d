@@ -1,0 +1,436 @@
+module snakebite.frontends.rules.switches;
+
+
+private:
+
+
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.jumps: endTarget, jumping, startTarget;
+import snakebite.frontends.rules.lifetimes: leave;
+import snakebite.frontends.rules.statements: beginExpression, Exits, Flow,
+    flowSince, statement;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, CaseRangeParts, Node, SwitchParts;
+
+
+// A `switch` whose body the rules are reading.
+package struct Switch {
+    // Of the value, after D promotes it. The values of the cases have it too.
+    package Type type;
+    package bool isFinal;
+    package bool hasDefault;
+    // The first instruction after `default:`.
+    package size_t defaultPlace;
+    package CodeWriter.PendingJumps toDefault;
+    // Of `goto case;`, which goes to the next case.
+    package CodeWriter.PendingJumps toNext;
+    package bool awaitsNext;
+    // The first ones in `Elaboration.cases` and `Elaboration.caseJumps`.
+    package uint firstCase;
+    package uint firstJump;
+    // See `Visible.lastInitialized`.
+    package uint lastInitialized;
+    package uint firstLive;
+    // As in `Reading`, for the body.
+    package uint numBranches;
+    // Whether the code of it is written.
+    package bool isWritten;
+}
+
+
+package struct Case {
+    package ulong value;
+    // The first instruction after it.
+    package size_t place;
+}
+
+
+// A `goto case value;`.
+package struct CaseJump {
+    package ulong value;
+    package CodeWriter.PendingJumps jump;
+}
+
+
+// Reads the `switch` at `node`. A case is known only when its text is read, so
+// the tests of the value come after the body.
+package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.expressions: anyOperand, castTo;
+    import snakebite.frontends.rules.lifetimes: endExpression;
+    import snakebite.frontends.rules.types: promoted;
+
+    const parts = reading.parts!SwitchParts(node);
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const start = reading.mark;
+    beginExpression(reading);
+    const own = anyOperand(reading, parts.condition);
+    if (reading.isInvalid)
+        return Flow.init;
+    if (!own.isInteger || own.type.isAny(BasicType.void_))
+        reading.notImplemented(
+            parts.condition,
+            "a `switch` on a value that is not an integer",
+        );
+    const type = own.basic.promoted;
+    const value = type == own.basic ? own : castTo(reading, own, type);
+    const place = reading.reserveVariable(reading.factsOf(value.type));
+    reading.store(value, place);
+    endExpression(reading, reading.firstTemporary, node);
+    // `auto`: it gets the exits of the body.
+    auto result = flowSince(reading, start);
+
+    const isFinal = reading.node(node).kind == Node.Kind.finalSwitch;
+    const target = startTarget(reading, /*isLoop*/ false);
+    CodeWriter.PendingJumps toTests;
+    reading.addPending(toTests, reading.jump);
+    const index = elaboration.switches.length;
+    const numOuter = elaboration.targets[target].firstLive;
+    elaboration.switches.put(Switch(
+        type: value.type,
+        isFinal: isFinal,
+        firstCase: elaboration.cases.length,
+        firstJump: elaboration.caseJumps.length,
+        lastInitialized: reading.visible.lastInitialized,
+        firstLive: numOuter,
+        numBranches: reading.numBranches,
+        isWritten: reading.isWritten,
+    ));
+    // `auto`: a `break` adds to it.
+    auto flow = statement(reading, parts.body_);
+    if (reading.isInvalid)
+        return Flow.init;
+    // `auto`: it loses its jumps.
+    auto switch_ = &elaboration.switches[index];
+    // D refuses a `goto case;` with no case after it, and a `switch` with no
+    // `default`.
+    if (switch_.awaitsNext || switch_.hasDefault == isFinal
+            || (isFinal && !hasEachMember(reading, own.type, *switch_))
+            || !resolveCaseJumps(reading, *switch_)) {
+        reading.invalid;
+        return Flow.init;
+    }
+    if (flow.possible.falls)
+        breakAtEnd(reading, target);
+    reading.resolveHere(toTests);
+    // `auto`: it gets the type.
+    auto stored = Value.ofStorage(place, value.type);
+    writeTests(reading, stored, *switch_);
+    if (isFinal)
+        failSwitch(reading, node);
+    else
+        reading.resolve(switch_.toDefault, switch_.defaultPlace);
+    elaboration.cases.truncate(switch_.firstCase);
+    elaboration.caseJumps.truncate(switch_.firstJump);
+    elaboration.switches.truncate(index);
+
+    flow.possible.falls = endTarget(reading, target);
+    // For dmd, a `break` with a label does not end the `switch`.
+    flow.assumed.falls = flow.assumed.falls || flow.assumed.breaks;
+    flow.assumed.breaks = false;
+    if (isFinal) {
+        flow.possible.leaves = true;
+        flow.assumed.leaves = true;
+    }
+    result.follow(flow);
+    return result;
+}
+
+
+// The last statement of the body goes to the end of the `switch`.
+private void breakAtEnd(Reading)(ref Reading reading, in uint target) {
+    // `auto`: it gets the jump.
+    auto ended = &reading.elaboration.targets[target];
+    reading.addPending(ended.breaks, reading.jump);
+    ended.isBroken = true;
+}
+
+
+// Whether the `final switch` has a case for each member of the enum `type`.
+// Another type has no members.
+private bool hasEachMember(Reading)(
+    ref Reading reading,
+    in Type type,
+    in Switch switch_,
+) {
+    import snakebite.frontends.rules.enums: hasOnly;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(type) != TypeTable.Kind.enum_)
+        return true;
+    return hasOnly(*elaboration, type, (in ulong value) {
+        foreach (each; switch_.firstCase .. elaboration.cases.length)
+            if (elaboration.cases[each].value == value)
+                return true;
+        return false;
+    });
+}
+
+
+// Gives each `goto case value;` its target. D also takes a case of a `switch`
+// around this one. False when there is none.
+private bool resolveCaseJumps(Reading)(
+    ref Reading reading,
+    in Switch switch_,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    Lnext:
+    foreach (index; switch_.firstJump .. elaboration.caseJumps.length) {
+        // `auto`: it loses its jump.
+        auto jump = &elaboration.caseJumps[index];
+        foreach (each; switch_.firstCase .. elaboration.cases.length) {
+            if (elaboration.cases[each].value != jump.value)
+                continue;
+            reading.resolve(jump.jump, elaboration.cases[each].place);
+            continue Lnext;
+        }
+        return false;
+    }
+    return true;
+}
+
+
+// Writes the jumps from the value of the `switch`, the variable `value`, to its
+// cases, and one to its default.
+private void writeTests(Reading)(
+    ref Reading reading,
+    in Value value,
+    ref Switch switch_,
+) {
+    static if (Reading.hasCode) {
+        import snakebite.backends.bytecode.vm: CompareKind, Comparison;
+
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const width = reading.factsOf(value.type).size;
+        foreach (index; switch_.firstCase .. elaboration.cases.length) {
+            const case_ = elaboration.cases[index];
+            const wanted = Value.ofConstant(case_.value, value.basic);
+            CodeWriter.PendingJumps toCase;
+            reading.addPending(toCase, reading.branchOnComparison(
+                Comparison.equal,
+                CompareKind.unsigned,
+                /*jumpWhen*/ true,
+                value.place,
+                reading.constantOf(wanted),
+                width,
+            ));
+            reading.resolve(toCase, case_.place);
+        }
+        if (!switch_.isFinal)
+            reading.addPending(switch_.toDefault, reading.jump);
+    }
+}
+
+
+// Calls what D calls when no case of the `final switch` at `node` has the
+// value.
+private void failSwitch(Reading)(ref Reading reading, in NodeIndex node) {
+    static if (Reading.hasCode) {
+        import snakebite.backends.bytecode.vm: Arg, discardResult;
+        import snakebite.language.call.druntimehook: DruntimeHook;
+        import snakebite.native.value: TypeFacts;
+
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        enum numArguments = 3;
+        // `auto`: it gets its items.
+        auto arguments = elaboration.arguments(numArguments);
+        const length = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadWord(
+            length,
+            elaboration.fileNameOf(reading.source).length,
+        );
+        const fileName = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadFixedAddress(
+            fileName,
+            elaboration.fileNameAddress(reading.source.module_),
+        );
+        const line = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadWord(line, elaboration.lineOf(reading.source, node));
+        foreach (i, place; [length, fileName, line])
+            arguments[i] = Arg(place, /*offset*/ 0, size_t.sizeof);
+        reading.callNative(
+            elaboration.planOf(DruntimeHook.switchError),
+            arguments,
+            /*returnWidth*/ 0,
+            discardResult,
+        );
+    }
+}
+
+
+// `case a, b:`, `case a: .. case b:` or `default:`, and the statements after
+// it.
+package Flow caseStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.switches.length == reading.firstSwitch) {
+        reading.invalid;
+        return Flow.init;
+    }
+    const index = elaboration.switches.length - 1;
+    const kind = reading.node(node).kind;
+    const switch_ = elaboration.switches[index];
+    // D: "`switch` skips declaration of variable".
+    if (reading.visible.lastInitialized > switch_.lastInitialized
+            || (switch_.isFinal && kind != Node.Kind.case_)) {
+        reading.invalid;
+        return Flow.init;
+    }
+    if (reading.numBranches != switch_.numBranches
+            || reading.isWritten != switch_.isWritten
+            || elaboration.lives.length != switch_.firstLive)
+        reading.notImplemented(
+            node,
+            "a case in a statement in the body of a `switch`",
+        );
+    const place = reading.targetHere;
+    // `auto`: a loop goes over it.
+    auto children = reading.children(node);
+    // `auto`: as `children`.
+    auto body_ = children.front;
+    if (kind == Node.Kind.default_) {
+        if (switch_.hasDefault) {
+            reading.invalid;
+            return Flow.init;
+        }
+        elaboration.switches[index].hasDefault = true;
+        elaboration.switches[index].defaultPlace = place;
+    } else if (kind == Node.Kind.caseRange) {
+        const parts = reading.parts!CaseRangeParts(node);
+        addRange(reading, parts, switch_, place);
+        body_ = parts.body_;
+    } else
+        for (; !children.empty; children.popFront) {
+            body_ = children.front;
+            if (reading.node(body_).kind != Node.Kind.compound)
+                addCase(reading, valueAt(reading, body_, switch_), place);
+        }
+    if (reading.isInvalid)
+        return Flow.init;
+    if (kind != Node.Kind.default_) {
+        // `auto`: it loses its jumps.
+        auto changed = &elaboration.switches[index];
+        reading.resolve(changed.toNext, place);
+        changed.awaitsNext = false;
+    }
+    return statement(reading, body_);
+}
+
+
+// The bits of the value at `node` of a case.
+private ulong valueAt(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Switch switch_,
+) {
+    import snakebite.frontends.rules.checking: convertedMeaningAt;
+
+    if (reading.isInvalid)
+        return 0;
+    const value = convertedMeaningAt(
+        *reading.elaboration,
+        reading.source,
+        node,
+        switch_.type,
+    );
+    if (value.isValue)
+        return reading.elaboration.valueOf(value).bits;
+    reading.invalid;
+    return 0;
+}
+
+
+private void addCase(Reading)(
+    ref Reading reading,
+    in ulong value,
+    in size_t place,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (reading.isInvalid)
+        return;
+    const innermost = elaboration.switches.length - 1;
+    const first = elaboration.switches[innermost].firstCase;
+    foreach (index; first .. elaboration.cases.length)
+        // D: "duplicate `case`".
+        if (elaboration.cases[index].value == value) {
+            reading.invalid;
+            return;
+        }
+    elaboration.cases.put(Case(value, place));
+}
+
+
+private void addRange(Reading)(
+    ref Reading reading,
+    in CaseRangeParts parts,
+    in Switch switch_,
+    in size_t place,
+) {
+    import snakebite.frontends.rules.types: factsOf;
+
+    const first = valueAt(reading, parts.first, switch_);
+    const last = valueAt(reading, parts.last, switch_);
+    const isUnsigned = switch_.type.basicOfValues.factsOf.isUnsigned;
+    const isEmpty = isUnsigned
+        ? first > last
+        : cast(long) first > cast(long) last;
+    // The limit is one of dmd.
+    enum maxDistance = 256;
+    if (reading.isInvalid || isEmpty || last - first > maxDistance) {
+        reading.invalid;
+        return;
+    }
+    foreach (distance; 0 .. last - first + 1)
+        addCase(reading, first + distance, place);
+}
+
+
+// `goto case;`, `goto case value;` or `goto default;`.
+package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.checking: convertedMeaningAt;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isDefault = reading.node(node).kind == Node.Kind.gotoDefault;
+    if (elaboration.switches.length == reading.firstSwitch) {
+        reading.invalid;
+        return Flow.init;
+    }
+    const index = elaboration.switches.length - 1;
+    if (isDefault && elaboration.switches[index].isFinal) {
+        reading.invalid;
+        return Flow.init;
+    }
+    const isReached =
+        reading.isWritten == elaboration.switches[index].isWritten;
+    leave(reading, elaboration.switches[index].firstLive);
+    const jump = reading.jump;
+    // `auto`: it gets the jump.
+    auto switch_ = &elaboration.switches[index];
+    if (isDefault) {
+        if (isReached)
+            reading.addPending(switch_.toDefault, jump);
+        return jumping;
+    }
+    const valueNode = reading.firstChild(node);
+    if (reading.isAbsent(valueNode)) {
+        switch_.awaitsNext = true;
+        if (isReached)
+            reading.addPending(switch_.toNext, jump);
+        return jumping;
+    }
+    // `auto`: it gets the jump.
+    auto wanted = CaseJump(valueAt(reading, valueNode, *switch_));
+    if (isReached)
+        reading.addPending(wanted.jump, jump);
+    elaboration.caseJumps.put(wanted);
+    return jumping;
+}

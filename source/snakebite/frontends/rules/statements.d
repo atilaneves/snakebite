@@ -12,7 +12,6 @@ import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.lifetimes: begin, construct, endExpression,
     endScope, hasLifetime, isReturnedVariable, leave;
 import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.reading: Loop;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -32,17 +31,21 @@ package struct Exits {
     // Out of the function, with a `return` or an exception, or out of the
     // program.
     package bool leaves;
+    // To a label or a case. It is for dmd only, and says nothing of where the
+    // path goes.
+    package bool jumps;
 
-    private void add(in Exits other) @safe @nogc nothrow pure {
+    package void add(in Exits other) @safe @nogc nothrow pure {
         falls = falls || other.falls;
         breaks = breaks || other.breaks;
         continues = continues || other.continues;
         leaves = leaves || other.leaves;
+        jumps = jumps || other.jumps;
     }
 
     // These are the exits of the statements up to now. Another one, with the
     // exits `next`, comes after them.
-    private void follow(in Exits next) @safe @nogc nothrow pure {
+    package void follow(in Exits next) @safe @nogc nothrow pure {
         if (!falls)
             return;
         falls = false;
@@ -51,10 +54,12 @@ package struct Exits {
 
     // The exits of a loop that tests its condition first, whose truth is
     // `truth`. These are the exits of its body.
-    private Exits ofLoop(in Truth truth) const @safe @nogc nothrow pure {
+    package Exits ofLoop(in Truth truth) const @safe @nogc nothrow pure {
         return Exits(
-            falls: truth != Truth.alwaysTrue || breaks,
+            // dmd does not look where a jump goes.
+            falls: truth != Truth.alwaysTrue || breaks || jumps,
             leaves: leaves,
+            jumps: jumps,
         );
     }
 }
@@ -68,7 +73,7 @@ package struct Flow {
     // of the possible ones can be missing: see `exitsOfDo`.
     package Exits assumed;
 
-    private static Flow of(in Exits exits) @safe @nogc nothrow pure {
+    package static Flow of(in Exits exits) @safe @nogc nothrow pure {
         return Flow(exits, exits);
     }
 
@@ -111,6 +116,9 @@ package Flow flowSince(Reading)(
 package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.declarations: declareOne;
+    import snakebite.frontends.rules.jumps:
+        endBlock, gotoStatement, labelStatement, leaveTarget;
+    import snakebite.frontends.rules.switches: caseStatement, gotoInSwitch;
     import snakebite.frontends.rules.withs: withStatement;
     import std.conv: text;
 
@@ -121,8 +129,10 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     final switch (kind) with (Node.Kind) {
         case compound: {
             const first = reading.elaboration.lives.length;
+            const visible = reading.visible;
             const flow = compoundStatement(reading, node);
             endScope(reading, first, flow.possible.falls);
+            endBlock(reading, visible);
             return flow;
         }
         case variable, uninitialized:
@@ -136,6 +146,9 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 staticVariable, staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
+            // D permits a `goto` to skip the last one of these.
+            if (kind == staticVariable || kind == enumConstant)
+                reading.visible.last = 0;
             return Flow.of(falling);
         case missing:
             reading.elaboration.stopAt(reading.source, node);
@@ -147,7 +160,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return flowSince(reading, start);
         case with_:
             return withStatement(reading, node);
-        case if_, while_, do_, for_: {
+        case if_, while_, do_, for_, switch_, finalSwitch, foreach_,
+                foreachReverse: {
             ++reading.numBranches;
             scope(exit) --reading.numBranches;
             return branchingStatement(reading, node, kind);
@@ -156,21 +170,16 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             returnStatement(reading, node);
             enum leaving = Exits(leaves: true);
             return Flow.of(leaving);
-        case break_, continue_: {
-            if (!reading.loop.isNull)
-                leave(reading, reading.loop.get.firstLive);
-            if (reading.loop.isNull)
-                reading.invalid;
-            else if (kind == break_)
-                reading.addPending(reading.loop.get.breaks, reading.jump);
-            else
-                reading.addPending(reading.loop.get.continues, reading.jump);
-            const exits = Exits(
-                breaks: kind == break_,
-                continues: kind == continue_,
-            );
-            return Flow.of(exits);
-        }
+        case break_, continue_, breakTo, continueTo:
+            return leaveTarget(reading, node);
+        case goto_:
+            return gotoStatement(reading, node);
+        case label:
+            return labelStatement(reading, node);
+        case case_, caseRange, default_:
+            return caseStatement(reading, node);
+        case gotoCase, gotoDefault:
+            return gotoInSwitch(reading, node);
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
@@ -191,8 +200,15 @@ private Flow branchingStatement(Reading)(
     in NodeIndex node,
     in Node.Kind kind,
 ) {
+    import snakebite.frontends.rules.loops: foreachStatement;
+    import snakebite.frontends.rules.switches: switchStatement;
+
     if (kind == Node.Kind.if_)
         return ifStatement(reading, node);
+    if (kind == Node.Kind.switch_ || kind == Node.Kind.finalSwitch)
+        return switchStatement(reading, node);
+    if (kind == Node.Kind.foreach_ || kind == Node.Kind.foreachReverse)
+        return foreachStatement(reading, node);
     if (kind == Node.Kind.while_)
         return whileStatement(reading, node);
     return kind == Node.Kind.do_
@@ -213,18 +229,96 @@ private Flow compoundStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.jumps: hasEntry;
+
     // `auto`: the statements change it.
     auto result = Flow.of(falling);
-    // `auto`: the loop takes the children from it.
-    auto children = reading.children(node);
-    for (; !children.empty && result.possible.falls; children.popFront)
-        result.follow(statement(reading, children.front));
-    if (!children.empty)
-        reading.readUnreachable({
-            foreach (child; children)
-                statement(reading, child);
-        });
+    // `auto`: each statement is the one before the next one.
+    auto before = NodeIndex.init;
+    foreach (child; reading.children(node)) {
+        if (!before.isNone && result.assumed.falls)
+            checkFallThrough(reading, before, child);
+        before = child;
+        const isEntered = (!result.possible.falls || !result.assumed.falls)
+            && hasEntry(reading, child);
+        if (isEntered) {
+            result.possible.falls = true;
+            result.assumed.falls = true;
+        }
+        Flow next;
+        if (result.possible.falls)
+            next = statement(reading, child);
+        else {
+            reading.readUnreachable({ next = statement(reading, child); });
+            next.possible = Exits.init;
+        }
+        result.follow(next);
+    }
     return result;
+}
+
+
+// D refuses a path from a case with statements to the next one. `before` and
+// `next` are statements in a block, and a path goes from the first one to the
+// second one.
+private void checkFallThrough(Reading)(
+    ref Reading reading,
+    in NodeIndex before,
+    in NodeIndex next,
+) {
+    if (!isCase(reading.node(next).kind))
+        return;
+    // Not `auto`, which is `const` here: it goes to the last statement in each
+    // block.
+    NodeIndex last = before;
+    while (reading.node(last).kind == Node.Kind.compound) {
+        // `auto`: a loop goes over it.
+        auto children = reading.children(last);
+        if (children.empty)
+            return;
+        foreach (child; children)
+            last = child;
+    }
+    if (!isCase(reading.node(last).kind))
+        return;
+    foreach (child; reading.children(last))
+        if (reading.node(child).kind == Node.Kind.compound
+                && hasCode(reading, child))
+            reading.invalid;
+}
+
+
+private bool isCase(in Node.Kind kind) @safe @nogc nothrow pure {
+    return kind == Node.Kind.case_ || kind == Node.Kind.caseRange
+        || kind == Node.Kind.default_;
+}
+
+
+// Whether dmd says that the statement at `node` does something.
+private bool hasCode(Reading)(ref Reading reading, in NodeIndex node) {
+    import std.algorithm.searching: any;
+
+    const kind = reading.node(node).kind;
+    if (isCase(kind)) {
+        // Its values do nothing.
+        // Not `auto`, which is `const` here: the loop changes it.
+        NodeIndex body_;
+        foreach (child; reading.children(node))
+            body_ = child;
+        return hasCode(reading, body_);
+    }
+    const isBlock =
+        kind == Node.Kind.compound || kind == Node.Kind.label;
+    if (kind == Node.Kind.plainName)
+        // The name of a label.
+        return false;
+    if (isBlock)
+        return reading.children(node)
+            .any!(child => hasCode(reading, child));
+    with (Node.Kind)
+        return kind != alias_ && kind != enumConstant && kind != enumType
+            && kind != importedName && kind != template_ && kind != aggregate
+            && kind != staticVariable;
 }
 
 
@@ -338,6 +432,8 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const local = reading.elaboration.addLocal(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
+    const isInitialized = item.kind != Node.Kind.uninitialized;
+    reading.addVariable(isInitialized);
 }
 
 
@@ -558,24 +654,6 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// Reads the statement at `node`, the body of `loop`, which gets the jumps out
-// of it.
-private Flow loopBody(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    ref Loop loop,
-) {
-    // `auto`: it goes back into the reading.
-    auto outer = reading.loop;
-    loop.firstLive = reading.elaboration.lives.length;
-    reading.loop = loop;
-    const flow = statement(reading, node);
-    loop = reading.loop.get;
-    reading.loop = outer;
-    return flow;
-}
-
-
 private Flow whileStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!WhileParts(node);
     return loopWithTest(
@@ -588,8 +666,12 @@ private Flow whileStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.jumps: endBlock;
+
     const parts = reading.parts!ForParts(node);
     const firstLive = reading.elaboration.lives.length;
+    const visible = reading.visible;
+    const label = reading.takeLabel;
     // `auto`: the loop comes after it.
     auto result = Flow.of(falling);
     if (!reading.isAbsent(parts.initializer)) {
@@ -600,6 +682,7 @@ private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
                 "a `for` whose first statement does not end",
             );
     }
+    reading.label = label;
     const increment = reading.isAbsent(parts.increment)
         ? NodeIndex.init
         : parts.increment;
@@ -607,6 +690,7 @@ private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
         loopWithTest(reading, parts.condition, increment, parts.body_),
     );
     endScope(reading, firstLive, result.possible.falls);
+    endBlock(reading, visible);
     return result;
 }
 
@@ -620,9 +704,13 @@ private Flow loopWithTest(Reading)(
     in NodeIndex increment,
     in NodeIndex body_,
 ) {
-    Loop loop;
+    import snakebite.frontends.rules.jumps:
+        endTarget, resolveContinues, startTarget;
+
+    const target = startTarget(reading, /*isLoop*/ true);
     const start = reading.numInstructions;
     const beforeCondition = reading.mark;
+    CodeWriter.PendingJumps toEnd;
     beginExpression(reading);
     const truth = reading.isAbsent(condition)
         ? Truth.alwaysTrue
@@ -630,7 +718,7 @@ private Flow loopWithTest(Reading)(
             reading,
             condition,
             /*jumpWhen*/ false,
-            loop.breaks,
+            toEnd,
             ConditionOf.loop,
         ).truth;
     // `auto`: the parts of the loop add to it.
@@ -648,9 +736,9 @@ private Flow loopWithTest(Reading)(
             flow.addThrow;
     }
     void iterate() {
-        flow = loopBody(reading, body_, loop);
-        const isRepeated = flow.possible.falls || flow.possible.continues;
-        reading.resolveHere(loop.continues);
+        flow = statement(reading, body_);
+        const isContinued = resolveContinues(reading, target);
+        const isRepeated = flow.possible.falls || isContinued;
         // D permits an increment that does nothing.
         if (!increment.isNone && isRepeated)
             readIncrement;
@@ -663,7 +751,8 @@ private Flow loopWithTest(Reading)(
         reading.readUnreachable(&iterate);
     else
         iterate;
-    reading.resolveHere(loop.breaks);
+    reading.resolveHere(toEnd);
+    flow.possible.breaks = endTarget(reading, target);
     if (truth == Truth.alwaysFalse)
         return result;
     const loopFlow = Flow(
@@ -676,12 +765,15 @@ private Flow loopWithTest(Reading)(
 
 
 private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.jumps:
+        endTarget, resolveContinues, startTarget;
+
     const parts = reading.parts!DoParts(node);
 
-    Loop loop;
+    const target = startTarget(reading, /*isLoop*/ true);
     const start = reading.numInstructions;
-    const flow = loopBody(reading, parts.body_, loop);
-    reading.resolveHere(loop.continues);
+    const flow = statement(reading, parts.body_);
+    const isContinued = resolveContinues(reading, target);
 
     CodeWriter.PendingJumps again;
     Truth truth;
@@ -698,7 +790,7 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
         ).truth;
         canThrow = reading.canThrowSince(beforeCondition);
     }
-    const isTested = flow.possible.falls || flow.possible.continues;
+    const isTested = flow.possible.falls || isContinued;
     if (isTested)
         readCondition;
     else {
@@ -708,9 +800,9 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (isTested && truth == Truth.alwaysTrue)
         reading.jump(start);
     reading.resolve(again, start);
-    reading.resolveHere(loop.breaks);
+    const isBroken = endTarget(reading, target);
     const possible = Exits(
-        falls: flow.possible.breaks || (isTested && truth != Truth.alwaysTrue),
+        falls: isBroken || (isTested && truth != Truth.alwaysTrue),
         leaves: flow.possible.leaves || (isTested && canThrow),
     );
     return Flow(possible, exitsOfDo(flow.assumed, truth, canThrow));
@@ -735,6 +827,7 @@ private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
     return Exits(
         falls: isTested && (truth != Truth.alwaysTrue || body_.breaks),
         leaves: body_.leaves || (isTested && canThrow),
+        jumps: body_.jumps,
     );
 }
 

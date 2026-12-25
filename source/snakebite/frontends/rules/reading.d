@@ -7,23 +7,15 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Findings;
+import snakebite.frontends.rules.jumps: Visible;
 import snakebite.frontends.rules.meanings: FunctionIndex;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
-
-
-// The jumps that leave a loop, or go to its next iteration.
-package struct Loop {
-    package CodeWriter.PendingJumps breaks;
-    package CodeWriter.PendingJumps continues;
-    // The first variable in `Elaboration.lives` that is in the loop.
-    package uint firstLive;
-}
 
 
 // The fields of `this` that a constructor gave a first value up to a place. It
@@ -118,8 +110,20 @@ package struct Reading(Lookup, Writer) {
     // Where the value of the next expression goes, or null: a literal is made
     // there.
     package CodeWriter.Destination wanted;
-    // The innermost loop, when the statement is in one.
-    package Nullable!Loop loop;
+    // The first loop or `switch` of the function in `Elaboration.targets`, and
+    // as this for the labels, for the `goto`s and for the `switch` statements.
+    package uint firstTarget;
+    package uint firstLabel;
+    package uint firstGoto;
+    package uint firstSwitch;
+    // The label of the statement that comes next, or none.
+    package IdentifierNumber label;
+    package Visible visible;
+    // How many variables the function declared up to now.
+    private uint _numVariables;
+    // How many of `Elaboration.targets` are around the innermost part that no
+    // path reaches, or `uint.max` when the position is in no such part.
+    private uint _firstUnreached = uint.max;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
     // The first parameter or variable of the function in `Elaboration.lives`.
@@ -162,6 +166,10 @@ package struct Reading(Lookup, Writer) {
         this.source = source;
         this.writer = writer;
         firstLive = firstTemporary = elaboration.lives.length;
+        firstTarget = elaboration.targets.length;
+        firstLabel = elaboration.labels.length;
+        firstGoto = elaboration.gotos.length;
+        firstSwitch = elaboration.switches.length;
     }
 
     // Whether the program can skip the expression at the position when it runs
@@ -173,6 +181,46 @@ package struct Reading(Lookup, Writer) {
     // Whether the full expression up to now has values to destroy.
     package bool hasTemporaries() const @safe @nogc nothrow pure {
         return _elaboration.lives.length != firstTemporary;
+    }
+
+    // Whether the position is in a loop or in a `switch`.
+    package bool isInTarget() const @safe @nogc nothrow pure {
+        return _elaboration.targets.length != firstTarget;
+    }
+
+    // Whether the code at the position stays: `readUnreachable` takes back the
+    // other one.
+    package bool isWritten() const @safe @nogc nothrow pure {
+        return _firstUnreached == uint.max;
+    }
+
+    // Whether a jump at the position to the end of the loop or the `switch`
+    // `target` stays.
+    package bool isReached(in uint target) const @safe @nogc nothrow pure {
+        return target >= _firstUnreached || isWritten;
+    }
+
+    // Takes the label, which is for one statement only.
+    package IdentifierNumber takeLabel() @safe @nogc nothrow pure {
+        const own = label;
+        label = IdentifierNumber.init;
+        return own;
+    }
+
+    // The function gets a variable in its frame. `isInitialized` says whether
+    // it gets a value.
+    package void addVariable(in bool isInitialized) @safe @nogc nothrow pure {
+        visible.last = ++_numVariables;
+        if (isInitialized)
+            visible.lastInitialized = _numVariables;
+    }
+
+    // Takes back what the function has of loops and labels.
+    package void endFunction() {
+        _elaboration.targets.truncate(firstTarget);
+        _elaboration.labels.truncate(firstLabel);
+        _elaboration.gotos.truncate(firstGoto);
+        _elaboration.switches.truncate(firstSwitch);
     }
 
     package Elaboration!Lookup* elaboration() {
@@ -356,11 +404,12 @@ package struct Reading(Lookup, Writer) {
     // its code is taken back.
     package void readUnreachable(Read)(scope Read read) {
         const start = mark;
-        // `auto`: it goes back into the reading.
-        auto outer = loop;
+        const outer = _firstUnreached;
+        // The jumps to a part that is around this one go away with the code.
+        _firstUnreached = _elaboration.targets.length;
         read();
         discardSince(start);
-        loop = outer;
+        _firstUnreached = outer;
     }
 
     // Reads a part of an expression that dmd drops when it folds the

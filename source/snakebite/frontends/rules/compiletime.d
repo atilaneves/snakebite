@@ -133,13 +133,15 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
 
-        case parameter, plainName, absent, break_, continue_, typeKeyword,
-                templateRecord, importedName, foreachForm, variableRecord,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, with_, return_, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+        case parameter, plainName, absent, break_, continue_, breakTo,
+                continueTo, goto_, gotoDefault, typeKeyword, templateRecord,
+                importedName, foreachForm, variableRecord, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, foreachReverse, with_, return_, alias_,
+                enumConstant, enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
     }
 }
