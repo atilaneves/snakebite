@@ -17,7 +17,7 @@ import snakebite.frontends.rules.operators:
     operandsOf, unified, wordsOf;
 import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
-import snakebite.frontends.rules.types: commonType, factsOf, promoted;
+import snakebite.frontends.rules.types: commonTypeOfArms, factsOf, promoted;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value:
     Assignment, Conversions, Owner, Truth, truthOf, Value;
@@ -690,7 +690,7 @@ private Type choiceType(Reading)(
     if (first.type == second.type)
         return first.type;
     if (first.basic != second.basic)
-        return Type(commonType(first.basic, second.basic));
+        return Type(commonTypeOfArms(first.basic, second.basic));
     final switch (first.basic) with (BasicType) {
         case bool_:
             return Type(bool_);

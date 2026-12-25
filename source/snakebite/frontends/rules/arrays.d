@@ -326,6 +326,11 @@ package Value valueFor(Reading)(
             ? arrayOfSlice(reading, value, type, node)
             : implicitlyConverted(reading, value, type, node);
     }
+    // Not each version of dmd accepts it.
+    const isUncertain = value.type.isAny(BasicType.null_)
+        && conversionOf(*elaboration, value.type, element) == Match.none;
+    if (isUncertain)
+        reading.notImplemented(node, "`null` as a static array");
     const each = reading.settled(
         implicitlyConverted(reading, value, element, node),
     );

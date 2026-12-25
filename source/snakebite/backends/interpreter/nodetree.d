@@ -7644,13 +7644,14 @@ private Node buildTypeidOf(E)(E ev, Expression object, in Scalar scalar) {
 
 private Node buildIdentity(bool negate, E)(E ev, IdentityExp e) {
     import snakebite.language.operators.comparison: identityPlan;
+    import snakebite.language.operators.equality: EqualityPlan;
 
     // `is` compares bits: the plan says how many, and which operands need
     // no compare. The nodes below serve the widths they can carry.
     const plan = identityPlan(e);
-    if (plan.staticArray || plan.skipCompare)
+    if (plan.staticArray || plan.equality.kind == EqualityPlan.Kind.equal)
         return null;
-    if (plan.width == SliceValue.sizeof) {
+    if (plan.equality.size == SliceValue.sizeof) {
         auto left = buildSlice(ev, e.e1);
         auto right = buildSlice(ev, e.e2);
         if (left !is null && right !is null)
@@ -7680,7 +7681,7 @@ private Node buildIdentity(bool negate, E)(E ev, IdentityExp e) {
         return fuse!(build, double, onlyChild, onlyChild)(
             operandOf(l), operandOf(r));
     }
-    switch (plan.width) {
+    switch (plan.equality.size) {
         case float.sizeof: return bits!float(left, right);
         case double.sizeof: return bits!double(left, right);
         default: return null;

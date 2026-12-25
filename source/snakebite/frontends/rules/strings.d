@@ -59,8 +59,9 @@ package Nullable!uint transcoded(Lookup)(
 
 
 package bool isCharacter(in Type type) @safe @nogc nothrow pure {
-    return type.isBasic && type.basic >= BasicType.char_
-        && type.basic <= BasicType.dchar_;
+    import snakebite.frontends.rules.types: isCharacter;
+
+    return type.isBasic && type.basic.isCharacter;
 }
 
 
