@@ -965,7 +965,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opLessThanUnsigned, opLoadBitfield, opLoadIndirect, opMultiply,
         opNegate, opNotEqual, opRangeEnd, opTemporaryArm, opTemporaryArmAddress,
         opTemporaryBegin, opTemporaryEnd, opTemporaryRegister,
-        opTemporarySuspend, opSliceCopy, opSliceFill, opSlicesConform,
+        opTemporarySuspend,
         opStaticAddress, opStaticLoad, opStaticStore,
         opStoreBitfield, opStoreIndirect, opSubtract, opThrow, opZero,
         opTlsAddress, opTlsLoad, opTlsStore;
@@ -3576,11 +3576,11 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         if (plan.kind != FailurePlan.Kind.ignore) {
             const conforms = reserveTemp(sliceFacts);
             emit(&opCopy, conforms, to, arrayValueSize);
-            emit(&opSlicesConform, conforms, from, elementSize);
+            _code.compareSlices(conforms, from, elementSize);
             compileBoundsHook(conforms, BoundsCheck.sliceCopy, null, loc);
         }
 
-        emit(&opSliceCopy, to, from, elementSize);
+        _code.copyElements(to, from, elementSize);
     }
 
     // dmd's `blockAssign` gives `v` the element type, even when the
@@ -3593,7 +3593,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             loadSliceDescriptor(resolvedTarget, typeFacts(target.type));
         const valueOffset = reserveTemp(elementFacts);
         evalInto(expression.e2, valueOffset, elementFacts.size);
-        emit(&opSliceFill, destSliceOffset, valueOffset, elementFacts.size);
+        _code.fillElements(destSliceOffset, valueOffset, elementFacts.size);
     }
 
     // Resolve the target before evaluating the right operand. DMD's

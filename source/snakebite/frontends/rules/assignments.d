@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.arrays: valueFor;
 import snakebite.frontends.rules.expressions:
     anyOperand, castTo, converted, lastOperand;
 import snakebite.frontends.rules.operators:
@@ -156,7 +157,7 @@ package Value assignment(Reading)(
     const target = targetOf(reading, parts.target);
     if (reading.isInvalid)
         return Value.init;
-    const value = converted(reading, parts.value, target.type);
+    const value = valueFor(reading, parts.value, target.type);
     if (reading.isInvalid)
         return Value.init;
     reading.store(value, target.place);

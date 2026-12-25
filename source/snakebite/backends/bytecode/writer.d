@@ -507,6 +507,37 @@ package(snakebite) struct CodeWriter {
         emit(&opArrayEqual, left, right, elementSize);
     }
 
+    // Replaces the slice at `left`, a copy, with the byte that says whether an
+    // assignment of the elements of the slice at `right` to its elements is
+    // valid: they have one length and no common memory.
+    package(snakebite) void compareSlices(
+        in size_t left,
+        in size_t right,
+        in size_t elementSize,
+    ) {
+        emit(&opSlicesConform, left, right, elementSize);
+    }
+
+    // Copies the elements of the slice at `source` to those of the one at
+    // `target`, for which `compareSlices` says yes.
+    package(snakebite) void copyElements(
+        in size_t target,
+        in size_t source,
+        in size_t elementSize,
+    ) {
+        emit(&opSliceCopy, target, source, elementSize);
+    }
+
+    // Copies the `elementSize` bytes at `value` to each element of the slice at
+    // `target`.
+    package(snakebite) void fillElements(
+        in size_t target,
+        in size_t value,
+        in size_t elementSize,
+    ) {
+        emit(&opSliceFill, target, value, elementSize);
+    }
+
     // The place of the bytes at `displacement` after the ones at `place`.
     package(snakebite) static size_t placeAfter(
         in size_t place,

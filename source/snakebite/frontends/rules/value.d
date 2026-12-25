@@ -198,6 +198,8 @@ package(snakebite.frontends) struct Value {
     // can take it. This is the value of a literal with more than one part: D
     // folds the constants of one.
     package bool isNew;
+    // The values that an integer can have, or the lengths that a slice can
+    // have.
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -301,7 +303,7 @@ package(snakebite.frontends) struct Value {
     private static Range rangeOf(in Type type) {
         return type.isBasic && type.basic.isOfFunctions
             ? Range.of(type.basic)
-            : Range.init;
+            : Range.of(BasicType.ulong_);
     }
 
     // A value of `type` that nothing uses and that is no constant.
@@ -332,6 +334,20 @@ package(snakebite.frontends) struct Value {
         value.hasAddress = false;
         value.owner = Owner.other;
         return value;
+    }
+
+    // The same slice, whose length is always `length`.
+    package Value withLength(in ulong length) const {
+        // Not `auto`, which is `const` here: it gets the length.
+        Value value = this;
+        value.range = Range.ofConstant(length, BasicType.ulong_);
+        return value;
+    }
+
+    // Whether the lengths that two slices can have include one that is equal.
+    package bool canHaveLengthOf(in Value other) const {
+        return range.least <= other.range.greatest
+            && other.range.least <= range.greatest;
     }
 
     // The same value when its code is there but nothing uses it.

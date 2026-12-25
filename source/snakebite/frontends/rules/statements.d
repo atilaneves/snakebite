@@ -218,6 +218,7 @@ private void declareVariable(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.arrays: valueFor;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType;
 
@@ -243,7 +244,7 @@ private void declareVariable(Reading)(
         type = reading.elaboration.qualified(value.type, qualifiers.get);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
-        value = converted(reading, parts.initializer, type);
+        value = valueFor(reading, parts.initializer, type);
     if (reading.isInvalid)
         return;
     checkType(reading.elaboration, reading.source, node, type);
@@ -628,6 +629,7 @@ private void returnStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.arrays: valueFor;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType;
 

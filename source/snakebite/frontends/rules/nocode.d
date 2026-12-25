@@ -29,6 +29,7 @@ package struct NoCode {
         "beginFrame", "addDeclared", "loadConstant", "copyValue", "combine",
         "convert", "negate", "complement", "reduceToBool", "reduceToNot",
         "addPending", "resolve", "resolveHere", "compareBytes", "compareElements",
+        "compareSlices", "copyElements", "fillElements",
         "returnValue", "returnVoid",
         "callInWindow", "placeResult", "dropResult", "loadAddress", "loadFixedAddress",
         "loadWord", "loadElementAddress", "checkAssertion",

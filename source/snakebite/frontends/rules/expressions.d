@@ -4,6 +4,7 @@ module snakebite.frontends.rules.expressions;
 private:
 
 
+import snakebite.frontends.rules.arrays: elementsAssignment, literalOf;
 import snakebite.frontends.rules.assignments:
     assignment, compoundAssignment, Kept, step;
 import snakebite.frontends.rules.calls: callValue;
@@ -39,10 +40,14 @@ package Value expression(Reading)(
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
-        case assign:
-            return item.operator == Operator.none
-                ? assignment(reading, node)
-                : compoundAssignment(reading, node);
+        case assign: {
+            if (item.operator != Operator.none)
+                return compoundAssignment(reading, node);
+            const target = reading.node(reading.firstChild(node));
+            return target.kind == slice
+                ? elementsAssignment(reading, node)
+                : assignment(reading, node);
+        }
         case conditional:
             return conditionalValue(reading, node);
         case andAnd, orOr:
@@ -172,6 +177,11 @@ package Value converted(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
+    if (reading.node(node).kind == Node.Kind.arrayLiteral) {
+        const literal = literalOf(reading, node, type);
+        if (!literal.isNull)
+            return literal.get;
+    }
     const value =
         reading.readFolded(node, () => anyOperand(reading, node));
     return implicitlyConverted(reading, value, type, node);

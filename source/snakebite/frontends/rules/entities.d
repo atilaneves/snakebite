@@ -851,7 +851,9 @@ private Value part(Reading)(
     // `auto`: it is a part of the same storage.
     auto part = Value.ofPlace(result, slice.type);
     part.points = slice.points;
-    return part;
+    return first.isConstant && end.isConstant
+        ? part.withLength(end.constant - first.constant)
+        : part;
 }
 
 
@@ -884,5 +886,5 @@ package Value sliceOfArray(Reading)(
     auto slice = Value.ofPlace(place, type);
     // An array with no address is in a temporary of the function.
     slice.points = array.hasAddress ? array.owner : Owner.unknown;
-    return slice;
+    return slice.withLength(elaboration.lengthOf(array.type));
 }
