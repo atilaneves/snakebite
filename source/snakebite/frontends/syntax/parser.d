@@ -722,16 +722,49 @@ package(snakebite.frontends) struct Parser {
         _nodes.close(variable);
     }
 
-    // Whether the text is as `{ a: b }` or `{}`, which gives a struct its
-    // fields. Another block is a function literal.
+    // Whether the text is as `{ a: b }`, which gives a struct its fields.
+    // Another block is a function literal: D looks for a token that only a
+    // statement has.
     private bool startsStructInitializer() {
         if (token != Token.Kind.braceOpen)
             return false;
         // `auto`: `next` moves it.
         auto lexer = lexerAfterToken;
-        const first = lexer.next;
-        return first == Token.Kind.braceClose
-            || (first.isName && lexer.next == Token.Kind.colon);
+        uint numBraces = 1;
+        uint numParentheses;
+        while (numBraces != 0) {
+            const each = lexer.next;
+            const isScope = each == Keyword.scope_ && numParentheses == 0;
+            if (numBraces == 1 && (isScope || isOfStatement(each)))
+                return false;
+            if (each == Token.Kind.end)
+                return true;
+            if (each == Token.Kind.braceOpen)
+                ++numBraces;
+            else if (each == Token.Kind.braceClose)
+                --numBraces;
+            else if (each == Token.Kind.parenOpen)
+                ++numParentheses;
+            else if (each == Token.Kind.parenClose && numParentheses != 0)
+                --numParentheses;
+        }
+        return true;
+    }
+
+    private static bool isOfStatement(in Token token)
+        @safe @nogc nothrow pure
+    {
+        if (!token.isKeyword)
+            return token == Token.Kind.semicolon;
+        // The other keywords are not a set that this function decides on.
+        with (Keyword) switch (token.keyword) {
+            case asm_, class_, debug_, enum_, if_, interface_, pragma_,
+                    struct_, switch_, synchronized_, try_, union_, version_,
+                    while_, with_:
+                return true;
+            default:
+                return false;
+        }
     }
 
     package void absent() {

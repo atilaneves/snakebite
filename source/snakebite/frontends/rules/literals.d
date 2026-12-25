@@ -24,6 +24,7 @@ package Value structLiteral(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates: demandFields, memberOf;
     import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.reading: FieldsSet;
     import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.searching: any;
     import std.range: walkLength;
@@ -58,6 +59,8 @@ package Value structLiteral(Reading)(
     // Not `auto`, which is `const` here: it goes from each field to the next.
     uint index = aggregate.first.value;
     const end = index + aggregate.numFields;
+    FieldsSet given;
+    bool isInOrder = true;
     foreach (argument; arguments) {
         // `auto`: a name takes the place of the whole argument.
         auto valueNode = argument;
@@ -69,22 +72,29 @@ package Value structLiteral(Reading)(
             if (!member.isField)
                 return reading.invalid;
             const field = member.field;
-            // D refuses two values for a field, and these come in an order.
-            if (field.value < index)
-                reading.notImplemented(argument, "fields in another order");
+            isInOrder = isInOrder && field.value >= index;
             index = field.value;
             valueNode = parts.value;
         }
         if (index == end)
             return reading.invalid;
+        if (isNamed) {
+            const number = index - aggregate.first.value;
+            if (number >= FieldsSet.maxNumFields)
+                reading.notImplemented(argument, "so many named fields");
+            // D refuses two values for a field.
+            if (given.hasSome(number))
+                return reading.invalid;
+            given.add(number, /*isCertain*/ true);
+        }
         const points = storeField(reading, type, index++, valueNode, place);
         if (reading.isInvalid)
             return Value.init;
         result.points = result.points.joined(points);
     }
-    // The fields of a union are in one place.
-    if (isNamed && isUnion && reading.hasEffectSince(start))
-        reading.notImplemented(node, "a named field of a union");
+    // D evaluates them in the order of the fields.
+    if (!isInOrder && reading.hasEffectSince(start))
+        reading.notImplemented(node, "named fields in another order");
     return result;
 }
 

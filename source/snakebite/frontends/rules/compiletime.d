@@ -303,7 +303,7 @@ private Meaning typeOf(Lookup)(
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
         case sequence:
-            scope_.notImplemented(node, "the types of a sequence");
+            return typesOf(elaboration, scope_, node, meaning);
         case function_:
             return Meaning(functionType(elaboration, scope_, node));
         case local:
@@ -315,6 +315,31 @@ private Meaning typeOf(Lookup)(
             return type.isNull ? Meaning.invalid : Meaning(type.get);
         }
     }
+}
+
+
+// The types of the items of the sequence `items`, which the expression at
+// `node` has.
+private Meaning typesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning items,
+) {
+    const numItems = elaboration.itemsOf(items).length;
+    const first = elaboration.numHeld;
+    scope(exit) elaboration.releaseFrom(first);
+    foreach (i; 0 .. numItems) {
+        const item = elaboration.itemsOf(items)[i];
+        if (!item.isField && !item.isValue)
+            scope_.notImplemented(node, "the types of a sequence");
+        const type = item.isField
+            ? elaboration.fields[item.field].type
+            : elaboration.valueOf(item).type;
+        elaboration.hold(Meaning(type));
+    }
+    return elaboration
+        .ofSequence(elaboration.heldFrom(first)[0 .. numItems]);
 }
 
 
