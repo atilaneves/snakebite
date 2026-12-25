@@ -707,7 +707,7 @@ package(snakebite.frontends) struct Parser {
         // An error in the text can leave the variable with no name.
         if (isInvalid)
             return;
-        const slot = declaredSlot(this, number);
+        const slot = declaredSlot(this, number, TemplateName.Kind.variable);
         if (isInvalid)
             return;
         // `auto`: it gets what the text says.

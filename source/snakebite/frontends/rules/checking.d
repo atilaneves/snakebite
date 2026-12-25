@@ -240,6 +240,23 @@ package Meaning readMeaning(Lookup)(
 }
 
 
+// The function that the expression at `node` names with no call of it: see
+// `uncalledMember`.
+package Meaning uncalledMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: uncalledMember;
+
+    if (scope_.node(node).kind != Node.Kind.dot)
+        return Meaning.unset;
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    return uncalledMember(reading, node);
+}
+
+
 // What the rules for expressions know of `meaning`, which is what `node`
 // means. It has no value when the meaning is not one.
 package Value knownValue(Lookup)(

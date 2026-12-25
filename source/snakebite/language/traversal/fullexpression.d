@@ -3,97 +3,29 @@ module snakebite.language.traversal.fullexpression;
 
 private:
 
-public enum FullExpressionKind {
-    effect,
-    value,
-}
+import snakebite.language.traversal.expressionend: FullExpressionEnd;
+
+public import snakebite.language.traversal.expressionend: FullExpressionKind;
 
 
 // The shared policy for entering a full expression. A nested evaluation
 // keeps the outer root and lifetime, so a declaration reached through a
 // comma expression cannot start a second lifetime.
 public struct FullExpressionScope {
-    // The places where dmd's glue code (`toElemDtor`) ends a full
-    // expression: the destructors of the temporaries made inside it run
-    // there. A backend names the position, and `kindOf` and `endsWithin`
-    // give the answer for all of them.
-    public enum Position {
-        expressionStatement,
-        loopIncrement,
-        switchError,
-        returnOperand,
-        throwOperand,
-        withOperand,
-        condition,
-        switchOperand,
-        logicalOperand,
-        assertMessage,
-    }
+    public alias Position = FullExpressionEnd.Position;
+    public alias kindOf = FullExpressionEnd.kindOf;
+    public alias endsWithin = FullExpressionEnd.endsWithin;
 
-    public static FullExpressionKind kindOf(in Position position)
-        @safe @nogc nothrow pure
-    {
-        final switch (position) with (Position) {
-            case expressionStatement:
-            case loopIncrement:
-            case switchError:
-            case withOperand:
-                return FullExpressionKind.effect;
-            case returnOperand:
-            case throwOperand:
-            case condition:
-            case switchOperand:
-            case logicalOperand:
-            case assertMessage:
-                return FullExpressionKind.value;
-        }
-    }
-
-    // Whether the position ends a full expression that is part of a larger
-    // one: the right operand of `&&` and `||`, the operand of a `throw`
-    // expression and the message of an `assert`, as dmd's glue code does.
-    // The temporaries of the enclosing expression stay alive, and the ones
-    // made inside the operand die when the operand ends.
-    public static bool endsWithin(in Position position)
-        @safe @nogc nothrow pure
-    {
-        final switch (position) with (Position) {
-            case throwOperand:
-            case logicalOperand:
-            case assertMessage:
-                return true;
-            case expressionStatement:
-            case loopIncrement:
-            case switchError:
-            case withOperand:
-            case returnOperand:
-            case condition:
-            case switchOperand:
-                return false;
-        }
-    }
-
-    // dmd's glue code (`appendDtors`) ends a full expression whose value
-    // is wanted and whose result is an lvalue by taking its address,
-    // running the destructors and then reading the result. A backend
-    // resolves the address inside the full expression and reads the value
-    // after it ends. The answer is false inside the destructors that end a
-    // full expression, and for a position that is part of the active one.
-    //
-    // dmd and ldc disagree for some of these, and this follows dmd, the
-    // host compiler of `bin/ut`. With a destructor that zeroes `value`,
-    // `return make(3).value` gives 0 with dmd and 3 with ldc, which reads
-    // the value before the destructor. A `return` or an `if` condition
-    // through a same-width cast, the message of an `assert`, a bit field
-    // and a thread-local variable differ the same way. An `if` condition
-    // that names a field, an element or a dereference, a `switch` operand
-    // and a `throw` operand read after the destructors with both.
+    // Whether a backend reads `result` after the destructors of the full
+    // expression at `position`. The answer is false inside the destructors
+    // that end a full expression, and for a position that is part of the
+    // active one.
     public bool readsResultAfterEnd(
         in Position position,
         imported!"snakebite.frontend.ast".Expression result,
     ) const {
-        return kindOf(position) == FullExpressionKind.value
-            && opens(position) && !_ending && readsLvalue(result);
+        return opens(position) && !_ending
+            && readsLvalueAfterEnd(position, result);
     }
 
     // Whether a full expression at `position` with the value `result` reads
@@ -103,14 +35,14 @@ public struct FullExpressionScope {
         in Position position,
         imported!"snakebite.frontend.ast".Expression result,
     ) {
-        return kindOf(position) == FullExpressionKind.value
-            && readsLvalue(result);
-    }
-
-    private static bool readsLvalue(
-        imported!"snakebite.frontend.ast".Expression result,
-    ) {
-        return isLvalueResult(result) && hasOperandDestructors(result);
+        // Most results are no lvalue, and then nothing looks for destructors.
+        const isLvalue = kindOf(position) == FullExpressionKind.value
+            && isLvalueResult(result);
+        const facts = FullExpressionEnd.Result(
+            isLvalue,
+            isLvalue && hasOperandDestructors(result),
+        );
+        return FullExpressionEnd.readsResultAfter(position, facts);
     }
 
     // `appendDtors` leaves the result unchanged when `varsInScope` has no

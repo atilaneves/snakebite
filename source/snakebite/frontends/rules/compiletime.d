@@ -15,8 +15,30 @@ import snakebite.frontends.syntax.representation:
 import std.typecons: nullable, Nullable;
 
 
-// What the type or the expression at `node` means at compile time.
+// What the type or the expression at `node` means at compile time. Most names
+// are of the function or the template that they are in, and each rule asks for
+// the meaning, so that case has no call.
+pragma(inline, true)
 package(snakebite.frontends) Meaning meaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const isOwnSlot = !elaboration.isInWith
+        && scope_.node(node).kind == Node.Kind.slot
+        && scope_.node(node).slotUse.depth == 0;
+    if (isOwnSlot) {
+        const slot = scope_.node(node).slotUse.slot;
+        const known = elaboration.meaningIn(scope_, slot);
+        if (known.isValid)
+            return known;
+    }
+    return anyMeaningOf(elaboration, scope_, node);
+}
+
+
+// As `meaningOf`, for each expression.
+private Meaning anyMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -31,13 +53,9 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import std.conv: text;
 
     const item = scope_.node(node);
-    const canBeOfWith = elaboration.withs.length != 0
-        && (item.kind == Node.Kind.slot || item.kind == Node.Kind.name);
-    if (canBeOfWith) {
-        const member = memberOfWith(elaboration, scope_, node);
-        if (member != Meaning.unset)
-            return member;
-    }
+    const member = memberOfWith(elaboration, scope_, node);
+    if (member != Meaning.unset)
+        return member;
     final switch (item.kind) with (Node.Kind) {
         case slot:
             return slotMeaning(elaboration, scope_, node);
@@ -136,8 +154,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case parameter, plainName, absent, break_, continue_, typeKeyword,
                 templateRecord, importedName, foreachForm, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
-                with_,
-                return_, alias_, enumConstant, enumType, enumMember,
+                with_, return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
@@ -388,7 +405,7 @@ private Meaning typeOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.checking: checkedType, uncalledMeaning;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D does not check the attributes of what a `typeof` calls.
@@ -413,6 +430,8 @@ private Meaning typeOf(Lookup)(
                 : Meaning(next);
         }
     }
+    if (uncalledMeaning(elaboration, inside, child) != Meaning.unset)
+        scope_.notImplemented(node, "the type of a function");
     const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type:
@@ -433,6 +452,9 @@ private Meaning typeOf(Lookup)(
         case runtime:
             return Meaning(meaning.runtimeType);
         case field: {
+            // `S.a` has the type of the field.
+            if (scope_.node(child).kind == Node.Kind.dot)
+                return Meaning(elaboration.field(meaning.field).type);
             const type = checkedType(elaboration, scope_, child);
             return type.isNull ? Meaning.invalid : Meaning(type.get);
         }

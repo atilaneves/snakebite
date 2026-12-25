@@ -75,10 +75,7 @@ private Nullable!Named namedAt(Lookup)(
     const item = scope_.node(node);
     if (item.isOperator)
         return Named.nothing.nullable;
-    const canBeOfWith = elaboration.withs.length != 0
-        && (item.kind == Node.Kind.slot || item.kind == Node.Kind.name);
-    if (canBeOfWith && memberOfWith(elaboration, scope_, node)
-            != Meaning.unset)
+    if (memberOfWith(elaboration, scope_, node) != Meaning.unset)
         return Nullable!Named.init;
     // Another expression that has a value can name something.
     final switch (item.kind) with (Node.Kind) {
@@ -97,12 +94,10 @@ private Nullable!Named namedAt(Lookup)(
                 templateRecord, importedName, functionLiteral, foreachForm,
                 missing, variable, uninitialized, compound, expression, if_,
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                with_,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, dot, index, slice, arrayLiteral,
-                namedArgument,
-                qualified, pointer, typeof_, vector, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                call, addressOf, dereference, dot, index, slice, arrayLiteral,
+                namedArgument, qualified, pointer, typeof_, vector, alias_,
+                enumConstant, enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_:
             return Nullable!Named.init;

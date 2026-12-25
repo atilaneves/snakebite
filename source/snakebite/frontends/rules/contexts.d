@@ -7,6 +7,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.lifetimes: StoredValue;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -14,72 +15,46 @@ import snakebite.frontends.syntax.numbers: NodeIndex;
 
 // Whether a value of `type` has a context in it.
 package bool hasContext(Reading)(ref Reading reading, in Type type) {
-    import snakebite.frontends.rules.aggregates: demandFields;
-    import snakebite.frontends.rules.layouts: innermost, measure;
+    import snakebite.frontends.rules.layouts: aggregateIn;
 
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const inner = innermost(elaboration.types, type);
-    if (!Reading.hasCode || !elaboration.kindOf(inner).isAggregate)
+    if (!Reading.hasCode)
         return false;
-    demandFields(*elaboration, inner);
-    measure(*elaboration, inner);
-    return elaboration.aggregateOf(inner).hasContext;
+    const aggregate = aggregateIn(*reading.elaboration, type);
+    return aggregate !is null && aggregate.hasContext;
 }
 
 
-// Gives the new value of `type` at `place`, which has the initial value of the
-// type, each context in it.
-package void giveContexts(Reading)(
-    ref Reading reading,
-    in Type type,
-    in size_t place,
-    in NodeIndex node,
-) {
+// Gives the new value `value`, which has the initial value of its type, each
+// context in it.
+package void giveContexts(Reading)(ref Reading reading, in StoredValue value) {
     import snakebite.frontends.rules.lifetimes: eachElement, Order;
 
-    if (reading.isInvalid || !hasContext(reading, type))
+    if (reading.isInvalid || !hasContext(reading, value.type))
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
-        return eachElement!giveContexts(
-            reading,
-            type,
-            place,
-            node,
-            Order.first,
-        );
-    giveContext(reading, type, place, node);
-    foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.field(index);
-        const fieldPlace =
-            CodeWriter.placeAfter(place, cast(size_t) field.offset);
-        giveContexts(reading, field.type, fieldPlace, node);
-    }
+    if (elaboration.kindOf(value.type) == TypeTable.Kind.staticArray)
+        return eachElement!giveContexts(reading, value, Order.first);
+    giveContext(reading, value);
+    foreach (index; elaboration.aggregateOf(value.type).indices)
+        giveContexts(reading, value.ofField(elaboration.field(index)));
 }
 
 
-// Gives the value of the struct `type` at `place` its own context, if it has
-// one.
-package void giveContext(Reading)(
-    ref Reading reading,
-    in Type type,
-    in size_t place,
-    in NodeIndex node,
-) {
-    if (reading.isInvalid || !hasContext(reading, type))
+// Gives the struct `value` its own context, if it has one.
+package void giveContext(Reading)(ref Reading reading, in StoredValue value) {
+    if (reading.isInvalid || !hasContext(reading, value.type))
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const aggregate = elaboration.aggregateOf(type);
+    const aggregate = elaboration.aggregateOf(value.type);
     if (aggregate.contextFunction.isNone)
         return;
     const target = CodeWriter.placeAfter(
-        place,
+        value.place,
         cast(size_t) aggregate.contextOffset,
     );
-    const context = contextFor(reading, type, node);
+    const context = contextFor(reading, value.type, value.node);
     reading.copyValue(target, context, size_t.sizeof);
 }
 

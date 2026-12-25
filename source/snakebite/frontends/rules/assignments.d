@@ -32,6 +32,8 @@ private Value targetOf(Reading)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.constructors: isInConstructor;
+    import snakebite.frontends.rules.lifetimes:
+        hasLifetime, isPlainLiteral;
     import std.conv: text;
 
     const item = reading.node(node);
@@ -65,10 +67,9 @@ private Value targetOf(Reading)(
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
                 otherLiteral, string_, dollar, functionLiteral, missing,
-                addressOf,
-                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
-                namedArgument,
-                qualified, pointer, typeof_, vector: {
+                addressOf, dereference, arrayLiteral, is_, traits, basicType,
+                obsoleteType, namedArgument, qualified, pointer, typeof_,
+                vector: {
             reading.target = node;
             const target = anyOperand(reading, node);
             if (reading.isInvalid)
@@ -77,6 +78,13 @@ private Value targetOf(Reading)(
             const canBeOther = canCallOrChangeMore(item)
                 || reading.elaboration.kindOf(target.type)
                     == TypeTable.Kind.staticArray;
+            // D gives a struct with a destructor or a postblit the function
+            // `opAssign`, and calls it on any value.
+            const isNew = !target.isShared && !canBeOther
+                && hasLifetime(reading, target.type)
+                && !isPlainLiteral(reading, target);
+            if (isNew)
+                return targetOfNew(reading, target, node);
             if (canBeOther && !target.hasAddress)
                 reading.notImplemented(
                     node,
@@ -98,8 +106,7 @@ private Value targetOf(Reading)(
         }
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, plainName,
-                with_,
-                typeKeyword, templateRecord, importedName, foreachForm,
+                with_, typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
                 staticForeach, staticAssert, assert_:
@@ -107,6 +114,24 @@ private Value targetOf(Reading)(
             internalFailure(text(item.kind, " is not an expression"));
     }
     return reading.invalid;
+}
+
+
+// The new value `value` of the expression at `node` as what an assignment
+// changes. It stays until the end of the full expression.
+private Value targetOfNew(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: kept;
+
+    if (!canChange(reading, value.type, node))
+        return reading.invalid;
+    // `auto`: it gets an address.
+    auto target = kept(reading, value, node);
+    target.hasAddress = true;
+    return target;
 }
 
 

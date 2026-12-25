@@ -40,6 +40,14 @@ package Value placedBefore(Reading)(
     in NodeIndex later,
 ) {
     return value.access == Access.behindVariable && canAssign(reading, later)
+        ? withOwnPlace(reading, value)
+        : reading.settled(value);
+}
+
+
+// The operand `value`, whose place counts, for use after any other code.
+package Value withOwnPlace(Reading)(ref Reading reading, in Value value) {
+    return value.access == Access.behindVariable
         ? value.withFixedAddress(reading.withOwnAddress(value.place))
         : reading.settled(value);
 }
@@ -48,10 +56,11 @@ package Value placedBefore(Reading)(
 // Whether the code of the expression at `node` can change a variable.
 package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(node);
+    // In a `with`, the name of a variable can mean a function too.
+    if (!item.assigns && !reading.elaboration.isInWith)
+        return false;
     if (isName(item.kind))
         return meansFunction(reading, node);
-    if (!item.assigns)
-        return false;
     final switch (item.kind) with (Node.Kind) {
         // An instance can be a call with no parentheses.
         case assign, prefixStep, postfixStep, call, instance, missing:

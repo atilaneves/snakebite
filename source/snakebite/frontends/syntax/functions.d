@@ -447,7 +447,7 @@ private void calledWith(ref Parser parser, ref Template record) @safe {
     record.calledWith = parser.nextNode;
     parser.expect(Token.Kind.parenOpen);
     while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
-        parameter(parser);
+        parameter(parser, record.attributes.saysWhere);
         ++record.numCalledWith;
         if (parser.token != Token.Kind.parenClose)
             parser.expect(Token.Kind.comma);
@@ -457,14 +457,15 @@ private void calledWith(ref Parser parser, ref Template record) @safe {
 }
 
 
-private void parameter(ref Parser parser) @safe {
+// `saysWhere` is as for `readStorage`.
+private void parameter(ref Parser parser, ref bool saysWhere) @safe {
     import snakebite.frontends.syntax.representation: TemplateName;
     import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
 
     PassedAs passedAs;
     const parameter = parser.open(Node.Kind.parameter);
     SeenKeywords seen;
-    while (readStorage(parser, passedAs, seen)) {}
+    while (readStorage(parser, passedAs, seen, saysWhere)) {}
     // `(a) => a`: such a literal is a template.
     const isUntyped = parser.token.isName && isInLiteral(parser)
         && (parser.peek == Token.Kind.comma
@@ -503,7 +504,7 @@ private void parameter(ref Parser parser) @safe {
             start,
             "two parameters of a function with one name",
         );
-    const slot = newSlot(parser, identifier, TemplateName.Kind.other);
+    const slot = newSlot(parser, identifier, TemplateName.Kind.variable);
     // `auto`: it gets what the text says.
     auto node = parser.node(parameter);
     node.passedAs(passedAs, slot);
@@ -517,11 +518,13 @@ private bool isInLiteral(ref Parser parser) @safe {
 
 
 // Reads what is before the type of a parameter. Returns whether there was
-// something.
+// something. `saysWhere` becomes true for a word that says where the address in
+// an argument can go.
 private bool readStorage(
     ref Parser parser,
     ref PassedAs passedAs,
     ref SeenKeywords seen,
+    ref bool saysWhere,
 ) @safe {
     if (!parser.token.isKeyword)
         return false;
@@ -536,6 +539,7 @@ private bool readStorage(
             break;
         // They only say where the address in an argument can go.
         case scope_, return_:
+            saysWhere = true;
             break;
         case in_, out_, lazy_, final_, alias_, this_, static_:
             parser.missingAtToken("this parameter of a function");

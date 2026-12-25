@@ -126,6 +126,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Column!Live lives;
     // The `with` statements that the rules are reading, the innermost last.
     package Column!With withs;
+
+    package bool isInWith() const @safe @nogc nothrow pure {
+        return withs.length != 0;
+    }
     // The attributes of the function or the function literal that the rules are
     // reading, or none for an instance that is not in it. An expression that
     // only a test reads has to keep them, but not in a `typeof`.
@@ -283,15 +287,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }
 
-    package(snakebite.frontends) Instance instance(in InstanceIndex index) const
-        @safe @nogc nothrow pure
+    package(snakebite.frontends) ref const(Instance) instance(
+        in InstanceIndex index,
+    ) const return @safe @nogc nothrow pure
     {
         return _instances.instance(index);
     }
 
     // The template of the instance `index`.
     package ref const(Template) templateOf(in InstanceIndex index) {
-        const item = _instances.instance(index);
+        const item = &_instances.instance(index);
         return scopeOf(item.module_).template_(item.template_);
     }
 
@@ -533,7 +538,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // Where the names in the declaration of `type` mean what they mean.
     package Scope scopeOfDeclared(in Type type) {
-        const declared = declaredType(type);
+        const declared = &declaredType(type);
         return Scope(
             _lookup.syntaxOf(declared.module_),
             declared.module_,
@@ -541,9 +546,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         );
     }
 
-    // The scope of the members of the struct or the union `type`.
+    // The scope of the members of the struct or the union `type`: the one that
+    // the declaration is in when they have none of their own.
     package Scope scopeOfMembers(in Type type) {
-        return scopeOf(declaredType(type).aggregate.members);
+        const members = aggregateOf(type).members;
+        return members.isNone ? scopeOfDeclared(type) : scopeOf(members);
     }
 
     // What the rules know of the struct or the union `type`.

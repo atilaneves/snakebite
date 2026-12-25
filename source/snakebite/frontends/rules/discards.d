@@ -59,17 +59,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     final switch (item.kind) with (Node.Kind) {
         case assign, prefixStep:
             return dropped(Use.effect);
-        case call, name, slot, dot, moduleScope, instance: {
-            // A name can be a call of a function, and a call the literal of a
-            // struct.
-            const start = reading.mark;
-            const result = dropped(Use.useless);
-            if (reading.isPureCall(node))
-                return Discarded(result.value, Use.call);
-            return reading.hasEffectSince(start)
-                ? Discarded(result.value, Use.effect)
-                : result;
-        }
+        case call, name, slot, dot, moduleScope, instance:
+            return discardedValue(reading, node);
         case postfixStep:
             // Nothing uses the old value.
             return Discarded(
@@ -116,19 +107,50 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case integer, boolean, binary, not:
         case null_, otherLiteral, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
-                namedArgument,
-                basicType, obsoleteType, qualified, pointer, typeof_, vector:
+                namedArgument, basicType, obsoleteType, qualified, pointer,
+                typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
-                with_,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                compound, if_, while_, do_, for_, return_, plainName, with_,
+                typeKeyword, templateRecord, importedName, foreachForm, alias_,
+                enumConstant, enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// As `discarded`, for a name, or an expression that has one. A name can be a call
+// of a function, and a call the literal of a struct.
+private Discarded discardedValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: isDestroyed, kept;
+
+    const start = reading.mark;
+    const value = expression(reading, node);
+    if (reading.isInvalid)
+        return Discarded.init;
+    const unused = value.withNoUse;
+    const isNew = !value.isShared && value.isUsable;
+    // dmd gives a new value with a destructor a variable, and that has an
+    // effect.
+    const isVariable = isNew && isDestroyed(reading, value.type);
+    reading.drop(kept(reading, value, node));
+    if (isVariable)
+        return Discarded(unused, Use.effect);
+    // A part of a value and a literal have none, whatever the code for them
+    // does.
+    const isPart = value.isShared && !value.isOfCall;
+    if (isPart || value.isLiteral)
+        return Discarded(unused, Use.useless);
+    if (reading.isPureCall(node))
+        return Discarded(unused, Use.call);
+    const hasEffect = reading.hasEffectSince(start);
+    return Discarded(unused, hasEffect ? Use.effect : Use.useless);
 }
 
 
@@ -188,8 +210,7 @@ private Discarded discardedLogical(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    ++reading.numConditional;
-    scope(exit) --reading.numConditional;
+    scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
 
@@ -230,8 +251,7 @@ private Discarded discardedConditional(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    ++reading.numConditional;
-    scope(exit) --reading.numConditional;
+    scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
     const start = reading.mark;

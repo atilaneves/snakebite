@@ -58,7 +58,7 @@ package struct NodeWriter {
 
     package NodeIndex add(in Node node, in uint position) {
         const index = _syntax.addNode(node, position);
-        if (node.kind == Node.Kind.slot || node.kind == Node.Kind.name)
+        if (node.assigns)
             _lastAssignmentEnd = next;
         return index;
     }

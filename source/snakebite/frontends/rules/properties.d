@@ -51,7 +51,23 @@ package Meaning memberMeaning(Lookup)(
         }
         case symbol:
             scope_.notImplemented(node, "a member of a template");
-        case function_, local, runtime, field:
+        case field: {
+            // `S.a`, with no value that has the field: only its type counts.
+            const type = elaboration.field(base.field).type;
+            if (isOfType(name))
+                return ofType(elaboration, scope_, node, type, name);
+            const member =
+                ofType(elaboration, scope_, node, type, name);
+            const isKnown = member.isField
+                || (member.isValue && name == WellKnown.length_);
+            if (!isKnown)
+                scope_.notImplemented(
+                    node,
+                    "a member of a field with no `this`",
+                );
+            return member;
+        }
+        case function_, local, runtime:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }

@@ -889,6 +889,14 @@ package(snakebite) struct CodeWriter {
         );
     }
 
+    // The place where the caller wants the result, for a function that makes it
+    // there. The caller always gives storage: see `ReturnPlace.bind`.
+    package(snakebite) size_t returnPlace() {
+        if (_returnSlot == size_t.max)
+            _returnSlot = code.reserveTemp(pointerFacts);
+        return placeBehind(_returnSlot);
+    }
+
     // Returns the value at `place`, or nothing.
     package(snakebite) void returnValue(in size_t place, in size_t width) {
         emit(&opReturn, unused, place, width);
@@ -1025,9 +1033,13 @@ package(snakebite) struct CodeWriter {
             return;
         // A call takes the address 0 for a result that nothing uses, and a
         // write through a null pointer has to fail. An instruction before the
-        // last one can run before the frame has the address.
+        // last one can run before the frame has the address. The frame has the
+        // address of the result of the function from the start, and it is not 0.
+        const isOfFunction = _returnSlot != size_t.max
+            && destination == placeBehind(_returnSlot);
         const isDirect = isInFrame(destination)
             || destination == discardResult
+            || isOfFunction
             || (instruction == lastInstruction
                 && code.instructions.data[instruction].handler
                     !is windowCallHandler(noPlace));

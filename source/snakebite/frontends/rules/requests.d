@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
-import snakebite.frontends.rules.overloads: Arguments;
+import snakebite.frontends.rules.overloads: Arguments, HasReceiver;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
@@ -66,21 +66,22 @@ package Meaning calledMeaning(Lookup)(
     in Meaning symbol,
     in uint first,
     in uint firstCalled,
-    in bool hasReceiver,
+    in HasReceiver hasReceiver,
 ) {
     const numExplicit = elaboration.numHeld - first;
     const numCalled = elaboration.callArguments.length - firstCalled;
     scope held = elaboration.startHolding;
     // It comes after the arguments of the template, and says if the first
     // value is one that a member is called on.
-    elaboration.hold(hasReceiver ? Meaning.unset : Meaning.open);
+    const mark = hasReceiver ? Meaning.unset : Meaning.open;
+    elaboration.hold(mark);
     foreach (i; 0 .. numCalled) {
-        const argument = elaboration.callArguments[firstCalled + i];
+        const argument = &elaboration.callArguments[firstCalled + i];
         const kind = scope_.node(argument.node).kind;
         // dmd replaces `true ? a : b` with one of its arms.
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
             checkSlice(elaboration, scope_, argument.node, symbol);
-        const value = argument.value;
+        const value = &argument.value;
         const isNewArray = value.isConstant
             && elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
         if (isNewArray)

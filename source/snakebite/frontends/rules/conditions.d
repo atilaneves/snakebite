@@ -21,9 +21,11 @@ import snakebite.frontends.rules.types: commonTypeOfArms, factsOf, promoted;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value:
     Assignment, Conversions, Owner, Truth, truthOf, Value;
+import snakebite.frontends.rules.lifetimes: resultAtEnd;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, Node, OperandParts, Qualifiers;
+import snakebite.language.traversal.expressionend: FullExpressionEnd;
 
 
 // What D knows of a condition after it folded the constants.
@@ -67,6 +69,8 @@ package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
 package enum ConditionOf {
     loop,
     other,
+    // It is the operand of a `!`, whose result is the condition.
+    negation,
 }
 
 
@@ -105,8 +109,7 @@ package Condition branchOn(Reading)(
         return Condition.init;
     const item = reading.node(node);
     if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr) {
-        ++reading.numConditional;
-        scope(exit) --reading.numConditional;
+        scope conditional = reading.startConditional;
         return branchOnLogical(reading, node, jumpWhen, jumps);
     }
     if (item.kind == Node.Kind.not)
@@ -114,7 +117,17 @@ package Condition branchOn(Reading)(
     if (item.kind == Node.Kind.binary && item.operator.isComparison)
         return branchOnComparison(reading, node, jumpWhen, jumps);
 
-    const value = beforeBranch(reading, conditionAt(reading, node), node);
+    // `auto`: the end of the full expression can change it.
+    auto value = conditionAt(reading, node);
+    if (reading.hasTemporaries && !reading.isConditional)
+        value = place == ConditionOf.negation
+            ? beforeBranch(reading, value, node)
+            : resultAtEnd(
+                reading,
+                value,
+                FullExpressionEnd.Position.condition,
+                node,
+            );
     checkCondition(reading, value, place);
     if (reading.isInvalid)
         return Condition.init;
@@ -127,8 +140,8 @@ package Condition branchOn(Reading)(
 }
 
 
-// `value` for a branch. The values to destroy of the full expression end before
-// the branch, so they cannot change it.
+// `value` for a branch after a full expression that has values to destroy. They
+// end before the branch, so they cannot change it.
 private Value beforeBranch(Reading)(
     ref Reading reading,
     in Value value,
@@ -136,7 +149,7 @@ private Value beforeBranch(Reading)(
 ) {
     import snakebite.frontends.rules.lifetimes: endExpression;
 
-    if (reading.isInvalid || reading.isConditional || !reading.hasTemporaries)
+    if (reading.isInvalid)
         return value;
     const result = value.isConstant ? value : reading.owned(value);
     endExpression(reading, reading.firstTemporary, node);
@@ -150,8 +163,13 @@ private Condition branchOnNegation(Reading)(
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    const operand =
-        branchOn(reading, reading.firstChild(node), !jumpWhen, jumps);
+    const operand = branchOn(
+        reading,
+        reading.firstChild(node),
+        !jumpWhen,
+        jumps,
+        ConditionOf.negation,
+    );
     if (operand.isConstant)
         return Condition(
             truthOf(operand.truth == Truth.alwaysFalse),
@@ -387,10 +405,14 @@ private Condition branchOnComparison(Reading)(
         comparison = mirrored(comparison);
         swap(operands.left, operands.right);
     }
-    operands.left = beforeBranchOfTwo(reading, operands.left);
-    operands.right = beforeBranch(reading, operands.right, node);
-    if (reading.isInvalid)
-        return Condition.init;
+    if (reading.hasTemporaries && !reading.isConditional) {
+        // The values to destroy end after the second operand is kept.
+        if (!operands.left.isConstant)
+            operands.left = reading.owned(operands.left);
+        operands.right = beforeBranch(reading, operands.right, node);
+        if (reading.isInvalid)
+            return Condition.init;
+    }
     const facts = operands.type.factsOf;
     const kind = facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed;
     const left = operands.left.place;
@@ -412,18 +434,6 @@ private Condition branchOnComparison(Reading)(
 }
 
 
-// The first of two operands of a branch. The values to destroy end after the
-// second one is kept.
-private Value beforeBranchOfTwo(Reading)(
-    ref Reading reading,
-    in Value value,
-) {
-    const isKept = !value.isConstant && reading.hasTemporaries
-        && !reading.isConditional;
-    return isKept ? reading.owned(value) : value;
-}
-
-
 // As `branchOn`, for a comparison of `operands` that are arrays or structs.
 private Condition branchOnOthers(Reading)(
     ref Reading reading,
@@ -432,11 +442,10 @@ private Condition branchOnOthers(Reading)(
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    const value = beforeBranch(
-        reading,
-        comparisonOfOthers(reading, node, operands),
-        node,
-    );
+    // `auto`: the end of the full expression can change it.
+    auto value = comparisonOfOthers(reading, node, operands);
+    if (reading.hasTemporaries && !reading.isConditional)
+        value = beforeBranch(reading, value, node);
     if (reading.isInvalid)
         return Condition.init;
     if (value.isConstant)
@@ -453,8 +462,7 @@ private Condition branchOnOthers(Reading)(
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.source.reads == Reads.whatDecides)
         return decided(reading, node);
-    ++reading.numConditional;
-    scope(exit) --reading.numConditional;
+    scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
     const decided = Value.ofConstant(deciding, BasicType.bool_);
@@ -524,8 +532,7 @@ package Value conditionalValue(Reading)(
 ) {
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
-    ++reading.numConditional;
-    scope(exit) --reading.numConditional;
+    scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
     const start = reading.mark;

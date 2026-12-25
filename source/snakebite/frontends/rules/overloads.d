@@ -14,9 +14,17 @@ import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Node, ParameterUse, TemplateParameterParts;
+    Node, ParameterUse, Template, TemplateParameterParts;
 import std.algorithm.comparison: min;
 import std.typecons: nullable, Nullable;
+
+
+// Whether the first argument of a call is the value that a member of a struct
+// is called on.
+package enum HasReceiver : bool {
+    no,
+    yes,
+}
 
 
 // Arguments that the elaboration holds.
@@ -29,7 +37,7 @@ package struct Arguments {
     package Nullable!uint numCalled;
     // Whether the value that a member of a struct is called on is before the
     // arguments of the call. `numCalled` does not count it.
-    package bool hasReceiver;
+    package HasReceiver hasReceiver;
     // A bit for each argument: see `Argument.isAny`.
     private ulong _any;
 
@@ -78,12 +86,23 @@ package InstanceIndex choose(Lookup)(
     bool isAmbiguous;
     // A template that can match, or none.
     TemplateIndex possible;
-    const hasOthers = !set.isAlone
-        && !module_.template_(set.template_).nextOverload.isNone;
+    // Whether the first function that is no template is a `@property`.
+    Nullable!bool isProperty;
+    const isOnly = set.isAlone
+        || module_.template_(set.template_).nextOverload.isNone;
+    const hasOthers = isOnly ? HasOthers.no : HasOthers.yes;
     // Not `auto`, which is `const` here: it goes over the overloads.
     TemplateIndex template_ = set.template_;
     for (; !template_.isNone;
             template_ = overloadAfter(module_, set, template_)) {
+        const record = &module_.template_(template_);
+        if (record.form == Template.Form.function_) {
+            // D permits no overloads of which only some are a `@property`.
+            if (isProperty.isNull)
+                isProperty = record.attributes.isProperty;
+            if (isProperty.get != record.attributes.isProperty)
+                return InstanceIndex.init;
+        }
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
         const match =
@@ -92,7 +111,7 @@ package InstanceIndex choose(Lookup)(
                 instance,
                 arguments,
                 WithConstraint.yes,
-                hasOthers ? HasOthers.yes : HasOthers.no,
+                hasOthers,
             );
         // An error in the constraint of one template is an error of the
         // program, also when another template matches.
@@ -107,8 +126,8 @@ package InstanceIndex choose(Lookup)(
         const isFunction = module_.template_(template_).isFunction;
         if (!best.isNone && isFunction) {
             const old = elaboration.instance(best).template_;
-            const isKnown = isPlain(module_, template_)
-                && isPlain(module_, old);
+            const isKnown =
+                isPlain(module_, template_) && isPlain(module_, old);
             if (!isKnown)
                 module_.notImplementedAt(
                     module_.positionOf(
@@ -117,13 +136,19 @@ package InstanceIndex choose(Lookup)(
                 );
         }
         if (match.get == bestMatch) {
-            const old = elaboration.instance(best).template_;
-            const newMatch = isFunction
-                ? functionAsSpecial(elaboration, instance, best)
-                : asSpecial(elaboration, symbol, module_, template_, old);
-            const oldMatch = isFunction
-                ? functionAsSpecial(elaboration, best, instance)
-                : asSpecial(elaboration, symbol, module_, old, template_);
+            Match special(in InstanceIndex own, in InstanceIndex other) {
+                return isFunction
+                    ? functionAsSpecial(elaboration, own, other)
+                    : asSpecial(
+                        elaboration,
+                        symbol,
+                        module_,
+                        elaboration.instance(own).template_,
+                        elaboration.instance(other).template_,
+                    );
+            }
+            const newMatch = special(instance, best);
+            const oldMatch = special(best, instance);
             if (newMatch == oldMatch) {
                 isAmbiguous = true;
                 continue;
@@ -168,8 +193,6 @@ package TemplateIndex overloadAfter(
 private bool isPlain(in Scope scope_, in TemplateIndex template_)
     @safe @nogc nothrow pure
 {
-    import snakebite.frontends.syntax.representation: Template;
-
     return scope_.template_(template_).form == Template.Form.function_;
 }
 
@@ -184,9 +207,9 @@ private Match functionAsSpecial(Lookup)(
 ) {
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.functions: typeOfThis;
-    import snakebite.frontends.rules.typeconversions: conversionOf;
-    import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.frontends.rules.constructors: isConstructor;
+    import snakebite.frontends.rules.typeconversions:
+        canQualify, conversionOf;
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const from = elaboration.scopeOf(own);
@@ -194,16 +217,14 @@ private Match functionAsSpecial(Lookup)(
     const ownTemplate = elaboration.templateOf(own);
     const otherTemplate = elaboration.templateOf(other);
     if (!ownTemplate.thisSlot.isNone && !otherTemplate.thisSlot.isNone) {
-        const isConstructor = from.identifierOf(ownTemplate.name)
-            == Identifiers.WellKnown.__ctor_;
+        const isGiven =
+            isConstructor(from, elaboration.instance(own).template_);
         // A constructor gives its `this`, and another function takes it.
-        const match = matchOf(
-            elaboration,
-            typeOfThis(elaboration, isConstructor ? other : own),
-            typeOfThis(elaboration, isConstructor ? own : other),
-            /*isRef*/ true,
-        );
-        if (match.get(Match.none) == Match.none)
+        const giver = isGiven ? otherTemplate : ownTemplate;
+        const taker = isGiven ? ownTemplate : otherTemplate;
+        // D does not take `inout` for another qualifier here.
+        if (!canQualify(giver.attributes.qualifiers,
+                taker.attributes.qualifiers))
             return Match.none;
     }
     // `auto`: each parameter can make it worse.
@@ -273,8 +294,9 @@ package bool isNewOverload(Lookup)(
             elaboration.functionAt(other.function_),
         ))
             continue;
-        if (scope_.template_(index).attributes
-                != scope_.template_(template_).attributes)
+        const attributes = scope_.template_(template_).attributes;
+        if (attributes.saysWhere
+                || scope_.template_(index).attributes != attributes)
             scope_.notImplementedAt(
                 scope_.positionOf(scope_.template_(template_).calledWith),
                 "two functions with the same parameters",
@@ -423,8 +445,8 @@ private Nullable!Match matchedCall(Lookup)(
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
+    import snakebite.frontends.rules.constructors: isConstructor;
     import snakebite.frontends.rules.functions: typeOfThis;
-    import snakebite.frontends.syntax.identifiers: Identifiers;
     import snakebite.frontends.syntax.representation:
         ParameterParts, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
@@ -442,17 +464,14 @@ private Nullable!Match matchedCall(Lookup)(
         elaboration.bind(scope_, template_.thisSlot, Meaning(local));
         if (arguments.hasReceiver) {
             const receiver = arguments.receiver(elaboration).runtimeType;
-            const isConstructor = scope_.identifierOf(template_.name)
-                == Identifiers.WellKnown.__ctor_;
             // A constructor gives the value its type, and another function
             // takes a value.
-            result = matchOf(
-                elaboration,
-                isConstructor ? type : receiver,
-                isConstructor ? receiver : type,
-                /*isRef*/ true,
-            ).get(Match.possible);
-            if (isConstructor && result > Match.possible)
+            const isGiven = isConstructor(scope_, index);
+            const from = isGiven ? type : receiver;
+            const to = isGiven ? receiver : type;
+            result = matchOf(elaboration, from, to, /*isRef*/ true)
+                .get(Match.possible);
+            if (isGiven && result > Match.possible)
                 result = Match.exact;
         }
         if (result == Match.possible)
@@ -839,15 +858,14 @@ private Meaning special(Lookup)(
                         typeKeyword, templateRecord, importedName,
                         functionLiteral, foreachForm, missing, variable,
                         uninitialized, compound, expression, if_, while_, do_,
-                        with_,
-                        for_, return_, comma, assign, conditional, andAnd, orOr,
-                        binary, unary, not, prefixStep, postfixStep, cast_,
-                        call, addressOf, dereference, dot, instance,
-                        arrayLiteral, typeof_, vector, is_, traits, alias_,
-                        namedArgument,
-                        enumConstant, enumType, enumMember, aggregate, field,
-                        template_, templateParameter, aliasAssign, staticIf,
-                        staticForeach, staticAssert, assert_:
+                        with_, for_, return_, comma, assign, conditional,
+                        andAnd, orOr, binary, unary, not, prefixStep,
+                        postfixStep, cast_, call, addressOf, dereference, dot,
+                        instance, arrayLiteral, typeof_, vector, is_, traits,
+                        alias_, namedArgument, enumConstant, enumType,
+                        enumMember, aggregate, field, template_,
+                        templateParameter, aliasAssign, staticIf, staticForeach,
+                        staticAssert, assert_:
                     scope_.notImplemented(
                         node,
                         "the order of two templates with such a"

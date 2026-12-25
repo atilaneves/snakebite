@@ -183,6 +183,9 @@ package Meaning functionMeaning(Lookup)(
         const number = numDone++;
         ++result.numParameters;
         const passedAs = scope_.node(node).passedAs;
+        // Only a parameter of a template can be `auto ref`.
+        if (passedAs.isAuto && template_.form == Template.Form.function_)
+            return Meaning.invalid;
         parameter.get.isRef = passedAs.isAuto
             ? (refs >> number & 1) != 0
             : passedAs.isRef;
@@ -283,8 +286,10 @@ package void checkType(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
+    import snakebite.frontends.rules.layouts: missingFor;
+
     if (!elaboration.isOfFunctions(type))
-        scope_.notImplemented(node, "a value of this type in a function");
+        scope_.notImplemented(node, missingFor(elaboration, type));
 }
 
 
@@ -359,6 +364,8 @@ private void compile(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.layouts: missingFor;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const instance = elaboration.functionAt(index).instance;
@@ -371,7 +378,13 @@ private void compile(Lookup)(
         scope_.notImplemented(start, "a function with no body");
     const notRunnable = elaboration.functionAt(index).notRunnable;
     if (!notRunnable.isNone)
-        scope_.notImplemented(notRunnable, "a value of this type in a body");
+        scope_.notImplemented(
+            notRunnable,
+            missingFor(
+                elaboration,
+                typeAt(elaboration, scope_, notRunnable).get,
+            ),
+        );
 
     // The instances that the body asks for are in this one.
     const numOutside = elaboration.numInProgress
@@ -438,7 +451,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     import snakebite.frontends.rules.constructors:
         checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
-    import snakebite.frontends.rules.lifetimes: begin, leave;
+    import snakebite.frontends.rules.lifetimes: begin, leave, StoredValue;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.native.value: TypeFacts;
 
@@ -466,7 +479,8 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             elaboration.parameters[function_.firstParameter + i],
         );
 
-    scope(exit) elaboration.lives.truncate(reading.firstLive);
+    const start = reading.source.template_(template_).calledWith;
+    scope(exit) reading.dropLives(reading.firstLive);
     // The first parameter ends first.
     foreach_reverse (i; 0 .. function_.numParameters) {
         const parameter =
@@ -474,19 +488,14 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         if (!parameter.isRef)
             begin(
                 reading,
-                parameter.type,
-                parameter.offset,
-                reading.source.template_(template_).calledWith,
+                StoredValue(parameter.type, parameter.offset, start),
             );
     }
     reading.body_ = reading.source.bodyOf(template_);
     reading.isOfConstructor = isInConstructor(reading);
 
     const flow = statement(reading, reading.body_);
-    checkFieldsSet(
-        reading,
-        reading.source.template_(template_).calledWith,
-    );
+    checkFieldsSet(reading, reading.source.template_(template_).calledWith);
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
     const returnsValue =
@@ -514,13 +523,12 @@ private bool isForbiddenDefault(
     in Scope scope_,
     in imported!"snakebite.frontends.syntax.numbers".TemplateIndex index,
 ) @safe @nogc nothrow pure {
-    import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.frontends.rules.constructors: isConstructor;
     import snakebite.frontends.syntax.representation: Template;
 
     const template_ = scope_.template_(index);
-    if (template_.form != Template.Form.function_ || template_.name.isNone
-            || scope_.identifierOf(template_.name)
-                != Identifiers.WellKnown.__ctor_)
+    if (template_.form != Template.Form.function_
+            || !isConstructor(scope_, index))
         return false;
     if (template_.numCalledWith == 0)
         return !template_.attributes.isDisabled || !template_.block.isNone;

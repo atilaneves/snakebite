@@ -121,10 +121,15 @@ package bool basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
 // Stops at a declaration that starts with two qualifiers, as `const shared int
 // a`: D does not permit all of these.
 package void stopAtTwoQualifiers(ref Parser parser) @safe {
+    if (qualifierOf(parser.token) == Qualifiers.none)
+        return;
     // `auto`: `next` moves it.
     auto lexer = parser.lexerAfterToken;
-    const hasTwo = qualifierOf(parser.token) != Qualifiers.none
-        && qualifierOf(lexer.next) != Qualifiers.none
+    const second = lexer.next;
+    if (second == Token.Kind.at_ || second == Keyword.pure_
+            || second == Keyword.nothrow_)
+        parser.missing("a declaration with a qualifier and an attribute");
+    const hasTwo = qualifierOf(second) != Qualifiers.none
         && lexer.next != Token.Kind.parenOpen;
     if (hasTwo)
         parser.missing("a declaration with two qualifiers");

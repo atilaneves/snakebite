@@ -214,10 +214,10 @@ package(snakebite.frontends) struct Node {
     }
 
     package(snakebite.frontends) Kind kind;
-    // Whether the node, which has children, or a descendant of it can assign to
-    // something. A name can mean a function, which the rules find out. The
-    // parser knows this when it has read the node, so that a rule reads a node
-    // again only when it can.
+    // Whether the node or a descendant of it can assign to something. A name
+    // can, but for one of a variable: it can mean a function, which the rules
+    // find out. The parser knows this when it has read the node, so that a rule
+    // reads a node again only when it can.
     package(snakebite.frontends) bool assigns;
     // The second value of a node that has two, or the one of a parent.
     private ushort _small;
@@ -238,7 +238,10 @@ package(snakebite.frontends) struct Node {
     }
 
     package static Node ofName(in NameIndex name) @safe @nogc nothrow pure {
-        return Node(Kind.name, /*small*/ 0, name.value);
+        // `auto`: it gets the flag.
+        auto node = Node(Kind.name, /*small*/ 0, name.value);
+        node.assigns = true;
+        return node;
     }
 
     package static Node ofInteger(in BasicType type, in LiteralIndex literal)
@@ -260,7 +263,10 @@ package(snakebite.frontends) struct Node {
     package static Node ofSlot(in SlotUse use, in NameIndex name)
         @safe @nogc nothrow pure
     {
-        return Node(Kind.slot, use.packed, name.value);
+        // `auto`: it gets the flag.
+        auto node = Node(Kind.slot, use.packed, name.value);
+        node.assigns = true;
+        return node;
     }
 
     package static Node ofPlainName(in NameIndex name)
@@ -359,17 +365,15 @@ package(snakebite.frontends) struct Node {
                     templateRecord, importedName, functionLiteral,
                     foreachForm, missing:
                 return false;
-            case parameter, variable, uninitialized, compound, expression,
-                    if_, while_, with_, do_, for_, return_, assert_, comma,
-                    assign,
+            case parameter, variable, uninitialized, compound, expression, if_,
+                    while_, with_, do_, for_, return_, assert_, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
-                    namedArgument,
-                    qualified, pointer, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert:
+                    namedArgument, qualified, pointer, typeof_, vector, is_,
+                    traits, alias_, enumConstant, enumType, enumMember,
+                    aggregate, field, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert:
                 return true;
         }
     }
@@ -827,7 +831,8 @@ package(snakebite.frontends) struct NamedArgumentParts {
 
 
 // The keyword is a `typeKeyword`. The record is the one of the scope of the
-// members, a `Template` of the form `members`, whose body is `members`.
+// members, a `Template` of the form `members`, whose body is `members`. It is
+// absent when the struct has only fields and does not use their names.
 package(snakebite.frontends) struct AggregateParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex keyword;
@@ -992,6 +997,9 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isProperty;
     // Whether the source declares the function only to refuse its use.
     package(snakebite.frontends) bool isDisabled;
+    // Whether a parameter says where the address in its argument can go. The
+    // type of the function has these words, and nothing else reads them.
+    package(snakebite.frontends) bool saysWhere;
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const
@@ -1105,6 +1113,8 @@ package(snakebite.frontends) struct TemplateName {
         // It is in a branch of a `static if`, so the other branch can declare
         // it too.
         conditional,
+        // A variable or a parameter of the function, in each instance.
+        variable,
         other,
     }
 

@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.reading: FieldsSet, Wanted;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: joined, Owner, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -13,19 +14,22 @@ import snakebite.frontends.syntax.representation: NamedArgumentParts, Node;
 
 // The value of `S(a, b)` at `node`, where `callee` is the node of `S`, the
 // struct or the union `type`: each argument gives a field its value, and the
-// fields after them get their initial values. The code makes the value at
-// `wanted` if that is a place.
+// fields after them get their initial values. `wanted` says where the value
+// goes.
 package Value structLiteral(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in NodeIndex callee,
     in Type type,
-    in CodeWriter.Destination wanted,
+    in Wanted wanted,
 ) {
-    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.aggregates:
+        canBeAbsent, demandFields, hasDefault;
     import snakebite.frontends.rules.contexts:
         giveContext, giveContexts, hasContext;
     import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.lifetimes: StoredValue;
+    import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
     import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.searching: any;
     import std.range: walkLength;
@@ -39,6 +43,8 @@ package Value structLiteral(Reading)(
     if (numArguments > aggregate.numFields)
         return reading.invalid;
     checkRunnable(reading, Value.ofInitial(type), node);
+    if (numArguments == 0 && !hasDefault(*elaboration, type))
+        return reading.invalid;
     if (numArguments == 0 && !hasContext(reading, type))
         return Value.ofInitial(type);
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
@@ -47,18 +53,17 @@ package Value structLiteral(Reading)(
 
     const isNamed = arguments.save
         .any!(each => reading.node(each).kind == Node.Kind.namedArgument);
-    const place = wanted.isNull
-        ? reading.reserveVariable(reading.factsOf(type))
-        : wanted.get;
+    const place = placeForNew(reading, wanted, type, IsConstructed.no);
+    const stored = StoredValue(type, place, node);
     if (isNamed || !isFilled(reading, type, numArguments))
         reading.store(Value.ofInitial(type), place);
     if (numArguments == 0)
-        giveContexts(reading, type, place, node);
+        giveContexts(reading, stored);
     else if (numArguments == aggregate.numFields)
-        giveContext(reading, type, place, node);
+        giveContext(reading, stored);
     else if (hasContext(reading, type)) {
         // dmd gives the fields with no value in the text their context.
-        giveContexts(reading, type, place, node);
+        giveContexts(reading, stored);
     }
     // `auto`: it gets the owner of what the fields refer to.
     auto result = Value.ofNew(place, type);
@@ -67,6 +72,9 @@ package Value structLiteral(Reading)(
         storeNamed(reading, type, arguments, result);
         return reading.isInvalid ? Value.init : result;
     }
+    foreach (rest; aggregate.indices[numArguments .. $])
+        if (!canBeAbsent(*elaboration, type, rest))
+            return reading.invalid;
     // Not `auto`, which is `const` here: it goes from each field to the next.
     uint index = aggregate.first.value;
     foreach (argument; arguments) {
@@ -88,13 +96,14 @@ private void storeNamed(Reading)(
     imported!"snakebite.frontends.syntax.representation".Children arguments,
     ref Value result,
 ) {
-    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.aggregates: canBeAbsent, memberOf;
+    import snakebite.frontends.rules.meanings: FieldIndex;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
     // The node of the value of each field that has one.
-    enum maxNumFields = 64;
+    enum maxNumFields = FieldsSet.maxNumFields;
     NodeIndex[maxNumFields] values;
     if (aggregate.numFields > maxNumFields)
         reading.notImplemented(arguments.front, "so many named fields");
@@ -123,8 +132,14 @@ private void storeNamed(Reading)(
         values[number++] = valueNode;
     }
     foreach (i, value; values[0 .. aggregate.numFields]) {
-        if (value.isNone)
-            continue;
+        if (value.isNone) {
+            const absent =
+                FieldIndex(cast(uint) (aggregate.first.value + i));
+            if (canBeAbsent(*elaboration, type, absent))
+                continue;
+            reading.invalid;
+            return;
+        }
         const field = cast(uint) (aggregate.first.value + i);
         const points = storeField(reading, type, field, value, result.place);
         if (reading.isInvalid)
@@ -160,19 +175,18 @@ private Owner storeField(Reading)(
     in NodeIndex argument,
     in size_t place,
 ) {
-    import snakebite.frontends.rules.lifetimes: construct;
+    import snakebite.frontends.rules.lifetimes: constructPart;
     import snakebite.frontends.rules.meanings: FieldIndex;
     import snakebite.frontends.rules.expressions: converted;
-    import snakebite.frontends.rules.reading: placeAt;
 
     const field = reading.elaboration.field(FieldIndex(index));
     const target = CodeWriter.placeAfter(place, cast(size_t) field.offset);
     const fieldType =
         reading.elaboration.qualified(field.type, type.qualifiers);
-    reading.wanted = placeAt(target);
+    reading.wanted = Wanted(Wanted.Taker.part, target);
     const value = converted(reading, argument, fieldType);
     if (reading.isInvalid)
         return Owner.other;
-    construct(reading, value, target, argument);
+    constructPart(reading, value, target, argument);
     return value.points;
 }
