@@ -28,6 +28,7 @@ package struct Modules {
 
     private static struct Loaded {
         private Representation* syntax;
+        alias syntax this;
         private Parser parser;
         // The parts of its name. The program is in no package, so it has
         // none.
@@ -103,8 +104,7 @@ package struct Modules {
         import snakebite.failure.report: SnakebiteException;
 
         if (_object.isNone) {
-            const IdentifierNumber[1] path = [Identifiers.WellKnown.object_];
-            _object = moduleWithName(path);
+            _object = moduleWithName([Identifiers.WellKnown.object_]);
             if (_object.isNone)
                 throw new SnakebiteException(
                     "the import paths have no `object.d`",
@@ -122,10 +122,10 @@ package struct Modules {
         const known = importer.imported.find(import_);
         if (!known.isNone)
             return known;
-        const imported = moduleWithName(importer.syntax.pathOf(import_));
+        const imported = moduleWithName(importer.pathOf(import_));
         if (imported.isNone)
-            importer.syntax.notImplementedAt(
-                importer.syntax.import_(import_).start,
+            importer.notImplementedAt(
+                importer.import_(import_).start,
                 "an import of a module that the import paths do not have",
             );
         importer.imported.add(import_, imported);
@@ -215,8 +215,8 @@ package struct Modules {
         foreach (loaded; _modules.items) {
             if (loaded.path.length && loaded.path[0] == identifier)
                 return true;
-            foreach (index; loaded.syntax.importIndices)
-                if (loaded.syntax.pathOf(index)[0] == identifier)
+            foreach (index; loaded.importIndices)
+                if (loaded.pathOf(index)[0] == identifier)
                     return true;
         }
         return false;
@@ -230,7 +230,7 @@ package struct Modules {
 
         // `auto`: the parser changes.
         auto loaded = _modules[module_];
-        const declaration = loaded.syntax.declaration(index);
+        const declaration = loaded.declaration(index);
         if (declaration.node.isNone)
             mustBeValid(
                 *loaded.syntax,
@@ -247,7 +247,7 @@ package struct Modules {
 
         // `auto`: the parser changes.
         auto loaded = _modules[module_];
-        const condition = loaded.syntax.condition(index);
+        const condition = loaded.condition(index);
         if (condition.node.isNone)
             mustBeValid(
                 *loaded.syntax,
@@ -277,8 +277,8 @@ package struct Modules {
 
         // `auto`: the parser changes.
         auto loaded = _modules[module_];
-        const isRead = loaded.syntax.template_(index).block.isNone
-            || !loaded.syntax.bodyOf(index).isNone;
+        const isRead = loaded.template_(index).block.isNone
+            || !loaded.bodyOf(index).isNone;
         return isRead
             ? Validity.valid
             : parseTemplateBody(loaded.parser, index);
@@ -292,10 +292,7 @@ package struct Modules {
         in Validity validity,
     ) {
         if (validity == Validity.invalid)
-            syntax.notImplementedAt(
-                position,
-                "the syntax of this declaration",
-            );
+            syntax.notImplementedAt(position, "the syntax of this declaration");
     }
 }
 

@@ -136,8 +136,8 @@ package MemberSlot newSlot(
 }
 
 
-// Gives a new slot to `identifier`, a parameter of the template that the text is
-// in.
+// Gives a new slot to `identifier`, a parameter of the template that the text
+// is in.
 private MemberSlot parameterSlot(
     ref Parser parser,
     in IdentifierNumber identifier,
@@ -222,8 +222,7 @@ package TemplateIndex templateDeclaration(
     in NameIndex name,
     in imported!"std.typecons".Nullable!uint typeStart,
 ) @safe {
-    // `auto`: it gets what the text says. The names of the template go into
-    // it at the end.
+    // `auto`: it gets what the text says.
     auto record = newTemplate(parser, form, name);
     const template_ = parser.addTemplate(record);
     parser.add(Node.ofRecord(template_), parser.token.start);
@@ -272,6 +271,7 @@ package TemplateIndex templateDeclaration(
     }
 
     parser.setTemplate(template_, record);
+    // This gives the names to the record in the representation.
     finish(parser, record.parameters);
     parser.leaveTemplate(outer);
     return template_;
@@ -296,12 +296,13 @@ private Template newTemplate(
     import std.conv: text;
 
     const outer = parser.templatePosition;
-    Template record = {
+    // `auto`: the caller completes it.
+    auto record = Template(
         form: form,
         name: name,
         level: outer.level + 1,
         outer: outer.template_,
-    };
+    );
     if (record.level > SlotUse.maxDepth)
         parser.missing(
             text("a template in ", SlotUse.maxDepth, " other templates"),

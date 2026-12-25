@@ -6,10 +6,11 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.members: membersOf;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AggregateParts, Children, FieldParts, Node, TypeKeyword;
+    AggregateParts, FieldParts, Node, TypeKeyword;
 
 
 // The type that the declaration of a struct or a union at `node` makes.
@@ -24,28 +25,6 @@ package Meaning aggregateType(Lookup)(
         : TypeTable.Kind.struct_;
     const declaration = elaboration.addDeclaredType(scope_, node);
     return Meaning(elaboration.declared(kind, declaration));
-}
-
-
-// The members of the struct or the union `aggregate`, whose names mean what
-// they mean in the scope `scope_`.
-private struct Members {
-    private Scope scope_;
-    private Children nodes;
-}
-
-
-private Members membersOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type aggregate,
-) {
-    const declaration = elaboration.declaredType(aggregate);
-    const scope_ = elaboration.scopeOf(declaration.module_);
-    const parts = scope_.parts!AggregateParts(declaration.node);
-    return Members(
-        scope_,
-        scope_.childrenAfter(declaration.node, parts.keyword),
-    );
 }
 
 
@@ -86,8 +65,7 @@ private bool isIn(Lookup)(
         while (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
             type = elaboration.nextOf(type);
         const inner = type.unqualified;
-        const kind = elaboration.kindOf(inner);
-        if (kind != TypeTable.Kind.struct_ && kind != TypeTable.Kind.union_)
+        if (!elaboration.kindOf(inner).isAggregate)
             continue;
         if (inner == aggregate.unqualified)
             return true;
@@ -111,7 +89,7 @@ package Type[] fieldTypes(Lookup)(
     const outer = elaboration.setBeingRead(aggregate, /*isBeingRead*/ true);
     scope(exit) elaboration.setBeingRead(aggregate, outer);
     // `auto`: a loop goes over the nodes.
-    auto members = membersOf(elaboration, aggregate);
+    auto members = membersOf!AggregateParts(elaboration, aggregate);
     const scope_ = members.scope_;
     Type[] types;
     foreach (member; members.nodes) {
@@ -133,7 +111,7 @@ package bool hasMember(Lookup)(
     in IdentifierNumber identifier,
 ) {
     // `auto`: a loop goes over the nodes.
-    auto members = membersOf(elaboration, aggregate);
+    auto members = membersOf!AggregateParts(elaboration, aggregate);
     const scope_ = members.scope_;
     foreach (member; members.nodes) {
         if (scope_.node(member).kind != Node.Kind.field)

@@ -84,8 +84,7 @@ package struct Targets {
         @safe @nogc nothrow pure
     if (op == "&" || op == "|")
     {
-        const permitted =
-            mixin("_permitted " ~ op ~ " other._permitted");
+        const permitted = mixin("_permitted " ~ op ~ " other._permitted");
         const possible = mixin(
             "(_permitted | _undecided) " ~ op
                 ~ " (other._permitted | other._undecided)",
@@ -153,9 +152,9 @@ package(snakebite.frontends) struct Value {
     }
 
     // The bits of a constant, as `normalised` gives them, or the place in the
-    // frame of a stored value. The rules copy a value for each operand, so this is
-    // no `SumType`: such a field makes D assign the whole value field by field
-    // and not as one block.
+    // frame of a stored value. The rules copy a value for each operand, so this
+    // is no `SumType`: such a field makes D assign the whole value field by
+    // field and not as one block.
     private ulong _payload;
     // The variable whose storage has a stored value, or none. Such a value
     // changes when the variable does, and no instruction may use its storage.

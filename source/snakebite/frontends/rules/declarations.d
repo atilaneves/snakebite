@@ -21,21 +21,41 @@ package Meaning moduleDeclaration(Lookup)(
     in Scope scope_,
     in DeclarationIndex index,
 ) {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: aggregateType;
-    import snakebite.frontends.rules.enums: enumType;
+    import snakebite.frontends.rules.enums: declaredEnum = enumType;
+    import std.conv: text;
 
     elaboration.demandDeclaration(scope_.module_, index);
     const node = scope_.declaration(index).node;
-    const item = scope_.node(node);
-    if (item.declaresMember)
-        return declared(elaboration, scope_, node);
-    if (item.kind == Node.Kind.enumType)
-        return enumType(elaboration, scope_, node);
-    if (item.kind == Node.Kind.aggregate)
-        return aggregateType(elaboration, scope_, node);
-    if (item.kind == Node.Kind.missing)
-        elaboration.stopAt(scope_, node);
-    scope_.notImplemented(node, "a function in a compile-time expression");
+    const kind = scope_.node(node).kind;
+    final switch (kind) with (Node.Kind) {
+        case alias_, enumConstant, template_:
+            return declared(elaboration, scope_, node);
+        case enumType:
+            return declaredEnum(elaboration, scope_, node);
+        case aggregate:
+            return aggregateType(elaboration, scope_, node);
+        case missing:
+            elaboration.stopAt(scope_, node);
+        case function_:
+            scope_.notImplemented(
+                node,
+                "a function in a compile-time expression",
+            );
+        case basicType, name, parameter, block, integer, boolean, local, absent,
+                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
+                obsoleteType, typeKeyword, templateRecord, importedName,
+                functionLiteral, foreachForm, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                typeof_, vector, is_, traits, enumMember, field,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert:
+            internalFailure(text(kind, " is not a declaration of a module"));
+    }
 }
 
 
@@ -173,8 +193,7 @@ private bool canDeclare(
         return item.memberSlot == slot;
     // The names in a `static foreach` can depend on the element, and those of a
     // construct that this frontend does not have are not known.
-    if (item.kind == Node.Kind.staticForeach
-            || item.kind == Node.Kind.missing)
+    if (item.kind == Node.Kind.staticForeach || item.kind == Node.Kind.missing)
         return true;
     if (item.kind != Node.Kind.staticIf)
         return false;
@@ -255,34 +274,50 @@ private bool declareOne(Lookup)(
     in IsConditional isConditional,
 ) {
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     const item = scope_.node(node);
-    if (item.declaresMember)
-        return declareMember(elaboration, scope_, node, isConditional);
-    if (item.kind == Node.Kind.aliasAssign) {
-        const meaning =
-            meaningOf(elaboration, scope_, scope_.firstChild(node));
-        elaboration.bind(scope_, item.memberSlot, meaning);
-        return meaning.isValid;
+    final switch (item.kind) with (Node.Kind) {
+        case alias_, enumConstant, template_, importedName:
+            return declareMember(elaboration, scope_, node, isConditional);
+        case aliasAssign: {
+            const value = scope_.firstChild(node);
+            const meaning = meaningOf(elaboration, scope_, value);
+            elaboration.bind(scope_, item.memberSlot, meaning);
+            return meaning.isValid;
+        }
+        case staticIf: {
+            const parts = scope_.parts!StaticIfParts(node);
+            const truth = truthOf(elaboration, scope_, parts.condition);
+            if (truth.isNull)
+                return false;
+            const chosen = truth.get ? parts.body_ : parts.else_;
+            return scope_.isAbsent(chosen)
+                || declare(elaboration, scope_, chosen, IsConditional.yes);
+        }
+        case staticForeach:
+            return declareEach(elaboration, scope_, node);
+        case staticAssert: {
+            const condition = scope_.firstChild(node);
+            const truth = truthOf(elaboration, scope_, condition);
+            return !truth.isNull && truth.get;
+        }
+        case missing:
+            elaboration.stopAt(scope_, node);
+        case basicType, name, parameter, block, integer, boolean, local, absent,
+                break_, continue_, slot, plainName, null_, otherLiteral, dollar,
+                obsoleteType, typeKeyword, templateRecord, functionLiteral,
+                foreachForm, function_, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                typeof_, vector, is_, traits, enumType, enumMember, aggregate,
+                field, templateParameter:
+            internalFailure(
+                text(item.kind, " is not a declaration of a template"),
+            );
     }
-    if (item.kind == Node.Kind.staticIf) {
-        const parts = scope_.parts!StaticIfParts(node);
-        const truth = truthOf(elaboration, scope_, parts.condition);
-        if (truth.isNull)
-            return false;
-        const chosen = truth.get ? parts.body_ : parts.else_;
-        return scope_.isAbsent(chosen)
-            || declare(elaboration, scope_, chosen, IsConditional.yes);
-    }
-    if (item.kind == Node.Kind.staticForeach)
-        return declareEach(elaboration, scope_, node);
-    if (item.kind == Node.Kind.staticAssert) {
-        const truth = truthOf(elaboration, scope_, scope_.firstChild(node));
-        return !truth.isNull && truth.get;
-    }
-    if (item.kind == Node.Kind.missing)
-        elaboration.stopAt(scope_, node);
-    internalFailure("this node is not a declaration of a template");
 }
 
 
@@ -336,7 +371,8 @@ private void checkOverloads(Lookup)(
         return;
     const owner = elaboration.instance(scope_.instance).template_;
     const slot = scope_.node(node).memberSlot;
-    bool isOnly = true;
+    // `auto`: the loop changes it.
+    auto isOnly = true;
     foreach (other; scope_.children(scope_.bodyOf(owner))) {
         const item = scope_.node(other);
         if (item.kind != Node.Kind.template_ || item.memberSlot != slot)
@@ -370,11 +406,11 @@ package bool hasValidParameters(Lookup)(
 
     const template_ = templateOf(scope_, node);
     // The uses of names in the parameters are at the level of the template.
-    const Instance made = {
+    const made = Instance(
         module_: scope_.module_,
         template_: template_,
         outer: scope_.instance,
-    };
+    );
     const index = elaboration.addInstance(made, /*numSlots*/ 0);
     const parameters =
         Parameters(elaboration.scopeOf(index), scope_.parametersOf(template_));
@@ -483,9 +519,7 @@ package Meaning demandMember(Lookup)(
     in MemberSlot slot,
 ) {
     const node = memberAt(elaboration, scope_, slot);
-    return node.isNone
-        ? Meaning.unset
-        : declareName(elaboration, scope_, node);
+    return node.isNone ? Meaning.unset : declareName(elaboration, scope_, node);
 }
 
 
@@ -501,7 +535,7 @@ package bool hasMember(Lookup)(
 
 
 // The declaration for `slot` that is not in a `static if`, or none.
-private NodeIndex memberAt(Lookup)(
+package NodeIndex memberAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in MemberSlot slot,

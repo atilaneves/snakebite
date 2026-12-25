@@ -86,7 +86,8 @@ package Match deduced(Lookup)(
 }
 
 
-// As above, for a pattern in a type that has the qualifiers `outer`.
+// As `deduced` with no qualifiers, for a pattern in a type that has the
+// qualifiers `outer`.
 private Match deduced(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
@@ -111,8 +112,7 @@ private Match deduced(Lookup)(
                 : ofType(elaboration, scope_, node, outer, type);
         case dot: {
             const base = scope_.firstChild(node);
-            if (parameters.areIn(base)
-                    || scope_.node(base).kind == instance)
+            if (parameters.areIn(base) || scope_.node(base).kind == instance)
                 break;
             return ofType(elaboration, scope_, node, outer, type);
         }
@@ -222,11 +222,11 @@ private Match withType(Lookup)(
         }
         case staticArray: {
             const next = elaboration.nextOf(type);
-            if (wantedKind == dynamicArray)
-                return withType(elaboration, elaboration.nextOf(wanted), next)
-                        >= Match.qualifies
-                    ? Match.converts
-                    : Match.none;
+            if (wantedKind == dynamicArray) {
+                const match =
+                    withType(elaboration, elaboration.nextOf(wanted), next);
+                return match >= Match.qualifies ? Match.converts : Match.none;
+            }
             if (wantedKind == staticArray && elaboration.lengthOf(type)
                     == elaboration.lengthOf(wanted))
                 return withType(elaboration, elaboration.nextOf(wanted), next);
@@ -338,10 +338,11 @@ private Match ofNext(Lookup)(
     in Qualifiers outer,
     in Type type,
 ) {
+    const scope_ = parameters.scope_;
     return deduced(
         elaboration,
         parameters,
-        parameters.scope_.firstChild(node),
+        scope_.firstChild(node),
         outer,
         elaboration.nextOf(type),
     );
@@ -381,12 +382,13 @@ private Match ofTable(Lookup)(
     in Qualifiers outer,
     in Type type,
 ) {
-    if (!isTable(parameters.scope_, node))
+    const scope_ = parameters.scope_;
+    if (!isTable(scope_, node))
         return Match.none;
     const keyMatch = deduced(
         elaboration,
         parameters,
-        parameters.scope_.parts!IndexParts(node).index,
+        scope_.parts!IndexParts(node).index,
         elaboration.keyOf(type),
     );
     return keyMatch == Match.none
@@ -539,15 +541,9 @@ private Unwrapped without(in Qualifiers asked, in Qualifiers own)
         if (own == (asked | shared_) && !(asked & shared_))
             return Unwrapped(Match.exact, shared_);
         if (asked == shared_ && own & shared_)
-            return Unwrapped(
-                Match.exact,
-                cast(Qualifiers) (own & ~shared_),
-            );
+            return Unwrapped(Match.exact, cast(Qualifiers) (own & ~shared_));
         if (asked == const_)
-            return Unwrapped(
-                Match.qualifies,
-                cast(Qualifiers) (own & shared_),
-            );
+            return Unwrapped(Match.qualifies, cast(Qualifiers) (own & shared_));
         const isMatch = asked == (shared_ | const_)
             ? own & shared_ || own == immutable_
             : (asked == readOnlyInout && own == immutable_)

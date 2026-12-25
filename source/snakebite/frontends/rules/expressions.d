@@ -68,9 +68,9 @@ package Value expression(Lookup)(
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
 
-        case slot, null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, is_, traits, basicType, obsoleteType,
+        case slot, null_, otherLiteral, dollar, functionLiteral, missing,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
             return reading.valueAt(node);
 

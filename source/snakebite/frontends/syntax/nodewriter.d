@@ -121,7 +121,8 @@ package struct NodeWriter {
 
     // The expression is complete: its nodes get their places.
     package void endExpression() {
-        uint numLate = _lateParents.length;
+        // `auto`: it goes down to zero.
+        auto numLate = _lateParents.length;
         if (numLate == 0)
             return;
 

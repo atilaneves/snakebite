@@ -22,7 +22,7 @@ package(snakebite.frontends) Validity parseDeclaration(
     ref Parser parser,
     in DeclarationIndex index,
 ) @safe {
-    const start = parser.syntax.declaration(index).start;
+    const start = parser.declaration(index).start;
     parser.moveTo(start);
     const node = parser.nextNode;
     if (!knownDeclaration(parser))
@@ -71,11 +71,11 @@ package bool moduleDeclaration(ref Parser parser) @safe {
         return false;
     if (parser.isInvalid)
         return true;
-    const Declaration declaration = {
+    const declaration = Declaration(
         name: nameAt(parser, node),
         start: start,
         node: node,
-    };
+    );
     parser.declare(declaration);
     return true;
 }
@@ -101,8 +101,7 @@ private bool knownDeclaration(ref Parser parser) @safe {
         enumDeclaration(parser);
     else if (parser.token == Keyword.template_)
         blockTemplate(parser);
-    else if (parser.token == Keyword.struct_
-            || parser.token == Keyword.union_)
+    else if (parser.token == Keyword.struct_ || parser.token == Keyword.union_)
         aggregate(parser);
     else
         return false;
@@ -190,8 +189,7 @@ private void staticIf(ref Parser parser) @safe {
 
 private void staticForeach(ref Parser parser) @safe {
     const isReverse = parser.peek == Keyword.foreach_reverse_;
-    const staticForeach =
-        openAfterTwoKeywords(parser, Node.Kind.staticForeach);
+    const staticForeach = openAfterTwoKeywords(parser, Node.Kind.staticForeach);
     parser.expect(Token.Kind.parenOpen);
 
     const formPosition = parser.token.start;
@@ -233,8 +231,7 @@ private IdentifierNumber loopName(ref Parser parser) @safe {
 
 
 private void staticAssert(ref Parser parser) @safe {
-    const staticAssert =
-        openAfterTwoKeywords(parser, Node.Kind.staticAssert);
+    const staticAssert = openAfterTwoKeywords(parser, Node.Kind.staticAssert);
     parser.expect(Token.Kind.parenOpen);
     parser.typeOrAssignment;
     parser.close(staticAssert);
@@ -259,7 +256,7 @@ private void localImport(ref Parser parser) @safe {
     const own = parser.ownTemplate.name;
     foreach (i; firstName.value .. parser.nextDeclaration.value) {
         const index = DeclarationIndex(i);
-        const bound = parser.syntax.declaration(index);
+        const bound = parser.declaration(index);
         // For dmd, the template has no member with its name then.
         if (bound.name == own)
             parser.missing("an import that binds the name of the template");
@@ -407,8 +404,7 @@ private void enumDeclaration(ref Parser parser) @safe {
         // The parameters are after the type, and it can use them.
         parser.takeBack(typeNode);
         const name = parser.plainName;
-        const typeStart =
-            hasType ? Nullable!uint(start) : Nullable!uint.init;
+        const typeStart = hasType ? Nullable!uint(start) : Nullable!uint.init;
         return templateAfterName(
             parser,
             Template.Form.constant,

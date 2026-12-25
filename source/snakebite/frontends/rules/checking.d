@@ -72,9 +72,7 @@ private Nullable!Checked checkedValue(Lookup)(
     Checked checked;
     checked.lacksValue =
         reading.readDropped(() { checked.value = expression(reading, node); });
-    return reading.isInvalid
-        ? Nullable!Checked.init
-        : checked.nullable;
+    return reading.isInvalid ? Nullable!Checked.init : checked.nullable;
 }
 
 
@@ -130,9 +128,7 @@ private Meaning ofChecked(Lookup)(
 ) {
     if (!value.isConstant)
         scope_.notImplemented(node, "this expression at compile time");
-    return elaboration.ofValue(
-        TypedValue(Type(value.type), value.constant),
-    );
+    return elaboration.ofValue(TypedValue(Type(value.type), value.constant));
 }
 
 

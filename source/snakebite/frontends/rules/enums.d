@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.members: membersOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -74,42 +75,13 @@ private void checkNames(Lookup)(
             continue;
         const identifier = scope_.identifierOf(item.name);
         foreach (member; members.save) {
-            const name = scope_.parts!EnumMemberParts(member).name;
-            if (scope_.identifierAt(name) == identifier)
+            if (nameOfMember(scope_, member) == identifier)
                 scope_.notImplemented(
                     valueNode,
                     "an enum member in the value of another one",
                 );
         }
     }
-}
-
-
-// The members of an enum, whose names mean what they mean in the scope
-// `scope_`.
-private struct Members {
-    private Scope scope_;
-    private Children nodes;
-
-    private IdentifierNumber identifierOf(in NodeIndex member) const
-        @safe @nogc nothrow pure
-    {
-        return scope_.identifierAt(scope_.parts!EnumMemberParts(member).name);
-    }
-}
-
-
-private Members membersOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type enum_,
-) {
-    const declaration = elaboration.declaredType(enum_);
-    const scope_ = elaboration.scopeOf(declaration.module_);
-    const typeNode = scope_.parts!EnumTypeParts(declaration.node).type;
-    return Members(
-        scope_,
-        scope_.childrenAfter(declaration.node, typeNode),
-    );
 }
 
 
@@ -144,10 +116,10 @@ package bool hasValidMembers(Lookup)(
     import snakebite.frontends.syntax.numbertable: NumberTable;
 
     // `auto`: a loop goes over the nodes.
-    auto members = membersOf(elaboration, enum_);
+    auto members = membersOf!EnumTypeParts(elaboration, enum_);
     NumberTable!(IdentifierNumber, NodeIndex) memberOfName;
     foreach (member; members.nodes) {
-        const name = members.identifierOf(member);
+        const name = nameOfMember(members.scope_, member);
         if (!memberOfName.find(name).isNone)
             return false;
         memberOfName.add(name, member);
@@ -162,6 +134,13 @@ package bool hasValidMembers(Lookup)(
 }
 
 
+private IdentifierNumber nameOfMember(in Scope scope_, in NodeIndex member)
+    @safe @nogc nothrow pure
+{
+    return scope_.identifierAt(scope_.parts!EnumMemberParts(member).name);
+}
+
+
 // The value of the first member whose name `isWanted` says yes to.
 private Meaning valueWhere(Lookup, IsWanted)(
     ref Elaboration!Lookup elaboration,
@@ -172,7 +151,7 @@ private Meaning valueWhere(Lookup, IsWanted)(
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     // `auto`: a loop goes over the nodes.
-    auto members = membersOf(elaboration, enum_);
+    auto members = membersOf!EnumTypeParts(elaboration, enum_);
     const scope_ = members.scope_;
     const base = elaboration.nextOf(enum_);
 
@@ -201,7 +180,7 @@ private Meaning valueWhere(Lookup, IsWanted)(
                 member,
                 "an enum member whose value does not follow from another one",
             );
-        if (isWanted(members.identifierOf(member)))
+        if (isWanted(nameOfMember(scope_, member)))
             return elaboration.ofValue(TypedValue(enum_, next.get));
         next = following(base, next.get);
     }

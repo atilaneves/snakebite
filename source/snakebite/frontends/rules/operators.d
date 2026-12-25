@@ -345,8 +345,7 @@ private Value shift(Lookup)(
         return reading.unfoldable(type);
     Operands converted;
     converted.left = reading.settled(castTo(reading, operands.left, type));
-    converted.right =
-        reading.settled(countAs(reading, operands.right, type));
+    converted.right = reading.settled(countAs(reading, operands.right, type));
     if (converted.areConstant)
         return foldedOperands(reading, operator, converted);
 
@@ -384,9 +383,10 @@ package bool isCount(in Value count, in BasicType type)
 {
     enum bitsPerByte = 8;
     // A negative count is a great number here.
-    return !count.isConstant
-        || count.constant.normalised(BasicType.int_)
-            < bitsPerByte * type.factsOf.size;
+    if (!count.isConstant)
+        return true;
+    const known = count.constant.normalised(BasicType.int_);
+    return known < bitsPerByte * type.factsOf.size;
 }
 
 

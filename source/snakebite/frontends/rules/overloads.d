@@ -48,7 +48,7 @@ package InstanceIndex choose(Lookup)(
     in uint numArguments,
 ) {
     const set = elaboration.symbolOf(symbol);
-    const module_ = elaboration.scopeOf(set.module_);
+    const scope_ = elaboration.scopeOf(set.module_);
     const arguments = Arguments(first, numArguments);
     InstanceIndex best;
     // `auto`: a better match replaces it.
@@ -58,9 +58,9 @@ package InstanceIndex choose(Lookup)(
     // Not `auto`, which is `const` here: it goes over the overloads.
     TemplateIndex template_ = set.template_;
     for (; !template_.isNone;
-            template_ = module_.template_(template_).nextOverload) {
+            template_ = scope_.template_(template_).nextOverload) {
         const instance =
-            newInstance(elaboration, symbol, set, module_, template_);
+            newInstance(elaboration, symbol, set, scope_, template_);
         const match =
             matched(elaboration, instance, arguments, WithConstraint.yes);
         // An error in the constraint of one template is an error of the
@@ -72,9 +72,9 @@ package InstanceIndex choose(Lookup)(
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
             const isNew =
-                asSpecial(elaboration, symbol, module_, template_, old);
+                asSpecial(elaboration, symbol, scope_, template_, old);
             const isOld =
-                asSpecial(elaboration, symbol, module_, old, template_);
+                asSpecial(elaboration, symbol, scope_, old, template_);
             if (isNew == isOld) {
                 isAmbiguous = true;
                 continue;
@@ -98,16 +98,16 @@ private InstanceIndex newInstance(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
     in Symbol set,
-    in Scope module_,
+    in Scope scope_,
     in TemplateIndex template_,
 ) {
-    const Instance made = {
+    const made = Instance(
         module_: set.module_,
         template_: template_,
         outer: set.instance,
         symbol: symbol,
-    };
-    const numSlots = module_.template_(template_).numSlots;
+    );
+    const numSlots = scope_.template_(template_).numSlots;
     return elaboration.addInstance(made, numSlots);
 }
 
@@ -182,38 +182,38 @@ private Nullable!Match matched(Lookup)(
 private Match asSpecial(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
-    in Scope module_,
+    in Scope scope_,
     in TemplateIndex template_,
     in TemplateIndex other,
 ) {
     const set = elaboration.symbolOf(symbol);
     const first = elaboration.numHeld;
     scope(exit) elaboration.releaseFrom(first);
-    const own = newInstance(elaboration, symbol, set, module_, template_);
+    const own = newInstance(elaboration, symbol, set, scope_, template_);
     const any = holdAny(elaboration, elaboration.scopeOf(own), template_);
     const arguments = Arguments(first, elaboration.numHeld - first, any);
 
-    checkDefaults(module_, other, arguments.numArguments);
-    const taker = newInstance(elaboration, symbol, set, module_, other);
+    checkDefaults(scope_, other, arguments.numArguments);
+    const taker = newInstance(elaboration, symbol, set, scope_, other);
     const match = matched(elaboration, taker, arguments, WithConstraint.no);
     if (match.isNull)
-        module_.notImplementedAt(
-            module_.positionOf(module_.template_(other).parameters),
+        scope_.notImplementedAt(
+            scope_.positionOf(scope_.template_(other).parameters),
             "the order of two templates one of which is not valid",
         );
-    const isLessSpecial = !module_.template_(other).isVariadic
-        && module_.template_(template_).isVariadic
-        && !hasDependentSequence(module_, template_);
+    const isLessSpecial = !scope_.template_(other).isVariadic
+        && scope_.template_(template_).isVariadic
+        && !hasDependentSequence(scope_, template_);
     return isLessSpecial ? Match.none : match.get;
 }
 
 
-private bool hasDependentSequence(in Scope module_, in TemplateIndex template_)
+private bool hasDependentSequence(in Scope scope_, in TemplateIndex template_)
     @safe @nogc nothrow pure
 {
-    const parameters = Parameters(module_, module_.parametersOf(template_));
+    const parameters = Parameters(scope_, scope_.parametersOf(template_));
     foreach (node; parameters.nodes.save) {
-        const use = module_.node(node).parameterUse;
+        const use = scope_.node(node).parameterUse;
         if (use.kind == ParameterUse.Kind.sequence)
             return isDependent(parameters, use.slot);
     }
@@ -224,19 +224,18 @@ private bool hasDependentSequence(in Scope module_, in TemplateIndex template_)
 // Stops at a default argument of `template_` that comes after `numArguments`
 // arguments and is made from one of them.
 private void checkDefaults(
-    in Scope module_,
+    in Scope scope_,
     in TemplateIndex template_,
     in uint numArguments,
 ) @safe {
-    const parameters = Parameters(module_, module_.parametersOf(template_));
+    const parameters = Parameters(scope_, scope_.parametersOf(template_));
     uint numDone;
     foreach (node; parameters.nodes.save) {
         if (numDone++ < numArguments)
             continue;
-        const default_ =
-            module_.parts!TemplateParameterParts(node).default_;
-        if (!module_.isAbsent(default_) && parameters.areIn(default_))
-            module_.notImplemented(
+        const default_ = scope_.parts!TemplateParameterParts(node).default_;
+        if (!scope_.isAbsent(default_) && parameters.areIn(default_))
+            scope_.notImplemented(
                 default_,
                 "the order of two templates with such a default argument",
             );
@@ -281,11 +280,7 @@ private ulong holdAny(Lookup)(
             );
         } else
             elaboration.hold(
-                special(
-                    elaboration,
-                    parameters,
-                    parts.specialisation,
-                ),
+                special(elaboration, parameters, parts.specialisation),
             );
         ++numDone;
     }

@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -101,9 +101,7 @@ private Meaning ofType(Lookup)(
         if (member != Meaning.unset)
             return member;
     }
-    const isAggregate =
-        kind == TypeTable.Kind.struct_ || kind == TypeTable.Kind.union_;
-    if (isAggregate && hasMember(elaboration, type, name))
+    if (kind.isAggregate && hasMember(elaboration, type, name))
         scope_.notImplemented(node, "a member of a struct");
 
     // The names of the source are not a closed set.

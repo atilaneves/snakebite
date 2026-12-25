@@ -15,8 +15,8 @@ import snakebite.native.value: TypeFacts;
 
 
 // Compiles the program whose one source file is `path` into `program`, which
-// `runner` runs. `fileName` is the name of that file as the program sees it. The
-// files of the modules that it imports are in `importPaths`, and
+// `runner` runs. `fileName` is the name of that file as the program sees it.
+// The files of the modules that it imports are in `importPaths`, and
 // `versionIdentifiers` are the ones that the compile defines. The result says
 // whether the program is valid; `program` is complete only when it is.
 package(snakebite) Validity compile(
@@ -100,8 +100,7 @@ private struct Compilation {
         import snakebite.frontends.rules.checks: checkModule;
 
         if (_modules.parseProgram == Validity.invalid
-                || checkModule(_elaboration, Modules.root)
-                    == Validity.invalid)
+                || checkModule(_elaboration, Modules.root) == Validity.invalid)
             return Validity.invalid;
         // Each function has a block, so the column does not grow, and a
         // pointer to an item of it stays valid.
@@ -223,6 +222,7 @@ private struct Compilation {
         // `auto`: it gets its bytes.
         auto placed = _module.reserveConstant(facts);
         // The low bytes of the value come first in memory.
+        // Not `auto`: the value is seen as bytes.
         const(void)[] bytes = (&value)[0 .. 1];
         placed.bytes[] = bytes[0 .. facts.size];
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
@@ -257,10 +257,11 @@ private struct Compilation {
         auto type = functionAt(declaration);
         if (!canBeMain(*type))
             return Validity.invalid;
-        MainStart main = {
+        // `auto`: the start data gets it.
+        auto main = MainStart(
             returnsVoid: type.returnType == BasicType.void_,
             function_: new StartFunction(_runner, type.code),
-        };
+        );
         _module.start.main = main;
         return Validity.valid;
     }

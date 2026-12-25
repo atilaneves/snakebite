@@ -141,7 +141,8 @@ package struct Instances {
         import snakebite.frontends.rules.hashindex: hashOf;
         import snakebite.frontends.syntax.numbertable: mixed;
 
-        uint hash = hashOf(symbol);
+        // `auto`: each argument changes it.
+        auto hash = hashOf(symbol);
         foreach (argument; arguments)
             hash = mixed(hash, hashOf(argument));
         return hash;

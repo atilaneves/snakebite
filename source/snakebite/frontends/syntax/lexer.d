@@ -85,11 +85,13 @@ package struct Lexer {
     // before `start`. False if the text has no such `}`.
     package bool skipBlock(in uint start) @safe @nogc nothrow pure {
         _position = start;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (true) {
             // Most of the bytes mean nothing here, so they have a loop of their
             // own, with no jump for the class.
-            uint position = _position;
+            // `auto`: it goes over the bytes.
+            auto position = _position;
             while (classes[_text[position]] <= lastPlain)
                 ++position;
             _position = position;
@@ -129,7 +131,8 @@ package struct Lexer {
 
         const start = _position;
         Identifiers.Hash hash;
-        bool isAscii = true;
+        // `auto`: a byte can change it.
+        auto isAscii = true;
         do {
             const c = _text[_position++];
             isAscii = isAscii && isASCII(c);
@@ -183,8 +186,7 @@ package struct Lexer {
     // literal has no end.
     private bool skipQuoted() @safe @nogc nothrow pure {
         const quote = _text[_position];
-        const prefix =
-            quote == '\'' ? Source.end : prefixBefore(_position);
+        const prefix = quote == '\'' ? Source.end : prefixBefore(_position);
         ++_position;
         if (prefix == 'i') {
             _missing = interpolatedString;
@@ -305,14 +307,14 @@ package struct Lexer {
         enum markLength = 2;
 
         _position += markLength;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (!isAtEnd) {
             if (_text[_position] == kind && at(1) == '/') {
                 _position += markLength;
                 if (--depth == 0)
                     return true;
-            } else if (kind == '+' && _text[_position] == '/'
-                    && at(1) == '+') {
+            } else if (kind == '+' && _text[_position] == '/' && at(1) == '+') {
                 _position += markLength;
                 ++depth;
             } else
@@ -332,7 +334,8 @@ package struct Lexer {
         ulong value;
         bool isWrong;
         // The `0` that starts an octal literal is a digit of it.
-        bool hasDigits = base == Base.octal;
+        // `auto`: a digit changes it.
+        auto hasDigits = base == Base.octal;
         while (true) {
             const c = _text[_position];
             if (c == '_') {
@@ -597,9 +600,7 @@ private uint digitOf(in char c) @safe @nogc nothrow pure {
     // The bit that makes a letter lower case.
     enum lowerCaseBit = 0x20;
     const lower = c | lowerCaseBit;
-    return lower >= 'a' && lower <= 'f'
-        ? lower - 'a' + Base.decimal
-        : uint.max;
+    return lower >= 'a' && lower <= 'f' ? lower - 'a' + Base.decimal : uint.max;
 }
 
 

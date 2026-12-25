@@ -17,6 +17,12 @@ import snakebite.frontends.syntax.representation:
     Representation, SlotUse, Template;
 
 
+// What is missing for a use of a meaning that is not known yet because it needs
+// itself.
+package enum orderOfAnalysis =
+    "a compile-time test that depends on the order of analysis";
+
+
 // Where the source of a node is, for the rules: the names in it mean what
 // they mean in this module and this instance.
 package(snakebite.frontends) struct Scope {
@@ -80,10 +86,26 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // What the names of one module mean.
     private static struct Names {
-        private Column!(Meaning, NameIndex) meanings;
+        private Column!(Meaning, NameIndex) _meanings;
         // Whether a lookup in the public imports of the module is not done
         // yet.
         private bool isSearched;
+
+        private Meaning meaningOf(in NameIndex name) const
+            @safe @nogc nothrow pure
+        {
+            return _meanings.length <= name.value
+                ? Meaning.unset
+                : _meanings[name];
+        }
+
+        private void bind(in NameIndex name, in Meaning meaning)
+            @safe nothrow pure
+        {
+            while (_meanings.length <= name.value)
+                _meanings.put(Meaning.unset);
+            _meanings[name] = meaning;
+        }
     }
 
     @disable this(this);
@@ -278,12 +300,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Meaning meaningOfName(in ModuleIndex module_, in NameIndex name)
         const @safe @nogc nothrow pure
     {
-        if (_names.length <= module_.value)
-            return Meaning.unset;
-        const names = _names[module_];
-        return names.meanings.length <= name.value
+        return _names.length <= module_.value
             ? Meaning.unset
-            : names.meanings[name];
+            : _names[module_].meaningOf(name);
     }
 
     package void bindName(
@@ -291,11 +310,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in NameIndex name,
         in Meaning meaning,
     ) @safe nothrow pure {
-        // `auto`: it gets the meaning.
-        auto names = namesOf(module_);
-        while (names.meanings.length <= name.value)
-            names.meanings.put(Meaning.unset);
-        names.meanings[name] = meaning;
+        namesOf(module_).bind(name, meaning);
     }
 
     // Records that the public imports of the module are being searched, or

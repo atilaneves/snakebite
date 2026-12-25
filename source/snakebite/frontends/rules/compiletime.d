@@ -114,9 +114,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case not: {
             const operand = scope_.firstChild(node);
             const truth = truthOf(elaboration, scope_, operand, reads);
-            return truth.isNull
-                ? Meaning.invalid
-                : Meaning.ofBool(!truth.get);
+            return truth.isNull ? Meaning.invalid : Meaning.ofBool(!truth.get);
         }
         case andAnd, orOr:
             return logical(elaboration, scope_, node, reads);
@@ -226,6 +224,7 @@ private Meaning logical(Lookup)(
     const first = truthOf(elaboration, scope_, chain.operand, reads);
     if (first.isNull)
         return Meaning.invalid;
+    // Not `auto`, which is `const` here: each operand can change it.
     bool truth = first.get;
     foreach (each; chain) {
         const right = scope_.parts!OperandParts(each).right;
@@ -357,7 +356,7 @@ private bool isTooLarge(Lookup)(
 
     if (!isMeasured(elaboration, element))
         return false;
-    enum ulong greatestSize = int.max;
+    enum greatestSize = ulong(int.max);
     const layout = layoutOf(elaboration, scope_, node, element);
     bool isOverflow;
     const size = mulu(layout.size, length, isOverflow);
@@ -492,8 +491,7 @@ private Meaning dereferenced(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const operand =
-        oneMeaningOf(elaboration, scope_, scope_.firstChild(node));
+    const operand = oneMeaningOf(elaboration, scope_, scope_.firstChild(node));
     if (!operand.isValue)
         return Meaning.invalid;
     const type = elaboration.valueOf(operand).type;

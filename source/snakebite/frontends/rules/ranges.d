@@ -108,8 +108,7 @@ package struct Range {
 
         // Next to the greatest number, the sum above is not in 65 bits.
         const isLeastPast = !least.isNegative && least.low > ~half.low;
-        const isGreatestPast =
-            !greatest.isNegative && greatest.low > ~half.low;
+        const isGreatestPast = !greatest.isNegative && greatest.low > ~half.low;
         const isOneChunk = isLeastPast == isGreatestPast
             && (isLeastPast || chunkOf(least) == chunkOf(greatest));
         return isOneChunk
@@ -337,8 +336,7 @@ private Range shiftedLeft(in Range value, in Range count)
     @safe @nogc nothrow pure
 {
     const counts = countsOf(count);
-    const forLeast =
-        value.least.isNegative ? counts.greatest : counts.least;
+    const forLeast = value.least.isNegative ? counts.greatest : counts.least;
     const forGreatest =
         value.greatest.isNegative ? counts.least : counts.greatest;
     return Range(value.least << forLeast, value.greatest << forGreatest);
@@ -349,8 +347,7 @@ private Range shiftedRight(in Range value, in Range count)
     @safe @nogc nothrow pure
 {
     const counts = countsOf(count);
-    const forLeast =
-        value.least.isNegative ? counts.least : counts.greatest;
+    const forLeast = value.least.isNegative ? counts.least : counts.greatest;
     const forGreatest =
         value.greatest.isNegative ? counts.greatest : counts.least;
     return Range(value.least >> forLeast, value.greatest >> forGreatest);
@@ -442,6 +439,7 @@ private Bound greatestOfOr(in Range left, in Range right)
 {
     const differing = left.greatest.low ^ right.greatest.low;
     const common = left.greatest.low & right.greatest.low;
+    // Not `auto`, which is `const` here: the search changes the bounds.
     ulong leftLeast = left.least.low;
     ulong rightLeast = right.least.low;
     bool isNegative;
@@ -461,7 +459,7 @@ private Bound greatestOfOr(in Range left, in Range right)
         return Bound.greatest;
 
     ulong result;
-    for (ulong bit = highestBit; bit != 0; bit >>= 1) {
+    for (auto bit = highestBit; bit != 0; bit >>= 1) {
         if (differing & bit) {
             result |= bit;
             if (left.greatest.low & bit) {
@@ -485,12 +483,13 @@ private Bound greatestOfOr(in Range left, in Range right)
 private Bound greatestOfAnd(in Range left, in Range right)
     @safe @nogc nothrow pure
 {
+    // Not `auto`, which is `const` here: the search changes the bounds.
     ulong leftLeast = left.least.low;
     ulong rightLeast = right.least.low;
     ulong leftGreatest = left.greatest.low;
     ulong rightGreatest = right.greatest.low;
     ulong result;
-    for (ulong bit = highestBit; bit != 0; bit >>= 1) {
+    for (auto bit = highestBit; bit != 0; bit >>= 1) {
         if (leftGreatest & rightGreatest & bit) {
             result |= bit;
             if ((leftLeast & bit) == 0)
@@ -502,8 +501,7 @@ private Bound greatestOfAnd(in Range left, in Range right)
         else if ((rightLeast & bit) == 0 && (rightGreatest & bit) != 0)
             rightGreatest |= bit - 1;
     }
-    const isNegative =
-        left.greatest.isNegative && right.greatest.isNegative;
+    const isNegative = left.greatest.isNegative && right.greatest.isNegative;
     return Bound(result, isNegative);
 }
 
@@ -522,7 +520,6 @@ private ulong maskOf(in BasicType type) @safe @nogc nothrow pure {
     if (type == BasicType.bool_)
         return 1;
     enum bitsPerByte = 8;
-    const numUnusedBits =
-        bitsPerByte * (ulong.sizeof - type.factsOf.size);
+    const numUnusedBits = bitsPerByte * (ulong.sizeof - type.factsOf.size);
     return ulong.max >> numUnusedBits;
 }

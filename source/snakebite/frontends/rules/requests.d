@@ -4,11 +4,11 @@ module snakebite.frontends.rules.requests;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
-import snakebite.frontends.syntax.numbers:
-    MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: Node, Template;
 
 
@@ -122,10 +122,7 @@ private Meaning unfinished(Lookup)(
         ? Meaning.unset
         : elaboration.meaningIn(elaboration.scopeOf(instance), slot);
     if (!member.isValid)
-        scope_.notImplemented(
-            node,
-            "a compile-time test that depends on the order of analysis",
-        );
+        scope_.notImplemented(node, orderOfAnalysis);
     return member;
 }
 
@@ -150,7 +147,7 @@ private Meaning newMeaning(Lookup)(
         elaboration.hasEndlessTemplate = true;
     if (chosen.isNone || isTooDeep) {
         // The instance only keeps the answer.
-        const Instance failed = { symbol: symbol, result: Meaning.invalid };
+        const failed = Instance(symbol: symbol, result: Meaning.invalid);
         const index = elaboration.addInstance(failed, /*numSlots*/ 0);
         elaboration.answer(request, index);
         return Meaning.invalid;
@@ -185,9 +182,7 @@ private InstanceIndex sameInstance(Lookup)(
     const first = elaboration.numHeld;
     scope(exit) elaboration.releaseFrom(first);
     foreach (slot; 0 .. template_.numParameters)
-        elaboration.holdEach(
-            elaboration.meaningIn(scope_, MemberSlot(slot)),
-        );
+        elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
     const isOnly = set.template_ == index && template_.nextOverload.isNone;
@@ -321,11 +316,11 @@ package bool isValidLiteral(Lookup)(
 ) {
     elaboration.enter(scope_, node);
     scope(exit) elaboration.leave;
-    const Instance made = {
+    const made = Instance(
         module_: scope_.module_,
         template_: scope_.node(node).template_,
         outer: scope_.instance,
-    };
+    );
     const index = elaboration.addInstance(made, /*numSlots*/ 0);
     const inner = elaboration.scopeOf(index);
     readBlock(elaboration, inner, /*numSlots*/ 0);

@@ -92,9 +92,9 @@ package(snakebite.frontends) NodeIndex functionNode(
 package(snakebite.frontends) bool canBeMain(in FunctionType type)
     @safe @nogc nothrow pure
 {
-    return type.parameters.length == 0
-        && (type.returnType == BasicType.int_
-            || type.returnType == BasicType.void_);
+    const returnsStatus = type.returnType == BasicType.int_
+        || type.returnType == BasicType.void_;
+    return type.parameters.length == 0 && returnsStatus;
 }
 
 

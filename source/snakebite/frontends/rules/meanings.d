@@ -55,8 +55,7 @@ package(snakebite.frontends) struct Meaning {
     // A parameter of a template that no argument is bound to yet.
     package enum Meaning open = Meaning(Kind.none, Absence.open);
     // The meaning is not known before something that asks for it ends.
-    package enum Meaning inProgress =
-        Meaning(Kind.none, Absence.inProgress);
+    package enum Meaning inProgress = Meaning(Kind.none, Absence.inProgress);
 
     package this(in Type type) @safe @nogc nothrow pure {
         this(Kind.type, type.number);
@@ -262,8 +261,7 @@ private struct Sequences {
         const start = _items.length;
         foreach (item; items)
             _items.put(item);
-        const index =
-            _extents.put(Extent(start, cast(uint) items.length));
+        const index = _extents.put(Extent(start, cast(uint) items.length));
         _index.add(hash, index);
         return index.value;
     }

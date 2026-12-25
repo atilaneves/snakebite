@@ -21,8 +21,7 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     const scope_ = elaboration.scopeOf(module_);
     // The body of a template can have templates, which are added at the end.
     for (uint i = 0; i != scope_.numTemplates; ++i)
-        if (elaboration.readBody(module_, TemplateIndex(i))
-                == Validity.invalid)
+        if (elaboration.readBody(module_, TemplateIndex(i)) == Validity.invalid)
             return Validity.invalid;
     foreach (node; scope_.nodeIndices)
         if (scope_.node(node).kind == Node.Kind.missing)

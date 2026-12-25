@@ -69,9 +69,9 @@ private LocalIndex targetOf(Lookup)(
         }
         case integer, boolean, comma, andAnd, orOr, not, postfixStep, call:
             break;
-        case slot, null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, is_, traits, basicType, obsoleteType,
+        case slot, null_, otherLiteral, dollar, functionLiteral, missing,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
             // It stops at an expression that this frontend does not have. No
             // other one is a variable.
@@ -135,8 +135,7 @@ package Value compoundAssignment(Lookup)(
 
     const operationType = commonType(target.type, value.type);
     // The operation can write the target only when it has the same size.
-    const isSameSize =
-        operationType.factsOf.size == target.type.factsOf.size;
+    const isSameSize = operationType.factsOf.size == target.type.factsOf.size;
     const destination = isSameSize ? placeAt(target.offset) : unplaced;
     if (operator.isShift) {
         if (!isCount(value, operationType))
@@ -156,8 +155,7 @@ package Value compoundAssignment(Lookup)(
         operands.left = reading.settled(
             castTo(reading, variableValue(reading, variable), operationType),
         );
-        operands.right =
-            reading.settled(castTo(reading, value, operationType));
+        operands.right = reading.settled(castTo(reading, value, operationType));
         writeArithmetic(reading, operator, operands, destination);
     }
     if (!isSameSize)
@@ -213,8 +211,7 @@ private void writeCompoundShift(Lookup)(
         const kind =
             plan.signExtend ? CastKind.widenSigned : CastKind.widenUnsigned;
         reading.convert(kind, unplaced, target.place, width, facts.size);
-        operands.left =
-            reading.settled(Value.ofResult(type, Range.of(type)));
+        operands.left = reading.settled(Value.ofResult(type, Range.of(type)));
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
 }

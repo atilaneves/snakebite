@@ -210,9 +210,10 @@ package void aliased(ref Parser parser) @safe {
 // A function literal starts with the token at the position, or the text is not
 // valid.
 private void functionLiteralWithParameters(ref Parser parser) @safe {
-    // `auto`: the loop moves both.
+    // `auto`: the loop moves it.
     auto lexer = parser.lexerAfterToken;
-    auto next = parser.token;
+    // Not `auto`, which is `const` here: it goes to each token.
+    Token next = parser.token;
     uint numOpen;
     do {
         numOpen += next == Token.Kind.parenOpen;

@@ -14,6 +14,7 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.source: Source;
+import snakebite.frontends.syntax.token: Token;
 import snakebite.frontends.syntax.versions: Versions;
 
 
@@ -692,17 +693,16 @@ package(snakebite.frontends) struct StaticForeachParts {
 package(snakebite.frontends) struct SlotUse {
     private enum numSlotBits = 12;
     package enum numSlots = 1 << numSlotBits;
-    package enum maxDepth = (1 << (8 * ushort.sizeof - numSlotBits)) - 1;
+    private enum bitsPerByte = 8;
+    private enum numDepthBits = bitsPerByte * ushort.sizeof - numSlotBits;
+    package enum maxDepth = (1 << numDepthBits) - 1;
 
     // How many templates are between the use and the one that has the slot.
     package(snakebite.frontends) uint depth;
     package(snakebite.frontends) MemberSlot slot;
 
     private static SlotUse unpacked(in ushort bits) @safe @nogc nothrow pure {
-        return SlotUse(
-            bits >> numSlotBits,
-            MemberSlot(bits & (numSlots - 1)),
-        );
+        return SlotUse(bits >> numSlotBits, MemberSlot(bits & (numSlots - 1)));
     }
 
     private uint packed() const @safe @nogc nothrow pure
@@ -1253,12 +1253,19 @@ package(snakebite.frontends) struct Representation {
         _positions.truncate(first.value);
     }
 
-    // As above, for a node whose text starts at the byte `position`.
+    // As `setNode` with no position, for a node whose text starts at the byte
+    // `position`.
     package void setNode(in NodeIndex index, in Node node, in uint position)
         @safe @nogc nothrow pure
     {
         setNode(index, node);
         _positions[index] = position;
+    }
+
+    package const(char)[] textOf(in Token token) const return
+        @safe @nogc nothrow pure
+    {
+        return source.text[token.start .. token.end];
     }
 
     // The byte that the text of the node at `index` starts at.
@@ -1438,7 +1445,8 @@ package(snakebite.frontends) struct Representation {
         notImplementedAt(positionOf(node), construct);
     }
 
-    // As above, for the construct at the byte `position` of the text.
+    // Stops the compile: this frontend does not have `construct`, which is at
+    // the byte `position` of the text.
     package(snakebite.frontends) noreturn notImplementedAt(
         in uint position,
         in char[] construct,

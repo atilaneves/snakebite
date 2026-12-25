@@ -86,9 +86,9 @@ package Discarded discarded(Lookup)(
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, local, name, binary, not:
-        case slot, null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, is_, traits, basicType, obsoleteType,
+        case slot, null_, otherLiteral, dollar, functionLiteral, missing,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
             return dropped(Use.useless);
         case parameter, block, absent, break_, continue_, function_,
@@ -184,10 +184,7 @@ private Discarded discardedLogical(Lookup)(
     );
     reading.resolveHere(end);
     const value = condition.isConstant
-        ? Value.ofConstant(
-            condition.truth == Truth.alwaysTrue,
-            BasicType.bool_,
-        )
+        ? Value.ofConstant(condition.truth == Truth.alwaysTrue, BasicType.bool_)
         : Value.unused(BasicType.bool_).withTruth(condition.truth);
     return Discarded(value, use);
 }
@@ -241,8 +238,7 @@ private Discarded discardedConditional(Lookup)(
     const secondArm = discardedCast(reading, second, type);
     // One arm with an effect is enough, unless a cast to the common type
     // hides the effect.
-    const isUseful = firstArm.use == Use.effect
-        || secondArm.use == Use.effect
+    const isUseful = firstArm.use == Use.effect || secondArm.use == Use.effect
         || (firstArm.use == Use.accepted && secondArm.use == Use.accepted);
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {

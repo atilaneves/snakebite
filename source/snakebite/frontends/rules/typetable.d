@@ -88,6 +88,19 @@ package Qualifiers combined(in Qualifiers outer, in Qualifiers inner)
 }
 
 
+package bool isAggregate(in TypeTable.Kind kind) @safe @nogc nothrow pure {
+    return kind == TypeTable.Kind.struct_ || kind == TypeTable.Kind.union_;
+}
+
+
+// Whether a type of `kind` is one that a declaration gives a name to.
+package bool isDeclaredByName(in TypeTable.Kind kind)
+    @safe @nogc nothrow pure
+{
+    return kind == TypeTable.Kind.enum_ || kind.isAggregate;
+}
+
+
 // Each type of a compile, one time.
 package struct TypeTable {
     @safe nothrow pure:
@@ -200,31 +213,27 @@ package struct TypeTable {
     }
 
     package Type pointerTo(in Type next) {
-        const Entry entry = { kind: Kind.pointer, next: next };
+        const entry = Entry(kind: Kind.pointer, next: next);
         return Type(intern(entry), Qualifiers.none);
     }
 
     package Type arrayOf(in Type next) {
-        const Entry entry = { kind: Kind.dynamicArray, next: next };
+        const entry = Entry(kind: Kind.dynamicArray, next: next);
         return Type(intern(entry), Qualifiers.none);
     }
 
     // The qualifiers of the elements are those of the array.
     package Type staticArrayOf(in Type next, in ulong length) {
-        const Entry entry = {
+        const entry = Entry(
             kind: Kind.staticArray,
             next: next.unqualified,
             length: length,
-        };
+        );
         return Type(intern(entry), next.qualifiers);
     }
 
     package Type associativeArrayOf(in Type value, in Type key) {
-        const Entry entry = {
-            kind: Kind.associativeArray,
-            next: value,
-            key: key,
-        };
+        const entry = Entry(kind: Kind.associativeArray, next: value, key: key);
         return Type(intern(entry), Qualifiers.none);
     }
 
@@ -237,11 +246,7 @@ package struct TypeTable {
     )
     in (isDeclared(kind))
     {
-        const Entry entry = {
-            kind: kind,
-            next: base,
-            declaration: declaration,
-        };
+        const entry = Entry(kind: kind, next: base, declaration: declaration);
         return Type(intern(entry), Qualifiers.none);
     }
 
@@ -251,7 +256,7 @@ package struct TypeTable {
 
     // Two placeholders are the same type when their numbers are equal.
     package Type placeholder(in uint number) {
-        const Entry entry = { kind: Kind.placeholder, length: number };
+        const entry = Entry(kind: Kind.placeholder, length: number);
         return Type(intern(entry), Qualifiers.none);
     }
 

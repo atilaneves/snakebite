@@ -9,6 +9,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Representation, TemplateName;
+import std.typecons: nullable, Nullable;
 
 
 // The names of the templates that the text of a parse is in.
@@ -76,18 +77,17 @@ package struct TemplateScope {
 
     // The names of the template that the text is in.
     package const(TemplateName)[] ownNames() const @nogc {
-        size_t start = _names.length;
+        // `auto`: it goes back over the names.
+        auto start = size_t(_names.length);
         while (start != 0 && _names.items[start - 1].level == _position.level)
             --start;
         return _names.items[start .. $];
     }
 
     // The innermost name that `identifier` is, or null.
-    package imported!"std.typecons".Nullable!TemplateName find(
+    package Nullable!TemplateName find(
         in IdentifierNumber identifier,
     ) const @nogc {
-        import std.typecons: nullable, Nullable;
-
         foreach_reverse (name; _names.items)
             if (name.identifier == identifier)
                 return nullable(cast() name);

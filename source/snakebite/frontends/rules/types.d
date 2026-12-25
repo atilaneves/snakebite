@@ -13,30 +13,24 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
     @safe @nogc nothrow pure
 {
     TypeFacts integral(T)() {
-        TypeFacts facts = {
+        return TypeFacts(
             size: T.sizeof,
             alignment: T.alignof,
             isIntegral: true,
             isUnsigned: __traits(isUnsigned, T),
             canHoldAddress: false,
-        };
-        return facts;
+        );
     }
 
     TypeFacts floating(T)() {
-        TypeFacts facts = {
+        return TypeFacts(
             size: T.sizeof,
             alignment: T.alignof,
             canHoldAddress: false,
-        };
-        return facts;
+        );
     }
 
-    enum TypeFacts ofVoid = {
-        size: 0,
-        alignment: 1,
-        canHoldAddress: false,
-    };
+    enum ofVoid = TypeFacts(size: 0, alignment: 1, canHoldAddress: false);
 
     final switch (type) with (BasicType) {
         case void_: return ofVoid;

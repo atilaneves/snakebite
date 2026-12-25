@@ -94,8 +94,7 @@ private Layout ofAggregate(Lookup)(
     scope(exit) elaboration.setBeingRead(aggregate, /*isBeingRead*/ false);
     if (isInItself(elaboration, aggregate))
         scope_.notImplemented(node, "the layout of a type that is in itself");
-    const isUnion =
-        elaboration.kindOf(aggregate) == TypeTable.Kind.union_;
+    const isUnion = elaboration.kindOf(aggregate) == TypeTable.Kind.union_;
     // An aggregate with no fields has one byte. `auto`: the fields change it.
     auto alignment = ulong(1);
     ulong end;

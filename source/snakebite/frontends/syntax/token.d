@@ -33,7 +33,8 @@ package enum string[] keywords = [
 
 // The number of each keyword, with a `_` after its spelling.
 package(snakebite.frontends) mixin(() {
-    string text = "enum Keyword : uint { ";
+    // `auto`: each keyword adds to it.
+    auto text = "enum Keyword : uint { ";
     foreach (keyword; keywords)
         text ~= keyword ~ "_, ";
     return text ~ "}";
@@ -88,8 +89,7 @@ package(snakebite.frontends) struct Token {
     package(snakebite.frontends) bool isKeyword() const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.identifier
-            && identifier.value < keywords.length;
+        return kind == Kind.identifier && identifier.value < keywords.length;
     }
 
     // Which keyword this is, for a token that is one.

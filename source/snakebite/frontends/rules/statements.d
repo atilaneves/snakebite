@@ -44,11 +44,10 @@ package struct Exits {
     // The exits of a loop that tests its condition first, whose truth is
     // `truth`. These are the exits of its body.
     private Exits ofLoop(in Truth truth) const @safe @nogc nothrow pure {
-        const Exits result = {
+        return Exits(
             falls: truth != Truth.alwaysTrue || breaks,
             leaves: leaves,
-        };
-        return result;
+        );
     }
 }
 
@@ -124,8 +123,7 @@ package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
             return Flow.of(falling);
         }
         case Node.Kind.expression:
-            if (discarded(reading, reading.firstChild(node)).use
-                    == Use.useless)
+            if (discarded(reading, reading.firstChild(node)).use == Use.useless)
                 reading.invalid;
             return flowSince(reading, start);
         case if_:
@@ -138,7 +136,7 @@ package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
             return forStatement(reading, node);
         case return_:
             returnStatement(reading, node);
-            enum Exits leaving = { leaves: true };
+            enum leaving = Exits(leaves: true);
             return Flow.of(leaving);
         case break_, continue_: {
             if (reading.loop.isNull)
@@ -147,10 +145,10 @@ package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
                 reading.addPending(reading.loop.get.breaks, reading.jump);
             else
                 reading.addPending(reading.loop.get.continues, reading.jump);
-            const Exits exits = {
+            const exits = Exits(
                 breaks: kind == break_,
                 continues: kind == continue_,
-            };
+            );
             return Flow.of(exits);
         }
         case basicType, name, parameter, block, integer, boolean, local,
@@ -410,11 +408,10 @@ private Flow doStatement(Lookup)(
         reading.jump(start);
     reading.resolve(again, start);
     reading.resolveHere(loop.breaks);
-    const Exits possible = {
-        falls: flow.possible.breaks
-            || (isTested && truth != Truth.alwaysTrue),
+    const possible = Exits(
+        falls: flow.possible.breaks || (isTested && truth != Truth.alwaysTrue),
         leaves: flow.possible.leaves || (isTested && canThrow),
-    };
+    );
     return Flow(possible, exitsOfDo(flow.assumed, truth, canThrow));
 }
 
@@ -429,16 +426,15 @@ private Flow doStatement(Lookup)(
 private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
     @safe @nogc nothrow pure
 {
-    enum Exits onlyBreaking = { breaks: true };
+    enum onlyBreaking = Exits(breaks: true);
 
     if (body_ == onlyBreaking)
         return falling;
     const isTested = body_.falls || body_.continues;
-    const Exits result = {
+    return Exits(
         falls: isTested && (truth != Truth.alwaysTrue || body_.breaks),
         leaves: body_.leaves || (isTested && canThrow),
-    };
-    return result;
+    );
 }
 
 
@@ -453,10 +449,8 @@ private void returnStatement(Lookup)(
         // A function that returns nothing can return an expression that gives
         // nothing. The value of a comma expression is used here, and D does
         // not permit that.
-        if (!isAbsent
-                && (reading.node(operand).kind == Node.Kind.comma
-                    || discarded(reading, operand).value.type
-                        != BasicType.void_))
+        const isComma = reading.node(operand).kind == Node.Kind.comma;
+        if (!isAbsent && (isComma || !givesNothing(reading, operand)))
             reading.invalid;
         reading.returnVoid;
         return;
@@ -470,4 +464,13 @@ private void returnStatement(Lookup)(
         return;
     const width = returnType.factsOf.size;
     reading.returnValue(reading.placeOf(value), width);
+}
+
+
+// Reads the expression at `node`, and says whether it has no value.
+private bool givesNothing(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    return discarded(reading, node).value.type == BasicType.void_;
 }
