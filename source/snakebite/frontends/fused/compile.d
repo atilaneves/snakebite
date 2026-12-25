@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.runner: Runner;
+import snakebite.frontends.fused.modules: Modules;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Representation;
@@ -15,17 +16,28 @@ import snakebite.native.value: TypeFacts;
 
 // Compiles the program whose one source file is `path` into `program`, which
 // `runner` runs. `fileName` is the name of that file as the program sees it.
-// `objectFileName` is the file of the module `object`.
-// The result says whether the program is valid; `program` is complete only
-// when it is.
+// The files of the modules that it imports are in `importPaths`, and
+// `versionIdentifiers` are the ones that the compile defines. The result says
+// whether the program is valid; `program` is complete only when it is.
 package(snakebite) Validity compile(
     in string path,
     in string fileName,
-    in string objectFileName,
+    in string[] importPaths,
+    in string[] versionIdentifiers,
     ref Program program,
     ref Runner runner,
 ) {
-    return Compilation(path, fileName, objectFileName, &program, &runner)
+    // An estimate for a program that imports a module of traits.
+    enum numExpectedIdentifiers = 4096;
+
+    // `auto`: the compile changes the modules.
+    auto modules = new Modules(
+        new Identifiers(numExpectedIdentifiers),
+        path,
+        importPaths,
+        versionIdentifiers,
+    );
+    return Compilation(modules, fileName, &program, &runner)
         .compileProgram;
 }
 
@@ -34,25 +46,25 @@ package(snakebite) Validity compile(
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.backends.bytecode.vm: Arg;
+    import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: FunctionType;
     import snakebite.frontends.rules.reading: Reading;
+    import snakebite.frontends.rules.value: Value;
     import snakebite.frontends.syntax.column: Arrays, Column;
     import snakebite.frontends.syntax.numbers:
-        BlockIndex, IdentifierNumber, NodeIndex, Number;
+        BlockIndex, NodeIndex, Number;
     import snakebite.frontends.syntax.numbertable: NumberTable;
-    import snakebite.frontends.syntax.parser: Parser;
     import snakebite.native.signature: Shape, Signature;
     import snakebite.stack.hostcall: HostCallLayout;
 
     private Program* _program;
     private Runner* _runner;
     private Module* _module;
-    private Identifiers* _identifiers;
-    // The module of the program, and the module `object`, which each module
-    // imports.
-    private Representation* _root;
-    private Representation* _object;
-    private Parser _parser;
+    private Modules* _modules;
+    private Elaboration!Modules _elaboration;
+    // The module of the program.
+    private const(Representation)* _root;
 
     // The functions that something demanded, and the index of each by the
     // node of its declaration.
@@ -68,65 +80,70 @@ private struct Compilation {
     private Column!Shape _shapes;
 
     // The name of the source file as the program sees it.
-    package(snakebite.frontends) string fileName;
+    private string _fileName;
 
     private this(
-        in string path,
+        Modules* modules,
         in string fileName,
-        in string objectFileName,
         Program* program,
         Runner* runner,
     ) {
-        // An estimate for a small program, with the names of `object` that
-        // are not in a block.
-        enum numExpectedIdentifiers = 1024;
-
-        this.fileName = fileName;
+        _fileName = fileName;
         _program = program;
         _runner = runner;
         _module = program.newModule;
-        _identifiers = new Identifiers(numExpectedIdentifiers);
-        _root = new Representation(sourceOf(path));
-        _object = new Representation(sourceOf(objectFileName));
-        _parser = Parser(_root, _identifiers);
+        _modules = modules;
+        _elaboration = Elaboration!Modules(modules);
+        _root = modules.syntaxOf(Modules.root);
     }
 
     private Validity compileProgram() {
-        import snakebite.frontends.syntax.parser: skim;
+        import snakebite.frontends.rules.checks: checkModule;
 
-        if (_parser.parseModule == Validity.invalid)
+        if (_modules.parseProgram == Validity.invalid
+                || checkModule(_elaboration, Modules.root) == Validity.invalid)
             return Validity.invalid;
-        skim(_object, _identifiers);
         // Each function has a block, so the column does not grow, and a
         // pointer to an item of it stays valid.
         const numBlocks = _root.numBlocks;
         _functions = typeof(_functions)(numBlocks);
 
         // `auto`: it reads each body.
-        auto reading = Reading!Compilation(&this, _root);
+        auto reading = Reading!(Compilation, CodeWriter)(&this, _root);
         // A program has the functions that nothing calls too, and D checks
         // each of them. The loop adds no block.
         foreach (i; 0 .. numBlocks)
             if (compileBody(reading, BlockIndex(i)) == Validity.invalid)
                 return Validity.invalid;
-        return addStartData;
+        return _elaboration.hasEndlessTemplate
+            ? Validity.invalid
+            : addStartData;
     }
 
     private Validity compileBody(
-        ref Reading!Compilation reading,
+        ref Reading!(Compilation, CodeWriter) reading,
         in BlockIndex block,
     ) {
-        import snakebite.backends.bytecode.writer: CodeWriter;
         import snakebite.frontends.rules.functions: readBody;
         import snakebite.frontends.rules.types: factsOf;
 
+        const declaration = _root.block(block).declaration;
+        // The block of a template has none.
+        if (declaration.isNone)
+            return Validity.valid;
         // `auto`: the code goes to its function.
-        auto type = functionAt(_root.block(block).declaration);
-        if (type is null || _parser.parseBody(block) == Validity.invalid)
+        auto type = functionAt(declaration);
+        if (type is null || _modules.parseBody(block) == Validity.invalid)
             return Validity.invalid;
         const body_ = _root.block(block).firstNode;
-        if (readBody(reading, CodeWriter(_program), type, body_)
-                == Validity.invalid)
+        const validity = readBody(
+            reading,
+            CodeWriter(_program),
+            type,
+            body_,
+            _fileName,
+        );
+        if (validity == Validity.invalid)
             return Validity.invalid;
 
         reading.completeInto(
@@ -191,16 +208,11 @@ private struct Compilation {
         return &_functions[index];
     }
 
-    package(snakebite.frontends) bool isImported(
-        in IdentifierNumber identifier,
-    ) const @safe @nogc nothrow pure {
-        return _object.hasName(identifier);
-    }
+    package(snakebite.frontends) Value valueAt(in NodeIndex node) {
+        import snakebite.frontends.rules.checking: valueInFunction;
 
-    package(snakebite.frontends) bool isReserved(
-        in IdentifierNumber identifier,
-    ) const @safe @nogc nothrow pure {
-        return _identifiers.isReserved(identifier);
+        const scope_ = _elaboration.scopeOf(Modules.root);
+        return valueInFunction(_elaboration, scope_, node);
     }
 
     package(snakebite.frontends) Arg[] arguments(in size_t numArguments) {
@@ -216,6 +228,7 @@ private struct Compilation {
         // `auto`: it gets its bytes.
         auto placed = _module.reserveConstant(facts);
         // The low bytes of the value come first in memory.
+        // Not `auto`: the value is seen as bytes.
         const(void)[] bytes = (&value)[0 .. 1];
         placed.bytes[] = bytes[0 .. facts.size];
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
@@ -225,13 +238,13 @@ private struct Compilation {
     // identifiers can change, and the program keeps the name.
     private string nameAt(in NodeIndex node) const {
         const name = _root.node(node).name;
-        return _identifiers.spellingOf(_root.identifierOf(name)).idup;
+        return _modules.spellingOf(_root.identifierOf(name)).idup;
     }
 
     // The start data of the program, whose functions are compiled.
     private Validity addStartData() {
         import snakebite.backends.bytecode.runner: StartFunction;
-        import snakebite.frontends.rules.functions: canBeMain;
+        import snakebite.frontends.rules.functions: canBeMain, functionNode;
         import snakebite.frontends.syntax.representation: BasicType;
         import snakebite.start.data: MainStart;
 
@@ -240,8 +253,9 @@ private struct Compilation {
         _module.start.standalone = true;
         _program.startData.modules ~= &_module.start;
 
-        const declaration = _root.declarationOf(
-            _root.nameOf(Identifiers.WellKnown.main),
+        const declaration = functionNode(
+            _root,
+            _root.declarationOf(Identifiers.WellKnown.main_),
         );
         if (declaration.isNone)
             _root.notImplementedAt(/*position*/ 0, "a program with no `main`");
@@ -249,10 +263,11 @@ private struct Compilation {
         auto type = functionAt(declaration);
         if (!canBeMain(*type))
             return Validity.invalid;
-        MainStart main = {
+        // `auto`: the start data gets it.
+        auto main = MainStart(
             returnsVoid: type.returnType == BasicType.void_,
             function_: new StartFunction(_runner, type.code),
-        };
+        );
         _module.start.main = main;
         return Validity.valid;
     }
@@ -268,23 +283,4 @@ private struct Compilation {
             ? declared
             : _root.source.fileName.baseName.stripExtension;
     }
-}
-
-
-private imported!"snakebite.frontends.syntax.source".Source sourceOf(
-    in string fileName,
-) {
-    import snakebite.frontends.syntax.source: notImplemented, Source;
-    import std.stdio: File;
-
-    // `auto`: a read changes it.
-    auto file = File(fileName, "rb");
-    // An index of the representation has 32 bits.
-    if (file.size >= uint.max)
-        notImplemented("a source file of 4 GiB", fileName);
-    // `auto`: it gets the bytes of the file.
-    auto text = new char[cast(size_t) file.size + 1];
-    const read = file.rawRead(text[0 .. $ - 1]);
-    text[read.length .. $] = Source.end;
-    return Source(fileName, text);
 }

@@ -4,12 +4,27 @@ module snakebite.frontends.syntax.numbertable;
 private:
 
 
+// The hash of numbers that follow each other: `hash` is the one of those before
+// `number`.
+package(snakebite.frontends) uint mixed(in uint hash, in uint number)
+    @safe @nogc nothrow pure
+{
+    // The multiplier of Fibonacci hashing for 64 bits. The upper half of the
+    // product depends on each bit of the two numbers.
+    enum multiplier = 0x9E37_79B9_7F4A_7C15;
+    enum halfBits = 32;
+
+    const product = ((ulong(hash) << halfBits | number) ^ hash) * multiplier;
+    return cast(uint) (product >> halfBits);
+}
+
+
 // A map from one kind of `Number` to another, with open addressing. A key is
 // never text.
 package(snakebite.frontends) struct NumberTable(Key, Value) {
     private struct Slot {
-        private Key key;
-        private Value value;
+        private Key _key;
+        private Value _value;
     }
 
     private Slot[] _slots;
@@ -20,7 +35,7 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     package(snakebite.frontends) Value find(in Key key) const
         @safe @nogc nothrow pure
     {
-        return _slots.length == 0 ? Value.init : _slots[slotOf(key)].value;
+        return _slots.length == 0 ? Value.init : _slots[slotOf(key)]._value;
     }
 
     // Adds `key`, which the table does not have.
@@ -42,13 +57,14 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     private size_t slotOf(in Key key) const @safe @nogc nothrow pure {
         // The multiplier of Fibonacci hashing, 2^32 divided by the golden
         // ratio: it spreads keys that follow each other.
-        enum uint multiplier = 0x9E37_79B9;
+        enum multiplier = 0x9E37_79B9;
         // The low bits of the product depend on few bits of the key.
         enum numWeakBits = 7;
 
         const mask = _slots.length - 1;
-        size_t index = (key.value * multiplier >> numWeakBits) & mask;
-        while (!_slots[index].key.isNone && _slots[index].key != key)
+        // `auto`: it goes from slot to slot.
+        auto index = (key.value * multiplier >> numWeakBits) & mask;
+        while (!_slots[index]._key.isNone && _slots[index]._key != key)
             index = (index + 1) & mask;
         return index;
     }
@@ -61,7 +77,7 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
         _slots = new Slot[
             old.length == 0 ? firstCapacity : old.length * growthFactor];
         foreach (slot; old)
-            if (!slot.key.isNone)
-                _slots[slotOf(slot.key)] = slot;
+            if (!slot._key.isNone)
+                _slots[slotOf(slot._key)] = slot;
     }
 }

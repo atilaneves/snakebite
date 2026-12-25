@@ -7,6 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
+import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     castRange, castTo, expression, lastOperand, operand;
 import snakebite.frontends.rules.operators:
@@ -34,7 +35,10 @@ package struct Condition {
 }
 
 
-package Value negation(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+package Value negation(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     const operand = reading.firstChild(node);
     const value = lastOperand(reading, operand);
     checkCondition(reading, value);
@@ -58,8 +62,8 @@ package enum ConditionOf {
 
 
 // Checks that D takes `value` as a condition.
-package void checkCondition(Lookup)(
-    ref Reading!Lookup reading,
+package void checkCondition(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value value,
     in ConditionOf place = ConditionOf.other,
 ) {
@@ -81,8 +85,8 @@ package void checkCondition(Lookup)(
 // is `jumpWhen`, and to the next instruction when it is not. When D knows the
 // truth, the code can go to the next instruction for both: the caller knows
 // which part cannot be reached.
-package Condition branchOn(Lookup)(
-    ref Reading!Lookup reading,
+package Condition branchOn(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
@@ -114,8 +118,8 @@ package Condition branchOn(Lookup)(
 }
 
 
-private Condition branchOnNegation(Lookup)(
-    ref Reading!Lookup reading,
+private Condition branchOnNegation(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
@@ -135,8 +139,8 @@ private Condition branchOnNegation(Lookup)(
 
 // Adds the jump that the code of `condition` left out because D knows its
 // truth. The caller tells no one that it is known.
-private void jumpWhenKnown(Lookup)(
-    ref Reading!Lookup reading,
+private void jumpWhenKnown(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Condition condition,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
@@ -156,27 +160,29 @@ in (kind == Node.Kind.andAnd || kind == Node.Kind.orOr)
 
 
 // The state before the operands of `&&` or `||`, to take back the left one.
-package struct LogicalStart(Lookup) {
-    private Reading!Lookup.Mark _code;
+package struct LogicalStart(Lookup, Writer) {
+    private Reading!(Lookup, Writer).Mark _code;
     // The jumps that the left operand adds to.
     private CodeWriter.PendingJumps _jumps;
 }
 
 
-package LogicalStart!Lookup logicalStart(Lookup)(
-    ref const Reading!Lookup reading,
+package LogicalStart!(Lookup, Writer) logicalStart(Lookup, Writer)(
+    ref const Reading!(Lookup, Writer) reading,
     in CodeWriter.PendingJumps jumps = CodeWriter.PendingJumps.init,
 ) {
-    return LogicalStart!Lookup(reading.mark, jumps);
+    return LogicalStart!(Lookup, Writer)(reading.mark, jumps);
 }
 
 
-private Condition branchOnLogical(Lookup)(
-    ref Reading!Lookup reading,
+private Condition branchOnLogical(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
+    if (reading.reads == Reads.whatDecides)
+        return Condition.of(decided(reading, node));
     if (jumpWhen == decidingValueOf(reading.node(node).kind)) {
         const start = logicalStart(reading, jumps);
         const left = branchOnLeft(reading, node, jumps);
@@ -202,13 +208,46 @@ private Condition branchOnLogical(Lookup)(
 }
 
 
+// The value of the `&&` or `||` at `node`, of which D does not read the operands
+// after the one that decides. It folds each of the others at once.
+private Value decided(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
+    Value truthAt(in NodeIndex operandNode) {
+        const value = operand(reading, operandNode);
+        checkCondition(reading, value);
+        return castTo(reading, value, BasicType.bool_);
+    }
+    const deciding = decidingValueOf(reading.node(node).kind);
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    const first = chain.operand;
+    // `auto`: each operand can change it.
+    auto value = reading.readFolded(first, () => truthAt(first));
+    foreach (each; chain) {
+        if (reading.isInvalid)
+            return Value.init;
+        if (!value.isConstant)
+            reading.notImplemented(node, "this expression at compile time");
+        if (value.constant == deciding)
+            break;
+        const right = reading.parts!OperandParts(each).right;
+        value = each == node
+            ? truthAt(right)
+            : reading.readFolded(right, () => truthAt(right));
+    }
+    return value;
+}
+
+
 // Reads the left operand of the `&&` or `||` at `node`. The code goes to
 // `jumps` when that operand decides the value.
 //
 // The operands of a chain, as in `a && b && c`, all do the same, so this
 // function goes over them and does not call itself for each.
-package Condition branchOnLeft(Lookup)(
-    ref Reading!Lookup reading,
+package Condition branchOnLeft(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     ref CodeWriter.PendingJumps jumps,
 ) {
@@ -238,10 +277,10 @@ package Condition branchOnLeft(Lookup)(
 // Reads the right operand of the `&&` or `||` at `node`, as `branchOn` does.
 // `left` is the left operand, whose code came after `start` and adds to
 // `leftJumps`. Returns what D knows of the `&&` or `||`.
-private Condition branchOnRight(Lookup)(
-    ref Reading!Lookup reading,
+private Condition branchOnRight(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
-    in LogicalStart!Lookup start,
+    in LogicalStart!(Lookup, Writer) start,
     in Condition left,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps leftJumps,
@@ -269,9 +308,9 @@ private Condition branchOnRight(Lookup)(
 // the left operand, this takes back its code: it does so when the right one is
 // a constant that decides and the left one has no side effect. A division is
 // none, also when it fails. `leftJumps` has the jumps of the left operand.
-package Condition joined(Lookup)(
-    ref Reading!Lookup reading,
-    in LogicalStart!Lookup start,
+package Condition joined(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in LogicalStart!(Lookup, Writer) start,
     in Condition left,
     in Condition right,
     in bool deciding,
@@ -294,8 +333,8 @@ package Condition joined(Lookup)(
 }
 
 
-private Condition branchOnComparison(Lookup)(
-    ref Reading!Lookup reading,
+private Condition branchOnComparison(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
@@ -340,7 +379,12 @@ private Condition branchOnComparison(Lookup)(
 
 
 // The value of `a && b` or `a || b`.
-package Value logical(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+package Value logical(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
+    if (reading.reads == Reads.whatDecides)
+        return decided(reading, node);
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
     const decided = Value.ofConstant(deciding, BasicType.bool_);
@@ -394,8 +438,8 @@ package Value logical(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
 }
 
 
-package Value conditionalValue(Lookup)(
-    ref Reading!Lookup reading,
+package Value conditionalValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!ConditionalParts(node);
@@ -498,8 +542,8 @@ private Assignment assignmentOfArm(in Value arm, in BasicType type)
 
 
 // The value of `?:` when its condition has always the value `truth`.
-private Value chosenArm(Lookup)(
-    ref Reading!Lookup reading,
+private Value chosenArm(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Truth truth,
     in ConditionalParts parts,
 ) {

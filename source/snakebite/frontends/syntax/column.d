@@ -33,6 +33,14 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return _storage[0 .. _length];
     }
 
+    // The place of each item.
+    package(snakebite.frontends) auto indices() const @safe @nogc nothrow pure {
+        import std.algorithm.iteration: map;
+        import std.range: iota;
+
+        return iota(length).map!(index => Index(index));
+    }
+
     package(snakebite.frontends) ref inout(T) opIndex(in Index index) inout
         @safe @nogc nothrow pure
     {

@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.functions: FunctionType;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.value: Value;
@@ -49,18 +50,21 @@ package CodeWriter.Destination placeAt(in size_t offset)
 // refers to, and where a constant is. It has:
 //   `functionAt(declaration)`: the `FunctionType` of the function that the
 //     module declares at `declaration`, or null when it is not valid;
-//   `isImported(identifier)`: whether a module that this one imports can have
-//     the name `identifier`;
-//   `isReserved(identifier)`: whether the compiler can declare the name
-//     `identifier`;
-//   `fileName`: the name of the source file as the program sees it;
 //   `constant(value, facts)`: the address of a constant;
-//   `arguments(numArguments)`: storage for the arguments of a call.
-package(snakebite.frontends) struct Reading(Lookup) {
+//   `arguments(numArguments)`: storage for the arguments of a call;
+//   `valueAt(node)`: the value of the expression at `node`, which only its
+//     meaning at compile time gives; it has no value when it is not valid.
+//
+// `Writer` is a `CodeWriter`, or `NoCode` for an expression that nothing runs.
+// Such an expression needs only `valueAt`.
+package(snakebite.frontends) struct Reading(Lookup, Writer) {
+    // Whether something can run the code.
+    package enum bool hasCode = is(Writer == CodeWriter);
+
     private Lookup* _lookup;
     private const(Representation)* _syntax;
     // The rules write code through the reading.
-    package(snakebite.frontends) CodeWriter writer;
+    package(snakebite.frontends) Writer writer;
     alias writer this;
 
     // The function whose body this reads.
@@ -80,6 +84,7 @@ package(snakebite.frontends) struct Reading(Lookup) {
     private bool _isUnfolded;
     // How many operations such parts have that dmd refuses when it folds them.
     private size_t _numUnfoldable;
+    package Reads reads;
 
     package(snakebite.frontends) this(
         Lookup* lookup,
@@ -90,7 +95,7 @@ package(snakebite.frontends) struct Reading(Lookup) {
     }
 
     // Prepares for the body of another function, whose code goes to `writer`.
-    package void restart(CodeWriter writer, in FunctionType* function_) {
+    package void restart(Writer writer, in FunctionType* function_) {
         this.writer = writer;
         this.function_ = function_;
         locals.truncate(0);
@@ -144,7 +149,7 @@ package(snakebite.frontends) struct Reading(Lookup) {
     package bool isAbsent(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
-        return node(index).kind == Node.Kind.absent;
+        return _syntax.isAbsent(index);
     }
 
     // The value of the integer literal `node`.
@@ -159,29 +164,28 @@ package(snakebite.frontends) struct Reading(Lookup) {
         _syntax.notImplemented(node, construct);
     }
 
-    // The function that the free name `name` at `node` refers to, or null when
-    // no declaration has the name. D looks in the module first, and then in
-    // the modules that it imports.
-    package const(FunctionType)* functionOf(
-        in NameIndex name,
-        in NodeIndex node,
-    ) {
-        const declaration = _syntax.declarationOf(name);
-        if (!declaration.isNone)
-            return _lookup.functionAt(declaration);
-        const identifier = _syntax.identifierOf(name);
-        if (_lookup.isImported(identifier))
-            notImplemented(node, "a name of the module `object`");
-        if (_lookup.isReserved(identifier))
-            notImplemented(node, "a name that the compiler can declare");
-        return null;
+    // The function of the module that the free name `name` refers to, or null
+    // when the module declares no such function.
+    package const(FunctionType)* functionOf(in NameIndex name) {
+        import snakebite.frontends.rules.functions: functionNode;
+
+        static if (hasCode) {
+            const node = functionNode(_syntax, _syntax.declarationOf(name));
+            return node.isNone ? null : _lookup.functionAt(node);
+        } else
+            // `valueAt` stops at such a name.
+            return null;
     }
 
-    // Ends the function for a path that does not return the value that it
-    // must return.
-    package void trapAtEnd() {
-        const name = _syntax.nameNodeOf(function_.declaration);
-        writer.trapAtEnd(_lookup.fileName, _syntax.lineOf(name));
+    static if (hasCode)
+        // Storage for the arguments of a call.
+        package auto arguments(in size_t numArguments) {
+            return _lookup.arguments(numArguments);
+        }
+
+    // The line of the name of the function.
+    package auto lineOfFunction() const @safe {
+        return _syntax.lineOf(_syntax.nameNodeOf(function_.declaration));
     }
 
     // Adds `local` as the next variable of the function.
@@ -189,15 +193,23 @@ package(snakebite.frontends) struct Reading(Lookup) {
         locals.put(local);
     }
 
-    package auto arguments(in size_t numArguments) {
-        return _lookup.arguments(numArguments);
+    // The value at compile time of the expression at `node`. An expression
+    // with none is an error.
+    package Value valueAt(in NodeIndex node) {
+        const value = _lookup.valueAt(node);
+        return value.isConstant ? value : invalid;
     }
 
     // The address of the constant `value`.
     package auto constantOf(in Value value)
     in (value.isConstant)
     {
-        return _lookup.constant(value.constant, value.type.factsOf);
+        import snakebite.native.address: Address;
+
+        static if (hasCode)
+            return _lookup.constant(value.constant, value.type.factsOf);
+        else
+            return Address.init;
     }
 
     // The code up to now, to take back what comes after it.

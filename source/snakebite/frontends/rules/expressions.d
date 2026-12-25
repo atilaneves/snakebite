@@ -21,8 +21,8 @@ import snakebite.frontends.syntax.representation:
 
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
-package Value expression(Lookup)(
-    ref Reading!Lookup reading,
+package Value expression(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
@@ -37,11 +37,11 @@ package Value expression(Lookup)(
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
         case local:
-            return variableValue(reading, item.local);
+            return variableValue(reading, localAt(reading, node));
         case name:
-            if (reading.functionOf(item.name, node) is null)
-                return reading.invalid;
-            reading.notImplemented(node, "a call with no parentheses");
+            if (reading.functionOf(item.name) !is null)
+                reading.notImplemented(node, "a call with no parentheses");
+            return reading.valueAt(node);
         case assign:
             return item.operator == Operator.none
                 ? assignment(reading, node)
@@ -63,14 +63,26 @@ package Value expression(Lookup)(
         case cast_:
             return explicitCast(reading, node);
         case call:
-            return callValue(reading, node);
+            static if (reading.hasCode)
+                return callValue(reading, node);
+            else
+                return reading.valueAt(node);
         case comma:
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
 
-        case basicType, parameter, block, absent, break_, continue_,
-            function_, variable, uninitialized, compound, if_, while_, do_,
-            for_, return_:
+        case slot, null_, otherLiteral, dollar, functionLiteral, missing,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
+                qualified, pointer, typeof_, vector:
+            return reading.valueAt(node);
+
+        case parameter, block, absent, break_, continue_, function_,
+                variable, uninitialized, compound, if_, while_, do_, for_,
+                return_, plainName, typeKeyword, templateRecord,
+                importedName, foreachForm, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -78,7 +90,10 @@ package Value expression(Lookup)(
 
 
 // As `expression`, for an operand: an expression with no value is an error.
-package Value operand(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+package Value operand(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     const value = expression(reading, node);
     return value.isUsable ? value : reading.invalid;
 }
@@ -86,8 +101,8 @@ package Value operand(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
 
 // Reads the operand at `node`, whose value has a place that stays when more
 // code is written.
-package Value lastOperand(Lookup)(
-    ref Reading!Lookup reading,
+package Value lastOperand(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     return reading.settled(operand(reading, node));
@@ -97,8 +112,8 @@ package Value lastOperand(Lookup)(
 // The operand `value`, for use after the code of the expression at `later`
 // ran. A variable is copied when that expression can change it: D evaluates
 // the operands from left to right.
-package Value keptBefore(Lookup)(
-    ref Reading!Lookup reading,
+package Value keptBefore(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value value,
     in NodeIndex later,
 ) {
@@ -110,8 +125,8 @@ package Value keptBefore(Lookup)(
 
 // Reads the expression at `node` and converts it to `type` as D does with no
 // cast.
-package Value converted(Lookup)(
-    ref Reading!Lookup reading,
+package Value converted(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in BasicType type,
 ) {
@@ -122,8 +137,8 @@ package Value converted(Lookup)(
 
 // The value `value` of the expression at `node`, converted to `type` as D does
 // with no cast.
-package Value implicitlyConverted(Lookup)(
-    ref Reading!Lookup reading,
+package Value implicitlyConverted(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value value,
     in BasicType type,
     in NodeIndex node,
@@ -148,8 +163,8 @@ package Value implicitlyConverted(Lookup)(
 
 
 // The value `value` as one of `type`, which is not `void`.
-package Value castTo(Lookup)(
-    ref Reading!Lookup reading,
+package Value castTo(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value value,
     in BasicType type,
 ) {
@@ -210,8 +225,24 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 }
 
 
-package Value variableValue(Lookup)(
-    ref Reading!Lookup reading,
+// The variable of the function that the name at `node` is.
+package LocalIndex localAt(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
+    // The reading of an expression that nothing runs is not the one of the
+    // function, and it does not have the variables.
+    if (!reading.hasCode)
+        reading.notImplemented(
+            node,
+            "a variable in an expression that nothing runs",
+        );
+    return reading.node(node).local;
+}
+
+
+package Value variableValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in LocalIndex variable,
 ) {
     const local = reading.locals[variable];
@@ -219,8 +250,8 @@ package Value variableValue(Lookup)(
 }
 
 
-private Value explicitCast(Lookup)(
-    ref Reading!Lookup reading,
+private Value explicitCast(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.discards: discarded;

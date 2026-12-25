@@ -44,11 +44,10 @@ package struct Exits {
     // The exits of a loop that tests its condition first, whose truth is
     // `truth`. These are the exits of its body.
     private Exits ofLoop(in Truth truth) const @safe @nogc nothrow pure {
-        const Exits result = {
+        return Exits(
             falls: truth != Truth.alwaysTrue || breaks,
             leaves: leaves,
-        };
-        return result;
+        );
     }
 }
 
@@ -88,9 +87,9 @@ private enum Exits falling = { falls: true };
 
 // The flow of a statement that has only the expressions whose code came since
 // `start`.
-private Flow flowSince(Lookup)(
-    ref const Reading!Lookup reading,
-    in Reading!Lookup.Mark start,
+private Flow flowSince(Lookup, Writer)(
+    ref const Reading!(Lookup, Writer) reading,
+    in Reading!(Lookup, Writer).Mark start,
 ) {
     // `auto`: it gets the exceptions.
     auto flow = Flow.of(falling);
@@ -101,7 +100,10 @@ private Flow flowSince(Lookup)(
 
 
 // Reads the statement at `node` and writes its code.
-package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+package Flow statement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
@@ -124,8 +126,7 @@ package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
             return Flow.of(falling);
         }
         case Node.Kind.expression:
-            if (discarded(reading, reading.firstChild(node)).use
-                    == Use.useless)
+            if (discarded(reading, reading.firstChild(node)).use == Use.useless)
                 reading.invalid;
             return flowSince(reading, start);
         case if_:
@@ -138,7 +139,7 @@ package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
             return forStatement(reading, node);
         case return_:
             returnStatement(reading, node);
-            enum Exits leaving = { leaves: true };
+            enum leaving = Exits(leaves: true);
             return Flow.of(leaving);
         case break_, continue_: {
             if (reading.loop.isNull)
@@ -147,22 +148,30 @@ package Flow statement(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
                 reading.addPending(reading.loop.get.breaks, reading.jump);
             else
                 reading.addPending(reading.loop.get.continues, reading.jump);
-            const Exits exits = {
+            const exits = Exits(
                 breaks: kind == break_,
                 continues: kind == continue_,
-            };
+            );
             return Flow.of(exits);
         }
         case basicType, name, parameter, block, integer, boolean, local,
                 absent, function_, comma, assign, conditional, andAnd, orOr,
-                binary, unary, not, prefixStep, postfixStep, cast_, call:
+                binary, unary, not, prefixStep, postfixStep, cast_, call,
+                slot, plainName, null_, otherLiteral, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, missing, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified,
+                pointer, typeof_, vector, is_, traits, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert:
             internalFailure(text(kind, " is not a statement"));
     }
 }
 
 
-private Flow compoundStatement(Lookup)(
-    ref Reading!Lookup reading,
+private Flow compoundStatement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     // `auto`: the statements change it.
@@ -181,8 +190,8 @@ private Flow compoundStatement(Lookup)(
 
 
 // Storage for the next variable of the function; returns its offset.
-private size_t addVariable(Lookup)(
-    ref Reading!Lookup reading,
+private size_t addVariable(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in BasicType type,
 ) {
     const offset = reading.reserveVariable(type.factsOf);
@@ -191,8 +200,8 @@ private size_t addVariable(Lookup)(
 }
 
 
-private void declareVariable(Lookup)(
-    ref Reading!Lookup reading,
+private void declareVariable(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!VariableParts(node);
@@ -209,8 +218,8 @@ private void declareVariable(Lookup)(
 }
 
 
-private Flow ifStatement(Lookup)(
-    ref Reading!Lookup reading,
+private Flow ifStatement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!IfParts(node);
@@ -251,8 +260,8 @@ private Flow ifStatement(Lookup)(
 
 // Reads the statement at `node`, the body of `loop`, which gets the jumps out
 // of it.
-private Flow loopBody(Lookup)(
-    ref Reading!Lookup reading,
+private Flow loopBody(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     ref Loop loop,
 ) {
@@ -266,8 +275,8 @@ private Flow loopBody(Lookup)(
 }
 
 
-private Flow whileStatement(Lookup)(
-    ref Reading!Lookup reading,
+private Flow whileStatement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!WhileParts(node);
@@ -280,8 +289,8 @@ private Flow whileStatement(Lookup)(
 }
 
 
-private Flow forStatement(Lookup)(
-    ref Reading!Lookup reading,
+private Flow forStatement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!ForParts(node);
@@ -308,8 +317,8 @@ private Flow forStatement(Lookup)(
 // A loop that tests its condition before each iteration. The condition can be
 // absent. `increment` is the expression that runs after each iteration, or
 // none.
-private Flow loopWithTest(Lookup)(
-    ref Reading!Lookup reading,
+private Flow loopWithTest(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex condition,
     in NodeIndex increment,
     in NodeIndex body_,
@@ -366,8 +375,8 @@ private Flow loopWithTest(Lookup)(
 }
 
 
-private Flow doStatement(Lookup)(
-    ref Reading!Lookup reading,
+private Flow doStatement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!DoParts(node);
@@ -402,11 +411,10 @@ private Flow doStatement(Lookup)(
         reading.jump(start);
     reading.resolve(again, start);
     reading.resolveHere(loop.breaks);
-    const Exits possible = {
-        falls: flow.possible.breaks
-            || (isTested && truth != Truth.alwaysTrue),
+    const possible = Exits(
+        falls: flow.possible.breaks || (isTested && truth != Truth.alwaysTrue),
         leaves: flow.possible.leaves || (isTested && canThrow),
-    };
+    );
     return Flow(possible, exitsOfDo(flow.assumed, truth, canThrow));
 }
 
@@ -421,21 +429,20 @@ private Flow doStatement(Lookup)(
 private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
     @safe @nogc nothrow pure
 {
-    enum Exits onlyBreaking = { breaks: true };
+    enum onlyBreaking = Exits(breaks: true);
 
     if (body_ == onlyBreaking)
         return falling;
     const isTested = body_.falls || body_.continues;
-    const Exits result = {
+    return Exits(
         falls: isTested && (truth != Truth.alwaysTrue || body_.breaks),
         leaves: body_.leaves || (isTested && canThrow),
-    };
-    return result;
+    );
 }
 
 
-private void returnStatement(Lookup)(
-    ref Reading!Lookup reading,
+private void returnStatement(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const operand = reading.firstChild(node);
@@ -445,10 +452,8 @@ private void returnStatement(Lookup)(
         // A function that returns nothing can return an expression that gives
         // nothing. The value of a comma expression is used here, and D does
         // not permit that.
-        if (!isAbsent
-                && (reading.node(operand).kind == Node.Kind.comma
-                    || discarded(reading, operand).value.type
-                        != BasicType.void_))
+        const isComma = reading.node(operand).kind == Node.Kind.comma;
+        if (!isAbsent && (isComma || !givesNothing(reading, operand)))
             reading.invalid;
         reading.returnVoid;
         return;
@@ -462,4 +467,13 @@ private void returnStatement(Lookup)(
         return;
     const width = returnType.factsOf.size;
     reading.returnValue(reading.placeOf(value), width);
+}
+
+
+// Reads the expression at `node`, and says whether it has no value.
+private bool givesNothing(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
+    return discarded(reading, node).value.type == BasicType.void_;
 }

@@ -9,7 +9,10 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 
 
-package Value callValue(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+package Value callValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
+    in NodeIndex node,
+) {
     import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
     import snakebite.backends.bytecode.writer: inWindow;
     import snakebite.frontends.rules.expressions: converted;
@@ -23,10 +26,14 @@ package Value callValue(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
     children.popFront;
     const callee = reading.node(calleeNode);
     if (callee.kind != Node.Kind.name)
+        reading.notImplemented(node, "a call of something that is not a name");
+    const type = reading.functionOf(callee.name);
+    if (type is null) {
+        // It stops at a name whose meaning this frontend does not have. No
+        // other name is one of a function.
+        reading.valueAt(calleeNode);
         return reading.invalid;
-    const type = reading.functionOf(callee.name, calleeNode);
-    if (type is null)
-        return reading.invalid;
+    }
 
     const returnFacts = type.returnType.factsOf;
     const window = reading.windowOf(type.frame, returnFacts);

@@ -358,11 +358,8 @@ public FusedPreparation prepareFused(
     import snakebite.frontends.syntax.parser: Validity;
     import snakebite.frontends.syntax.source: notImplemented;
     import snakebite.project.loading: isDubProject, Project;
-    import std.algorithm.iteration: map;
-    import std.algorithm.searching: find;
+    import core.memory: GC;
     import std.datetime.stopwatch: AutoStart, StopWatch;
-    import std.file: exists;
-    import std.path: buildPath;
 
     const stopWatch = StopWatch(AutoStart.yes);
     if (isDubProject(directory))
@@ -373,21 +370,21 @@ public FusedPreparation prepareFused(
             directory,
         );
 
-    // `auto`: a range changes when it is read.
-    auto objectFiles = hostCompiler.hostImportPaths
-        .map!(path => path.buildPath("object.d"))
-        .find!exists;
-    if (objectFiles.empty)
-        throw new SnakebiteException(
-            "the import paths have no `object.d`",
-        );
+    // The compile keeps almost all that it allocates until its end, so a
+    // collection would cost time and give almost no memory back. The program
+    // runs with the GC on.
+    GC.disable;
+    scope(exit) GC.enable;
+    const host = hostCompiler;
     // `auto`: the compile and the run change the program.
     auto made = newProgram(/*image*/ null, jit);
     scope(failure) made.runner.end;
+    // The unit tests of the program are on, as with the dmd frontend.
     const validity = compile(
         sources.files[0],
         compilerPath(sources.files[0], directory),
-        objectFiles.front,
+        host.hostImportPaths,
+        host.versionIdentifiers ~ "unittest",
         *made.program,
         *made.runner,
     );

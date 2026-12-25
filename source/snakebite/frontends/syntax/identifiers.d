@@ -12,19 +12,44 @@ import snakebite.frontends.syntax.token: keywords;
 // The identifiers of one compile. Each spelling has one number, so code after
 // the lexer compares numbers and no text. The keywords have the first ones.
 package(snakebite) struct Identifiers {
-    // Spellings that the rules of D name and that are not keywords, after the
-    // keywords.
-    package(snakebite.frontends) enum WellKnown : IdentifierNumber {
-        main = IdentifierNumber(keywords.length),
-    }
-    private enum string[] wellKnown = ["main"];
+    // Spellings that the rules of D name and that are not keywords: the entry
+    // point, the properties of each type, the traits, and the module that each
+    // module imports.
+    private enum string[] wellKnown = [
+        "main",
+        "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
+        "init", "keys", "length", "mangleof", "mant_dig", "max",
+        "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
+        "im", "min_normal", "nan", "offsetof", "ptr", "re", "sizeof",
+        "stringof", "tupleof", "values",
+        "compiles", "getAliasThis", "getMember", "isArithmetic",
+        "isAssociativeArray", "isFloating", "isIntegral", "isSame",
+        "isScalar", "isStaticArray", "isTemplate", "isUnsigned", "isZeroInit",
+        "object",
+    ];
+    // The number of each, after the keywords, with a `_` after its spelling:
+    // `sizeof` and others cannot be the name of a member.
+    package(snakebite.frontends) mixin(() {
+        import std.conv: text;
+
+        // `auto`: each spelling adds to it.
+        auto code = "enum WellKnown : IdentifierNumber { ";
+        foreach (i, spelling; wellKnown)
+            code ~= text(
+                spelling,
+                "_ = IdentifierNumber(",
+                keywords.length + i,
+                "), ",
+            );
+        return code ~ "}";
+    }());
 
     @disable this(this);
 
     private struct Entry {
-        private uint start;
-        private uint length;
-        private uint hash;
+        private uint _start;
+        private uint _length;
+        private uint _hash;
     }
 
     private Column!(Entry, IdentifierNumber) _entries;
@@ -50,9 +75,9 @@ package(snakebite) struct Identifiers {
         _spellings = Column!char(meanLength * expected);
         _slots = new IdentifierNumber[nextPow2(minSlotsPerEntry * expected)];
         foreach (keyword; keywords)
-            numberOf(keyword, hashOf(keyword));
+            numberOf(keyword);
         foreach (name; wellKnown)
-            numberOf(name, hashOf(name));
+            numberOf(name);
     }
 
     // How many identifiers the table has room for.
@@ -84,16 +109,23 @@ package(snakebite) struct Identifiers {
         return hash;
     }
 
+    package(snakebite.frontends) IdentifierNumber numberOf(
+        in char[] spelling,
+    ) @safe nothrow pure {
+        return numberOf(spelling, hashOf(spelling));
+    }
+
     // The number of `spelling`, whose hash is `hash`.
     package(snakebite.frontends) IdentifierNumber numberOf(
         in char[] spelling,
         in Hash hash,
     ) @safe nothrow pure {
         const mask = _slots.length - 1;
-        size_t index = hash._value & mask;
+        // `auto`: it goes from slot to slot.
+        auto index = hash._value & mask;
         while (!_slots[index].isNone) {
             const number = _slots[index];
-            if (_entries[number].hash == hash._value
+            if (_entries[number]._hash == hash._value
                     && spellingOf(number) == spelling)
                 return number;
             index = (index + 1) & mask;
@@ -115,7 +147,7 @@ package(snakebite) struct Identifiers {
         in IdentifierNumber number,
     ) const @safe @nogc nothrow pure {
         const entry = _entries[number];
-        return _spellings.items[entry.start .. entry.start + entry.length];
+        return _spellings.items[entry._start .. entry._start + entry._length];
     }
 
     // Whether D keeps the identifier for the compiler: it can declare such a
@@ -135,7 +167,8 @@ package(snakebite) struct Identifiers {
         _slots = new IdentifierNumber[growthFactor * _slots.length];
         const mask = _slots.length - 1;
         foreach (number, entry; _entries.items) {
-            size_t index = entry.hash & mask;
+            // `auto`: it goes from slot to slot.
+            auto index = entry._hash & mask;
             while (!_slots[index].isNone)
                 index = (index + 1) & mask;
             _slots[index] = IdentifierNumber(cast(uint) number);

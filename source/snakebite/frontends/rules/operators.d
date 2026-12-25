@@ -45,8 +45,8 @@ package enum BoolOperands {
 
 
 // Reads the operands of the operator at `node` and converts them to one type.
-package Operands operandsOf(Lookup)(
-    ref Reading!Lookup reading,
+package Operands operandsOf(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
     in BoolOperands bools,
 ) {
@@ -57,8 +57,8 @@ package Operands operandsOf(Lookup)(
 
 
 // Reads the right operand, at `right`, after the left one, which is `left`.
-private Operands operandsAfter(Lookup)(
-    ref Reading!Lookup reading,
+private Operands operandsAfter(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value left,
     in NodeIndex right,
 ) {
@@ -69,8 +69,8 @@ private Operands operandsAfter(Lookup)(
 }
 
 
-private Operands unified(Lookup)(
-    ref Reading!Lookup reading,
+private Operands unified(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operands operands,
     in BoolOperands bools,
 ) {
@@ -88,8 +88,8 @@ private Operands unified(Lookup)(
 }
 
 
-private Operands convertedTo(Lookup)(
-    ref Reading!Lookup reading,
+private Operands convertedTo(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operands operands,
     in BasicType type,
 ) {
@@ -101,8 +101,8 @@ private Operands convertedTo(Lookup)(
 
 
 // The value of the operator at `node`.
-package Value binaryValue(Lookup)(
-    ref Reading!Lookup reading,
+package Value binaryValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     // `auto`: a loop goes over it.
@@ -121,8 +121,8 @@ package Value binaryValue(Lookup)(
 
 
 // Writes the code of `operator` on `operands`, which are not converted yet.
-private Value resultOf(Lookup)(
-    ref Reading!Lookup reading,
+private Value resultOf(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -149,14 +149,17 @@ private Value resultOf(Lookup)(
                 operator,
                 unified(reading, operands, BoolOperands.kept),
             );
+        case Family.concatenation:
+            // Neither operand of a function is an array.
+            return reading.invalid;
         case other:
             internalFailure("this operator does not have two operands");
     }
 }
 
 
-private Value arithmetic(Lookup)(
-    ref Reading!Lookup reading,
+private Value arithmetic(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -171,8 +174,8 @@ private Value arithmetic(Lookup)(
 }
 
 
-private Value bitwise(Lookup)(
-    ref Reading!Lookup reading,
+private Value bitwise(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -189,22 +192,23 @@ private Value bitwise(Lookup)(
 }
 
 
-package Value foldedOperands(Lookup)(
-    ref Reading!Lookup reading,
+package Value foldedOperands(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
     import snakebite.frontends.rules.constants: folded;
 
-    const value = folded(operator, operands.left, operands.right);
-    return value.isNull
-        ? reading.unfoldable(operands.type)
-        : value.get;
+    const bits = folded(operator, operands.left, operands.right);
+    if (bits.isNull)
+        return reading.unfoldable(operands.type);
+    const type = operator.isComparison ? BasicType.bool_ : operands.type;
+    return Value.ofConstant(bits.get, type);
 }
 
 
-package void writeArithmetic(Lookup)(
-    ref Reading!Lookup reading,
+package void writeArithmetic(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
     in CodeWriter.Destination destination,
@@ -220,8 +224,8 @@ package void writeArithmetic(Lookup)(
 
 // Writes the instruction of the two-address handler `handler` in its form with
 // a destination of its own.
-package void writeCombination(Lookup, Handler)(
-    ref Reading!Lookup reading,
+package void writeCombination(Lookup, Writer, Handler)(
+    ref Reading!(Lookup, Writer) reading,
     Handler handler,
     Operands operands,
     in CodeWriter.Destination destination,
@@ -275,7 +279,7 @@ private imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
         case bitXor: return Arithmetic.bitXor;
         case none, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
                 lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
-                negate, plus, complement:
+                negate, plus, complement, concatenate:
             internalFailure("this operator is not an arithmetic one");
     }
 }
@@ -287,6 +291,7 @@ private enum Family {
     bitwise,
     shift,
     comparison,
+    concatenation,
     // It does not have two operands.
     other,
 }
@@ -303,6 +308,8 @@ private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
         case lessThan, lessOrEqual, greaterThan, greaterOrEqual, equal,
                 notEqual:
             return Family.comparison;
+        case concatenate:
+            return Family.concatenation;
         case none, negate, plus, complement:
             return Family.other;
     }
@@ -324,8 +331,8 @@ package bool isComparison(in Operator operator) @safe @nogc nothrow pure {
 }
 
 
-private Value shift(Lookup)(
-    ref Reading!Lookup reading,
+private Value shift(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -338,8 +345,7 @@ private Value shift(Lookup)(
         return reading.unfoldable(type);
     Operands converted;
     converted.left = reading.settled(castTo(reading, operands.left, type));
-    converted.right =
-        reading.settled(countAs(reading, operands.right, type));
+    converted.right = reading.settled(countAs(reading, operands.right, type));
     if (converted.areConstant)
         return foldedOperands(reading, operator, converted);
 
@@ -357,8 +363,8 @@ private Value shift(Lookup)(
 // The count `count` of a shift as a value of `type`, the type of the operation.
 // dmd converts each count to `int` first. A shift reads only the low bits of
 // its count, so that matters for a constant alone.
-package Value countAs(Lookup)(
-    ref Reading!Lookup reading,
+package Value countAs(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Value count,
     in BasicType type,
 ) {
@@ -375,11 +381,13 @@ package Value countAs(Lookup)(
 package bool isCount(in Value count, in BasicType type)
     @safe @nogc nothrow pure
 {
-    enum bitsPerByte = 8;
+    import core.stdc.limits: CHAR_BIT;
+
     // A negative count is a great number here.
-    return !count.isConstant
-        || count.constant.normalised(BasicType.int_)
-            < bitsPerByte * type.factsOf.size;
+    if (!count.isConstant)
+        return true;
+    const known = count.constant.normalised(BasicType.int_);
+    return known < CHAR_BIT * type.factsOf.size;
 }
 
 
@@ -394,14 +402,14 @@ shiftOf(in Operator operator) @safe @nogc nothrow pure {
         case unsignedShiftRight: return ShiftPlan.Operator.unsignedRight;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, lessThan, lessOrEqual, greaterThan, greaterOrEqual,
-                equal, notEqual, negate, plus, complement:
+                equal, notEqual, negate, plus, complement, concatenate:
             internalFailure("this operator is not a shift");
     }
 }
 
 
-private Value comparison(Lookup)(
-    ref Reading!Lookup reading,
+private Value comparison(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -432,14 +440,14 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
         case notEqual: return Comparison.notEqual;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, shiftLeft, shiftRight, unsignedShiftRight, negate,
-                plus, complement:
+                plus, complement, concatenate:
             internalFailure("this operator is not a comparison");
     }
 }
 
 
-package Value unaryValue(Lookup)(
-    ref Reading!Lookup reading,
+package Value unaryValue(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.constants: folded;

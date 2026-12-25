@@ -1,0 +1,470 @@
+module snakebite.frontends.rules.elaboration;
+
+
+private:
+
+
+import snakebite.frontends.rules.instances:
+    Instance, Instances, RequestIndex;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Meanings;
+import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
+import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers:
+    ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
+    MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
+import snakebite.frontends.syntax.representation:
+    Representation, SlotUse, Template;
+
+
+// What is missing for a use of a meaning that is not known yet because it needs
+// itself.
+package enum orderOfAnalysis =
+    "a compile-time test that depends on the order of analysis";
+
+
+// Whether D reads both operands of `&&` and `||`. In the condition of a `static
+// if`, for example, it does not read the right one when the left one decides.
+package enum Reads : bool {
+    all,
+    whatDecides,
+}
+
+
+// Where the source of a node is, for the rules: the names in it mean what
+// they mean in this module and this instance.
+package(snakebite.frontends) struct Scope {
+    package const(Representation)* syntax;
+    // The rules read the source through the scope.
+    alias syntax this;
+    package ModuleIndex module_;
+    // None at the level of the module.
+    package InstanceIndex instance;
+    package Reads reads;
+
+    // The same place, in a part of the source where D reads what `reads` says.
+    package Scope reading(in Reads reads) const @safe @nogc nothrow pure {
+        return Scope(syntax, module_, instance, reads);
+    }
+
+    // The identifier that the name at `index` is.
+    package IdentifierNumber identifierAt(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return syntax.identifierOf(syntax.node(index).name);
+    }
+}
+
+
+// The rules of D for declarations and for what is known at compile time read
+// the source when something asks for it. This is the state of that work.
+//
+// `Lookup` is the type of what the rules ask for the source. It has:
+//   `syntaxOf(module_)`: the representation of a module;
+//   `importedModule(module_, import_)`: the module that an import names;
+//   `hasImported(module_, import_)`: whether there is such a module;
+//   `objectModule`: the module that each module imports;
+//   `areInOnePackage(first, second)`: whether two modules are;
+//   `spellingOf(identifier)`: the text of an identifier, for a message;
+//   `isReserved(identifier)`: whether D keeps it for the compiler;
+//   `startsModuleName(identifier)`: whether it is the first part of the name
+//     of a module that the compile read or that such a module imports;
+//   `demandDeclaration(module_, declaration)`,
+//   `demandCondition(module_, condition)`,
+//   `demandBody(module_, template_)`: read the text of an item if nothing
+//     did before;
+//   `chainOverload(module_, template_, next)`: makes `next` the overload after
+//     `template_`;
+//   `readBody(module_, template_)`: as `demandBody`, for a module of the
+//     program; the result says whether the text is valid.
+//
+// It is a template because the rules do not know which frontend asks them.
+package(snakebite.frontends) struct Elaboration(Lookup) {
+    private Lookup* _lookup;
+    // The rules make types and values through the elaboration.
+    package Meanings meanings;
+    alias meanings this;
+    private Instances _instances;
+    // What the rules that are at work hold, such as the arguments of a
+    // request. The innermost is last.
+    private Column!Meaning _held;
+    // What the names of each module mean at its level.
+    private Column!(Names*, ModuleIndex) _names;
+    private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
+    // The sequence whose length `$` is, or no meaning.
+    package Meaning indexedSequence;
+    // How many instances are being made.
+    package uint numInProgress;
+    // Whether a template made instances that are in each other until the limit
+    // of D. D then refuses the program, whatever asked for the first of them.
+    package(snakebite.frontends) bool hasEndlessTemplate;
+    // How many calls of `enter` have no `leave` yet.
+    private uint _numEntered;
+
+    // What the names of one module mean.
+    private static struct Names {
+        private Column!(Meaning, NameIndex) _meanings;
+        // Whether a lookup in the public imports of the module is not done
+        // yet.
+        private bool _isSearched;
+
+        private Meaning meaningOf(in NameIndex name) const
+            @safe @nogc nothrow pure
+        {
+            return _meanings.length <= name.value
+                ? Meaning.unset
+                : _meanings[name];
+        }
+
+        private void bind(in NameIndex name, in Meaning meaning)
+            @safe nothrow pure
+        {
+            while (_meanings.length <= name.value)
+                _meanings.put(Meaning.unset);
+            _meanings[name] = meaning;
+        }
+    }
+
+    @disable this(this);
+    @disable this();
+
+    package(snakebite.frontends) this(Lookup* lookup) {
+        // Estimates for a program that imports a module of traits.
+        enum numExpectedTypes = 1024;
+        enum numExpectedInstances = 4096;
+
+        _lookup = lookup;
+        meanings = Meanings(numExpectedTypes);
+        _instances = Instances(numExpectedInstances);
+    }
+
+    // Scopes and the slots of instances.
+
+    package(snakebite.frontends) Scope scopeOf(in ModuleIndex module_) {
+        return Scope(_lookup.syntaxOf(module_), module_);
+    }
+
+    package Scope scopeOf(in InstanceIndex index) {
+        const module_ = _instances.instance(index).module_;
+        return Scope(_lookup.syntaxOf(module_), module_, index);
+    }
+
+    package Instance instance(in InstanceIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return _instances.instance(index);
+    }
+
+    // The template of the instance `index`.
+    package ref const(Template) templateOf(in InstanceIndex index) {
+        const item = _instances.instance(index);
+        return scopeOf(item.module_).template_(item.template_);
+    }
+
+    // The instance that has the slot of `use` in `scope_`.
+    package InstanceIndex ownerOf(in Scope scope_, in SlotUse use) const
+        @safe @nogc nothrow pure
+    {
+        return _instances.outerOf(scope_.instance, use.depth);
+    }
+
+    package Meaning meaningOfUse(in Scope scope_, in SlotUse use) const
+        @safe @nogc nothrow pure
+    {
+        return _instances.meaningOf(ownerOf(scope_, use), use.slot);
+    }
+
+    // What the slot `slot` of the instance of `scope_` means.
+    package Meaning meaningIn(in Scope scope_, in MemberSlot slot) const
+        @safe @nogc nothrow pure
+    {
+        return _instances.meaningOf(scope_.instance, slot);
+    }
+
+    package void bind(
+        in Scope scope_,
+        in MemberSlot slot,
+        in Meaning meaning,
+    ) @safe @nogc nothrow pure {
+        _instances.bind(scope_.instance, slot, meaning);
+    }
+
+    // Instances and the requests for them: see `Instances`.
+
+    package InstanceIndex addInstance(Instance instance, in uint numSlots)
+        @safe nothrow pure
+    {
+        return _instances.addInstance(instance, numSlots);
+    }
+
+    package void extend(
+        in InstanceIndex index,
+        in uint numOld,
+        in uint numSlots,
+    ) @safe nothrow pure {
+        _instances.extend(index, numOld, numSlots);
+    }
+
+    package void finish(in InstanceIndex index, in Meaning result)
+        @safe @nogc nothrow pure
+    {
+        _instances.finish(index, result);
+    }
+
+    // The request for `symbol` with the arguments that are held from `first`
+    // on, or none. `hash` is what `addRequest` needs.
+    package RequestIndex findRequest(
+        in Meaning symbol,
+        in uint first,
+        out uint hash,
+    ) const @safe @nogc nothrow pure {
+        const arguments = heldFrom(first);
+        hash = Instances.hashOf(symbol, arguments);
+        return _instances.find(hash, symbol, arguments);
+    }
+
+    package RequestIndex addRequest(
+        in uint hash,
+        in Meaning symbol,
+        in uint first,
+        in InstanceIndex instance = InstanceIndex.init,
+    ) @safe nothrow pure {
+        return _instances
+            .addRequest(hash, symbol, heldFrom(first), instance);
+    }
+
+    // Something asks at `node` for a new instance, for which the rules can ask
+    // for one more. The stack of the process has room for so many of them:
+    // dmd overflows its own one.
+    package void enter(in Scope scope_, in NodeIndex node) @safe {
+        enum maxNumEntered = 1500;
+
+        if (++_numEntered == maxNumEntered)
+            scope_.notImplemented(node, "so many templates in each other");
+    }
+
+    package void leave() @safe @nogc nothrow pure {
+        --_numEntered;
+    }
+
+    package void answer(in RequestIndex index, in InstanceIndex instance)
+        @safe @nogc nothrow pure
+    {
+        _instances.answer(index, instance);
+    }
+
+    package InstanceIndex instanceOf(in RequestIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return _instances.instanceOf(index);
+    }
+
+    package const(Meaning)[] argumentsOf(in RequestIndex index) const return
+        @safe @nogc nothrow pure
+    {
+        return _instances.argumentsOf(index);
+    }
+
+    // What the rules at work hold.
+
+    package uint numHeld() const @safe @nogc nothrow pure {
+        return _held.length;
+    }
+
+    package void hold(in Meaning meaning) @safe nothrow pure {
+        _held.put(meaning);
+    }
+
+    // Holds `meaning`, or each item of it when it is a sequence.
+    package void holdEach(in Meaning meaning) @safe nothrow pure {
+        if (!meaning.isSequence)
+            return hold(meaning);
+        foreach (item; itemsOf(meaning))
+            hold(item);
+    }
+
+    // What a rule holds from now on belongs to the result.
+    package Held!Lookup startHolding() return {
+        return Held!Lookup(&this, _held.length);
+    }
+
+    private void releaseFrom(in uint first) @safe @nogc nothrow pure {
+        _held.truncate(first);
+    }
+
+    // They stay where they are only until a rule holds more.
+    package const(Meaning)[] heldFrom(in uint first) const return
+        @safe @nogc nothrow pure
+    {
+        return _held.items[first .. $];
+    }
+
+    // The names of modules.
+
+    private Names* namesOf(in ModuleIndex module_) @safe nothrow pure {
+        while (_names.length <= module_.value)
+            _names.put(new Names);
+        return _names[module_];
+    }
+
+    // What `name` means at the level of the module, or `Meaning.unset` when
+    // nothing asked yet.
+    package Meaning meaningOfName(in ModuleIndex module_, in NameIndex name)
+        const @safe @nogc nothrow pure
+    {
+        return _names.length <= module_.value
+            ? Meaning.unset
+            : _names[module_].meaningOf(name);
+    }
+
+    package void bindName(
+        in ModuleIndex module_,
+        in NameIndex name,
+        in Meaning meaning,
+    ) @safe nothrow pure {
+        namesOf(module_).bind(name, meaning);
+    }
+
+    // Records that the public imports of the module are being searched, or
+    // that this is done. Returns what was recorded before.
+    package bool setSearched(in ModuleIndex module_, in bool isSearched)
+        @safe nothrow pure
+    {
+        // `auto`: it changes.
+        auto names = namesOf(module_);
+        const before = names._isSearched;
+        names._isSearched = isSearched;
+        return before;
+    }
+
+    // Types that a source declares.
+
+    // Records that the node at `node` in `scope_` declares a type.
+    package DeclaredIndex addDeclaredType(in Scope scope_, in NodeIndex node)
+        @safe nothrow pure
+    {
+        return _declaredTypes.put(DeclaredType(scope_.module_, node));
+    }
+
+    package DeclaredType declaredType(in Type type) const
+        @safe @nogc nothrow pure
+    {
+        return _declaredTypes[meanings.declarationOf(type)];
+    }
+
+    // Records that the rules are reading the fields of `aggregate` or its
+    // layout, or that this is done. Returns what was recorded before.
+    package bool setBeingRead(in Type aggregate, in bool isBeingRead)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it changes.
+        auto declaration = &_declaredTypes[meanings.declarationOf(aggregate)];
+        const before = declaration._isBeingRead;
+        declaration._isBeingRead = isBeingRead;
+        return before;
+    }
+
+    package bool isBeingRead(in Type aggregate) const
+        @safe @nogc nothrow pure
+    {
+        return declaredType(aggregate)._isBeingRead;
+    }
+
+    // What the rules ask for the source.
+
+    package ModuleIndex importedModule(
+        in ModuleIndex module_,
+        in ImportIndex import_,
+    ) {
+        return _lookup.importedModule(module_, import_);
+    }
+
+    package bool hasImported(in ModuleIndex module_, in ImportIndex import_) {
+        return _lookup.hasImported(module_, import_);
+    }
+
+    package ModuleIndex objectModule() {
+        return _lookup.objectModule;
+    }
+
+    package bool areInOnePackage(in ModuleIndex first, in ModuleIndex second)
+        const
+    {
+        return _lookup.areInOnePackage(first, second);
+    }
+
+    package const(char)[] spellingOf(in IdentifierNumber identifier) const {
+        return _lookup.spellingOf(identifier);
+    }
+
+    package bool isReserved(in IdentifierNumber identifier) const {
+        return _lookup.isReserved(identifier);
+    }
+
+    package bool startsModuleName(in IdentifierNumber identifier) const {
+        return _lookup.startsModuleName(identifier);
+    }
+
+    package void demandDeclaration(
+        in ModuleIndex module_,
+        in DeclarationIndex declaration,
+    ) {
+        _lookup.demandDeclaration(module_, declaration);
+    }
+
+    package void demandCondition(
+        in ModuleIndex module_,
+        in ConditionIndex condition,
+    ) {
+        _lookup.demandCondition(module_, condition);
+    }
+
+    package void demandBody(
+        in ModuleIndex module_,
+        in TemplateIndex template_,
+    ) {
+        _lookup.demandBody(module_, template_);
+    }
+
+    package auto readBody(in ModuleIndex module_, in TemplateIndex template_) {
+        return _lookup.readBody(module_, template_);
+    }
+
+    // Records that `next` is the overload after `template_`.
+    package void chainOverload(
+        in ModuleIndex module_,
+        in TemplateIndex template_,
+        in TemplateIndex next,
+    ) {
+        _lookup.chainOverload(module_, template_, next);
+    }
+
+    // Stops at the construct that the node `node` says this frontend does not
+    // have.
+    package noreturn stopAt(in Scope scope_, in NodeIndex node) {
+        scope_.notImplemented(node, spellingOf(scope_.identifierAt(node)));
+    }
+}
+
+
+// The declaration of an enum, a struct or a union, or a function literal.
+package struct DeclaredType {
+    package ModuleIndex module_;
+    package NodeIndex node;
+    // Whether the rules are reading the fields of the aggregate or its layout.
+    private bool _isBeingRead;
+}
+
+
+// The meanings that a rule holds while it is at work. The end of this object
+// releases them.
+private struct Held(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    // The place of the first one: see `Elaboration.heldFrom`.
+    package uint first;
+
+    @disable this(this);
+
+    package ~this() @safe @nogc nothrow pure {
+        _elaboration.releaseFrom(first);
+    }
+}

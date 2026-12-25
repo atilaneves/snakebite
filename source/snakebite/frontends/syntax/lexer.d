@@ -39,6 +39,11 @@ package struct Lexer {
             skipLine;
     }
 
+    // The byte after the last token, or after the last block that was skipped.
+    package uint position() const @safe @nogc nothrow pure {
+        return _position;
+    }
+
     package void moveTo(in uint position) @safe @nogc nothrow pure {
         _position = position;
     }
@@ -80,15 +85,22 @@ package struct Lexer {
     // before `start`. False if the text has no such `}`.
     package bool skipBlock(in uint start) @safe @nogc nothrow pure {
         _position = start;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (true) {
-            const c = _text[_position];
+            // Most of the bytes mean nothing here, so they have a loop of their
+            // own, with no jump for the class.
+            // `auto`: it goes over the bytes.
+            auto position = _position;
+            while (classes[_text[position]] <= lastPlain)
+                ++position;
+            _position = position;
+            const c = _text[position];
             final switch (classes[c]) with (Class) {
                 case space:
                 case letter:
                 case digit:
                 case other:
-                    ++_position;
                     continue;
                 case end:
                     return false;
@@ -119,7 +131,8 @@ package struct Lexer {
 
         const start = _position;
         Identifiers.Hash hash;
-        bool isAscii = true;
+        // `auto`: a byte can change it.
+        auto isAscii = true;
         do {
             const c = _text[_position++];
             isAscii = isAscii && isASCII(c);
@@ -173,8 +186,7 @@ package struct Lexer {
     // literal has no end.
     private bool skipQuoted() @safe @nogc nothrow pure {
         const quote = _text[_position];
-        const prefix =
-            quote == '\'' ? Source.end : prefixBefore(_position);
+        const prefix = quote == '\'' ? Source.end : prefixBefore(_position);
         ++_position;
         if (prefix == 'i') {
             _missing = interpolatedString;
@@ -295,14 +307,14 @@ package struct Lexer {
         enum markLength = 2;
 
         _position += markLength;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (!isAtEnd) {
             if (_text[_position] == kind && at(1) == '/') {
                 _position += markLength;
                 if (--depth == 0)
                     return true;
-            } else if (kind == '+' && _text[_position] == '/'
-                    && at(1) == '+') {
+            } else if (kind == '+' && _text[_position] == '/' && at(1) == '+') {
                 _position += markLength;
                 ++depth;
             } else
@@ -322,7 +334,8 @@ package struct Lexer {
         ulong value;
         bool isWrong;
         // The `0` that starts an octal literal is a digit of it.
-        bool hasDigits = base == Base.octal;
+        // `auto`: a digit changes it.
+        auto hasDigits = base == Base.octal;
         while (true) {
             const c = _text[_position];
             if (c == '_') {
@@ -514,7 +527,7 @@ package struct Lexer {
 
 
 // What a character is for the lexer. `next` and `skipBlock` read the table one
-// time for each character.
+// time for each character. The order matters: see `lastPlain`.
 private enum Class : ubyte {
     // A character that starts no token but itself, or is of no token.
     other,
@@ -527,6 +540,11 @@ private enum Class : ubyte {
     brace,
     end,
 }
+
+
+// The last class of a character that does not matter in a block that nothing
+// reads.
+private enum lastPlain = Class.digit;
 
 
 private immutable Class[256] classes = () {
@@ -582,9 +600,7 @@ private uint digitOf(in char c) @safe @nogc nothrow pure {
     // The bit that makes a letter lower case.
     enum lowerCaseBit = 0x20;
     const lower = c | lowerCaseBit;
-    return lower >= 'a' && lower <= 'f'
-        ? lower - 'a' + Base.decimal
-        : uint.max;
+    return lower >= 'a' && lower <= 'f' ? lower - 'a' + Base.decimal : uint.max;
 }
 
 

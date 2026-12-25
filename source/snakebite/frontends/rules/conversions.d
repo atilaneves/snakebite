@@ -6,7 +6,8 @@ private:
 
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.value: Conversions, Targets, Value;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.syntax.representation:
+    BasicType, isOfFunctions;
 
 
 // Whether D converts `value` to `type` with no cast. `type` is not `void`.
@@ -116,7 +117,7 @@ private Targets targetsWhere(alias answerFor)() @safe @nogc nothrow pure {
 
     Targets result;
     foreach (type; EnumMembers!BasicType)
-        if (type != BasicType.void_)
+        if (type != BasicType.void_ && type.isOfFunctions)
             result.add(type, answerFor(type));
     return result;
 }

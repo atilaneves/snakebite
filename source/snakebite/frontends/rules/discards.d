@@ -38,8 +38,8 @@ package struct Discarded {
 
 
 // Reads the expression at `node`, whose value nothing uses.
-package Discarded discarded(Lookup)(
-    ref Reading!Lookup reading,
+package Discarded discarded(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
@@ -86,10 +86,17 @@ package Discarded discarded(Lookup)(
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, local, name, binary, not:
+        case slot, null_, otherLiteral, dollar, functionLiteral, missing,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
+                qualified, pointer, typeof_, vector:
             return dropped(Use.useless);
-        case basicType, parameter, block, absent, break_, continue_,
-                function_, variable, uninitialized, compound, if_, while_,
-                do_, for_, return_:
+        case parameter, block, absent, break_, continue_, function_,
+                variable, uninitialized, compound, if_, while_, do_, for_,
+                return_, plainName, typeKeyword, templateRecord,
+                importedName, foreachForm, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -97,8 +104,8 @@ package Discarded discarded(Lookup)(
 
 
 // The result of `operand` after a cast to `type`, which is not `void`.
-private Discarded discardedCast(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedCast(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in Discarded operand,
     in BasicType type,
 ) {
@@ -114,8 +121,8 @@ private Discarded discardedCast(Lookup)(
 }
 
 
-private Discarded discardedComma(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedComma(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const start = reading.mark;
@@ -143,8 +150,8 @@ private Discarded discardedComma(Lookup)(
 }
 
 
-private Discarded discardedLogical(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedLogical(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const deciding = decidingValueOf(reading.node(node).kind);
@@ -177,17 +184,14 @@ private Discarded discardedLogical(Lookup)(
     );
     reading.resolveHere(end);
     const value = condition.isConstant
-        ? Value.ofConstant(
-            condition.truth == Truth.alwaysTrue,
-            BasicType.bool_,
-        )
+        ? Value.ofConstant(condition.truth == Truth.alwaysTrue, BasicType.bool_)
         : Value.unused(BasicType.bool_).withTruth(condition.truth);
     return Discarded(value, use);
 }
 
 
-private Discarded discardedConditional(Lookup)(
-    ref Reading!Lookup reading,
+private Discarded discardedConditional(Lookup, Writer)(
+    ref Reading!(Lookup, Writer) reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!ConditionalParts(node);
@@ -234,8 +238,7 @@ private Discarded discardedConditional(Lookup)(
     const secondArm = discardedCast(reading, second, type);
     // One arm with an effect is enough, unless a cast to the common type
     // hides the effect.
-    const isUseful = firstArm.use == Use.effect
-        || secondArm.use == Use.effect
+    const isUseful = firstArm.use == Use.effect || secondArm.use == Use.effect
         || (firstArm.use == Use.accepted && secondArm.use == Use.accepted);
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {

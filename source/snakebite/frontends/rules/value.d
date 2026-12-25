@@ -6,19 +6,23 @@ private:
 
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.syntax.numbers: LocalIndex;
-import snakebite.frontends.syntax.representation: BasicType;
-import std.sumtype: match, SumType;
+import snakebite.frontends.syntax.representation:
+    BasicType, isOfFunctions;
 
 
 private struct TypeSet {
-    private uint _bits;
+    // A bit for each type of the rules for functions. The rules copy the sets
+    // of a value for each operand, so they are small.
+    private ushort _bits;
 
     private bool has(in BasicType type) const @safe @nogc nothrow pure {
         return (_bits & 1U << type) != 0;
     }
 
-    private void add(in BasicType type) @safe @nogc nothrow pure {
-        _bits |= 1U << type;
+    private void add(in BasicType type) @safe @nogc nothrow pure
+    in (type.isOfFunctions)
+    {
+        _bits |= cast(ushort) (1U << type);
     }
 
     // `&` gives the types that both sets have, and `|` the types that one of
@@ -27,7 +31,8 @@ private struct TypeSet {
         @safe @nogc nothrow pure
     if (op == "&" || op == "|")
     {
-        return TypeSet(mixin("_bits " ~ op ~ " other._bits"));
+        const bits = mixin("_bits " ~ op ~ " other._bits");
+        return TypeSet(cast(ushort) bits);
     }
 }
 
@@ -79,8 +84,7 @@ package struct Targets {
         @safe @nogc nothrow pure
     if (op == "&" || op == "|")
     {
-        const permitted =
-            mixin("_permitted " ~ op ~ " other._permitted");
+        const permitted = mixin("_permitted " ~ op ~ " other._permitted");
         const possible = mixin(
             "(_permitted | _undecided) " ~ op
                 ~ " (other._permitted | other._undecided)",
@@ -132,23 +136,30 @@ package enum Assignment {
 
 // What the rules know of an expression after they read it: its type, and
 // where its value is. No tree of the expression is kept.
-package struct Value {
+package(snakebite.frontends) struct Value {
     @safe @nogc nothrow pure:
 
-    // No code gives the value: the expression has the type `void`, it is not
-    // valid D, or nothing uses it.
-    private static struct Nowhere {}
-    // `bits` is the value as `normalised` gives it.
-    private static struct Constant { ulong bits; }
-    // In the frame, at `place`. `variable` is the variable whose storage that
-    // is, or none. Such a value changes when the variable does, and no
-    // instruction may use its storage.
-    private static struct Stored { size_t place; LocalIndex variable; }
-    // The last instruction makes the value, and its destination is not set
-    // yet.
-    private static struct Result {}
+    private enum Location : ubyte {
+        // No code gives the value: the expression has the type `void`, it is
+        // not valid D, or nothing uses it.
+        nowhere,
+        constant,
+        // In the frame.
+        stored,
+        // The last instruction makes the value, and its destination is not
+        // set yet.
+        result,
+    }
 
-    private SumType!(Nowhere, Constant, Stored, Result) _location;
+    // The bits of a constant, as `normalised` gives them, or the place in the
+    // frame of a stored value. The rules copy a value for each operand, so this
+    // is no `SumType`: such a field makes D assign the whole value field by
+    // field and not as one block.
+    private ulong _payload;
+    // The variable whose storage has a stored value, or none. Such a value
+    // changes when the variable does, and no instruction may use its storage.
+    private LocalIndex _variable;
+    private Location _location;
     package BasicType type;
     package Range range;
     // The conversions that the type and the range do not show.
@@ -164,7 +175,8 @@ package struct Value {
 
         const bits = constant.normalised(type);
         Value value;
-        value._location = Constant(bits);
+        value._payload = bits;
+        value._location = Location.constant;
         value.type = type;
         value.range = Range.ofConstant(bits, type);
         return value;
@@ -181,7 +193,9 @@ package struct Value {
         in BasicType type,
     ) {
         Value value;
-        value._location = Stored(place, variable);
+        value._payload = place;
+        value._variable = variable;
+        value._location = Location.stored;
         value.type = type;
         value.range = Range.of(type);
         return value;
@@ -189,7 +203,7 @@ package struct Value {
 
     package static Value ofResult(in BasicType type, in Range range) {
         Value value;
-        value._location = Result();
+        value._location = Location.result;
         value.type = type;
         value.range = range;
         return value;
@@ -206,7 +220,9 @@ package struct Value {
     package Value movedTo(in size_t place) const {
         // Not `auto`, which is `const` here: it gets the place.
         Value value = this;
-        value._location = Stored(place, LocalIndex.init);
+        value._payload = place;
+        value._variable = LocalIndex.init;
+        value._location = Location.stored;
         return value;
     }
 
@@ -216,7 +232,9 @@ package struct Value {
             return this;
         // Not `auto`, which is `const` here.
         Value value = this;
-        value._location = Nowhere();
+        value._payload = 0;
+        value._variable = LocalIndex.init;
+        value._location = Location.nowhere;
         return value;
     }
 
@@ -231,51 +249,40 @@ package struct Value {
     }
 
     package bool isConstant() const {
-        return _location.match!((in Constant _) => true, _ => false);
+        return _location == Location.constant;
     }
 
     // Whether the last instruction makes the value and has no destination.
     package bool isResult() const {
-        return _location.match!((in Result _) => true, _ => false);
+        return _location == Location.result;
     }
 
     // Whether the expression has a value that an operator can use.
     package bool isUsable() const {
-        return _location.match!((in Nowhere _) => false, _ => true);
+        return _location != Location.nowhere;
     }
 
     // The variable whose storage has the value, or none.
     package LocalIndex variable() const {
-        return _location.match!(
-            (in Stored stored) => stored.variable,
-            _ => LocalIndex.init,
-        );
+        return _variable;
     }
 
     // The bits of a constant, as `normalised` gives them.
     package ulong constant() const {
         import snakebite.failure.report: internalFailure;
 
-        return _location.match!(
-            (in Constant constant) => constant.bits,
-            (in _) {
-                internalFailure("this value is not a constant");
-                return ulong.init;
-            },
-        );
+        if (!isConstant)
+            internalFailure("this value is not a constant");
+        return _payload;
     }
 
     // Where the frame has the value.
     package size_t place() const {
         import snakebite.failure.report: internalFailure;
 
-        return _location.match!(
-            (in Stored stored) => stored.place,
-            (in _) {
-                internalFailure("this value is not in the frame");
-                return size_t.init;
-            },
-        );
+        if (_location != Location.stored)
+            internalFailure("this value is not in the frame");
+        return _payload;
     }
 
     package Truth truth() const {
