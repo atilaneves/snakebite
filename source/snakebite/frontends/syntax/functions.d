@@ -63,20 +63,8 @@ package Read functionDeclaration(ref Parser parser) @safe {
     FunctionHead head;
     const hasAttributes =
         readAttributes(parser, head.attributes, Place.before);
-    const isGroup = hasAttributes && (parser.token == Token.Kind.colon
-        || parser.token == Token.Kind.braceOpen);
-    if (isGroup) {
-        parser.takeBack(node);
-        if (head.attributes.isRef || head.attributes.isAuto
-                || !head.attributes.symbolName.isNone)
-            parser.notImplementedAt(
-                position,
-                "this attribute for more than one declaration",
-            );
-        parser.outerAttributes =
-            head.attributes.within(parser.outerAttributes);
+    if (hasAttributes && startsGroup(parser, node, head.attributes))
         return Read.attributes;
-    }
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, "a variable of a module");
@@ -121,6 +109,27 @@ package Read functionDeclaration(ref Parser parser) @safe {
     functionAfterName(parser, head);
     parser.close(node);
     return Read.declaration;
+}
+
+
+// Whether the `attributes` before the position are for more than one
+// declaration: a `:` or a `{` is there. Then `outerAttributes` gets them, and
+// the node at `node`, which was for one declaration, goes.
+package bool startsGroup(
+    ref Parser parser,
+    in NodeIndex node,
+    in FunctionAttributes attributes,
+) @safe {
+    if (parser.token != Token.Kind.colon
+            && parser.token != Token.Kind.braceOpen)
+        return false;
+    parser.takeBack(node);
+    if (attributes.isRef || attributes.isAuto
+            || attributes.qualifiers != Qualifiers.none
+            || !attributes.symbolName.isNone)
+        parser.missing("this attribute for more than one declaration");
+    parser.outerAttributes = attributes.within(parser.outerAttributes);
+    return true;
 }
 
 
@@ -691,7 +700,13 @@ private bool parameter(ref Parser parser) @safe {
     const parameter = parser.open(Node.Kind.parameter);
     ParameterStorage storage;
     SeenKeywords seen;
-    while (readStorage(parser, passedAs, storage, seen)) {}
+    // Those that are before a storage class: `const scope int* a`.
+    Qualifiers qualifiers;
+    while (readStorage(parser, passedAs, storage, seen)
+        || readQualifier(parser, qualifiers)) {}
+    // An `in` parameter is a `const` one.
+    if (storage.isIn)
+        qualifiers |= Qualifiers.const_;
     // `(a) => a`: such a literal is a template.
     const isUntyped = parser.token.isName && isInLiteral(parser)
         && (parser.peek == Token.Kind.comma
@@ -701,13 +716,13 @@ private bool parameter(ref Parser parser) @safe {
 
     stopAtTwoQualifiers(parser);
     if (parser.token.isKeyword || parser.token.isName) {
-        // An `in` parameter is a `const` one.
-        const constant = storage.isIn
-            ? parser.open(Node.ofQualified(Qualifiers.const_))
+        const isQualified = qualifiers != Qualifiers.none;
+        const outer = isQualified
+            ? parser.open(Node.ofQualified(qualifiers))
             : NodeIndex.init;
         parser.wholeType;
-        if (storage.isIn)
-            parser.close(constant);
+        if (isQualified)
+            parser.close(outer);
     } else if (parser.token == Token.Kind.foreignIdentifier
             || parser.token == Token.Kind.ellipsis
             || parser.token == Token.Kind.at_ || parser.token == Token.Kind.dot)
@@ -814,6 +829,48 @@ private bool readStorage(
             return false;
     }
     seen.add(parser);
+    parser.advance;
+    return true;
+}
+
+
+// Reads the qualifier at the position if a storage class comes after it: it is
+// of the type that comes later. Returns whether it did.
+private bool readQualifier(ref Parser parser, ref Qualifiers qualifiers)
+    @safe
+{
+    if (!parser.token.isKeyword)
+        return false;
+    // `auto`: the switch gives it a value.
+    auto own = Qualifiers.none;
+    with (Keyword) switch (parser.token.keyword) {
+        case const_:
+            own = Qualifiers.const_;
+            break;
+        case immutable_:
+            own = Qualifiers.immutable_;
+            break;
+        case shared_:
+            own = Qualifiers.shared_;
+            break;
+        case inout_:
+            own = Qualifiers.inout_;
+            break;
+        default:
+            return false;
+    }
+    const next = parser.peek;
+    if (!next.isKeyword)
+        return false;
+    with (Keyword) switch (next.keyword) {
+        case ref_, auto_, scope_, return_, in_, out_, lazy_:
+            break;
+        default:
+            return false;
+    }
+    if (qualifiers != Qualifiers.none)
+        parser.missing("two qualifiers of a parameter");
+    qualifiers = own;
     parser.advance;
     return true;
 }

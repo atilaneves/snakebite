@@ -105,7 +105,8 @@ private void functionOrFields(
     ref Nullable!Visibility visibility,
 ) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
-    import snakebite.frontends.syntax.functions: readAttributesOfMember;
+    import snakebite.frontends.syntax.functions:
+        readAttributesOfMember, startsGroup;
     import snakebite.frontends.syntax.types: startsType;
 
     const start = parser.token.start;
@@ -121,6 +122,11 @@ private void functionOrFields(
     );
     if (!isKnown)
         return missingInstead(parser, node, missingMember);
+    if (head.attributes != FunctionAttributes.init) {
+        const outer = parser.outerAttributes;
+        if (startsGroup(parser, node, head.attributes))
+            return group(parser, outer, visibility);
+    }
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (head.attributes.isStatic
@@ -171,6 +177,26 @@ private void functionOrFields(
     head.nameNode = parser.nextNode;
     parser.plainName;
     member(parser, node, head, identifier);
+}
+
+
+// The `:` or the `{}` after attributes of more than one member. `outer` are the
+// attributes around them, and `visibility` is the one among them.
+private void group(
+    ref Parser parser,
+    in FunctionAttributes outer,
+    in Nullable!Visibility visibility,
+) @safe {
+    import snakebite.frontends.syntax.declarations: declarationsUntilClose;
+
+    // A field with `static` is a variable of the module.
+    if (parser.outerAttributes.isStatic || !visibility.isNull)
+        parser.missing("this attribute for more than one member");
+    if (parser.accept(Token.Kind.colon))
+        return;
+    parser.advance;
+    declarationsUntilClose(parser);
+    parser.outerAttributes = outer;
 }
 
 
