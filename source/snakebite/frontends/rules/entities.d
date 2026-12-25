@@ -56,7 +56,9 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
     final switch (reading.node(node).kind) with (Node.Kind) {
         case mixin_: {
             const part = unmixed(reading, node);
-            return reading.isInvalid ? Entity(Value.init) : entityOf(reading, part);
+            return reading.isInvalid
+                ? Entity(Value.init)
+                : entityOf(reading, part);
         }
         case dot: {
             const parts = reading.parts!DotParts(node);

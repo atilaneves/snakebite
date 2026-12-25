@@ -130,8 +130,8 @@ private bool isOfTemplate(in Scope scope_, in NodeIndex node) @safe {
 }
 
 
-// Adds the declarations of the text of the mixin at `node`, or of a `static if`,
-// to the module, and checks them.
+// Adds the declarations of the text of the mixin at `node`, or of a
+// `static if`, to the module, and checks them.
 private bool isValidMixin(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,

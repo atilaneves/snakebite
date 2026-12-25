@@ -38,7 +38,9 @@ private Value targetOf(Reading)(
     final switch (item.kind) with (Node.Kind) {
         case mixin_: {
             const part = unmixed(reading, node);
-            return reading.isInvalid ? Value.init : targetOf(reading, part, assigned);
+            return reading.isInvalid
+                ? Value.init
+                : targetOf(reading, part, assigned);
         }
         case binary: {
             // `size_t* p = null;` looks like an assignment to a product.

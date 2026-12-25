@@ -223,8 +223,10 @@ private Meaning namedMeaning(Lookup)(
             return meaning;
         // In a function, the declarations of a mixin are in the order of the
         // text for the rules, but not for D.
+        const place = elaboration.instance(scope_.instance).outer;
         const isLater = name.kind == TemplateName.Kind.other
-            && scope_.template_(template_).form == Template.Form.mixin_;
+            && scope_.template_(template_).form == Template.Form.mixin_
+            && !place.isNone && elaboration.templateOf(place).isFunction;
         if (isLater)
             scope_.notImplemented(
                 scope_.bodyOf(template_),

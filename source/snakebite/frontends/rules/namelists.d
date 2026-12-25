@@ -237,7 +237,8 @@ package struct OwnNames {
         }
 
         private void skipOthers() {
-            while (_names.length != 0 && _names[$ - 1].identifier != _identifier)
+            while (_names.length != 0
+                    && _names[$ - 1].identifier != _identifier)
                 _names = _names[0 .. $ - 1];
         }
 

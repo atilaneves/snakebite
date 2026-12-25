@@ -306,7 +306,8 @@ private void readForElement(Lookup)(
         const kind = inner.node(declaration).kind;
         const canWait = kind == Node.Kind.template_
             || kind == Node.Kind.aggregate || kind == Node.Kind.enumType;
-        if (canWait && usesElement(elaboration, scope_, node, inner, declaration))
+        if (canWait
+                && usesElement(elaboration, scope_, node, inner, declaration))
             scope_.notImplemented(
                 node,
                 "a declaration in a mixin that uses the element of a loop",
@@ -561,11 +562,11 @@ private string inUtf8(Character)(
     in Scope scope_,
     in NodeIndex node,
     in char[] bytes,
-) @trusted {
+) @safe {
     import std.conv: text;
     import std.encoding: isValid;
 
-    // `@trusted`: the bytes can be at any address, so this copies them.
+    // A copy, because the bytes can be at any address.
     // `auto`: it gets the bytes.
     auto characters = new Character[bytes.length / Character.sizeof];
     (cast(char[]) characters)[] = bytes[];
@@ -1007,7 +1008,8 @@ private bool isAloneInModule(Lookup)(
         );
         return isInvalid ? false : stopAtSecond(outer, mixin_.node);
     }
-    return isAloneInModule(elaboration, outer, mixin_.node, declaration, around);
+    return
+        isAloneInModule(elaboration, outer, mixin_.node, declaration, around);
 }
 
 

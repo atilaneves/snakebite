@@ -57,7 +57,9 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     final switch (item.kind) with (Node.Kind) {
         case mixin_: {
             const part = unmixed(reading, node);
-            return reading.isInvalid ? Discarded.init : discarded(reading, part);
+            return reading.isInvalid
+                ? Discarded.init
+                : discarded(reading, part);
         }
         case assign: {
             const target = reading.node(reading.firstChild(node));
