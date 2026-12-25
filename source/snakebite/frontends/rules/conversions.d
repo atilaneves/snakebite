@@ -15,7 +15,7 @@ package Targets.Answer implicitConversion(in Value value, in BasicType type)
     @safe @nogc nothrow pure
 {
     // Most values have the type already.
-    return value.type == type && value.isUsable
+    return value.basic == type && value.isUsable
         ? Targets.Answer.permitted
         : conversionsOf(value).asWritten.answerFor(type);
 }
@@ -32,8 +32,8 @@ package Conversions conversionsOf(in Value value) @safe @nogc nothrow pure {
     if (value.isChoice)
         return result;
     const own = value.isConstant
-        ? targetsOfConstant(value.type, value.range)
-        : targetsOfType(value.type) | targetsOfRange(value);
+        ? targetsOfConstant(value.basic, value.range)
+        : targetsOfType(value.basic) | targetsOfRange(value);
     result.asWritten = result.asWritten | own;
     result.operandFolded = result.operandFolded | own;
     result.folded = result.folded | own;
@@ -47,7 +47,7 @@ package Conversions conversionsAfterCast(in Value value, in Value result)
     @safe @nogc nothrow pure
 {
     const before = conversionsOf(value);
-    const type = targetsOfType(result.type);
+    const type = targetsOfType(result.basic);
     if (!value.isChoice) {
         Conversions after;
         after.asWritten = type | before.asWritten;
@@ -61,13 +61,13 @@ package Conversions conversionsAfterCast(in Value value, in Value result)
     // D casts each arm of a `?:` alone, and no rule here knows the arms any
     // more. Nothing is certain but what the result itself shows, unless the
     // cast keeps the values of the arms.
-    const isKept = value.range.isExact && value.range.fits(result.type);
+    const isKept = value.range.isExact && value.range.fits(result.basic);
     const possible = isKept
         ? before.asWritten.doubted
         : targetsWhere!(to => Targets.Answer.undecided);
     // The type of a folded constant does not always count, so a type that
     // only the type gives is not certain.
-    const targets = targetsOfConstant(result.type, Range.of(result.type))
+    const targets = targetsOfConstant(result.basic, Range.of(result.basic))
         | targetsOfRange(result) | type.doubted | possible;
     return Conversions(targets, targets, targets);
 }

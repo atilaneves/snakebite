@@ -116,3 +116,44 @@ private ulong alignedUp(in ulong offset, in ulong alignment)
         ? offset
         : (offset + alignment - 1) / alignment * alignment;
 }
+
+
+// The layout of a value of `type`, a type that the rules for functions have.
+package(snakebite.frontends)
+imported!"snakebite.native.value".TypeFacts factsOf(
+    ref TypeTable types,
+    in Type type,
+) @safe nothrow pure {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.types: factsOf;
+    import snakebite.native.value: arrayValueSize, TypeFacts;
+
+    final switch (types.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return type.basic.factsOf;
+        case pointer:
+            return TypeFacts.pointer;
+        case dynamicArray: {
+            const TypeFacts facts = {
+                size: arrayValueSize,
+                alignment: size_t.alignof,
+                isDynamicArray: true,
+                elementSize: .factsOf(types, types.nextOf(type)).size,
+            };
+            return facts;
+        }
+        case staticArray: {
+            const element = .factsOf(types, types.nextOf(type));
+            const TypeFacts facts = {
+                size: element.size * cast(size_t) types.lengthOf(type),
+                alignment: element.alignment,
+                canHoldAddress: element.canHoldAddress,
+            };
+            return facts;
+        }
+        case associativeArray, enum_, struct_, union_, functionLiteral,
+                placeholder:
+            internalFailure("a function has no value of this type");
+            return TypeFacts.init;
+    }
+}

@@ -13,8 +13,8 @@ import snakebite.frontends.syntax.token: keywords;
 // the lexer compares numbers and no text. The keywords have the first ones.
 package(snakebite) struct Identifiers {
     // Spellings that the rules of D name and that are not keywords: the entry
-    // point, the properties of each type, the traits, and the module that each
-    // module imports.
+    // point, the properties of each type, the traits, the attributes, and the
+    // module that each module imports.
     private enum string[] wellKnown = [
         "main",
         "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
@@ -25,6 +25,7 @@ package(snakebite) struct Identifiers {
         "compiles", "getAliasThis", "getMember", "isArithmetic",
         "isAssociativeArray", "isFloating", "isIntegral", "isSame",
         "isScalar", "isStaticArray", "isTemplate", "isUnsigned", "isZeroInit",
+        "nogc", "property", "safe", "system", "trusted",
         "object",
     ];
     // The number of each, after the keywords, with a `_` after its spelling:

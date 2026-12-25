@@ -34,7 +34,7 @@ package Meaning moduleDeclaration(Lookup)(
         return aggregateType(elaboration, scope_, node);
     if (item.kind == Node.Kind.missing)
         elaboration.stopAt(scope_, node);
-    scope_.notImplemented(node, "a function in a compile-time expression");
+    scope_.notImplemented(node, "this declaration of a module");
 }
 
 
@@ -102,7 +102,7 @@ package bool declare(Lookup)(
 
 
 // Whether an instance can be without the declaration.
-private enum IsConditional : bool {
+package enum IsConditional : bool {
     no,
     yes,
 }
@@ -121,11 +121,13 @@ private bool declare(Lookup)(
 }
 
 
-private bool declareOne(Lookup)(
+// Reads the declaration at `node` for the instance of `scope_`. The result says
+// whether it is valid.
+package bool declareOne(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in IsConditional isConditional,
+    in IsConditional isConditional = IsConditional.no,
 ) {
     import snakebite.failure.report: internalFailure;
 

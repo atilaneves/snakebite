@@ -5,8 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.syntax.numbers: LocalIndex;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
 import std.sumtype: match, SumType;
 
 
@@ -130,6 +130,17 @@ package enum Assignment {
 }
 
 
+// Whose storage a value with an address is in: a `ref` to some of it cannot
+// leave the function.
+package enum Owner {
+    other,
+    // The argument of a `ref` parameter.
+    caller,
+    // A parameter or a variable of the function.
+    function_,
+}
+
+
 // What the rules know of an expression after they read it: its type, and
 // where its value is. No tree of the expression is kept.
 package(snakebite.frontends) struct Value {
@@ -138,18 +149,25 @@ package(snakebite.frontends) struct Value {
     // No code gives the value: the expression has the type `void`, it is not
     // valid D, or nothing uses it.
     private static struct Nowhere {}
-    // `bits` is the value as `normalised` gives it.
+    // `bits` is the value as `normalised` gives it. For a type that is not an
+    // integer it is 0, and the value is the initial one of the type.
     private static struct Constant { ulong bits; }
-    // In the frame, at `place`. `variable` is the variable whose storage that
-    // is, or none. Such a value changes when the variable does, and no
-    // instruction may use its storage.
-    private static struct Stored { size_t place; LocalIndex variable; }
+    // At the storage operand `place` of an instruction. `isShared` says that
+    // it is the storage of a variable or of an element: the value changes when
+    // that does, and no instruction may use the storage for something else.
+    private static struct Stored { size_t place; bool isShared; }
     // The last instruction makes the value, and its destination is not set
     // yet.
     private static struct Result {}
 
     private SumType!(Nowhere, Constant, Stored, Result) _location;
-    package BasicType type;
+    package Type type;
+    // Whether an assignment can change the value and `ref` can refer to it.
+    package bool hasAddress;
+    // Whether D did not say if the value has an address: this frontend stops
+    // where that has an effect.
+    package bool isAddressUnknown;
+    package Owner owner;
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -159,46 +177,84 @@ package(snakebite.frontends) struct Value {
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
 
+    // The type without its qualifiers, for the rules of the operators. They
+    // have no value of the type of `null`, and it stands for each type that is
+    // not a basic one.
+    package BasicType basic() const {
+        return type.isBasic ? type.basic : BasicType.null_;
+    }
+
+    // Whether the operators on integers take the value.
+    package bool isInteger() const {
+        return isUsable && basic.isOfFunctions;
+    }
+
     package static Value ofConstant(in ulong constant, in BasicType type) {
         import snakebite.frontends.rules.types: normalised;
 
         const bits = constant.normalised(type);
         Value value;
         value._location = Constant(bits);
-        value.type = type;
+        value.type = Type(type);
         value.range = Range.ofConstant(bits, type);
         return value;
     }
 
-    package static Value ofPlace(in size_t place, in BasicType type) {
-        return ofVariable(LocalIndex.init, place, type);
+    // The initial value of `type`, which is not a basic type. dmd does not
+    // know such a value when it folds constants.
+    package static Value ofInitial(in Type type) {
+        Value value;
+        value._location = Constant(/*bits*/ 0);
+        value.type = type;
+        return value;
     }
 
-    // The value of `variable`, whose storage is at `place`.
-    package static Value ofVariable(
-        in LocalIndex variable,
-        in size_t place,
-        in BasicType type,
-    ) {
+    package static Value ofPlace(in size_t place, in BasicType type) {
+        return ofPlace(place, Type(type));
+    }
+
+    package static Value ofPlace(in size_t place, in Type type) {
         Value value;
-        value._location = Stored(place, variable);
+        value._location = Stored(place, /*isShared*/ false);
         value.type = type;
-        value.range = Range.of(type);
+        value.range = rangeOf(type);
+        return value;
+    }
+
+    // The value of a variable or of an element, whose storage is at `place`.
+    package static Value ofStorage(in size_t place, in Type type) {
+        // `auto`: it gets the storage.
+        auto value = ofPlace(place, type);
+        value._location = Stored(place, /*isShared*/ true);
+        value.hasAddress = true;
         return value;
     }
 
     package static Value ofResult(in BasicType type, in Range range) {
+        // `auto`: it gets the range.
+        auto value = ofResult(Type(type));
+        value.range = range;
+        return value;
+    }
+
+    package static Value ofResult(in Type type) {
         Value value;
         value._location = Result();
         value.type = type;
-        value.range = range;
+        value.range = rangeOf(type);
         return value;
+    }
+
+    private static Range rangeOf(in Type type) {
+        return type.isBasic && type.basic.isOfFunctions
+            ? Range.of(type.basic)
+            : Range.init;
     }
 
     // A value of `type` that nothing uses and that is no constant.
     package static Value unused(in BasicType type) {
         Value value;
-        value.type = type;
+        value.type = Type(type);
         return value;
     }
 
@@ -206,7 +262,19 @@ package(snakebite.frontends) struct Value {
     package Value movedTo(in size_t place) const {
         // Not `auto`, which is `const` here: it gets the place.
         Value value = this;
-        value._location = Stored(place, LocalIndex.init);
+        value._location = Stored(place, /*isShared*/ false);
+        value.hasAddress = false;
+        value.owner = Owner.other;
+        return value;
+    }
+
+    // The bytes of the value as one of `type`, which are the same.
+    package Value reinterpreted(in Type type) const {
+        // Not `auto`, which is `const` here: it gets the type.
+        Value value = this;
+        value.type = type;
+        value.hasAddress = false;
+        value.owner = Owner.other;
         return value;
     }
 
@@ -217,6 +285,14 @@ package(snakebite.frontends) struct Value {
         // Not `auto`, which is `const` here.
         Value value = this;
         value._location = Nowhere();
+        return value;
+    }
+
+    // The same value, which something can change that can change `other`.
+    package Value withStorageOf(in Value other) const {
+        // Not `auto`, which is `const` here: it gets the storage.
+        Value value = this;
+        value._location = Stored(place, other.isShared);
         return value;
     }
 
@@ -244,12 +320,10 @@ package(snakebite.frontends) struct Value {
         return _location.match!((in Nowhere _) => false, _ => true);
     }
 
-    // The variable whose storage has the value, or none.
-    package LocalIndex variable() const {
-        return _location.match!(
-            (in Stored stored) => stored.variable,
-            _ => LocalIndex.init,
-        );
+    // Whether the storage of the value is one that something else can change.
+    package bool isShared() const {
+        return _location
+            .match!((in Stored stored) => stored.isShared, _ => false);
     }
 
     // The bits of a constant, as `normalised` gives them.
@@ -265,7 +339,7 @@ package(snakebite.frontends) struct Value {
         );
     }
 
-    // Where the frame has the value.
+    // The storage operand of an instruction for the value.
     package size_t place() const {
         import snakebite.failure.report: internalFailure;
 

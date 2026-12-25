@@ -88,6 +88,8 @@ private struct Skimmer {
         private ConditionIndex condition;
         // An import is private unless the source says `public`.
         private bool isPublicImport;
+        // Whether there is an attribute that is not a visibility.
+        private bool hasAttributes;
     }
 
     private this(Representation* syntax, Lexer lexer) {
@@ -181,8 +183,12 @@ private struct Skimmer {
 
     // One declaration. An attribute with `:` after it changes `context`.
     private void declaration(ref Context context) {
+        // A function starts with its attributes.
+        const functionStart = _token.start;
         // `auto`: the attributes of the declaration change it.
         auto own = context;
+        // Those of the text around it are not a part of its text.
+        own.hasAttributes = false;
         while (true) {
             const attribute = _token;
             if (!acceptAttribute(own))
@@ -190,6 +196,8 @@ private struct Skimmer {
             if (accept(Token.Kind.colon)) {
                 context.visibility = own.visibility;
                 context.isPublicImport = own.isPublicImport;
+                context.hasAttributes =
+                    context.hasAttributes || own.hasAttributes;
                 return;
             }
             // `static` is an attribute too, but not of a declaration that
@@ -206,10 +214,13 @@ private struct Skimmer {
             if (_token == Token.Kind.semicolon)
                 return advance;
         }
-        if (_token == Token.Kind.braceOpen)
+        if (_token == Token.Kind.braceOpen) {
+            own.hasAttributes = context.hasAttributes || own.hasAttributes;
             return block(own);
+        }
+        own.hasAttributes = context.hasAttributes;
         if (!_token.isKeyword)
-            return functionOrVariables(own, _token.start);
+            return functionOrVariables(own, functionStart);
 
         const start = _token.start;
         with (Keyword) switch (_token.keyword) {
@@ -239,7 +250,7 @@ private struct Skimmer {
                 advance;
                 return _token == Token.Kind.braceOpen ? skipBlock : fail;
             default:
-                return functionOrVariables(own, start);
+                return functionOrVariables(own, functionStart);
         }
     }
 
@@ -261,6 +272,7 @@ private struct Skimmer {
                 advance;
             while (_token == Token.Kind.parenOpen)
                 skipParentheses;
+            context.hasAttributes = true;
             return true;
         }
         if (!_token.isKeyword)
@@ -287,14 +299,17 @@ private struct Skimmer {
             case extern_, align_, deprecated_, pragma_:
                 advance;
                 skipOptionalParentheses;
+                context.hasAttributes = true;
                 return true;
             case const_, immutable_, shared_, inout_: {
                 // With parentheses it is a type.
                 const start = _token;
                 const end = _lexer.position;
                 advance;
-                if (_token != Token.Kind.parenOpen)
+                if (_token != Token.Kind.parenOpen) {
+                    context.hasAttributes = true;
                     return true;
+                }
                 _token = start;
                 _lexer.moveTo(end);
                 return false;
@@ -302,6 +317,7 @@ private struct Skimmer {
             case static_, final_, abstract_, override_, synchronized_, auto_,
                 scope_, ref_, pure_, nothrow_, __gshared_:
                 advance;
+                context.hasAttributes = true;
                 return true;
             default:
                 return false;
@@ -463,6 +479,7 @@ private struct Skimmer {
             name: _syntax.nameOf(identifier),
             start: start,
             condition: context.condition,
+            hasOuterAttributes: context.hasAttributes,
         };
         _syntax.declare(declaration);
     }

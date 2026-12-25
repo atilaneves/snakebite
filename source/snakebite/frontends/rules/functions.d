@@ -4,21 +4,73 @@ module snakebite.frontends.rules.functions;
 private:
 
 
-import snakebite.frontends.rules.reading: Reading;
-import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
+import snakebite.frontends.rules.meanings:
+    FunctionIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, FunctionAttributes, ParameterParts;
+import std.typecons: nullable, Nullable;
 
 
-// What a call needs to know of a function: its declaration, and where its
-// parameters are in its frame.
-package(snakebite.frontends) struct FunctionType {
-    package(snakebite.frontends) static struct Parameter {
-        package(snakebite.frontends) BasicType type;
-        package(snakebite.frontends) size_t offset;
+// What the rules find in the body of a function. D infers the attributes of
+// some functions from it.
+package struct Findings {
+    // None until the first `return`, for a function that has no type in the
+    // text.
+    package Nullable!Type returnType;
+    package bool isSafe = true;
+    package bool isPure = true;
+    package bool isNothrow = true;
+    package bool isNogc = true;
+
+    // The body calls a function with the attributes `called`.
+    package void addCall(in Findings called) @safe @nogc nothrow pure {
+        isSafe = isSafe && called.isSafe;
+        isPure = isPure && called.isPure;
+        isNothrow = isNothrow && called.isNothrow;
+        isNogc = isNogc && called.isNogc;
     }
 
-    package(snakebite.frontends) BasicType returnType;
-    package(snakebite.frontends) Parameter[] parameters;
+    // Whether the body keeps each promise in `attributes`.
+    private bool keeps(in FunctionAttributes attributes) const
+        @safe @nogc nothrow pure
+    {
+        return (isSafe || !attributes.isSafe)
+            && (isPure || !attributes.isPure)
+            && (isNothrow || !attributes.isNothrow)
+            && (isNogc || !attributes.isNogc);
+    }
+}
+
+
+// A function: one instance, with what a call needs to know of it.
+package(snakebite.frontends) struct DeclaredFunction {
+    package(snakebite.frontends) static struct Parameter {
+        package(snakebite.frontends) Type type;
+        package(snakebite.frontends) size_t offset;
+        // Whether the frame has the address of the argument.
+        package(snakebite.frontends) bool isRef;
+        package MemberSlot slot;
+        // Can be absent.
+        package NodeIndex default_;
+    }
+
+    // What the rules know of the body.
+    package enum State {
+        unread,
+        inProgress,
+        valid,
+        invalid,
+    }
+
+    package(snakebite.frontends) InstanceIndex instance;
+    // Whether the function returns the place of a value.
+    package(snakebite.frontends) bool returnsPlace;
+    // The place of the first parameter in `Elaboration.parameters`.
+    package(snakebite.frontends) uint firstParameter;
+    package(snakebite.frontends) uint numParameters;
     // The part of the frame that holds the parameters, with the alignment of
     // the frame.
     package(snakebite.frontends)
@@ -26,68 +78,383 @@ package(snakebite.frontends) struct FunctionType {
     // The compiled function. It is empty until its body is compiled.
     package(snakebite.frontends)
         imported!"snakebite.backends.bytecode.vm".Function* code;
-}
+    package State state;
+    package bool isQueued;
+    // Whether something took the body for a valid one before all of it was
+    // read.
+    package bool isAssumedValid;
+    package Findings findings;
 
-
-// What the rules say of the function declaration at `node`, whose code will be
-// in `code`. `parameters` is the storage for the parameters. Null when a
-// parameter has the type `void`.
-package(snakebite.frontends)
-    imported!"std.typecons".Nullable!FunctionType functionType(
-    in imported!"snakebite.frontends.syntax.representation".Representation*
-        syntax,
-    in NodeIndex node,
-    imported!"snakebite.backends.bytecode.vm".Function* code,
-    ref imported!"snakebite.frontends.syntax.column".Arrays!(
-        FunctionType.Parameter) parameters,
-) @safe nothrow pure {
-    import snakebite.frontends.rules.types: factsOf;
-    import std.algorithm.searching: count;
-    import std.typecons: nullable, Nullable;
-
-    FunctionType type;
-    type.returnType = syntax.node(syntax.firstChild(node)).type;
-    type.parameters = parameters.take(syntax.parameters(node).count);
-    type.code = code;
-    size_t numDone;
-    foreach (declared; syntax.parameters(node)) {
-        // `auto`: it gets its type and its place.
-        auto parameter = &type.parameters[numDone++];
-        parameter.type = declared.type;
-        if (parameter.type == BasicType.void_)
-            return Nullable!FunctionType.init;
-        parameter.offset = type.frame.reserve(parameter.type.factsOf);
+    package(snakebite.frontends) Type returnType() const
+        @safe @nogc nothrow pure
+    {
+        return findings.returnType.get;
     }
-    return type.nullable;
 }
 
 
-// Reads the body at `node` of a function of `type` with `reading`, and writes
-// its code to `writer`. The result says whether the body is valid.
-package(snakebite.frontends)
-    imported!"snakebite.frontends.syntax.parser".Validity readBody(Lookup)(
-    ref Reading!Lookup reading,
-    imported!"snakebite.backends.bytecode.writer".CodeWriter writer,
-    in FunctionType* type,
+// The function that the instance is. `refs` has a bit for each `auto ref`
+// parameter whose argument has an address.
+package Meaning functionMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+    in ulong refs,
+) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.native.value: TypeFacts;
+
+    const scope_ = elaboration.scopeOf(instance);
+    const template_ = elaboration.templateOf(instance);
+    const attributes = template_.attributes;
+    DeclaredFunction result = {
+        instance: instance,
+        returnsPlace: attributes.isRef,
+    };
+    if (attributes.isRef && attributes.isAuto)
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a function that returns `auto ref`",
+        );
+
+    result.findings.isSafe = attributes.isSafe || attributes.isTrusted;
+    result.findings.isPure = attributes.isPure;
+    result.findings.isNothrow = attributes.isNothrow;
+    result.findings.isNogc = attributes.isNogc;
+
+    // The type of the function can name its parameters.
+    const numOuter = elaboration.locals.length;
+    scope(exit) elaboration.locals.truncate(numOuter);
+    const first = elaboration.parameters.length;
+    foreach (node; scope_.calledWith(
+        elaboration.instance(instance).template_,
+    )) {
+        // `auto`: it gets its place.
+        auto parameter = parameterAt(elaboration, scope_, node);
+        if (parameter.isNull)
+            return Meaning.invalid;
+        const number = result.numParameters++;
+        const passedAs = scope_.node(node).passedAs;
+        parameter.get.isRef = passedAs.isAuto
+            ? (refs >> number & 1) != 0
+            : passedAs.isRef;
+        const facts = parameter.get.isRef
+            ? TypeFacts.pointer
+            : factsOf(elaboration.types, parameter.get.type);
+        parameter.get.offset = result.frame.reserve(facts);
+        elaboration.parameters.put(parameter.get);
+        bindParameter(elaboration, scope_, parameter.get);
+    }
+    result.firstParameter = first;
+
+    if (!scope_.isAbsent(template_.type)) {
+        const type = typeAt(elaboration, scope_, template_.type);
+        if (type.isNull)
+            return Meaning.invalid;
+        if (!type.get.isAny(BasicType.void_))
+            checkType(elaboration, scope_, template_.type, type.get);
+        result.findings.returnType = type;
+    } else if (attributes.isRef)
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a function that returns `ref` and has no type",
+        );
+    return Meaning(elaboration.addFunction(result));
+}
+
+
+// The parameter at `node`, with no place yet, or null when it has no valid
+// type.
+private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.reading: Local;
-    import snakebite.frontends.rules.statements: statement;
-    import snakebite.frontends.rules.types: factsOf;
-    import snakebite.frontends.syntax.parser: Validity;
+    import snakebite.frontends.rules.compiletime: typeAt;
 
-    reading.restart(writer, type.returnType);
-    reading.beginFrame(type.frame);
-    foreach (parameter; type.parameters) {
-        reading.addDeclared(parameter.offset, parameter.type.factsOf.size);
-        reading.locals.put(Local(parameter.type, parameter.offset));
+    const parts = scope_.parts!ParameterParts(node);
+    const type = typeAt(elaboration, scope_, parts.type);
+    if (type.isNull || type.get.isAny(BasicType.void_))
+        return Nullable!(DeclaredFunction.Parameter).init;
+    // An argument that is not there needs no storage: a function with a
+    // default argument of another type can still have a type itself.
+    if (scope_.isAbsent(parts.default_))
+        checkType(elaboration, scope_, parts.type, type.get);
+    else
+        scope_.notImplemented(parts.default_, "a default argument");
+    DeclaredFunction.Parameter parameter = {
+        type: type.get,
+        slot: scope_.node(node).memberSlot,
+        default_: parts.default_,
+    };
+    return parameter.nullable;
+}
+
+
+// Stops at the type at `node` if a function cannot have a value of `type`.
+package void checkType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    if (!elaboration.isOfFunctions(type))
+        scope_.notImplemented(node, "a value of this type in a function");
+}
+
+
+// Something asks for the body of a function. D reads the body at once when an
+// error is an answer, and otherwise after what asks. False when the body is
+// known not to be valid.
+package bool demandBody(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    // `auto`: its state changes.
+    auto function_ = &elaboration.functionAt(index);
+    if (elaboration.numTests == 0
+            && function_.state == DeclaredFunction.State.unread) {
+        if (!function_.isQueued)
+            elaboration.enqueue(index);
+        function_.isQueued = true;
+        return true;
+    }
+    if (function_.state == DeclaredFunction.State.inProgress)
+        function_.isAssumedValid = true;
+    return readNow(elaboration, index);
+}
+
+
+// Reads the body now if nothing did before. False when it is not valid.
+package(snakebite.frontends) bool readNow(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    if (elaboration.functionAt(index).state
+            == DeclaredFunction.State.unread)
+        compile(elaboration, index);
+    return elaboration.functionAt(index).state
+        != DeclaredFunction.State.invalid;
+}
+
+
+// Whether what the rules know of the function comes from its body.
+package bool isInferred(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    const instance = elaboration.functionAt(index).instance;
+    const template_ = elaboration.templateOf(instance);
+    return template_.form != Template.Form.function_
+        || elaboration.scopeOf(instance).isAbsent(template_.type);
+}
+
+
+// Reads the body of the function and writes its code.
+private void compile(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    const instance = elaboration.functionAt(index).instance;
+    const scope_ = elaboration.scopeOf(instance);
+    const template_ = elaboration.instance(instance).template_;
+    const attributes = scope_.template_(template_).attributes;
+    const start = scope_.template_(template_).calledWith;
+    elaboration.enter(scope_, start);
+    scope(exit) elaboration.leave;
+    if (scope_.template_(template_).block.isNone)
+        scope_.notImplemented(start, "a function with no body");
+
+    elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
+    // `auto`: the reading moves the writer.
+    auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
+    reading.beginFrame(elaboration.functionAt(index).frame);
+    const isValid = readBody(reading, index);
+
+    // `auto`: it gets what was found.
+    auto function_ = &elaboration.functionAt(index);
+    function_.state = isValid
+        ? DeclaredFunction.State.valid
+        : DeclaredFunction.State.invalid;
+    if (!isValid) {
+        if (function_.isAssumedValid && elaboration.numTests != 0)
+            scope_.notImplemented(
+                start,
+                "a compile-time test that depends on the order of analysis",
+            );
+        return;
+    }
+    if (!reading.findings.keeps(attributes))
+        scope_.notImplemented(
+            start,
+            "a function whose attributes are not certain",
+        );
+    function_.findings.returnType = reading.findings.returnType;
+    if (isInferred(elaboration, index))
+        function_.findings = withPromises(reading.findings, attributes);
+    elaboration.complete(index, reading.writer);
+}
+
+
+private Findings withPromises(
+    Findings findings,
+    in FunctionAttributes attributes,
+) @safe @nogc nothrow pure {
+    if (attributes.isTrusted)
+        findings.isSafe = true;
+    if (attributes.isSystem)
+        findings.isSafe = false;
+    return findings;
+}
+
+
+private auto readingOf(Lookup, Writer)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    Writer writer,
+) {
+    import snakebite.frontends.rules.reading: Reading;
+
+    return Reading!(Lookup, Writer)(&elaboration, scope_, writer);
+}
+
+
+// Reads the body of the function `index`, whose instance is the source of
+// `reading`. The result says whether it is valid.
+private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
+    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.statements: statement;
+    import snakebite.native.value: TypeFacts;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const function_ = elaboration.functionAt(index);
+    const template_ = elaboration.instance(function_.instance).template_;
+    reading.returnsPlace = function_.returnsPlace;
+    reading.findings.returnType = function_.findings.returnType;
+    reading.promises = reading.source.template_(template_).attributes;
+    reading.needsAttributes =
+        reading.promises.hasPromise || isInferred(*elaboration, index);
+    elaboration.demandBody(reading.source.module_, template_);
+    elaboration.extend(
+        function_.instance,
+        reading.source.template_(template_).numSlots,
+    );
+
+    const numOuter = elaboration.locals.length;
+    scope(exit) elaboration.locals.truncate(numOuter);
+    foreach (i; 0 .. function_.numParameters) {
+        const parameter =
+            elaboration.parameters[function_.firstParameter + i];
+        const facts = parameter.isRef
+            ? TypeFacts.pointer
+            : factsOf(elaboration.types, parameter.type);
+        reading.addDeclared(parameter.offset, facts.size);
+        reading.noteVariable(parameter.type, parameter.isRef);
+        bindParameter(*elaboration, reading.source, parameter);
     }
 
-    const flow = statement(reading, node);
+    const flow = statement(reading, reading.source.bodyOf(template_));
     if (flow.falls) {
-        if (type.returnType != BasicType.void_)
+        if (reading.findings.returnType.isNull)
+            reading.findings.returnType = Type(BasicType.void_);
+        if (!reading.findings.returnType.get.isAny(BasicType.void_))
             reading.invalid;
         reading.returnVoid;
     }
-    return reading.isInvalid ? Validity.invalid : Validity.valid;
+    if (reading.findings.returnType.isNull)
+        reading.findings.returnType = Type(BasicType.void_);
+    return !reading.isInvalid;
+}
+
+
+// Makes the parameter a local of the function of `scope_`.
+package void bindParameter(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in DeclaredFunction.Parameter parameter,
+) {
+    const local = elaboration.locals.put(
+        Local(parameter.type, parameter.offset, parameter.isRef),
+    );
+    elaboration.bind(scope_, parameter.slot, Meaning(local));
+}
+
+
+// What a call of a function literal gives.
+package struct LiteralResult {
+    package bool isValid;
+    package Type type;
+    package bool returnsPlace;
+}
+
+
+// Checks the function literal at `node`, with `numArguments` arguments that
+// `Elaboration.callArguments` has last, or none when nothing calls it. Each
+// use of the literal reads it again: the names around it can have changed.
+package LiteralResult checkedLiteral(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Nullable!uint numArguments = Nullable!uint.init,
+) {
+    import snakebite.frontends.rules.calls: takesArgument;
+    import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nocode: NoCode;
+
+    elaboration.enter(scope_, node);
+    scope(exit) elaboration.leave;
+    const template_ = scope_.node(node).template_;
+    elaboration.demandBody(scope_.module_, template_);
+    const Instance made = {
+        module_: scope_.module_,
+        template_: template_,
+        outer: scope_.instance,
+    };
+    const instance = elaboration
+        .addInstance(made, scope_.template_(template_).numSlots);
+    const inner = elaboration.scopeOf(instance);
+    // `auto`: the rules change it.
+    auto reading = readingOf(elaboration, inner, NoCode.init);
+    reading.returnsPlace = scope_.template_(template_).attributes.isRef;
+    const record = scope_.template_(template_);
+
+    const numOuter = elaboration.locals.length;
+    scope(exit) elaboration.locals.truncate(numOuter);
+    if (!numArguments.isNull && numArguments.get != record.numCalledWith)
+        return LiteralResult.init;
+    const firstArgument =
+        elaboration.callArguments.length - numArguments.get(0);
+    uint numDone;
+    foreach (parameterNode; scope_.calledWith(template_)) {
+        // `auto`: it can become a `ref` one.
+        auto parameter = parameterAt(elaboration, inner, parameterNode);
+        if (parameter.isNull)
+            return LiteralResult.init;
+        parameter.get.isRef = scope_.node(parameterNode).passedAs.isRef;
+        const number = numDone++;
+        if (!numArguments.isNull && !takesArgument(
+            elaboration,
+            inner,
+            parameter.get,
+            elaboration.callArguments[firstArgument + number],
+        ))
+            return LiteralResult.init;
+        bindParameter(elaboration, inner, parameter.get);
+    }
+
+    import snakebite.frontends.rules.statements: statement;
+
+    const flow = statement(reading, inner.bodyOf(template_));
+    const isVoid = reading.findings.returnType.isNull;
+    if (!isVoid && flow.falls
+            && !reading.findings.returnType.get.isAny(BasicType.void_))
+        reading.invalid;
+    return LiteralResult(
+        !reading.isInvalid,
+        isVoid ? Type(BasicType.void_) : reading.findings.returnType.get,
+        reading.returnsPlace,
+    );
 }

@@ -43,7 +43,8 @@ package struct NodeWriter {
     // For each node of the expression that has moved, its new place.
     private Column!NodeIndex _places;
 
-    // The end of the last node that assigns to something.
+    // The end of the last node that can assign to something. A call can, and
+    // so can a member that is a function.
     private NodeIndex _lastAssignmentEnd = NodeIndex(0);
 
     package this(Representation* syntax) @nogc {
@@ -106,7 +107,8 @@ package struct NodeWriter {
     // Ends `node`, whose nodes start at `first`.
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
-        if (node.isAssignment)
+        if (node.isAssignment || node.kind == Node.Kind.call
+                || node.kind == Node.Kind.dot)
             _lastAssignmentEnd = next;
         node.assigns = _lastAssignmentEnd.value > first.value;
     }

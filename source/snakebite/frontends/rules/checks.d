@@ -41,7 +41,47 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
         if (truth.isNull || !truth.get)
             return Validity.invalid;
     }
-    return Validity.valid;
+    return checkFunctions(elaboration, scope_)
+        ? Validity.valid
+        : Validity.invalid;
+}
+
+
+// Checks the body of each function of the module that is no template, and then
+// each body that something asked for. The result says whether all are valid.
+private bool checkFunctions(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.functions: demandBody, readNow;
+    import snakebite.frontends.rules.meanings: Meaning, Symbol;
+    import snakebite.frontends.rules.requests: plainMeaning;
+    import snakebite.frontends.syntax.representation: Template;
+
+    foreach (i; 0 .. scope_.numTemplates) {
+        const template_ = TemplateIndex(i);
+        const record = scope_.template_(template_);
+        if (record.form != Template.Form.function_ || !record.outer.isNone)
+            continue;
+        const symbol = elaboration.ofSymbol(
+            Symbol(scope_.module_, template_, scope_.instance),
+        );
+        const meaning = plainMeaning(
+            elaboration,
+            scope_,
+            record.calledWith,
+            symbol,
+        );
+        if (!meaning.isValid || !demandBody(elaboration, meaning.function_))
+            return false;
+    }
+    while (true) {
+        const next = elaboration.dequeue;
+        if (next.isNone)
+            return true;
+        if (!readNow(elaboration, next))
+            return false;
+    }
 }
 
 
@@ -62,9 +102,6 @@ private bool isValid(Lookup)(
     const kind = isBinding
         ? Node.Kind.importedName
         : scope_.node(declaration.node).kind;
-    // The reading of its body checks a function.
-    if (kind == Node.Kind.function_)
-        return true;
     const meaning = moduleMeaningAt(
         elaboration,
         scope_,
@@ -77,4 +114,34 @@ private bool isValid(Lookup)(
         return hasValidMembers(elaboration, meaning.type);
     return kind != Node.Kind.aggregate
         || !isInItself(elaboration, meaning.type);
+}
+
+
+// The function `main` of the module, or none.
+package(snakebite.frontends)
+imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex module_,
+) {
+    import snakebite.frontends.rules.meanings: FunctionIndex;
+    import snakebite.frontends.rules.names: moduleMeaningAt;
+    import snakebite.frontends.rules.requests: plainMeaning;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    const scope_ = elaboration.scopeOf(module_);
+    const index = scope_.declarationOf(Identifiers.WellKnown.main_);
+    if (index.isNone)
+        return FunctionIndex.init;
+    const declaration = scope_.declaration(index);
+    const symbol = moduleMeaningAt(
+        elaboration,
+        scope_,
+        declaration.name,
+        declaration.start,
+    );
+    if (!symbol.isSymbol)
+        return FunctionIndex.init;
+    const meaning =
+        plainMeaning(elaboration, scope_, declaration.node, symbol);
+    return meaning.isFunction ? meaning.function_ : FunctionIndex.init;
 }

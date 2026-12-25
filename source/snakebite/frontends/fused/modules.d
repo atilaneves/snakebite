@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
+    ConditionIndex, DeclarationIndex, IdentifierNumber,
     ImportIndex, ModuleIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.parser: Parser, Validity;
@@ -18,7 +18,7 @@ import snakebite.frontends.syntax.versions: Versions;
 // in it asked for. It is the `Lookup` of the rules for declarations: see
 // `Elaboration`. It reads a module when a name is looked up in it, and a
 // declaration of it when the rules demand that declaration.
-package struct Modules {
+package(snakebite.frontends) struct Modules {
     import snakebite.frontends.syntax.column: Column;
 
     // The module of the program.
@@ -34,6 +34,8 @@ package struct Modules {
         private const(IdentifierNumber)[] path;
         // The module of each import that something asked for.
         private NumberTable!(ImportIndex, ModuleIndex) imported;
+        // Where each line starts. It is empty until something asks for a line.
+        private uint[] lineStarts;
     }
 
     private Identifiers* _identifiers;
@@ -81,17 +83,30 @@ package struct Modules {
         return _modules[root].parser.parseModule;
     }
 
-    // Reads the function body `block` of the program.
-    package Validity parseBody(in BlockIndex block) {
-        return _modules[root].parser.parseBody(block);
-    }
-
     // What the rules ask: see `Elaboration`.
 
     package(snakebite.frontends) Representation* syntaxOf(
         in ModuleIndex module_,
     ) @safe @nogc nothrow pure {
         return _modules[module_].syntax;
+    }
+
+    // The line of the byte at `position`. A function can have many checks that
+    // fail with their line, so the lines are found one time for a module.
+    package(snakebite.frontends) size_t lineOf(in ModuleIndex module_, in uint position) {
+        import std.range: assumeSorted;
+
+        // `auto`: it gets the lines.
+        auto loaded = _modules[module_];
+        if (loaded.lineStarts.length == 0) {
+            loaded.lineStarts = [0];
+            foreach (place, c; loaded.syntax.source.text)
+                if (c == '\n')
+                    loaded.lineStarts ~= cast(uint) (place + 1);
+        }
+        const starts = loaded.lineStarts;
+        return starts.length
+            - starts.assumeSorted.upperBound(position).length;
     }
 
     package(snakebite.frontends) ModuleIndex objectModule() {

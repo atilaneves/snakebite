@@ -486,6 +486,105 @@ package(snakebite) struct CodeWriter {
         emit(&opLogicalNot, place, unused, width);
     }
 
+    // The place of the bytes at `displacement` after the ones at `place`.
+    package(snakebite) static size_t placeAfter(
+        in size_t place,
+        in size_t displacement,
+    ) @safe @nogc nothrow pure {
+        // The displacement of an indirect place is in its low bits.
+        return place + displacement;
+    }
+
+    // The place of the value whose address is in the frame at `slot`.
+    package(snakebite) static size_t placeBehind(in size_t slot)
+        @safe @nogc nothrow pure
+    {
+        return indirectStorage(slot);
+    }
+
+    // Writes the address of `place` to the frame at `destination`.
+    package(snakebite) void loadAddress(
+        in size_t destination,
+        in size_t place,
+    ) {
+        if (place.isFrameOperand) {
+            emit(&opFrameAddress, destination, place, size_t.sizeof);
+            return;
+        }
+        emit(
+            &opCopy,
+            destination,
+            place.addressSlotOf,
+            size_t.sizeof,
+        );
+        const displacement = cast(uint) place;
+        if (displacement != 0) {
+            const offset = reserveTemporary(pointerFacts);
+            loadWord(offset, displacement);
+            emit(&opAdd, destination, offset, size_t.sizeof);
+        }
+    }
+
+    package(snakebite) void loadWord(in size_t destination, in long value) {
+        emit(&opConstant, destination, addConstant(value), size_t.sizeof);
+    }
+
+    // Writes the address of the element `index` of the slice at `array`, whose
+    // elements have `stride` bytes, to the frame at `destination`.
+    package(snakebite) void loadElementAddress(
+        in size_t destination,
+        in size_t array,
+        in size_t stride,
+        in size_t index,
+    ) {
+        emit(&opIndexSlice, destination, array, stride, index);
+    }
+
+    // Ends the program with an `AssertError` unless one of the `width` bytes
+    // at `place` is not zero.
+    package(snakebite) void checkAssertion(
+        in size_t place,
+        in size_t width,
+        in string message,
+        in string fileName,
+        in size_t line,
+    ) {
+        code.assertSites ~= AssertSite(message, fileName, line);
+        emit(&opAssert, place, code.assertSites.length - 1, width);
+    }
+
+    // Calls a druntime hook, which has the call plan `plan`. The hook takes the
+    // file and the line of a check that failed, and then `extraArguments`.
+    package(snakebite) void callFileLineHook(
+        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
+        Arg[] extraArguments,
+        in Address fileName,
+        in size_t line,
+    ) {
+        const fileOffset = reserveTemporary(pointerFacts);
+        emit(
+            &opConstant,
+            fileOffset,
+            addConstant(fileName),
+            size_t.sizeof,
+        );
+        const lineOffset = reserveTemporary(pointerFacts);
+        emit(
+            &opConstant,
+            lineOffset,
+            addConstant(cast(long) line),
+            uint.sizeof,
+        );
+        // `auto`: the site keeps it.
+        auto arguments = [
+            Arg(fileOffset, 0, size_t.sizeof),
+            Arg(lineOffset, 0, uint.sizeof),
+        ] ~ extraArguments;
+        code.callSites ~= CallSite.native(plan, arguments, 0);
+        ++code.hookSites;
+        emit(&opCall, discardResult, code.callSites.length - 1, 0);
+    }
+
     // A jump to `target`, or to where `patchTarget` says later. Returns the
     // index of the instruction.
     package(snakebite) size_t jump(in size_t target = 0) {

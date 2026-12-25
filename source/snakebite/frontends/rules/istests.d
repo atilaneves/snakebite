@@ -26,7 +26,9 @@ package Meaning isMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const parts = scope_.parts!IsParts(node);
+    ++elaboration.numTests;
     const meaning = meaningOf(elaboration, scope_, parts.type);
+    --elaboration.numTests;
     if (meaning.isSequence)
         return ofSequence(elaboration, scope_, node, meaning);
     if (!meaning.isType)

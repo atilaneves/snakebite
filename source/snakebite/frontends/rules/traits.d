@@ -78,6 +78,8 @@ private Meaning compiles(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
+    ++elaboration.numTests;
+    scope(exit) --elaboration.numTests;
     foreach (argument; arguments.save)
         if (!meaningOf(elaboration, scope_, argument).isValid)
             return Meaning.ofBool(false);

@@ -14,16 +14,29 @@ import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Node, ParameterUse, TemplateParameterParts;
+import std.algorithm.comparison: min;
 import std.typecons: nullable, Nullable;
 
 
 // Arguments that the elaboration holds.
-private struct Arguments {
+package struct Arguments {
     // The first one of those that are held.
-    private uint first;
-    private uint numArguments;
+    package uint first;
+    package uint numArguments;
+    // Whether a call follows them: then the elaboration holds one more item,
+    // and then the `numCalled` arguments of the call.
+    package bool isCall;
+    package uint numCalled;
     // A bit for each argument: see `Argument.isAny`.
     private ulong any;
+
+    // The argument `index` of the call.
+    private Meaning calledAt(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+        in uint index,
+    ) const {
+        return elaboration.heldFrom(first)[numArguments + 1 + index];
+    }
 
     private enum bitsPerByte = 8;
     private enum maxNumAny = bitsPerByte * any.sizeof;
@@ -38,18 +51,16 @@ private struct Arguments {
 }
 
 
-// An instance of the template of `symbol` that is the best match for the
-// `numArguments` arguments that are held from `first` on, or none. Its
+// An instance of the template of `symbol` that is the best match for
+// `arguments`, or none. Its
 // parameters have their meaning.
 package InstanceIndex choose(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
-    in uint first,
-    in uint numArguments,
+    in Arguments arguments,
 ) {
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
-    const arguments = Arguments(first, numArguments);
     InstanceIndex best;
     // `auto`: a better match replaces it.
     auto bestMatch = Match.none;
@@ -69,6 +80,11 @@ package InstanceIndex choose(Lookup)(
             return InstanceIndex.init;
         if (match.get == Match.none)
             continue;
+        if (!best.isNone && module_.template_(template_).isFunction)
+            module_.notImplementedAt(
+                module_.positionOf(module_.template_(template_).calledWith),
+                "the choice between two functions that both match",
+            );
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
             const isNew =
@@ -128,7 +144,6 @@ private Nullable!Match matched(Lookup)(
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
     import snakebite.frontends.rules.compiletime: truthOf;
-    import std.algorithm.comparison: min;
 
     const scope_ = elaboration.scopeOf(instance);
     const index = elaboration.instance(instance).template_;
@@ -155,6 +170,9 @@ private Nullable!Match matched(Lookup)(
                 result = min(result, Match.converts);
             continue;
         }
+        // The arguments of the call can give the parameter its meaning.
+        if (place >= numArguments && arguments.isCall)
+            continue;
         const match = place < numArguments
             ? argumentMatch(
                 elaboration,
@@ -168,12 +186,173 @@ private Nullable!Match matched(Lookup)(
         result = min(result, match.get);
     }
 
+    const numOuter = elaboration.locals.length;
+    scope(exit) elaboration.locals.truncate(numOuter);
+    if (template_.isFunction) {
+        const match = matchedCall(elaboration, parameters, index, arguments);
+        if (match.isNull || match.get == Match.none)
+            return match;
+        result = min(result, match.get);
+    }
     if (!withConstraint || scope_.isAbsent(template_.constraint))
         return result.nullable;
     const truth = truthOf(elaboration, scope_, template_.constraint);
     if (truth.isNull)
         return Nullable!Match.init;
     return (truth.get ? result : Match.none).nullable;
+}
+
+
+// How well the arguments of a call match the function template `index`. They
+// give a meaning to each parameter of the template that has none yet. The
+// parameters of the function are then locals, for the constraint.
+private Nullable!Match matchedCall(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in TemplateIndex index,
+    in Arguments arguments,
+) {
+    import snakebite.frontends.rules.arguments: defaultMatch;
+    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.deduction: deducedArgument;
+    import snakebite.frontends.rules.elaboration: Local;
+    import snakebite.frontends.syntax.representation:
+        ParameterParts, TemplateParameterParts;
+    import snakebite.frontends.rules.compiletime: typeAt;
+
+    const scope_ = parameters.scope_;
+    const template_ = scope_.template_(index);
+    // `auto`: each argument can make it worse.
+    auto result = Match.exact;
+    if (arguments.isCall) {
+        if (arguments.numCalled > template_.numCalledWith)
+            return Match.none.nullable;
+        uint numDone;
+        foreach (node; scope_.calledWith(index)) {
+            const number = numDone++;
+            const parts = scope_.parts!ParameterParts(node);
+            if (number >= arguments.numCalled) {
+                if (scope_.isAbsent(parts.default_))
+                    return Match.none.nullable;
+                continue;
+            }
+            const argument = arguments.calledAt(elaboration, number);
+            const passedAs = scope_.node(node).passedAs;
+            const isRef = passedAs.isRef
+                && (!passedAs.isAuto || argument.hasAddress);
+            if (isRef && !argument.hasAddress)
+                return Match.none.nullable;
+            // The argument goes to the type when the arguments of the template
+            // give all of it.
+            const firstDeduced = MemberSlot(
+                min(arguments.numArguments, template_.numParameters),
+            );
+            if (!parameters.areInFrom(firstDeduced, parts.type))
+                continue;
+            const hasKnown = parameters.areKnownIn(elaboration, parts.type);
+            const match = deducedArgument(
+                elaboration,
+                parameters,
+                parts.type,
+                argument.runtimeType,
+                isRef,
+            );
+            if (match == Match.none && hasKnown)
+                scope_.notImplemented(
+                    parts.type,
+                    "a parameter of a template that gets two types",
+                );
+            if (match == Match.none)
+                return Nullable!Match(match);
+            result = min(result, match);
+        }
+    }
+    uint place;
+    foreach (node; parameters.nodes.save) {
+        if (place++ < arguments.numArguments)
+            continue;
+        const slot = scope_.node(node).parameterUse.slot;
+        if (elaboration.meaningIn(scope_, slot) != Meaning.open) {
+            const special =
+                scope_.parts!TemplateParameterParts(node).specialisation;
+            if (!scope_.isAbsent(special))
+                scope_.notImplemented(
+                    special,
+                    "a specialised parameter that a call gives a type",
+                );
+            continue;
+        }
+        const match = defaultMatch(elaboration, parameters, node);
+        if (match.isNull || match.get == Match.none)
+            return match;
+    }
+
+    uint numDone;
+    foreach (node; scope_.calledWith(index)) {
+        const parts = scope_.parts!ParameterParts(node);
+        const type = typeAt(elaboration, scope_, parts.type);
+        if (type.isNull)
+            return Match.none.nullable;
+        const number = numDone++;
+        const passedAs = scope_.node(node).passedAs;
+        const isGiven = arguments.isCall && number < arguments.numCalled;
+        const isRef = passedAs.isRef && (!passedAs.isAuto || (isGiven
+            && arguments.calledAt(elaboration, number).hasAddress));
+        // With one function, a conversion with no answer is an error of the
+        // call and not of the choice.
+        if (isGiven && !template_.nextOverload.isNone) {
+            const match = matchOf(
+                elaboration,
+                arguments.calledAt(elaboration, number).runtimeType,
+                type.get,
+                isRef,
+            );
+            if (match.isNull)
+                scope_.notImplemented(
+                    node,
+                    "the choice of a function that depends on a conversion",
+                );
+            if (match.get == Match.none)
+                return match;
+            result = min(result, match.get);
+        }
+        const local =
+            elaboration.locals.put(Local(type.get, /*place*/ 0, isRef));
+        elaboration.bind(
+            scope_,
+            scope_.node(node).memberSlot,
+            Meaning(local),
+        );
+    }
+    return result.nullable;
+}
+
+
+// A bit for each `auto ref` parameter of the function `chosen` whose argument
+// has an address.
+package ulong refsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex chosen,
+    in Arguments arguments,
+) {
+    if (!arguments.isCall)
+        return 0;
+    const scope_ = elaboration.scopeOf(chosen);
+    const index = elaboration.instance(chosen).template_;
+    ulong refs;
+    uint numDone;
+    foreach (node; scope_.calledWith(index)) {
+        const number = numDone++;
+        if (number == arguments.numCalled)
+            break;
+        if (!scope_.node(node).passedAs.isAuto
+                || !arguments.calledAt(elaboration, number).hasAddress)
+            continue;
+        if (number >= Arguments.maxNumAny)
+            scope_.notImplemented(node, "so many `auto ref` parameters");
+        refs |= 1UL << number;
+    }
+    return refs;
 }
 
 
@@ -191,7 +370,11 @@ private Match asSpecial(Lookup)(
     scope(exit) elaboration.releaseFrom(first);
     const own = newInstance(elaboration, symbol, set, module_, template_);
     const any = holdAny(elaboration, elaboration.scopeOf(own), template_);
-    const arguments = Arguments(first, elaboration.numHeld - first, any);
+    const Arguments arguments = {
+        first: first,
+        numArguments: elaboration.numHeld - first,
+        any: any,
+    };
 
     checkDefaults(module_, other, arguments.numArguments);
     const taker = newInstance(elaboration, symbol, set, module_, other);
@@ -340,18 +523,18 @@ private Meaning special(Lookup)(
                 case basicType, qualified, pointer, slice, index, slot, name,
                         moduleScope, integer, absent:
                     break;
-                case parameter, block, boolean, local, break_, continue_,
-                        plainName, null_, text, dollar, obsoleteType,
-                        typeKeyword, templateRecord, importedName,
-                        functionLiteral, foreachForm, missing, function_,
-                        variable, uninitialized, compound, expression, if_,
-                        while_, do_, for_, return_, comma, assign, conditional,
-                        andAnd, orOr, binary, unary, not, prefixStep,
-                        postfixStep, cast_, call, addressOf, dereference, dot,
-                        instance, arrayLiteral, typeof_, vector, is_, traits,
-                        alias_, enumConstant, enumType, enumMember, aggregate,
-                        field, template_, templateParameter, aliasAssign,
-                        staticIf, staticForeach, staticAssert:
+                case parameter, boolean, break_, continue_, plainName, null_,
+                        text, dollar, obsoleteType, typeKeyword,
+                        templateRecord, importedName, functionLiteral,
+                        foreachForm, missing, variable, uninitialized,
+                        compound, expression, if_, while_, do_, for_, return_,
+                        comma, assign, conditional, andAnd, orOr, binary,
+                        unary, not, prefixStep, postfixStep, cast_, call,
+                        addressOf, dereference, dot, instance, arrayLiteral,
+                        typeof_, vector, is_, traits, alias_, enumConstant,
+                        enumType, enumMember, aggregate, field, template_,
+                        templateParameter, aliasAssign, staticIf,
+                        staticForeach, staticAssert, assert_:
                     scope_.notImplemented(
                         node,
                         "the order of two templates with such a"

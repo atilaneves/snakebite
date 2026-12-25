@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
+import snakebite.frontends.rules.overloads: Arguments;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: Node, Template;
@@ -23,16 +24,79 @@ package Meaning instanceMeaning(Lookup)(
     const first = elaboration.numHeld;
     scope(exit) elaboration.releaseFrom(first);
     const symbol = holdRequest(elaboration, scope_, node);
-    if (!symbol.isValid)
-        return symbol;
+    return symbol.isValid
+        ? requested(
+            elaboration,
+            scope_,
+            node,
+            symbol,
+            Arguments(first, elaboration.numHeld - first),
+        )
+        : symbol;
+}
 
+
+// The function that a call at `node` of `symbol` means. The arguments for the
+// template are held from `first` on, and those of the call are the last ones
+// of `Elaboration.callArguments`, from `firstCalled` on. What a call means
+// depends only on the types of its arguments and on which of them have an
+// address.
+package Meaning calledMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+    in uint first,
+    in uint firstCalled,
+) {
+    const numExplicit = elaboration.numHeld - first;
+    const numCalled = elaboration.callArguments.length - firstCalled;
+    scope(exit) elaboration.releaseFrom(first + numExplicit);
+    // It comes after the arguments of the template.
+    elaboration.hold(Meaning.open);
+    foreach (i; 0 .. numCalled) {
+        const value = elaboration.callArguments[firstCalled + i].value;
+        elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
+    }
+    const Arguments arguments = {
+        first: first,
+        numArguments: numExplicit,
+        isCall: true,
+        numCalled: numCalled,
+    };
+    return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// The function that `symbol`, which `node` names, is with no arguments.
+package Meaning plainMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    const arguments = Arguments(elaboration.numHeld);
+    return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// What `symbol` means with the arguments that are held from
+// `arguments.first` on.
+private Meaning requested(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+    in Arguments arguments,
+) {
+    const first = arguments.first;
     uint hash;
     const known = elaboration.findRequest(symbol, first, hash);
     if (known.isNone) {
         const request = elaboration.addRequest(hash, symbol, first);
         elaboration.enter(scope_, node);
         scope(exit) elaboration.leave;
-        return newMeaning(elaboration, symbol, request, first);
+        return newMeaning(elaboration, symbol, request, arguments);
     }
     const instance = elaboration.instanceOf(known);
     if (instance.isNone)
@@ -46,7 +110,7 @@ package Meaning instanceMeaning(Lookup)(
 
 // Holds what the arguments of the template at `node` mean, with each sequence
 // as its items. Returns the template, or `Meaning.invalid`.
-private Meaning holdRequest(Lookup)(
+package Meaning holdRequest(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -63,6 +127,11 @@ private Meaning holdRequest(Lookup)(
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
+        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+            scope_.notImplemented(
+                argument,
+                "an argument of a template that is a part of a function",
+            );
         elaboration.holdEach(meaning);
     }
     return symbol;
@@ -98,6 +167,15 @@ private Meaning templateAt(Lookup)(
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const item = scope_.node(node);
+    if (item.kind == Node.Kind.dot) {
+        const base = meaningOf(elaboration, scope_, scope_.firstChild(node));
+        if (base.isValue || base.isLocal || base.isRuntime
+                || base.isFunction)
+            scope_.notImplemented(
+                node,
+                "a member of a value, with arguments for a template",
+            );
+    }
     if (item.kind != Node.Kind.slot)
         return meaningOf(elaboration, scope_, node);
     const use = item.slotUse;
@@ -131,20 +209,19 @@ private Meaning unfinished(Lookup)(
 
 
 // Makes the instance for `request`, which is the first one for its template,
-// `symbol`, with its arguments. They are held from `first` on.
+// `symbol`, with `arguments`.
 private Meaning newMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
     in RequestIndex request,
-    in uint first,
+    in Arguments arguments,
 ) {
-    import snakebite.frontends.rules.overloads: choose;
+    import snakebite.frontends.rules.overloads: choose, refsOf;
 
     // D stops the compile at this number of instances that are in each other.
     enum maxNested = 500;
 
-    const chosen =
-        choose(elaboration, symbol, first, elaboration.numHeld - first);
+    const chosen = choose(elaboration, symbol, arguments);
     const isTooDeep = elaboration.numInProgress == maxNested;
     if (isTooDeep)
         elaboration.hasEndlessTemplate = true;
@@ -156,7 +233,8 @@ private Meaning newMeaning(Lookup)(
         return Meaning.invalid;
     }
 
-    const same = sameInstance(elaboration, symbol, request, chosen);
+    const refs = refsOf(elaboration, chosen, arguments);
+    const same = sameInstance(elaboration, symbol, request, chosen, refs);
     elaboration.answer(request, same);
     if (same != chosen)
         return elaboration.instance(same).result;
@@ -166,7 +244,7 @@ private Meaning newMeaning(Lookup)(
     const outerSequence = elaboration.indexedSequence;
     elaboration.indexedSequence = Meaning.unset;
     scope(exit) elaboration.indexedSequence = outerSequence;
-    const result = resultOf(elaboration, chosen);
+    const result = resultOf(elaboration, chosen, refs);
     elaboration.finish(chosen, result);
     return result;
 }
@@ -179,7 +257,10 @@ private InstanceIndex sameInstance(Lookup)(
     in Meaning symbol,
     in RequestIndex request,
     in InstanceIndex chosen,
+    in ulong refs,
 ) {
+    import snakebite.frontends.rules.compiletime: ofSize;
+
     const scope_ = elaboration.scopeOf(chosen);
     const template_ = elaboration.templateOf(chosen);
     const first = elaboration.numHeld;
@@ -188,6 +269,11 @@ private InstanceIndex sameInstance(Lookup)(
         elaboration.holdEach(
             elaboration.meaningIn(scope_, MemberSlot(slot)),
         );
+    // An `auto ref` parameter makes two functions of one template.
+    if (refs != 0) {
+        elaboration.hold(Meaning.open);
+        elaboration.hold(ofSize(elaboration, refs));
+    }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
     const isOnly = set.template_ == index && template_.nextOverload.isNone;
@@ -195,16 +281,15 @@ private InstanceIndex sameInstance(Lookup)(
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
 
+    // With one template, the request with all arguments is the same too.
+    if (isOnly)
+        return requestedBefore(elaboration, symbol, first, chosen);
     // The arguments that the template has are not those of the request, so
     // the key says that the choice was made.
     const alone = elaboration.ofSymbol(
         Symbol(set.module_, index, set.instance, /*isAlone*/ true),
     );
-    const own = requestedBefore(elaboration, alone, first, chosen);
-    // With one template, the request with all arguments is the same too.
-    return own == chosen && isOnly
-        ? requestedBefore(elaboration, symbol, first, chosen)
-        : own;
+    return requestedBefore(elaboration, alone, first, chosen);
 }
 
 
@@ -230,9 +315,12 @@ private InstanceIndex requestedBefore(Lookup)(
 private Meaning resultOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
+    in ulong refs,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.declarations: constantMeaning;
+    import snakebite.frontends.rules.functions: functionMeaning;
+    import snakebite.failure.report: internalFailure;
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
@@ -247,20 +335,23 @@ private Meaning resultOf(Lookup)(
         case alias_:
             return meaningOf(elaboration, scope_, template_.value);
         case block:
-            return memberOfBlock(elaboration, scope_, template_.numSlots);
+            return memberOfBlock(elaboration, scope_);
+        case functionTemplate, function_:
+            return functionMeaning(elaboration, instance, refs);
+        case literal:
+            internalFailure("a function literal has no name");
+            return Meaning.invalid;
     }
 }
 
 
-// Reads the block of the template for the instance of `scope_`, which has
-// `numSlots` slots. Returns what the member with the name of the template
-// means.
+// Reads the block of the template for the instance of `scope_`. Returns what
+// the member with the name of the template means.
 private Meaning memberOfBlock(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in uint numSlots,
 ) {
-    if (!declaresBlock(elaboration, scope_, numSlots))
+    if (!declaresBlock(elaboration, scope_))
         return Meaning.invalid;
     const template_ = elaboration.templateOf(scope_.instance);
     const slot = template_.eponymousSlot;
@@ -277,41 +368,16 @@ private Meaning memberOfBlock(Lookup)(
 
 
 // Reads the declarations in the block of the template for the instance of
-// `scope_`, which has `numSlots` slots. Returns whether they are valid.
+// `scope_`. Returns whether they are valid.
 private bool declaresBlock(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in uint numSlots,
 ) {
     import snakebite.frontends.rules.declarations: declare;
 
     const index = elaboration.instance(scope_.instance).template_;
     elaboration.demandBody(scope_.module_, index);
     // The parse of the block gives the template more slots.
-    const newNumSlots = scope_.template_(index).numSlots;
-    elaboration.extend(scope_.instance, numSlots, newNumSlots);
+    elaboration.extend(scope_.instance, scope_.template_(index).numSlots);
     return declare(elaboration, scope_, scope_.bodyOf(index));
-}
-
-
-// Whether the declarations in the function literal at `node` are valid. Each
-// use of the literal reads them again: the names around it can have changed.
-package bool isValidLiteral(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    elaboration.enter(scope_, node);
-    scope(exit) elaboration.leave;
-    const Instance made = {
-        module_: scope_.module_,
-        template_: scope_.node(node).template_,
-        outer: scope_.instance,
-    };
-    const index = elaboration.addInstance(made, /*numSlots*/ 0);
-    return declaresBlock(
-        elaboration,
-        elaboration.scopeOf(index),
-        /*numSlots*/ 0,
-    );
 }

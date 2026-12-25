@@ -6,10 +6,11 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.nocode: NoCode;
 import snakebite.frontends.rules.reading: Reading;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: NameIndex, NodeIndex;
+import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
 import std.typecons: nullable, Nullable;
 
@@ -25,7 +26,7 @@ package Meaning checkedMeaning(Lookup)(
         return Meaning.invalid;
     return checked.get.lacksValue
         ? Meaning.invalid
-        : ofChecked(elaboration, scope_, checked.get.value, node);
+        : ofValue(elaboration, checked.get.value);
 }
 
 
@@ -41,9 +42,7 @@ package Nullable!Type checkedType(Lookup)(
     if (checked.isNull)
         return Nullable!Type.init;
     const value = checked.get.value;
-    if (!value.isConstant)
-        scope_.notImplemented(node, "the type of this expression");
-    return Type(value.type).nullable;
+    return Nullable!Type(value.type);
 }
 
 
@@ -65,10 +64,8 @@ private Nullable!Checked checkedValue(Lookup)(
 ) {
     import snakebite.frontends.rules.expressions: expression;
 
-    // `auto`: the reading changes both.
-    auto checking = Checking!Lookup(&elaboration, scope_);
-    auto reading = Reading!(Checking!Lookup)(&checking, scope_);
-    reading.restart(elaboration.unusedWriter, BasicType.void_);
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
     Checked checked;
     checked.lacksValue =
         reading.readDropped(() { checked.value = expression(reading, node); });
@@ -101,113 +98,88 @@ package Meaning convertedMeaning(Lookup)(
     if (type.basic == BasicType.void_)
         return Meaning.invalid;
 
-    // `auto`: the reading changes both.
-    auto checking = Checking!Lookup(&elaboration, scope_);
-    auto reading = Reading!(Checking!Lookup)(&checking, scope_);
-    reading.restart(elaboration.unusedWriter, BasicType.void_);
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
     const value = implicitlyConverted(
         reading,
         knownValue(elaboration, scope_, meaning, node),
-        type.basic,
+        type,
         node,
     );
     if (reading.isInvalid)
         return Meaning.invalid;
-    const bits = elaboration
-        .valueOf(ofChecked(elaboration, scope_, value, node))
-        .bits;
-    return elaboration.ofValue(TypedValue(type, bits));
+    return ofValue(elaboration, value);
 }
 
 
-// The meaning of the valid expression at `node`, of which the rules know
-// `value`.
-private Meaning ofChecked(Lookup)(
+// A reading of an expression that nothing runs.
+package auto checkingOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
+) {
+    return Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+}
+
+
+// What `value`, of a valid expression, means at compile time.
+package Meaning ofValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
     in Value value,
-    in NodeIndex node,
 ) {
-    if (!value.isConstant)
-        scope_.notImplemented(node, "this expression at compile time");
-    return elaboration.ofValue(
-        TypedValue(Type(value.type), value.constant),
-    );
+    return value.isConstant
+        ? elaboration.ofValue(TypedValue(value.type, value.constant))
+        : Meaning.ofRuntime(value.type, value.hasAddress);
 }
 
 
-// The value of the expression at `node`, which is in a function and which only
-// its meaning at compile time gives. It has no value when it is not valid.
-package(snakebite.frontends) Value valueInFunction(Lookup)(
+// What the expression at `node`, which can have a part that is known only when
+// the program runs, means.
+package Meaning readMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.members: entityOf;
 
-    const meaning = meaningOf(elaboration, scope_, node);
-    // It can be the start of a declaration, as in `S* p;`.
-    if (meaning.isType)
-        scope_.notImplemented(node, "a type in an expression");
-    return knownValue(elaboration, scope_, meaning, node);
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const entity = entityOf(reading, node);
+    if (reading.isInvalid)
+        return Meaning.invalid;
+    return entity.isValue
+        ? ofValue(elaboration, entity.value)
+        : entity.meaning;
 }
 
 
 // What the rules for expressions know of `meaning`, which is what `node`
 // means. It has no value when the meaning is not one.
-private Value knownValue(Lookup)(
-    ref const Elaboration!Lookup elaboration,
+package Value knownValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Meaning meaning,
     in NodeIndex node,
 ) {
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
+    if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+        scope_.notImplemented(
+            node,
+            "a value that is known only when the program runs",
+        );
     if (!meaning.isValue)
         return Value.init;
     const value = elaboration.valueOf(meaning);
-    if (!value.type.isBasic || !value.type.basic.isOfFunctions)
-        scope_.notImplemented(
-            node,
-            "a value that is not an integer in an expression",
-        );
-    return Value.ofConstant(value.bits, value.type.basic);
-}
-
-
-// The `Lookup` of a reading that only checks an expression.
-private struct Checking(Lookup) {
-    import snakebite.backends.bytecode.vm: Arg;
-    import snakebite.frontends.rules.functions: FunctionType;
-    import snakebite.native.address: Address;
-    import snakebite.native.value: TypeFacts;
-
-    private Elaboration!Lookup* _elaboration;
-    private Scope _scope;
-
-    package Value valueAt(in NodeIndex node) {
-        import snakebite.frontends.rules.compiletime: meaningOf;
-
-        const meaning = meaningOf(*_elaboration, _scope, node);
-        return knownValue(*_elaboration, _scope, meaning, node);
+    if (value.type.isBasic && value.type.basic.isOfFunctions) {
+        // `auto`: it gets the qualifiers.
+        auto result = Value.ofConstant(value.bits, value.type.basic);
+        result.type = value.type;
+        return result;
     }
-
-    // A name of a function has no meaning, so the lookup of `valueAt` stops
-    // at it.
-    package const(FunctionType)* functionOf(
-        in NameIndex name,
-        in NodeIndex node,
-    ) {
-        return null;
-    }
-
-    // Nothing runs the code, so it needs no constant and no argument.
-
-    package Address constant(in ulong value, in TypeFacts facts) {
-        return Address.init;
-    }
-
-    package Arg[] arguments(in size_t numArguments) {
-        return new Arg[numArguments];
-    }
+    if (!value.type.isAny(BasicType.null_)
+            && !elaboration.isOfFunctions(value.type)
+            && elaboration.kindOf(value.type)
+                != TypeTable.Kind.functionLiteral)
+        scope_.notImplemented(node, "a value of this type in an expression");
+    return Value.ofInitial(value.type);
 }

@@ -24,8 +24,7 @@ package(snakebite.frontends) Validity parseDeclaration(
     const start = parser.syntax.declaration(index).start;
     parser.moveTo(start);
     const node = parser.nextNode;
-    if (!knownDeclaration(parser))
-        parser.addMissing("this declaration", start);
+    moduleMember(parser);
     parser.syntax.declarations[index].node = node;
     return parser.validity;
 }
@@ -51,32 +50,43 @@ private void conditionInParentheses(ref Parser parser) @safe {
 }
 
 
-// Reads a declaration of the module of the program, unless it is a function
-// or a variable. Returns whether it did.
-package bool moduleDeclaration(ref Parser parser) @safe {
+// Reads a declaration of the module of the program.
+package void moduleDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.skimmer: readImport;
 
     if (parser.token == Keyword.import_) {
         parser.readWith!readImport;
-        return true;
+        return;
     }
     if (parser.token == Keyword.static_ && parser.peek == Keyword.assert_) {
         staticAssert(parser);
-        return true;
+        return;
     }
     const start = parser.token.start;
     const node = parser.nextNode;
-    if (!knownDeclaration(parser))
-        return false;
+    moduleMember(parser);
     if (parser.isInvalid)
-        return true;
+        return;
     const Declaration declaration = {
         name: nameAt(parser, node),
         start: start,
         node: node,
     };
     parser.syntax.declare(declaration);
-    return true;
+}
+
+
+// A declaration that gives a name to the module, as one node.
+private void moduleMember(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: functionDeclaration;
+
+    const isKnown = knownDeclaration(parser);
+    if (isKnown)
+        return;
+    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
+            || parser.token == Keyword.mixin_)
+        parser.missingAtToken;
+    functionDeclaration(parser);
 }
 
 
@@ -111,7 +121,7 @@ private bool knownDeclaration(ref Parser parser) @safe {
 }
 
 
-// The declarations in the block of a template or of a function literal.
+// The declarations in the block of a template.
 package void declarationsUntilClose(ref Parser parser) @safe {
     while (parser.token != Token.Kind.braceClose
             && parser.token != Token.Kind.end)
@@ -120,7 +130,8 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 }
 
 
-private void declaration(ref Parser parser) @safe {
+// One declaration of a template or of a function.
+package void declaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     // Only a use from another scope reads the visibility of a member, and
@@ -148,13 +159,16 @@ private void declaration(ref Parser parser) @safe {
     if (!isLocalType && knownDeclaration(parser))
         return;
 
-    parser.addMissing("this declaration in a template", parser.token.start);
+    parser.addMissing("this declaration in a template or a function", parser.token.start);
     parser.readWith!skipDeclaration;
 }
 
 
-// `{ ... }` or one declaration, as one node.
+// `{ ... }` or one declaration, as one node. In a function, it can have each
+// statement.
 private void blockOrDeclaration(ref Parser parser) @safe {
+    if (parser.templates.position.isFunction)
+        return parser.branchOfStaticIf;
     const block = parser.open(Node.Kind.compound);
     if (parser.accept(Token.Kind.braceOpen))
         declarationsUntilClose(parser);
@@ -190,6 +204,8 @@ private void staticIf(ref Parser parser) @safe {
 
 
 private void staticForeach(ref Parser parser) @safe {
+    if (parser.templates.position.isFunction)
+        parser.missing("a `static foreach` in a function");
     const isReverse = parser.peek == Keyword.foreach_reverse_;
     const staticForeach =
         openAfterTwoKeywords(parser, Node.Kind.staticForeach);
@@ -213,9 +229,9 @@ private void staticForeach(ref Parser parser) @safe {
     const slot = newSlot(parser, element);
     const indexSlot = hasIndex ? newSlot(parser, first) : MemberSlot.init;
     blockOrDeclaration(parser);
-    parser.templates.hide(slot);
+    parser.templates.hide(slot, parser.token.start);
     if (hasIndex)
-        parser.templates.hide(indexSlot);
+        parser.templates.hide(indexSlot, parser.token.start);
     parser.syntax.nodes[staticForeach].memberSlot = slot;
     parser.close(staticForeach);
 }
@@ -354,6 +370,9 @@ private void templateAfterName(
     in NameIndex name,
     in Nullable!uint typeStart = Nullable!uint.init,
 ) @safe {
+    const outer = parser.templates.position;
+    if (outer.isFunction)
+        parser.missing("a template in a function");
     const template_ = templateDeclaration(parser, form, name, typeStart);
     parser.syntax.nodes[node].becomeTemplate;
     parser.close(node);
@@ -363,11 +382,10 @@ private void templateAfterName(
 
     // The one before it with the same name gets it as an overload. For a
     // module, the rules do this: a condition can be between two of them.
-    const outer = parser.templates.position.template_;
     // `auto`: one of them gets it.
     auto older = parser.syntax.templates.items[0 .. template_.value];
     foreach_reverse (ref before; older)
-        if (before.outer == outer && before.name == name) {
+        if (before.outer == outer.template_ && before.name == name) {
             before.nextOverload = template_;
             return;
         }

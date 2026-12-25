@@ -9,47 +9,56 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Node, ParameterUse, SlotUse, Template;
+    Node, ParameterUse, SlotUse, Template, TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
-// Reads the block of `template_`.
+// Reads the block of `template_`, or the body of the function that it is.
 package(snakebite.frontends) Validity parseTemplateBody(
     ref Parser parser,
     in TemplateIndex template_,
 ) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
+    import snakebite.frontends.syntax.functions: literalBody;
 
     // `auto`: it gets the first node of the block.
     auto syntax = parser.syntax;
-    parser.templates.moveInto(syntax, template_);
-    const block = syntax.template_(template_).block;
-    parser.moveTo(syntax.blocks[block].textStart);
-    const body_ = parser.open(Node.Kind.compound);
-    syntax.blocks[block].firstNode = body_;
-    declarationsUntilClose(parser);
-    parser.close(body_);
+    const record = syntax.template_(template_);
+    const start = syntax.blocks[record.block].textStart;
+    parser.templates.moveInto(syntax, template_, start);
+    parser.moveTo(start);
+    if (record.form == Template.Form.literal)
+        literalBody(parser);
+    else {
+        const body_ = parser.open(Node.Kind.compound);
+        syntax.blocks[record.block].firstNode = body_;
+        if (record.isFunction)
+            parser.statementsUntilClose;
+        else
+            declarationsUntilClose(parser);
+        parser.close(body_);
+        if (!record.isFunction && !parser.isInvalid)
+            bindLaterNames(parser, body_, parser.nextNode, /*depth*/ 0);
+    }
 
-    finish(parser, body_);
-    parser.templates.moveInto(syntax, TemplateIndex.init);
+    finish(parser);
+    parser.templates.moveInto(syntax, TemplateIndex.init, /*start*/ 0);
     return parser.validity;
 }
 
 
-// Ends the text of the template that the text is in. Its nodes from `first` on
-// can use a name before its declaration.
-private void finish(ref Parser parser, in NodeIndex first) @safe {
+// Ends the text of the template that the text is in.
+package void finish(ref Parser parser) @safe {
     // `auto`: it gets the slots and the names of the template.
     auto syntax = parser.syntax;
     if (parser.isInvalid)
         return;
-    bindLaterNames(parser, first, parser.nextNode, /*depth*/ 0);
 
     const position = parser.templates.position;
     // `auto`: it gets what the text says.
     auto record = &syntax.templates[position.template_];
     record.numSlots = position.numSlots;
-    if (!record.name.isNone) {
+    if (!record.name.isNone && !record.isFunction) {
         const own =
             parser.templates.ownSlotOf(syntax.identifierOf(record.name));
         if (!own.isNone && own.value >= record.numParameters)
@@ -62,7 +71,7 @@ private void finish(ref Parser parser, in NodeIndex first) @safe {
 // Gives each name from `first` to `end` that the template declares its slot:
 // the declaration comes after the use. `depth` templates are between the nodes
 // and the template.
-private void bindLaterNames(
+package void bindLaterNames(
     ref Parser parser,
     in NodeIndex first,
     in NodeIndex end,
@@ -121,6 +130,8 @@ package MemberSlot declaredSlot(
     ref Parser parser,
     in IdentifierNumber identifier,
 ) @safe {
+    if (parser.templates.position.isFunction)
+        return slotInFunction(parser, identifier);
     const own = parser.templates.ownSlotOf(identifier);
     if (!own.isNone) {
         if (isParameter(parser, own))
@@ -135,14 +146,51 @@ package MemberSlot declaredSlot(
 }
 
 
+// As `declaredSlot`, for a declaration of a function. D does not permit one
+// with the name of another one that is visible in the function.
+private MemberSlot slotInFunction(
+    ref Parser parser,
+    in IdentifierNumber identifier,
+) @safe {
+    const kind = parser.isConditional
+        ? TemplateName.Kind.conditional
+        : TemplateName.Kind.other;
+    const around = parser.templates.find(identifier);
+    if (around.isNull
+            || around.get.level != parser.templates.position.level)
+        return newSlot(parser, identifier, kind);
+
+    if (around.get.kind == TemplateName.Kind.other) {
+        parser.fail;
+        return MemberSlot.init;
+    }
+    // An instance can be without the declaration before it, or it can be one
+    // that D permits to hide.
+    const isAlternative = kind == TemplateName.Kind.conditional
+        && around.get.kind == kind && parser.templates.isInBlock(identifier);
+    if (!isAlternative)
+        parser.missing("a second declaration of this name in a function");
+    return around.get.slot;
+}
+
+
 // Gives a new slot of the template that the text is in to `identifier`.
 package MemberSlot newSlot(
     ref Parser parser,
     in IdentifierNumber identifier,
+    in TemplateName.Kind kind = TemplateName.Kind.other,
 ) @safe {
     if (parser.templates.isFull)
-        parser.missing("a template with more than 4096 names");
-    return parser.templates.add(identifier);
+        parser.missing("a template or a function with more than 4096 names");
+    return parser.templates.add(identifier, kind, parser.token.start);
+}
+
+
+private MemberSlot parameterSlot(
+    ref Parser parser,
+    in IdentifierNumber identifier,
+) @safe {
+    return newSlot(parser, identifier, TemplateName.Kind.parameter);
 }
 
 
@@ -164,9 +212,12 @@ package MemberSlot matchedSlot(
     if (!parser.templates.isInTemplate)
         parser.missing("an `is()` that declares a name outside a template");
     const own = parser.templates.ownSlotOf(identifier);
-    return own.isNone || isParameter(parser, own)
-        ? newSlot(parser, identifier)
-        : own;
+    if (own.isNone || isParameter(parser, own))
+        return newSlot(parser, identifier, TemplateName.Kind.matched);
+    if (parser.templates.position.isFunction && parser.templates
+            .find(identifier).get.kind != TemplateName.Kind.matched)
+        parser.missing("an `is()` that declares a name of the function");
+    return own;
 }
 
 
@@ -236,40 +287,24 @@ package TemplateIndex templateDeclaration(
 ) @safe {
     const template_ = addTemplate(parser, form, name);
     parser.add(Node.ofRecord(template_), parser.token.start);
-    const outer = parser.templates.start(template_);
+    const outer = parser.templates.start(template_, /*isFunction*/ false);
     // `auto`: it gets what the text says. The names of the template go into
     // it at the end.
     Template record = parser.syntax.template_(template_);
+    templateParameters(parser, record);
 
-    record.parameters = parser.nextNode;
-    parser.expect(Token.Kind.parenOpen);
-    const list = parameters!newSlot(parser);
-    parser.expect(Token.Kind.parenClose);
-    record.numParameters = list.numParameters;
-    record.isVariadic = list.isVariadic;
-
-    record.constraint = parser.nextNode;
     // The short forms of `alias` and `enum` have no constraint.
-    if (form == Template.Form.block && parser.accept(Keyword.if_)) {
-        parser.expect(Token.Kind.parenOpen);
-        parser.wholeExpression;
-        parser.expect(Token.Kind.parenClose);
-        // The block does not see the names that the constraint declares.
-        const numSlots = parser.templates.position.numSlots;
-        foreach (slot; list.numParameters .. numSlots)
-            parser.templates.hide(MemberSlot(slot));
-    } else
+    if (form == Template.Form.block)
+        constraint(parser, record);
+    else {
+        record.constraint = parser.nextNode;
         parser.absent;
-
+    }
     record.type = parser.nextNode;
     if (typeStart.isNull)
         parser.absent;
-    else {
-        const position = parser.token.start;
-        parser.moveTo(typeStart.get);
-        parser.wholeType;
-        parser.moveTo(position);
-    }
+    else
+        parser.typeAt(typeStart.get);
 
     if (form == Template.Form.block)
         record.block = templateBlock(parser);
@@ -281,15 +316,51 @@ package TemplateIndex templateDeclaration(
     }
 
     parser.syntax.templates[template_] = record;
-    finish(parser, record.parameters);
+    if (!parser.isInvalid)
+        bindLaterNames(
+            parser,
+            record.parameters,
+            parser.nextNode,
+            /*depth*/ 0,
+        );
+    finish(parser);
     parser.templates.leave(outer);
     return template_;
 }
 
 
+// The parameters of the template `record`, with their parentheses.
+package void templateParameters(ref Parser parser, ref Template record)
+    @safe
+{
+    record.parameters = parser.nextNode;
+    parser.expect(Token.Kind.parenOpen);
+    const list = parameters!parameterSlot(parser);
+    parser.expect(Token.Kind.parenClose);
+    record.parametersEnd = parser.nextNode;
+    record.numParameters = list.numParameters;
+    record.isVariadic = list.isVariadic;
+}
+
+
+// The constraint of the template `record`, when it has one. The body does not
+// see the names that the constraint declares.
+package void constraint(ref Parser parser, ref Template record) @safe {
+    record.constraint = parser.nextNode;
+    if (!parser.accept(Keyword.if_))
+        return parser.absent;
+    const firstSlot = parser.templates.position.numSlots;
+    parser.expect(Token.Kind.parenOpen);
+    parser.wholeExpression;
+    parser.expect(Token.Kind.parenClose);
+    foreach (slot; firstSlot .. parser.templates.position.numSlots)
+        parser.templates.hide(MemberSlot(slot), parser.token.start);
+}
+
+
 // Adds a template in the one that the text is in. `name` is none for a
 // function literal.
-private TemplateIndex addTemplate(
+package TemplateIndex addTemplate(
     ref Parser parser,
     in Template.Form form,
     in NameIndex name,
@@ -307,7 +378,7 @@ private TemplateIndex addTemplate(
 }
 
 
-private BlockIndex templateBlock(ref Parser parser) @safe {
+package BlockIndex templateBlock(ref Parser parser) @safe {
     if (parser.token == Token.Kind.braceOpen)
         return parser.passTemplateBlock;
     parser.fail;
@@ -389,14 +460,4 @@ private bool endsName(in Token next) @safe @nogc nothrow pure {
     return next == Token.Kind.comma || next == Token.Kind.parenClose
         || next == Token.Kind.colon || next == Token.Kind.assign
         || next == Token.Kind.ellipsis;
-}
-
-
-// `{ ... }` as an expression: a function with no parameters.
-package void functionLiteral(ref Parser parser) @safe {
-    const position = parser.token.start;
-    const template_ =
-        addTemplate(parser, Template.Form.block, /*name*/ NameIndex.init);
-    parser.syntax.templates[template_].block = templateBlock(parser);
-    parser.add(Node.ofLiteral(template_), position);
 }

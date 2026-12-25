@@ -92,17 +92,16 @@ private Named namedAt(Lookup)(
             return namedBySlot(elaboration, scope_, item.slotUse);
         case instance:
             return namedByInstance(elaboration, scope_, node);
-        case basicType, parameter, block, local, absent, break_, continue_,
-                plainName, text, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, function_, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, dot, index,
-                slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert:
+        case basicType, parameter, absent, break_, continue_, plainName, text,
+                dollar, obsoleteType, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                return_, comma, assign, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, dot, index, slice, arrayLiteral, qualified,
+                pointer, typeof_, vector, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
             return Named(Named.Kind.unknown);
     }
 }
@@ -195,6 +194,8 @@ private Named namedByInstance(Lookup)(
             return Named(Named.Kind.constant, instance.module_, index);
         case alias_:
             return namedAt(elaboration, instance, template_.value);
+        case functionTemplate, function_, literal:
+            return Named(Named.Kind.unknown);
         case block:
             return template_.eponymousSlot.isNone
                 ? Named(Named.Kind.unknown)

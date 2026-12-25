@@ -46,6 +46,30 @@ package struct Parameters {
         return false;
     }
 
+    // Whether the source at `node` has the name of a parameter whose slot is
+    // `first` or one after it.
+    package bool areInFrom(in MemberSlot first, in NodeIndex node) const
+        @safe @nogc nothrow pure
+    {
+        foreach (item; scope_.tree(node))
+            if (has(item) && item.slotUse.slot.value >= first.value)
+                return true;
+        return false;
+    }
+
+    // Whether the source at `node` has the name of a parameter that has a
+    // meaning.
+    package bool areKnownIn(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+        in NodeIndex node,
+    ) const {
+        foreach (item; scope_.tree(node))
+            if (has(item) && elaboration
+                    .meaningIn(scope_, item.slotUse.slot) != Meaning.open)
+                return true;
+        return false;
+    }
+
     // Whether the source at `node` has the parameter with `slot`.
     package bool isIn(in MemberSlot slot, in NodeIndex node) const
         @safe @nogc nothrow pure
@@ -86,6 +110,55 @@ package Match deduced(Lookup)(
 }
 
 
+// As `deduced`, for the type at `node` of a parameter of a function whose
+// argument has the type `type`. `isRef` says that the parameter is the argument
+// itself. An `inout` in the pattern stands for each qualifier.
+package Match deducedArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Type type,
+    in bool isRef,
+) {
+    import std.algorithm.comparison: min;
+
+    const scope_ = parameters.scope_;
+    const item = scope_.node(node);
+    const own = isRef ? type : elaboration.ofCopy(type);
+    if (item.isInout)
+        return deduced(
+            elaboration,
+            parameters,
+            scope_.firstChild(node),
+            own.unqualified,
+        );
+    const kind = elaboration.kindOf(own);
+    const isOfNext = (item.kind == Node.Kind.pointer
+            && kind == TypeTable.Kind.pointer)
+        || (item.kind == Node.Kind.slice
+            && (kind == TypeTable.Kind.dynamicArray
+                || kind == TypeTable.Kind.staticArray));
+    if (!isOfNext || !scope_.node(scope_.firstChild(node)).isInout)
+        return deduced(elaboration, parameters, node, own);
+    const match = deducedArgument(
+        elaboration,
+        parameters,
+        scope_.firstChild(node),
+        elaboration.nextOf(own),
+        /*isRef*/ true,
+    );
+    return kind == TypeTable.Kind.staticArray
+        ? min(match, Match.converts)
+        : match;
+}
+
+
+private bool isInout(in Node item) @safe @nogc nothrow pure {
+    return item.kind == Node.Kind.qualified
+        && item.qualifiers == Qualifiers.inout_;
+}
+
+
 // As above, for a pattern in a type that has the qualifiers `outer`.
 private Match deduced(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -122,16 +195,16 @@ private Match deduced(Lookup)(
             return ofType(elaboration, scope_, node, outer, type);
         case pointer, Node.Kind.slice, index, instance, vector:
             return ofParts(elaboration, parameters, node, outer, type);
-        case parameter, block, integer, boolean, local, absent, break_,
-                continue_, plainName, null_, text, dollar, obsoleteType,
-                typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, missing, function_, variable, uninitialized,
-                compound, expression, if_, while_, do_, for_, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                arrayLiteral, is_, traits, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert:
+        case parameter, integer, boolean, absent, break_, continue_,
+                plainName, null_, text, dollar, obsoleteType, typeKeyword,
+                templateRecord, importedName, functionLiteral, foreachForm,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, return_, comma, assign, conditional,
+                andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
+                cast_, call, addressOf, dereference, arrayLiteral, is_,
+                traits, alias_, enumConstant, enumType, enumMember, aggregate,
+                field, template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -359,16 +432,16 @@ private bool isTable(in Scope scope_, in NodeIndex node)
                 qualified, pointer, typeof_, slice, vector:
         case Node.Kind.index:
             return true;
-        case parameter, block, integer, boolean, local, absent, break_,
-                continue_, plainName, null_, text, dollar, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, function_, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, arrayLiteral,
-                is_, traits, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert:
+        case parameter, integer, boolean, absent, break_, continue_,
+                plainName, null_, text, dollar, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                return_, comma, assign, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, arrayLiteral, is_, traits, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             return false;
     }
 }

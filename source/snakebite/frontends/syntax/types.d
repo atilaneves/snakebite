@@ -54,7 +54,7 @@ package imported!"std.typecons".Nullable!BasicType basicTypeOf(
 }
 
 
-private Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
+package Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
     if (!token.isKeyword)
         return Qualifiers.none;
     with (Keyword) switch (token.keyword) {

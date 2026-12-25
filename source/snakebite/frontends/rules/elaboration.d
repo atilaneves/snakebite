@@ -4,10 +4,11 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
-import snakebite.backends.bytecode.program: Program;
+import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
-import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Meanings;
+import snakebite.frontends.rules.meanings:
+    FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
@@ -53,11 +54,19 @@ package(snakebite.frontends) struct Scope {
 //     did before;
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
+// It has also what the code of the functions needs:
+//   `newWriter`: a writer for the code of one function;
+//   `newFunction`: a function with no code yet;
+//   `complete(elaboration, function_, writer)`: gives a function its code;
+//   `constant(bits, element, facts)`: the address of a constant;
+//   `arguments(numArguments)`: storage for the arguments of a call;
+//   `planOf(hook)`: how to call a hook of druntime;
+//   `fileNameOf(module_)`: the address of the name of a source file;
+//   `lineOf(module_, position)`: the line of a byte of a source file.
 package(snakebite.frontends) struct Elaboration(Lookup) {
     private Lookup* _lookup;
-    private Program* _program;
     // The rules make types and values through the elaboration.
-    package Meanings meanings;
+    package(snakebite.frontends) Meanings meanings;
     alias meanings this;
     private Instances _instances;
     // What the rules that are at work hold, such as the arguments of a
@@ -66,6 +75,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
+    // The functions that something asked for, and their parameters.
+    private Column!(DeclaredFunction, FunctionIndex) _functions;
+    package(snakebite.frontends)
+    Column!(DeclaredFunction.Parameter) parameters;
+    // The functions whose body D checks after what asked for them.
+    private Column!FunctionIndex _queue;
+    private uint _numDone;
+    // The parameters and the variables of the functions that the rules are
+    // reading, the innermost last.
+    package Column!(Local, LocalIndex) locals;
+    // The arguments of the calls that the rules are reading, the innermost
+    // last.
+    package Column!CallArgument callArguments;
+    // How many tests are at work for which an error is an answer.
+    package uint numTests;
     // The sequence whose length `$` is, or no meaning.
     package Meaning indexedSequence;
     // How many instances are being made.
@@ -87,24 +111,92 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     @disable this(this);
     @disable this();
 
-    // The code that a rule writes for an expression that is only checked
-    // needs a program, `program`, but it does not go into it.
-    package(snakebite.frontends) this(Lookup* lookup, Program* program) {
+    package(snakebite.frontends) this(Lookup* lookup) {
         // Estimates for a program that imports a module of traits.
         enum numExpectedTypes = 1024;
         enum numExpectedInstances = 4096;
 
         _lookup = lookup;
-        _program = program;
         meanings = Meanings(numExpectedTypes);
         _instances = Instances(numExpectedInstances);
     }
 
-    // A writer of code that nothing runs.
-    package auto unusedWriter() {
-        import snakebite.backends.bytecode.writer: CodeWriter;
+    // What the code of the functions needs.
 
-        return CodeWriter(_program);
+    package auto newWriter() {
+        return _lookup.newWriter;
+    }
+
+    package void complete(Writer)(
+        in FunctionIndex index,
+        ref Writer writer,
+    ) {
+        _lookup.complete(this, _functions[index], writer);
+    }
+
+    package auto arguments(in size_t numArguments) {
+        return _lookup.arguments(numArguments);
+    }
+
+    package auto planOf(
+        in imported!"snakebite.language.call.druntimehook".DruntimeHook hook,
+    ) {
+        return _lookup.planOf(hook);
+    }
+
+    package auto fileNameOf(in ModuleIndex module_) {
+        return _lookup.fileNameOf(module_);
+    }
+
+    package size_t lineOf(in Scope scope_, in NodeIndex node) {
+        return _lookup.lineOf(scope_.module_, scope_.positionOf(node));
+    }
+
+    // The address of the constant `value`.
+    package auto constantOf(
+        in imported!"snakebite.frontends.rules.value".Value value,
+    ) {
+        import snakebite.frontends.rules.layouts: factsOf;
+        import snakebite.frontends.rules.properties: initialBits;
+        import snakebite.frontends.rules.typetable: TypeTable;
+
+        // Not `auto`, which is `const` here: each element of a static array
+        // has the initial value of its type.
+        Type element = value.type;
+        while (kindOf(element) == TypeTable.Kind.staticArray)
+            element = nextOf(element);
+        const bits = element == value.type
+            ? value.constant
+            : element.initialBits;
+        return _lookup.constant(
+            bits,
+            factsOf(types, element).size,
+            factsOf(types, value.type),
+        );
+    }
+
+    // Functions: see `DeclaredFunction`.
+
+    package FunctionIndex addFunction(DeclaredFunction function_) {
+        function_.code = _lookup.newFunction;
+        return _functions.put(function_);
+    }
+
+    package(snakebite.frontends) ref DeclaredFunction functionAt(
+        in FunctionIndex index,
+    ) return @safe @nogc nothrow pure {
+        return _functions[index];
+    }
+
+    package void enqueue(in FunctionIndex index) @safe nothrow pure {
+        _queue.put(index);
+    }
+
+    // The next function of the queue, or none.
+    package FunctionIndex dequeue() @safe @nogc nothrow pure {
+        return _numDone == _queue.length
+            ? FunctionIndex.init
+            : _queue[_numDone++];
     }
 
     // Scopes and the slots of instances.
@@ -118,7 +210,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }
 
-    package Instance instance(in InstanceIndex index) const
+    package(snakebite.frontends) Instance instance(in InstanceIndex index) const
         @safe @nogc nothrow pure
     {
         return _instances.instance(index);
@@ -166,12 +258,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _instances.addInstance(instance, numSlots);
     }
 
-    package void extend(
-        in InstanceIndex index,
-        in uint numOld,
-        in uint numSlots,
-    ) @safe nothrow pure {
-        _instances.extend(index, numOld, numSlots);
+    package void extend(in InstanceIndex index, in uint numSlots)
+        @safe nothrow pure
+    {
+        _instances.extend(index, numSlots);
     }
 
     package void finish(in InstanceIndex index, in Meaning result)
@@ -423,4 +513,26 @@ package struct DeclaredType {
     package NodeIndex node;
     // Whether the rules are reading the fields of the aggregate or its layout.
     private bool _isBeingRead;
+}
+
+
+// A parameter or a variable of a function that the rules read.
+package struct Local {
+    package Type type;
+    // Where the frame of the function has it.
+    package size_t place;
+    // Whether the frame has its address instead.
+    package bool isRef;
+}
+
+
+// An argument of a call, before the choice of the function.
+package struct CallArgument {
+    package imported!"snakebite.frontends.rules.value".Value value;
+    package NodeIndex node;
+    // The value when D evaluated the argument, if an argument after it can
+    // change `value`.
+    package imported!"std.typecons".Nullable!(
+        imported!"snakebite.frontends.rules.value".Value
+    ) kept;
 }

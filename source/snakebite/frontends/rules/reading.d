@@ -5,20 +5,15 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.types: factsOf;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functions: Findings;
+import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.column: Column;
-import snakebite.frontends.syntax.numbers: LocalIndex, NameIndex, NodeIndex;
+import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, LeftChain, Node, Representation;
+    BasicType, Children, FunctionAttributes, LeftChain, Node;
+import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
-
-
-// A parameter or a variable of the function.
-package struct Local {
-    package BasicType type;
-    package size_t offset;
-}
 
 
 // The jumps that leave a loop, or go to its next iteration.
@@ -40,30 +35,41 @@ package CodeWriter.Destination placeAt(in size_t offset)
 }
 
 
-// The rules of D read the body of one function after the other and write the
-// code at once. This is the state of that work.
+// The rules of D read the body of one function, or one expression, and write
+// the code at once. This is the state of that work.
 //
-// `Lookup` is the type of what the rules ask when the body cannot give the
-// answer: what a free name (a name that is not a variable of the function)
-// refers to, and where a constant is. It has:
-//   `functionOf(name, node)`: the `FunctionType` of the function that the free
-//     name `name` at `node` refers to, or null when no declaration has it;
-//   `valueAt(node)`: the value of the expression at `node`, which only its
-//     meaning at compile time gives; it has no value when it is not valid;
-//   `constant(value, facts)`: the address of a constant;
-//   `arguments(numArguments)`: storage for the arguments of a call.
-package(snakebite.frontends) struct Reading(Lookup) {
-    private Lookup* _lookup;
-    private const(Representation)* _syntax;
+// `Lookup` is the one of the elaboration. `Writer` is a `CodeWriter`, or
+// `NoCode` for a part of the program that nothing runs.
+package struct Reading(Lookup, Writer) {
+    // Whether something can run the code.
+    package enum bool hasCode = is(Writer == CodeWriter);
+
+    private Elaboration!Lookup* _elaboration;
+    // Where the names of the source have their meaning.
+    package Scope source;
     // The rules write code through the reading.
-    package(snakebite.frontends) CodeWriter writer;
+    package Writer writer;
     alias writer this;
 
-    package BasicType returnType;
-    // The parameters and the variables of the function.
-    package Column!(Local, LocalIndex) locals;
+    package Findings findings;
+    // Whether the first `return` gave the function its type.
+    package bool infersType;
+    // What the function says of itself, and what its body has to keep.
+    package FunctionAttributes promises;
+    // Whether the attributes of the functions that the body calls count.
+    package bool needsAttributes;
+    // Whether the function has a static array of its own: a slice of it cannot
+    // leave the function.
+    package bool hasOwnArray;
+    // Whether the function returns the place of a value.
+    package bool returnsPlace;
+    // The expression that an assignment changes, or none. When it is a call
+    // with no parentheses, D first looks for a function that takes the value.
+    package NodeIndex target;
     // The innermost loop, when the statement is in one.
     package Nullable!Loop loop;
+    // The value of `$`, or one with no use when the expression is in no index.
+    package Value dollar;
     // How many operations with a side effect the code has: an assignment or a
     // call. dmd drops some expressions that have none.
     private size_t _numEffects;
@@ -73,23 +79,30 @@ package(snakebite.frontends) struct Reading(Lookup) {
     // How many operations such parts have that dmd refuses when it folds them.
     private size_t _numUnfoldable;
 
-    package(snakebite.frontends) this(
-        Lookup* lookup,
-        const(Representation)* syntax,
+    package this(
+        Elaboration!Lookup* elaboration,
+        in Scope source,
+        Writer writer,
     ) {
-        _lookup = lookup;
-        _syntax = syntax;
+        _elaboration = elaboration;
+        this.source = source;
+        this.writer = writer;
     }
 
-    // Prepares for the body of another function, whose code goes to `writer`.
-    package void restart(CodeWriter writer, in BasicType returnType) {
-        this.writer = writer;
-        this.returnType = returnType;
-        locals.truncate(0);
-        loop.nullify;
-        _numEffects = 0;
-        _isUnfolded = false;
-        _numUnfoldable = 0;
+    package Elaboration!Lookup* elaborationPointer() {
+        return _elaboration;
+    }
+
+    package ref Elaboration!Lookup elaboration() {
+        return *_elaboration;
+    }
+
+    // The function has a variable or a parameter of `type`.
+    package void noteVariable(in Type type, in bool isRef) {
+        import snakebite.frontends.rules.typetable: TypeTable;
+
+        hasOwnArray = hasOwnArray || (!isRef
+            && elaboration.kindOf(type) == TypeTable.Kind.staticArray);
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -105,71 +118,69 @@ package(snakebite.frontends) struct Reading(Lookup) {
     }
 
     package Node node(in NodeIndex index) const @safe @nogc nothrow pure {
-        return _syntax.node(index);
+        return source.node(index);
     }
 
     package Parts parts(Parts)(in NodeIndex parent) const
         @safe @nogc nothrow pure
     {
-        return _syntax.parts!Parts(parent);
+        return source.parts!Parts(parent);
     }
 
     package NodeIndex firstChild(in NodeIndex parent) const
         @safe @nogc nothrow pure
     {
-        return _syntax.firstChild(parent);
+        return source.firstChild(parent);
     }
 
     package Children children(in NodeIndex parent) const
         @safe @nogc nothrow pure
     {
-        return _syntax.children(parent);
+        return source.children(parent);
     }
 
     package LeftChain leftChain(in NodeIndex last) const
         @safe @nogc nothrow pure
     {
-        return _syntax.leftChain(last);
+        return source.leftChain(last);
     }
 
     package bool isAbsent(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
-        return _syntax.isAbsent(index);
+        return source.isAbsent(index);
     }
 
     // The value of the integer literal `node`.
     package ulong literalOf(in Node node) const @safe @nogc nothrow pure {
-        return _syntax.valueOf(node);
+        return source.valueOf(node);
     }
 
     package noreturn notImplemented(
         in NodeIndex node,
         in char[] construct,
     ) const @safe {
-        _syntax.notImplemented(node, construct);
+        source.notImplemented(node, construct);
     }
 
-    package auto functionOf(in NameIndex name, in NodeIndex node) {
-        return _lookup.functionOf(name, node);
-    }
+    // The layout of a value of `type`, which a function can have.
+    package TypeFacts factsOf(in Type type) {
+        import snakebite.frontends.rules.layouts: factsOf;
 
-    // The value at compile time of the expression at `node`. An expression
-    // with none is an error.
-    package Value valueAt(in NodeIndex node) {
-        const value = _lookup.valueAt(node);
-        return value.isConstant ? value : invalid;
-    }
-
-    package auto arguments(in size_t numArguments) {
-        return _lookup.arguments(numArguments);
+        return factsOf(elaboration.types, type);
     }
 
     // The address of the constant `value`.
     package auto constantOf(in Value value)
     in (value.isConstant)
     {
-        return _lookup.constant(value.constant, value.type.factsOf);
+        static if (hasCode)
+            return elaboration.constantOf(value);
+        else {
+            import snakebite.native.address: Address;
+
+            return Address.init;
+        }
     }
 
     // The code up to now, to take back what comes after it.
@@ -178,12 +189,12 @@ package(snakebite.frontends) struct Reading(Lookup) {
         private size_t _numEffects;
     }
 
-    package Mark mark() const @safe @nogc nothrow pure {
+    package Mark mark() const {
         return Mark(writer.mark, _numEffects);
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
-    package void discardSince(in Mark mark) @safe @nogc nothrow pure {
+    package void discardSince(in Mark mark) {
         writer.discardSince(mark._code);
         _numEffects = mark._numEffects;
     }
@@ -252,13 +263,18 @@ package(snakebite.frontends) struct Reading(Lookup) {
     }
 
     // Storage for a value of `type` that only the code reads.
+    package size_t temporary(in Type type) {
+        return writer.reserveTemporary(factsOf(type));
+    }
+
+    // As above.
     package size_t temporary(in BasicType type) {
-        return writer.reserveTemporary(type.factsOf);
+        return temporary(Type(type));
     }
 
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
-        const width = value.type.factsOf.size;
+        const width = factsOf(value.type).size;
         if (value.isConstant)
             writer.loadConstant(place, constantOf(value), width);
         else if (value.isResult)
@@ -270,7 +286,7 @@ package(snakebite.frontends) struct Reading(Lookup) {
     // Nothing uses `value`, which the last code gives.
     package void drop(in Value value) {
         if (value.isResult && !isInvalid)
-            writer.dropResult(value.type.factsOf);
+            writer.dropResult(factsOf(value.type));
     }
 
     // `value` with a place that stays when more code is written, or a
@@ -282,7 +298,7 @@ package(snakebite.frontends) struct Reading(Lookup) {
     // `value` in a place that an instruction can change.
     package Value owned(in Value value) {
         const isElsewhere = value.isConstant || value.isResult
-            || !value.variable.isNone;
+            || value.isShared;
         if (!isElsewhere)
             return value;
         const place = temporary(value.type);
