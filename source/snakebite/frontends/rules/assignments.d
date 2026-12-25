@@ -20,6 +20,7 @@ import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
+import std.typecons: nullable, Nullable;
 
 
 // The variable or the element that an assignment to the expression at `node`
@@ -96,7 +97,7 @@ private Value targetOf(Reading)(
 }
 
 
-package enum assignmentToValue =
+private enum assignmentToValue =
     "an assignment to an expression that is no variable";
 
 
@@ -178,9 +179,8 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     auto timed = startTarget!targetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
-    const value = timed.finish!targetOf(
+    const value = timed.finish(
         reading,
-        parts.target,
         valueFor(reading, parts.value, timed.target.type, IsInitial.no),
     );
     if (reading.isInvalid)
@@ -222,20 +222,16 @@ package Value usedAssignment(Reading)(
 // it makes the new value.
 package struct TimedTarget {
     package Value target;
-    // Whether the rules have to read it again, after the value.
-    private bool _isReadAgain;
+    // Its code, when it has to run after the one of the value.
+    private Nullable!(CodeWriter.Part) _lateCode;
 
     // Gives `value`, the new value, whose code is there, for a store in the
-    // target. `read` reads the target at `node`.
-    package Value finish(alias read, Reading)(
-        ref Reading reading,
-        in NodeIndex node,
-        in Value value,
-    ) {
-        if (!_isReadAgain || reading.isInvalid)
+    // target.
+    package Value finish(Reading)(ref Reading reading, in Value value) {
+        if (_lateCode.isNull || reading.isInvalid)
             return value;
         const settled = reading.settled(value);
-        target = read(reading, node);
+        reading.exchange(_lateCode.get.first, _lateCode.get.end);
         return settled;
     }
 }
@@ -258,10 +254,8 @@ package TimedTarget startTarget(alias read, Reading)(
         return TimedTarget.init;
     if (reading.runsOnceSince(start))
         return TimedTarget(placedBefore(reading, target, parts.value));
-    const isReadAgain = reading.hasCodeSince(start);
-    if (isReadAgain)
-        reading.discardSince(start);
-    return TimedTarget(target, isReadAgain);
+    const settled = reading.settled(target);
+    return TimedTarget(settled, reading.codeSince(start).nullable);
 }
 
 
@@ -276,11 +270,7 @@ package Value compoundAssignment(Reading)(
     if (reading.isInvalid)
         return Value.init;
     if (!timed.target.isInteger) {
-        const index = timed.finish!numberTargetOf(
-            reading,
-            parts.target,
-            lastOperand(reading, parts.value),
-        );
+        const index = timed.finish(reading, lastOperand(reading, parts.value));
         return movedTarget(reading, node, timed.target, index);
     }
     const type = timed.target.type;
@@ -291,8 +281,7 @@ package Value compoundAssignment(Reading)(
     const operand = type.basic == BasicType.bool_
         ? reading.settled(converted(reading, parts.value, type))
         : lastOperand(reading, parts.value);
-    const value =
-        timed.finish!numberTargetOf(reading, parts.target, operand);
+    const value = timed.finish(reading, operand);
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;

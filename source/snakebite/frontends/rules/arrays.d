@@ -4,8 +4,7 @@ module snakebite.frontends.rules.arrays;
 private:
 
 
-import snakebite.frontends.rules.assignments: assignmentToValue;
-import snakebite.frontends.rules.entities: FilledSlice;
+import snakebite.frontends.rules.entities: AssignedSlice;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -78,7 +77,7 @@ package Value elementsAssignment(Reading)(
     const parts = reading.parts!AssignParts(node);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    // `auto`: the rules can read the target again.
+    // `auto`: the value can decide when the slice comes.
     auto target = startElements(reading, node);
     if (reading.isInvalid)
         return Value.init;
@@ -102,22 +101,20 @@ package Value elementsAssignment(Reading)(
 // The slice whose elements an assignment changes. Compiled code finds it before
 // or after it makes the new value (`visitAssign`).
 private struct ElementsTarget {
+    // Before the value is there, only the type is right.
     private Value slice;
-    private NodeIndex _node;
-    // Whether the slice has an effect, so that a copy finds it first.
-    private bool _isOnce;
-    // Only when the order of the slice and the new value can count.
-    private Nullable!FilledSlice _filled;
+    // Only when the order of the parts of the assignment can count.
+    private Nullable!AssignedSlice _assigned;
 
-    // The new value is there. `isFill` says that each element gets it.
+    // The code of the new value is there. `isFill` says that each element gets
+    // it.
     private void finish(Reading)(ref Reading reading, in bool isFill) {
-        if (_filled.isNull)
+        if (_assigned.isNull)
             return;
         scope safety = reading.keepSafety;
-        if (isFill)
-            slice = _filled.get.afterValue(reading, _node);
-        else if (!_isOnce)
-            slice = reading.settled(sliceToAssign(reading, _node));
+        slice = isFill
+            ? _assigned.get.forFill(reading)
+            : _assigned.get.forCopy(reading);
     }
 }
 
@@ -127,58 +124,34 @@ private ElementsTarget startElements(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: filledSlice;
+    import snakebite.frontends.rules.entities: assignedSlice;
     import snakebite.frontends.rules.order: isOrderSeen;
 
     const parts = reading.parts!AssignParts(node);
     const target = sliceOf(reading, parts.target);
-    const isFill = changesFirst(reading, target)
-        && isFillOf(reading, target, parts.value);
-    if (reading.isInvalid)
-        return ElementsTarget.init;
-    if (!isFill && !isOrderSeen(reading, target, parts.value)) {
-        const slice = reading.settled(sliceToAssign(reading, target));
-        return ElementsTarget(slice, target);
-    }
-    const start = reading.mark;
+    const isSeen = isOrderSeen(reading, target, parts.value)
+        || changesFirst(reading, target)
+        || reading.node(reading.firstChild(target)).kind == Node.Kind.assign;
+    if (!isSeen)
+        return ElementsTarget(reading.settled(sliceToAssign(reading, target)));
     scope safety = reading.keepSafety;
     // `auto`: the target keeps it and changes it.
-    auto filled = filledSlice(reading, target, isFill);
-    return ElementsTarget(
-        filled.slice,
-        target,
-        reading.runsOnceSince(start),
-        filled.nullable,
-    );
+    auto assigned = assignedSlice(reading, target);
+    return ElementsTarget(assigned.slice, assigned.nullable);
 }
 
 
 // The slice that dmd assigns to for the one at `node`: it drops the last `[]`
-// of `a[b .. c][]` and of `(a = b)[]`.
+// of `a[b .. c][]`.
 private NodeIndex sliceOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.entities: hasBounds;
 
     if (hasBounds(reading, node))
         return node;
     const base = reading.firstChild(node);
-    const kind = reading.node(base).kind;
-    if (kind == Node.Kind.slice)
-        return sliceOf(reading, base);
-    if (kind == Node.Kind.assign && isSlice(reading, base))
-        reading.notImplemented(node, assignmentToValue);
-    return node;
-}
-
-
-// Whether the expression at `node` is a slice. It gets no code.
-private bool isSlice(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.expressions: anyOperand;
-
-    const start = reading.mark;
-    const value = anyOperand(reading, node);
-    reading.discardSince(start);
-    return !reading.isInvalid && reading.elaboration.kindOf(value.type)
-        == TypeTable.Kind.dynamicArray;
+    return reading.node(base).kind == Node.Kind.slice
+        ? sliceOf(reading, base)
+        : node;
 }
 
 
@@ -192,31 +165,6 @@ private bool changesFirst(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!SliceParts(node);
     return reading.node(parts.first).kind != Node.Kind.integer
         && canAssign(reading, parts.end);
-}
-
-
-// Whether each element of the slice at `targetNode` gets the whole value at
-// `valueNode`. The two get no code.
-private bool isFillOf(Reading)(
-    ref Reading reading,
-    in NodeIndex targetNode,
-    in NodeIndex valueNode,
-) {
-    import snakebite.frontends.rules.expressions: anyOperand;
-
-    if (reading.node(valueNode).kind == Node.Kind.arrayLiteral)
-        return false;
-    const start = reading.mark;
-    const target = sliceToAssign(reading, targetNode);
-    if (reading.isInvalid)
-        return false;
-    const value = anyOperand(reading, valueNode);
-    reading.discardSince(start);
-    return !reading.isInvalid && isElement(
-        reading,
-        value,
-        reading.elaboration.nextOf(target.type),
-    );
 }
 
 
@@ -244,9 +192,14 @@ private void assignElements(Reading)(
     const element = elaboration.nextOf(target.slice.type);
     void copy(in Value source) {
         const isFill = false;
+        const from = reading.settled(source);
         target.finish(reading, isFill);
-        if (!reading.isInvalid)
-            copyElements(reading, target.slice, source, node);
+        if (reading.isInvalid)
+            return;
+        // dmd accepts some strings with another length than their target.
+        if (from.isText && !target.slice.canHaveLengthOf(from))
+            reading.notImplemented(node, "a string with another length");
+        copyElements(reading, target.slice, from, node);
     }
 
     if (reading.node(valueNode).kind == Node.Kind.arrayLiteral) {
@@ -290,9 +243,6 @@ private void assignElements(Reading)(
         == withNoQualifiers(*elaboration, element);
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");
-    // dmd accepts some strings with another length than their target.
-    if (source.isText && !target.slice.canHaveLengthOf(source))
-        reading.notImplemented(node, "a string with another length");
     copy(source);
 }
 
