@@ -70,6 +70,9 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                     node,
                     "a qualifier on a type that is not valid",
                 );
+            // dmd reads a name in the parentheses as a value in some places.
+            if (meaningOf(elaboration, scope_, child).isValid)
+                scope_.notImplemented(node, "a qualifier on a value");
             return Meaning.invalid;
         }
         case pointer: {

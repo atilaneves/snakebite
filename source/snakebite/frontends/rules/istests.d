@@ -45,6 +45,8 @@ package Meaning isMeaning(Lookup)(
     const pattern = scope_.node(parts.pattern);
     if (pattern.kind == Node.Kind.typeKeyword) {
         const keyword = pattern.typeKeyword;
+        if (!scope_.childrenAfter(node, parts.pattern).empty)
+            scope_.notImplemented(node, "an `is()` with a keyword and a name");
         const isYes = isOfKind(elaboration, type, keyword);
         if (isYes && !scope_.isAbsent(parts.name)) {
             const named = keyword == TypeKeyword.enum_
