@@ -137,18 +137,40 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: convertedMeaningAt;
+    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = oneMeaningOf(elaboration, inside, valueNode);
+        const hasOnlyType = !value.isValid
+            && scope_.node(valueNode).isOperator
+            && !checkedType(elaboration, inside, valueNode).isNull;
+        // dmd finds this error, such as `1 / 0`, after it reads all the
+        // declarations. A test that asked for the constant before hides it.
+        if (hasOnlyType && hasTest(scope_))
+            scope_.notImplemented(
+                valueNode,
+                "a constant with no value in a module that has a test",
+            );
         return value.isValue ? value : Meaning.invalid;
     }
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull)
         return Meaning.invalid;
     return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
+}
+
+
+// Whether the text of the module that was read has an `is()` or a
+// `__traits()`, which can hide an error.
+private bool hasTest(in Scope scope_) @safe {
+    import std.algorithm.searching: any;
+
+    return scope_.nodeIndices.any!((index) {
+        const kind = scope_.node(index).kind;
+        return kind == Node.Kind.is_ || kind == Node.Kind.traits;
+    });
 }
 
 

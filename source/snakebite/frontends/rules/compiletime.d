@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.mergedtypes: checkTables;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -56,6 +57,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case qualified: {
             const child = scope_.firstChild(node);
             const type = typeAt(elaboration, scope_, child);
+            checkTables(scope_, node);
             if (!type.isNull)
                 return Meaning(
                     elaboration.qualified(type.get, item.qualifiers),

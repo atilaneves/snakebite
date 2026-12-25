@@ -325,69 +325,16 @@ private Match ofNext(Lookup)(
     in Qualifiers outer,
     in Type type,
 ) {
+    import snakebite.frontends.rules.mergedtypes: isMerged;
+
     const scope_ = parameters.scope_;
     const child = scope_.firstChild(node);
     const next = elaboration.nextOf(type);
-    const isWhole = outer != Qualifiers.none
-        && !hasOwnQualifiers(scope_, child, outer) && isMerged(scope_, child);
+    const isWhole =
+        outer != Qualifiers.none && isMerged(scope_, child, outer);
     return isWhole
         ? ofType(elaboration, scope_, child, outer, next)
         : deduced(elaboration, parameters, child, outer, next);
-}
-
-
-// Whether the type at `node` has the qualifiers of the type with `outer` that
-// it is in already.
-private bool hasOwnQualifiers(
-    in Scope scope_,
-    in NodeIndex node,
-    in Qualifiers outer,
-) @safe @nogc nothrow pure {
-    const item = scope_.node(node);
-    if (item.kind != Node.Kind.qualified)
-        return false;
-    return combined(outer, item.qualifiers) == item.qualifiers;
-}
-
-
-// Whether the parser of dmd knows the full type at `node`, because the source
-// makes it only from basic types. dmd then does not compare it part by part
-// when it is in a type with a qualifier.
-private bool isMerged(in Scope scope_, in NodeIndex node) @safe {
-    final switch (scope_.node(node).kind) with (Node.Kind) {
-        case basicType:
-            return true;
-        case pointer, qualified:
-        case Node.Kind.slice:
-            return isMerged(scope_, scope_.firstChild(node));
-        case Node.Kind.index: {
-            const parts = scope_.parts!IndexParts(node);
-            const kind = scope_.node(parts.index).kind;
-            const isBuiltIn = isMerged(scope_, parts.base)
-                && (kind == integer || isMerged(scope_, parts.index));
-            // dmd knows the type of a table when the type of the keys has no
-            // `const` that it adds, and that of an array when the length has
-            // the type `size_t`.
-            const isSure = !isBuiltIn || kind == basicType
-                || (kind == integer
-                    && scope_.node(parts.index).type == BasicType.int_);
-            if (!isSure)
-                scope_.notImplemented(node, "this part of a pattern");
-            return isBuiltIn && kind != integer;
-        }
-        case name, parameter, block, integer, boolean, local, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, dollar,
-                obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, missing, function_, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                return_, comma, assign, conditional, andAnd, orOr, binary,
-                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, moduleScope, dot, instance, arrayLiteral, typeof_,
-                vector, is_, traits, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert:
-            return false;
-    }
 }
 
 

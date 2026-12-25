@@ -81,7 +81,7 @@ package void type(ref Parser parser) @safe {
     const isName = parser.token.isName || parser.token == Token.Kind.dot;
     const isTypeof = parser.token == Keyword.typeof_;
     if (isName || parser.token == Keyword.__traits_)
-        parser.singleArgument;
+        parser.primaryOfType;
     else if (startsType(parser.token))
         basicPart(parser);
     else if (parser.token.isKeyword

@@ -1147,9 +1147,23 @@ package(snakebite.frontends) struct Parser {
         advance;
     }
 
+    // The name or the `__traits()` at the start of a type.
+    package void primaryOfType() {
+        primary;
+    }
+
     // The argument of a template that is not in parentheses is one token.
     package void singleArgument() {
-        primary;
+        const isLonger = token == Keyword.typeof_
+            || token == Keyword.__traits_ || token == Token.Kind.dot
+            || token == Token.Kind.bracketOpen
+            || (token.isKeyword && qualifierOf(token) != Qualifiers.none);
+        if (isLonger)
+            fail;
+        else if (token.isKeyword && startsType(token))
+            basicPart(this);
+        else
+            primary;
     }
 
     private enum Primary {

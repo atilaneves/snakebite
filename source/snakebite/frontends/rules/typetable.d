@@ -286,7 +286,11 @@ package struct TypeTable {
     )
     in (isDeclared(kind))
     {
-        const entry = Entry(_kind: kind, _next: base, _declaration: declaration);
+        const entry = Entry(
+            _kind: kind,
+            _next: base,
+            _declaration: declaration,
+        );
         return Type(intern(entry), Qualifiers.none);
     }
 
