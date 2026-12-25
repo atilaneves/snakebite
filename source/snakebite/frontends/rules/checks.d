@@ -54,7 +54,7 @@ private bool checkFunctions(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.functions: demandBody, readNow;
-    import snakebite.frontends.rules.meanings: Meaning, Symbol;
+    import snakebite.frontends.rules.meanings: Symbol;
     import snakebite.frontends.rules.requests: plainMeaning;
     import snakebite.frontends.syntax.representation: Template;
 

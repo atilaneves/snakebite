@@ -21,18 +21,24 @@ package Meaning instanceMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.functions: demandBody;
+
     const first = elaboration.numHeld;
     scope(exit) elaboration.releaseFrom(first);
     const symbol = holdRequest(elaboration, scope_, node);
-    return symbol.isValid
-        ? requested(
-            elaboration,
-            scope_,
-            node,
-            symbol,
-            Arguments(first, elaboration.numHeld - first),
-        )
-        : symbol;
+    if (!symbol.isValid)
+        return symbol;
+    const result = requested(
+        elaboration,
+        scope_,
+        node,
+        symbol,
+        Arguments(first, elaboration.numHeld - first),
+    );
+    // D reads the body of each function that a program names with arguments.
+    return result.isFunction && !demandBody(elaboration, result.function_)
+        ? Meaning.invalid
+        : result;
 }
 
 
@@ -94,8 +100,7 @@ private Meaning requested(Lookup)(
     const known = elaboration.findRequest(symbol, first, hash);
     if (known.isNone) {
         const request = elaboration.addRequest(hash, symbol, first);
-        elaboration.enter(scope_, node);
-        scope(exit) elaboration.leave;
+        elaboration.checkStack(scope_, node);
         return newMeaning(elaboration, symbol, request, arguments);
     }
     const instance = elaboration.instanceOf(known);

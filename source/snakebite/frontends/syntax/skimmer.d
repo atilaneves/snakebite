@@ -612,10 +612,11 @@ private struct Skimmer {
         while (true) {
             const isOutside = numOpen == 0;
             const isPart = isValue || isFunction || !isOutside;
-            if (previous.isName && !isJoined && !isPart && (_token == Token.Kind.parenOpen
-                    || _token == Token.Kind.assign
-                    || _token == Token.Kind.semicolon
-                    || _token == Token.Kind.comma)) {
+            const endsName = _token == Token.Kind.parenOpen
+                || _token == Token.Kind.assign
+                || _token == Token.Kind.semicolon
+                || _token == Token.Kind.comma;
+            if (previous.isName && !isJoined && !isPart && endsName) {
                 declare(context, previous.identifier, start);
                 isFunction = _token == Token.Kind.parenOpen;
             }

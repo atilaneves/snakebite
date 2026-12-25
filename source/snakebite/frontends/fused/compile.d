@@ -48,9 +48,8 @@ private struct Compilation {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: DeclaredFunction;
-    import snakebite.frontends.rules.meanings: FunctionIndex;
     import snakebite.frontends.syntax.column: Arrays, Column;
-    import snakebite.frontends.syntax.numbers: ModuleIndex, NameIndex;
+    import snakebite.frontends.syntax.numbers: ModuleIndex;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
 

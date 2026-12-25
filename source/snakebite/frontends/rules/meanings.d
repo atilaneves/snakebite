@@ -24,7 +24,8 @@ package(snakebite.frontends) alias FunctionIndex = Number!"function";
 package alias LocalIndex = Number!"local";
 
 
-// What a name or an expression stands for: see `Kind`. Two meanings are the same if they are equal.
+// What a name or an expression stands for: see `Kind`. Two meanings are the
+// same if they are equal.
 package(snakebite.frontends) struct Meaning {
     package enum Kind : ubyte {
         // There is no meaning: `Absence` says why.

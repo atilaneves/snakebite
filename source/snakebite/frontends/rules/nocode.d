@@ -53,8 +53,4 @@ package struct NoCode {
     ) const {
         return CallSite.Window.init;
     }
-
-    package CodeWriter.OpenWindow openWindow(in CallSite.Window) const {
-        return CodeWriter.OpenWindow.init;
-    }
 }

@@ -93,7 +93,10 @@ package(snakebite.frontends) struct Modules {
 
     // The line of the byte at `position`. A function can have many checks that
     // fail with their line, so the lines are found one time for a module.
-    package(snakebite.frontends) size_t lineOf(in ModuleIndex module_, in uint position) {
+    package(snakebite.frontends) size_t lineOf(
+        in ModuleIndex module_,
+        in uint position,
+    ) {
         import std.range: assumeSorted;
 
         // `auto`: it gets the lines.

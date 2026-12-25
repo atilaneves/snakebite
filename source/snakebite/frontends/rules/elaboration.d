@@ -97,8 +97,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // Whether a template made instances that are in each other until the limit
     // of D. D then refuses the program, whatever asked for the first of them.
     package(snakebite.frontends) bool hasEndlessTemplate;
-    // How many calls of `enter` have no `leave` yet.
-    private uint _numEntered;
+    // The address of the stack where the compile started.
+    private size_t _stackStart;
 
     // What the names of one module mean.
     private static struct Names {
@@ -117,6 +117,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         enum numExpectedInstances = 4096;
 
         _lookup = lookup;
+        _stackStart = stackAddress;
         meanings = Meanings(numExpectedTypes);
         _instances = Instances(numExpectedInstances);
     }
@@ -293,17 +294,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // Something asks at `node` for a new instance, for which the rules can ask
-    // for one more. The stack of the process has room for so many of them:
+    // for one more. Stops when the stack of the process has no room for that:
     // dmd overflows its own one.
-    package void enter(in Scope scope_, in NodeIndex node) @safe {
-        enum maxNumEntered = 1500;
+    package void checkStack(in Scope scope_, in NodeIndex node) @safe {
+        // The stack of a program has 8 MiB, and what comes between two calls
+        // of this function needs less than the rest of it.
+        enum size_t maxNumBytes = 6 * 1024 * 1024;
 
-        if (++_numEntered == maxNumEntered)
+        if (_stackStart - stackAddress > maxNumBytes)
             scope_.notImplemented(node, "so many templates in each other");
     }
 
-    package void leave() @safe @nogc nothrow pure {
-        --_numEntered;
+    private static size_t stackAddress() @trusted @nogc nothrow pure {
+        const byte local;
+        return cast(size_t) &local;
     }
 
     package void answer(in RequestIndex index, in InstanceIndex instance)

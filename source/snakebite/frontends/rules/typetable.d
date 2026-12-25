@@ -63,7 +63,9 @@ package struct Type {
     }
 
     // Whether this is `type` with any qualifiers.
-    package(snakebite.frontends) bool isAny(in BasicType type) const @safe @nogc nothrow pure {
+    package(snakebite.frontends) bool isAny(in BasicType type) const
+        @safe @nogc nothrow pure
+    {
         return index.value == type;
     }
 

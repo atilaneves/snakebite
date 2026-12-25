@@ -11,18 +11,14 @@ import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Owner, Value;
-import snakebite.frontends.syntax.numbers: NameIndex, NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, Node;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
 
 
 // The value of the call at `node`.
 package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.members: Entity, entityOf, receiverOf;
-    import snakebite.frontends.rules.requests: holdArguments, holdRequest;
-
     const calleeNode = reading.firstChild(node);
-    const kind = reading.node(calleeNode).kind;
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
     const firstCalled = elaboration.callArguments.length;
@@ -30,44 +26,56 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
     const firstHeld = elaboration.numHeld;
     scope(exit) elaboration.releaseFrom(firstHeld);
 
-    if (kind == Node.Kind.functionLiteral)
+    if (reading.node(calleeNode).kind == Node.Kind.functionLiteral)
         return callOfLiteral(reading, node, calleeNode);
-    Meaning callee;
-    if (kind == Node.Kind.dot) {
-        const receiver = receiverOf(reading, calleeNode);
-        if (!receiver.value.isNull)
-            elaboration.callArguments.put(
-                CallArgument(receiver.value.get, calleeNode),
-            );
-        callee = receiver.callee;
-    } else if (kind == Node.Kind.instance) {
-        const templateNode = reading.firstChild(calleeNode);
-        if (reading.node(templateNode).kind == Node.Kind.dot) {
-            const receiver = receiverOf(reading, templateNode);
-            if (!receiver.value.isNull)
-                elaboration.callArguments.put(
-                    CallArgument(receiver.value.get, templateNode),
-                );
-            callee = holdArguments(
-                *elaboration,
-                reading.source,
-                calleeNode,
-                receiver.callee,
-            );
-        } else
-            callee = holdRequest(*elaboration, reading.source, calleeNode);
-    }
-    else {
-        const entity = entityOf(reading, calleeNode);
-        if (reading.isInvalid)
-            return Value.init;
-        if (entity.isValue)
-            reading.notImplemented(node, "a call of a value");
-        callee = entity.meaning;
-    }
+    const callee = calleeOf(reading, calleeNode);
+    if (reading.isInvalid)
+        return Value.init;
     if (!readArguments(reading, node, calleeNode, firstCalled))
         return Value.init;
     return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
+// What the callee at `node` of a call means. Holds its arguments when it is a
+// template with arguments.
+private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.members: entityOf;
+    import snakebite.frontends.rules.requests: holdArguments, holdRequest;
+
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.dot)
+        return calledMember(reading, node);
+    if (kind == Node.Kind.instance) {
+        const template_ = reading.firstChild(node);
+        return reading.node(template_).kind == Node.Kind.dot
+            ? holdArguments(
+                reading.elaboration,
+                reading.source,
+                node,
+                calledMember(reading, template_),
+            )
+            : holdRequest(reading.elaboration, reading.source, node);
+    }
+    const entity = entityOf(reading, node);
+    if (reading.isInvalid)
+        return Meaning.invalid;
+    if (entity.isValue)
+        reading.notImplemented(node, "a call of a value");
+    return entity.meaning;
+}
+
+
+// What the callee `a.b` at `node` means. When `a` is a value, it becomes the
+// first argument of the call.
+private Meaning calledMember(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.members: receiverOf;
+
+    const receiver = receiverOf(reading, node);
+    if (!receiver.value.isNull)
+        reading.elaboration.callArguments
+            .put(CallArgument(receiver.value.get, node));
+    return receiver.callee;
 }
 
 
@@ -189,17 +197,15 @@ private Value callOf(Reading)(
 }
 
 
+// The value of the call at `node` of the function `index`. The arguments are
+// as for `callOf`.
 private Value invoked(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in FunctionIndex index,
     in uint firstCalled,
 ) {
-    import snakebite.backends.bytecode.vm: discardResult;
-    import snakebite.backends.bytecode.writer: CodeWriter, inWindow;
     import snakebite.frontends.rules.functions: isInferred;
-    import snakebite.frontends.syntax.representation: Qualifiers;
-    import snakebite.native.value: TypeFacts;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
@@ -217,59 +223,17 @@ private Value invoked(Reading)(
                 "a call of a function that cannot run",
             );
     }
+    const actual = inoutOf(reading, node, function_, firstCalled);
     foreach (i; numGiven .. function_.numParameters) {
-        const default_ =
-            defaultArgument(reading, node, function_, i);
+        const default_ = defaultArgument(reading, node, function_, i);
         if (reading.isInvalid)
             return Value.init;
         elaboration.callArguments.put(default_);
     }
 
-    // What an `inout` in the types of the function stands for.
-    auto actual = Qualifiers.none;
-    bool hasActual;
-    foreach (i; 0 .. numGiven) {
-        const own = elaboration.parameters[function_.firstParameter + i].type;
-        if (!elaboration.hasInout(own))
-            continue;
-        const other = qualifiersFor(
-            *elaboration,
-            own,
-            elaboration.callArguments[firstCalled + i].value.type,
-        );
-        if (hasActual && other != actual)
-            reading.notImplemented(node, "a call with more than one `inout`");
-        actual = other;
-        hasActual = true;
-    }
-
-    const returned = hasActual
-        ? elaboration.withoutInout(function_.returnType, actual)
-        : function_.returnType;
-    const isVoid = returned.isAny(BasicType.void_);
-    const ofVoid = BasicType.void_.ofBasic;
-    const resultFacts = function_.returnsPlace && !isVoid
-        ? TypeFacts.pointer
-        : (isVoid ? ofVoid : reading.factsOf(returned));
-    bool isOfOwn;
-    foreach (i; 0 .. function_.numParameters) {
-        const parameter =
-            elaboration.parameters[function_.firstParameter + i];
-        const type = hasActual
-            ? elaboration.withoutInout(parameter.type, actual)
-            : parameter.type;
-        // `auto`: it gets its value for the parameter.
-        auto argument = elaboration.callArguments[firstCalled + i];
-        // An array becomes a slice of itself for a parameter that is a slice.
-        const isOwn = argument.value.owner != Owner.other
-            && (parameter.isRef || argument.value.type != type);
-        isOfOwn =
-            isOfOwn || isOwn || argument.value.points != Owner.other;
-        argument.value = passed(reading, argument, type, parameter.isRef);
-        if (reading.isInvalid)
-            return Value.init;
-        elaboration.callArguments[firstCalled + i] = argument;
-    }
+    const isOfOwn = passArguments(reading, function_, actual, firstCalled);
+    if (reading.isInvalid)
+        return Value.init;
     const canBePure = isInferred(*elaboration, index)
         || (function_.findings.isPure && function_.findings.isNothrow);
     if (canBePure)
@@ -277,45 +241,14 @@ private Value invoked(Reading)(
     else
         reading.addEffect;
 
-    static if (Reading.hasCode) {
-        import snakebite.backends.bytecode.vm: Arg, CallSite;
-
-        const window = reading.windowOf(function_.frame, resultFacts);
-        // `auto`: the loop sets them.
-        auto arguments = elaboration.arguments(function_.numParameters);
-        foreach (i; 0 .. function_.numParameters) {
-            const parameter =
-                elaboration.parameters[function_.firstParameter + i];
-            const value = elaboration.callArguments[firstCalled + i].value;
-            const place = inWindow(window, parameter.offset);
-            reading.store(value, place);
-            arguments[i] = Arg(
-                place,
-                parameter.offset,
-                reading.factsOf(value.type).size,
-            );
-        }
-        // `auto`: the code that is written keeps it.
-        auto site =
-            CallSite.guest(function_.code, arguments, resultFacts.size);
-        if (isVoid)
-            reading.callInWindow(site, window, discardResult);
-        else if (function_.returnsPlace) {
-            const address = reading.reserveTemporary(resultFacts);
-            reading.callInWindow(site, window, address);
-            return ofPlaceReturned(
-                CodeWriter.placeBehind(address),
-                returned,
-                isOfOwn,
-            );
-        } else
-            reading.callInWindow(site, window);
-    }
-    if (isVoid)
+    const type =
+        withActual(*elaboration, function_.returnType, actual);
+    const place = writeCall(reading, function_, type, firstCalled);
+    if (type.isAny(BasicType.void_))
         return Value.init;
     return function_.returnsPlace
-        ? ofPlaceReturned(/*place*/ 0, returned, isOfOwn)
-        : Value.ofResult(returned);
+        ? ofPlaceReturned(place, type, isOfOwn)
+        : Value.ofResult(type);
 }
 
 
@@ -333,12 +266,128 @@ private Value ofPlaceReturned(
 }
 
 
-private imported!"snakebite.native.value".TypeFacts ofBasic(in BasicType type)
-    @safe @nogc nothrow pure
-{
-    import snakebite.frontends.rules.types: factsOf;
+// What `inout` in the types of `function_` stands for in the call at `node`,
+// or null when they have none.
+private Nullable!Qualifiers inoutOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in DeclaredFunction function_,
+    in uint firstCalled,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    Nullable!Qualifiers result;
+    foreach (i; 0 .. elaboration.callArguments.length - firstCalled) {
+        const type =
+            elaboration.parameters[function_.firstParameter + i].type;
+        if (!elaboration.hasInout(type))
+            continue;
+        const actual = qualifiersFor(
+            *elaboration,
+            type,
+            elaboration.callArguments[firstCalled + i].value.type,
+        );
+        if (!result.isNull && result.get != actual)
+            reading.notImplemented(node, "a call with more than one `inout`");
+        result = actual;
+    }
+    return result;
+}
 
-    return type.factsOf;
+
+// `type` with `actual` for its `inout`.
+private Type withActual(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in Nullable!Qualifiers actual,
+) {
+    return actual.isNull ? type : elaboration.withoutInout(type, actual.get);
+}
+
+
+// Makes each argument of the call the value that the parameter of `function_`
+// gets. The result says whether the function can get the address of a variable
+// of the function that has the call.
+private bool passArguments(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+    in Nullable!Qualifiers actual,
+    in uint firstCalled,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    bool isOfOwn;
+    foreach (i; 0 .. function_.numParameters) {
+        const parameter =
+            elaboration.parameters[function_.firstParameter + i];
+        const type = withActual(*elaboration, parameter.type, actual);
+        const argument = elaboration.callArguments[firstCalled + i];
+        // An array becomes a slice of itself for a parameter that is a slice.
+        const isOwn = argument.value.owner != Owner.other
+            && (parameter.isRef || argument.value.type != type);
+        isOfOwn =
+            isOfOwn || isOwn || argument.value.points != Owner.other;
+        const value = passed(reading, argument, type, parameter.isRef);
+        if (reading.isInvalid)
+            return false;
+        elaboration.callArguments[firstCalled + i].value = value;
+    }
+    return isOfOwn;
+}
+
+
+// Writes the call of `function_`, which returns `type`, with the values that
+// `passArguments` made. Gives the place that the function returns, if it
+// returns one.
+private size_t writeCall(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+    in Type type,
+    in uint firstCalled,
+) {
+    static if (!Reading.hasCode)
+        return 0;
+    else {
+        import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
+        import snakebite.backends.bytecode.writer: CodeWriter, inWindow;
+        import snakebite.frontends.rules.types: factsOf;
+        import snakebite.native.value: TypeFacts;
+
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaborationPointer;
+        const isVoid = type.isAny(BasicType.void_);
+        const valueFacts =
+            isVoid ? BasicType.void_.factsOf : reading.factsOf(type);
+        const returnsPlace = function_.returnsPlace && !isVoid;
+        const facts = returnsPlace ? TypeFacts.pointer : valueFacts;
+        const window = reading.windowOf(function_.frame, facts);
+        // `auto`: the loop sets them.
+        auto arguments = elaboration.arguments(function_.numParameters);
+        foreach (i; 0 .. function_.numParameters) {
+            const parameter =
+                elaboration.parameters[function_.firstParameter + i];
+            const value = elaboration.callArguments[firstCalled + i].value;
+            const operand = inWindow(window, parameter.offset);
+            reading.store(value, operand);
+            arguments[i] = Arg(
+                operand,
+                parameter.offset,
+                reading.factsOf(value.type).size,
+            );
+        }
+        // `auto`: the code that is written keeps it.
+        auto site = CallSite.guest(function_.code, arguments, facts.size);
+        if (!returnsPlace) {
+            if (isVoid)
+                reading.callInWindow(site, window, discardResult);
+            else
+                reading.callInWindow(site, window);
+            return 0;
+        }
+        const address = reading.reserveTemporary(facts);
+        reading.callInWindow(site, window, address);
+        return CodeWriter.placeBehind(address);
+    }
 }
 
 
@@ -409,14 +458,12 @@ private bool isReady(Reading)(
 
 // The qualifiers that `inout` in the type `parameter` stands for when the
 // argument has the type `argument`.
-private imported!"snakebite.frontends.syntax.representation".Qualifiers
-qualifiersFor(Lookup)(
+private Qualifiers qualifiersFor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type parameter,
     in Type argument,
 ) {
     import snakebite.frontends.rules.typetable: TypeTable;
-    import snakebite.frontends.syntax.representation: Qualifiers;
 
     if (parameter.qualifiers & Qualifiers.inout_)
         return argument.qualifiers;

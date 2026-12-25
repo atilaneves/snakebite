@@ -159,7 +159,10 @@ package void declaration(ref Parser parser) @safe {
     if (!isLocalType && knownDeclaration(parser))
         return;
 
-    parser.addMissing("this declaration in a template or a function", parser.token.start);
+    parser.addMissing(
+        "this declaration in a template or a function",
+        parser.token.start,
+    );
     parser.readWith!skipDeclaration;
 }
 

@@ -79,6 +79,8 @@ package(snakebite.frontends) struct DeclaredFunction {
     package(snakebite.frontends)
         imported!"snakebite.backends.bytecode.vm".Function* code;
     package State state;
+    // How many instances that are being made are around it.
+    package uint numAround;
     // A part of the declaration with a type that no function can have when it
     // runs, or none. An expression that nothing runs can call the function.
     package NodeIndex notRunnable;
@@ -105,6 +107,7 @@ package Meaning functionMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.syntax.representation: Template;
     import snakebite.native.value: TypeFacts;
 
     const scope_ = elaboration.scopeOf(instance);
@@ -113,6 +116,10 @@ package Meaning functionMeaning(Lookup)(
     DeclaredFunction result = {
         instance: instance,
         returnsPlace: attributes.isRef,
+        // D does not count around a function that is no template.
+        numAround: template_.form == Template.Form.function_
+            ? 0
+            : elaboration.numInProgress,
     };
     if (attributes.isRef && attributes.isAuto)
         scope_.notImplementedAt(
@@ -267,14 +274,17 @@ private void compile(Lookup)(
     const template_ = elaboration.instance(instance).template_;
     const attributes = scope_.template_(template_).attributes;
     const start = scope_.template_(template_).calledWith;
-    elaboration.enter(scope_, start);
-    scope(exit) elaboration.leave;
+    elaboration.checkStack(scope_, start);
     if (scope_.template_(template_).block.isNone)
         scope_.notImplemented(start, "a function with no body");
     const notRunnable = elaboration.functionAt(index).notRunnable;
     if (!notRunnable.isNone)
         scope_.notImplemented(notRunnable, "a value of this type in a body");
 
+    // The instances that the body asks for are in this one.
+    const numOutside = elaboration.numInProgress;
+    elaboration.numInProgress = elaboration.functionAt(index).numAround;
+    scope(exit) elaboration.numInProgress = numOutside;
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
@@ -411,8 +421,7 @@ package LiteralResult checkedLiteral(Lookup)(
     import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.nocode: NoCode;
 
-    elaboration.enter(scope_, node);
-    scope(exit) elaboration.leave;
+    elaboration.checkStack(scope_, node);
     const template_ = scope_.node(node).template_;
     elaboration.demandBody(scope_.module_, template_);
     const Instance made = {

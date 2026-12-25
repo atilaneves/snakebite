@@ -182,7 +182,8 @@ package(snakebite.frontends) struct Node {
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
 
-        // Declarations. In a template or a function, `memberSlot` is that of the name.
+        // Declarations. In a template or a function, `memberSlot` is that of the
+        // name.
         alias_,          // `AliasParts`
         enumConstant,    // `EnumConstantParts`
         enumType,        // `EnumTypeParts`, enumMember...
@@ -937,7 +938,8 @@ package(snakebite.frontends) struct Import {
 }
 
 
-// The text of the body of a template or of a function, or a full module. The parser reads one when something demands it.
+// The text of the body of a template or of a function, or a full module. The
+// parser reads one when something demands it.
 package(snakebite.frontends) struct Block {
     package(snakebite.frontends) enum Kind : ubyte {
         module_,

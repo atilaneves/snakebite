@@ -406,8 +406,8 @@ private bool isMeasured(Lookup)(
 }
 
 
-// `a[]` or `a[b .. c]`, where `base` is what `a` means: a part of a sequence, or
-// the type of an array.
+// `a[]` or `a[b .. c]`, where `base` is what `a` means: a part of a sequence,
+// or the type of an array.
 package Meaning sliced(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
