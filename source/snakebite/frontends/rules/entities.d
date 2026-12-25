@@ -5,13 +5,14 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.aggregates: FieldIndex;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, DotParts, IndexParts, Node, SliceParts;
+    BasicType, DotParts, IndexParts, Node, Operator, SliceParts;
 import std.typecons: nullable, Nullable;
 
 
@@ -233,14 +234,23 @@ private Value behind(Reading)(
     in Value pointer,
     in NodeIndex node,
 ) {
-    if (Reading.hasCode)
-        reading.notImplemented(node, "a read through a pointer");
+    import snakebite.frontends.rules.expressions: checkRunnable;
+
+    // An address in other storage goes to the frame.
+    const isInFrame =
+        !pointer.isShared || CodeWriter.isInFrame(pointer.place);
+    const slot = isInFrame
+        ? reading.placeOf(pointer)
+        : reading.owned(pointer).place;
     // `auto`: it gets the owner.
     auto value = Value.ofStorage(
-        /*place*/ 0,
+        CodeWriter.placeBehind(slot),
         reading.elaboration.nextOf(pointer.type),
     );
     value.owner = pointer.points;
+    if (value.type.isAny(BasicType.void_))
+        reading.notImplemented(node, "a value behind a pointer to `void`");
+    checkRunnable(reading, value, node);
     return value;
 }
 
@@ -264,12 +274,28 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         reading.notImplemented(node, "the address of this expression");
     if (!value.hasAddress)
         return reading.invalid;
-    if (Reading.hasCode)
-        reading.notImplemented(node, "a pointer to a variable");
+    // The rules keep the value and not the variable.
+    if (value.isConstant)
+        reading.notImplemented(node, "the address of a constant variable");
     reading.findings.isSafe = false;
+    return addressAs(
+        reading,
+        value,
+        reading.elaboration.pointerTo(value.type),
+    );
+}
+
+
+// The address of `value`, which has one, as a pointer of the type `type`.
+private Value addressAs(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+) {
+    const place = reading.temporary(type);
+    reading.loadAddress(place, value.place);
     // `auto`: it gets the owner.
-    auto pointer =
-        Value.ofResult(reading.elaboration.pointerTo(value.type));
+    auto pointer = Value.ofPlace(place, type);
     pointer.points = value.owner;
     return pointer;
 }
@@ -290,6 +316,9 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
         return Entity(reading.invalid);
     const name = reading.source.identifierAt(parts.name);
     const value = holderOf(reading, own, name, node);
+    const field = fieldOf(reading, value.type, name);
+    if (!field.isNone)
+        return Entity(fieldValue(reading, value, field, node));
     if (isProperty(reading, value, name, node))
         return property(reading, value, name, node);
     return Entity(callWithout(
@@ -298,6 +327,60 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
         functionFor(reading, parts.name),
         reading.settled(value).nullable,
     ));
+}
+
+
+// The field `name` of a value of `type`, or none.
+private FieldIndex fieldOf(Reading)(
+    ref Reading reading,
+    in Type type,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.aggregates: fieldNamed;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    return reading.elaboration.kindOf(type).isAggregate
+        ? fieldNamed(reading.elaboration, type, name)
+        : FieldIndex.init;
+}
+
+
+// The field `index` of `value`, which the expression at `node` names.
+private Value fieldValue(Reading)(
+    ref Reading reading,
+    in Value value,
+    in FieldIndex index,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.layouts: layoutOf;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    // dmd folds the constants of a literal.
+    if (value.isNew || value.isConstant)
+        reading.notImplemented(node, "a field of a literal");
+    // The offset is that of a field in the layout.
+    layoutOf(*elaboration, reading.source, node, value.type);
+    const field = elaboration.fields[index];
+    // D does not permit each access to a pointer that has the storage of
+    // another field in `@safe` code.
+    if (elaboration.kindOf(value.type) == TypeTable.Kind.union_)
+        reading.findings.isSafe = false;
+    // `auto`: it gets the owner.
+    auto part = Value.ofStorage(
+        CodeWriter.placeAfter(
+            reading.placeOf(value),
+            cast(size_t) field.offset,
+        ),
+        elaboration.qualified(field.type, value.type.qualifiers),
+    );
+    // D permits a `ref` to a field of what a call gives.
+    part.owner = value.hasAddress ? value.owner : Owner.unknown;
+    if (!part.type.isBasic)
+        part.points = value.points;
+    checkRunnable(reading, part, node);
+    return part;
 }
 
 
@@ -354,8 +437,11 @@ private Value holderOf(Reading)(
                 ? pointed
                 : value;
         }
-        case associativeArray, enum_, struct_, union_, functionLiteral,
-                placeholder:
+        case struct_, union_:
+            return fieldOf(reading, next, name).isNone
+                ? value
+                : behind(reading, value, node);
+        case associativeArray, enum_, functionLiteral, placeholder:
             reading.notImplemented(node, "a member behind a pointer");
     }
 }
@@ -414,10 +500,14 @@ private Entity property(Reading)(
             ofType(*elaboration, reading.source, node, value.type, name),
         );
     const isPointer = name == WellKnown.ptr_;
-    if (isPointer && !isSlice)
-        reading.notImplemented(node, "`.ptr` of a static array");
     if (isPointer)
         reading.findings.isSafe = false;
+    if (isPointer && !isSlice) {
+        if (!value.hasAddress || value.isConstant)
+            reading.notImplemented(node, "`.ptr` of this static array");
+        const next = elaboration.nextOf(value.type);
+        return Entity(addressAs(reading, value, elaboration.pointerTo(next)));
+    }
     const type = isPointer
         ? elaboration.pointerTo(elaboration.nextOf(value.type))
         : Type(BasicType.ulong_);
@@ -437,6 +527,8 @@ private Entity property(Reading)(
 // `a[b]`: an item of a sequence, the type of an array, or an element.
 private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
     static import snakebite.frontends.rules.compiletime;
+    import snakebite.frontends.rules.expressions: keptBefore, lastOperand;
+    import snakebite.frontends.rules.pointers: isPointer, moved;
 
     const parts = reading.parts!IndexParts(node);
     const base = entityOf(reading, parts.base);
@@ -453,6 +545,15 @@ private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
         ));
 
     const array = valueOf(reading, base, parts.base);
+    if (isPointer(reading, array)) {
+        const pointer = keptBefore(reading, array, parts.index);
+        const index = lastOperand(reading, parts.index);
+        if (reading.isInvalid)
+            return Entity(Value.init);
+        const target =
+            moved(reading, node, Operator.add, pointer, index);
+        return Entity(behind(reading, reading.settled(target), node));
+    }
     if (!isArray(reading, array, node))
         return Entity(reading.invalid);
     return Entity(element(reading, array, parts.index, node));
@@ -487,7 +588,7 @@ private Value element(Reading)(
     in NodeIndex indexNode,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.expressions: keptBefore;
+    import snakebite.frontends.rules.expressions: checkRunnable, keptBefore;
 
     const isSlice = reading.elaboration.kindOf(array.type)
         == TypeTable.Kind.dynamicArray;
@@ -516,6 +617,7 @@ private Value element(Reading)(
     );
     // `auto`: it is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
+    checkRunnable(reading, result, node);
     result.hasAddress = isSlice || array.hasAddress;
     if (!isSlice)
         result.owner = array.owner;

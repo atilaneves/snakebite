@@ -955,7 +955,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opBitAnd, opBitOr, opCall, opCallIndirectWindowFrame,
         opCallIndirectWindowIndirect, opCallIndirectWindowDiscard, opCastAs,
         opCastFixedAs, opCastWidenSigned, opCastWidenUnsigned, opComplement,
-        opAlloca, opArrayEqual, opComplex, opComplexNegate, opConstant, opCopy,
+        opAlloca, opComplex, opComplexNegate, opConstant, opCopy,
         opLoadThenCopy, opThenReturn, opEqual, opFloatAbs, opFloatAdd,
         opFloatDivide, opFloatEqual, opFloatGreaterOrEqual, opFloatGreaterThan,
         opFloatLessOrEqual, opFloatLessThan, opFloatModulo, opFloatMultiply,
@@ -966,7 +966,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opNegate, opNotEqual, opRangeEnd, opTemporaryArm, opTemporaryArmAddress,
         opTemporaryBegin, opTemporaryEnd, opTemporaryRegister,
         opTemporarySuspend, opSliceCopy, opSliceFill, opSlicesConform,
-        opStaticAddress, opStaticArrayEqual, opStaticLoad, opStaticStore,
+        opStaticAddress, opStaticLoad, opStaticStore,
         opStoreBitfield, opStoreIndirect, opSubtract, opThrow, opZero,
         opTlsAddress, opTlsLoad, opTlsStore;
     import snakebite.language.checks: FailurePlan;
@@ -7493,7 +7493,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             evalInto(expression.e1, leftOffset, facts.size);
             evalInto(expression.e2, rightOffset, facts.size);
         }
-        emit(&opStaticArrayEqual, leftOffset, rightOffset, plan.width);
+        _code.compareBytes(leftOffset, rightOffset, plan.width);
         if (expression.op == EXP.notIdentity)
             _code.reduceToNot(leftOffset, bool.sizeof);
         _code.copyValue(destOffset, leftOffset, 1);
@@ -7528,7 +7528,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const rightOffset = reserveTemp(arrayFacts);
         evalArrayValueInto(expression.e2, rightOffset);
 
-        emit(&opArrayEqual, leftOffset, rightOffset, plan.elementSize);
+        _code.compareElements(leftOffset, rightOffset, plan.elementSize);
         if (expression.op == EXP.notEqual)
             _code.reduceToNot(leftOffset, bool.sizeof);
         _code.copyValue(destOffset, leftOffset, 1);
@@ -7593,7 +7593,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             return;
         }
 
-        emit(&opStaticArrayEqual, leftOffset, rightOffset, leftFacts.size);
+        _code.compareBytes(leftOffset, rightOffset, leftFacts.size);
         if (expression.op == EXP.notEqual)
             _code.reduceToNot(leftOffset, bool.sizeof);
         _code.copyValue(destOffset, leftOffset, 1);

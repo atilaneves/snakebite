@@ -28,7 +28,8 @@ package struct NoCode {
     static foreach (name; [
         "beginFrame", "addDeclared", "loadConstant", "copyValue", "combine",
         "convert", "negate", "complement", "reduceToBool", "reduceToNot",
-        "addPending", "resolve", "resolveHere", "returnValue", "returnVoid",
+        "addPending", "resolve", "resolveHere", "compareBytes", "compareElements",
+        "returnValue", "returnVoid",
         "callInWindow", "placeResult", "dropResult", "loadAddress",
         "loadWord", "loadElementAddress", "checkAssertion",
         "callFileLineHook", "discardSince", "trapAtEnd",

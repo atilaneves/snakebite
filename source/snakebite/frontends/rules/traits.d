@@ -295,7 +295,7 @@ private Meaning aliasThis(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.aggregates: checkFields;
+    import snakebite.frontends.rules.aggregates: demandFields;
 
     const meaning = onlyOf(elaboration, scope_, arguments);
     if (!meaning.isValid)
@@ -303,7 +303,7 @@ private Meaning aliasThis(Lookup)(
     if (meaning.isType) {
         // An `alias this` is a member that is not a field.
         if (elaboration.kindOf(meaning.type).isAggregate)
-            checkFields(elaboration, meaning.type);
+            demandFields(elaboration, meaning.type);
     }
     return elaboration.ofSequence(/*items*/ null);
 }

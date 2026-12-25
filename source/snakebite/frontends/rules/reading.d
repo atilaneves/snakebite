@@ -67,6 +67,9 @@ package struct Reading(Lookup, Writer) {
     // The expression that an assignment changes, or none. When it is a call
     // with no parentheses, D first looks for a function that takes the value.
     package NodeIndex target;
+    // Where the value of the next expression goes, or null: a literal is made
+    // there.
+    package CodeWriter.Destination wanted;
     // The innermost loop, when the statement is in one.
     package Nullable!Loop loop;
     // The value of `$`, or one with no use when the expression is in no index.
@@ -167,7 +170,7 @@ package struct Reading(Lookup, Writer) {
     package TypeFacts factsOf(in Type type) {
         import snakebite.frontends.rules.layouts: factsOf;
 
-        return factsOf(elaboration.types, type);
+        return factsOf(elaboration, type);
     }
 
     // The address of the constant `value`.
@@ -302,6 +305,13 @@ package struct Reading(Lookup, Writer) {
             return invalid;
         ++_numUnfoldable;
         return Value.ofConstant(/*constant*/ 0, type);
+    }
+
+    // Takes what `wanted` says, which is for one expression only.
+    package CodeWriter.Destination takeWanted() @safe @nogc nothrow pure {
+        const place = wanted;
+        wanted = unplaced;
+        return place;
     }
 
     // Storage for a value of `type` that only the code reads.

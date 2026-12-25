@@ -4,6 +4,7 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
+import snakebite.frontends.rules.aggregates: Aggregate, Field, FieldIndex;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
@@ -67,7 +68,8 @@ package(snakebite.frontends) struct Scope {
 //   `newWriter`: a writer for the code of one function;
 //   `newFunction`: a function with no code yet;
 //   `complete(elaboration, function_, writer)`: gives a function its code;
-//   `constant(bits, element, facts)`: the address of a constant;
+//   `constant(facts, write)`: the address of a constant, whose bytes `write`
+//     sets;
 //   `arguments(numArguments)`: storage for the arguments of a call;
 //   `planOf(hook)`: how to call a hook of druntime;
 //   `fileNameOf(module_)`: the name of a source file as the program sees it;
@@ -85,6 +87,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
+    // Of the structs and the unions whose fields something read.
+    package Column!(Field, FieldIndex) fields;
     // The functions that something asked for, and their parameters.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     package(snakebite.frontends)
@@ -183,26 +187,28 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.lineOf(scope_.module_, scope_.positionOf(node));
     }
 
+    // Whether the rules for functions have values of `type`.
+    package bool isOfFunctions(in Type type) {
+        import snakebite.frontends.rules.layouts: isOfFunctions;
+
+        return isOfFunctions(this, type);
+    }
+
     // The address of the constant `value`.
     package auto constantOf(
         in imported!"snakebite.frontends.rules.value".Value value,
     ) {
+        import snakebite.frontends.rules.initials: writeInitial, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
-        import snakebite.frontends.rules.properties: initialBits;
-        import snakebite.frontends.rules.typetable: TypeTable;
 
-        // Not `auto`, which is `const` here: each element of a static array
-        // has the initial value of its type.
-        Type element = value.type;
-        while (kindOf(element) == TypeTable.Kind.staticArray)
-            element = nextOf(element);
-        const bits = element == value.type
-            ? value.constant
-            : element.initialBits;
         return _lookup.constant(
-            bits,
-            factsOf(types, element).size,
-            factsOf(types, value.type),
+            factsOf(this, value.type),
+            (scope ubyte[] bytes) {
+                if (value.isInteger)
+                    writeWord(value.constant, bytes);
+                else
+                    writeInitial(this, value.type, bytes);
+            },
         );
     }
 
@@ -434,28 +440,25 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _declaredTypes.put(DeclaredType(scope_.module_, node));
     }
 
-    package DeclaredType declaredType(in Type type) const
+    package ref const(DeclaredType) declaredType(in Type type) const return
         @safe @nogc nothrow pure
     {
         return _declaredTypes[meanings.declarationOf(type)];
     }
 
-    // Records that the rules are reading the fields of `aggregate` or its
-    // layout, or that this is done. Returns what was recorded before.
-    package bool setBeingRead(in Type aggregate, in bool isBeingRead)
+    // What the rules know of the struct or the union `type`.
+    package ref Aggregate aggregateOf(in Type type) return
         @safe @nogc nothrow pure
     {
-        // `auto`: it changes.
-        auto declaration = &_declaredTypes[meanings.declarationOf(aggregate)];
-        const before = declaration._isBeingRead;
-        declaration._isBeingRead = isBeingRead;
-        return before;
+        return _declaredTypes[meanings.declarationOf(type)].aggregate;
     }
 
+    // Whether the rules are reading the fields of `aggregate`.
     package bool isBeingRead(in Type aggregate) const
         @safe @nogc nothrow pure
     {
-        return declaredType(aggregate)._isBeingRead;
+        return declaredType(aggregate).aggregate.state
+            == Aggregate.State.inProgress;
     }
 
     // What the rules ask for the source.
@@ -542,8 +545,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 package struct DeclaredType {
     package ModuleIndex module_;
     package NodeIndex node;
-    // Whether the rules are reading the fields of the aggregate or its layout.
-    private bool _isBeingRead;
+    // Of a struct or a union.
+    package Aggregate aggregate;
 }
 
 

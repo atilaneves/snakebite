@@ -999,7 +999,7 @@ package(snakebite.frontends) struct Parser {
         // Whether all that was read is such a comparison.
         bool isComparison;
         while (true) {
-            const operator = operatorOf(token.kind);
+            const operator = operatorAtToken;
             if (operator.isNull)
                 break;
             const level = levelOf(operator.get);
@@ -1020,6 +1020,8 @@ package(snakebite.frontends) struct Parser {
                 first,
                 Node.ofKind(Node.Kind.binary, operator.get),
             );
+            if (operator.get == Operator.notIdentical)
+                advance;
             advance;
             // An operator of the same level does not belong to the right
             // operand: `a - b - c` is `(a - b) - c`.
@@ -1031,10 +1033,20 @@ package(snakebite.frontends) struct Parser {
                 fail;
             isComparison = level == Level.comparison;
         }
-        if (token == Keyword.is_ || token == Keyword.in_
-                || token == Token.Kind.bang)
-            missing("`is`, `in` and their negations");
+        if (token == Keyword.in_ || token == Token.Kind.bang)
+            missing("`in` and its negation");
         return isComparison;
+    }
+
+    // The operator of two operands at the position, when there is one.
+    private Nullable!Operator operatorAtToken() {
+        import std.typecons: nullable;
+
+        if (token == Keyword.is_)
+            return Operator.identical.nullable;
+        return token == Token.Kind.bang && peek == Keyword.is_
+            ? Operator.notIdentical.nullable
+            : operatorOf(token.kind);
     }
 
     // An operator cannot come after a type.
@@ -1464,7 +1476,7 @@ private Level levelOf(in Operator operator) @safe @nogc nothrow pure {
         case bitXor: return Level.bitXor;
         case bitAnd: return Level.bitAnd;
         case lessThan, lessOrEqual, greaterThan, greaterOrEqual, equal,
-                notEqual:
+                notEqual, identical, notIdentical:
             return Level.comparison;
         case shiftLeft, shiftRight, unsignedShiftRight: return Level.shift;
         case add, subtract, concatenate: return Level.sum;

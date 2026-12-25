@@ -61,14 +61,9 @@ package Discarded discarded(Reading)(
     final switch (item.kind) with (Node.Kind) {
         case assign, prefixStep:
             return dropped(Use.effect);
-        case call: {
-            const result = dropped(Use.effect);
-            return reading.isPureCall(node)
-                ? Discarded(result.value, Use.call)
-                : result;
-        }
-        case name, slot, dot, moduleScope, instance: {
-            // It can call a function with no parentheses.
+        case call, name, slot, dot, moduleScope, instance: {
+            // A name can be a call of a function, and a call the literal of a
+            // struct.
             const start = reading.mark;
             const result = dropped(Use.useless);
             if (reading.isPureCall(node))

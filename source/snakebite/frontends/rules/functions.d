@@ -156,7 +156,7 @@ package Meaning functionMeaning(Lookup)(
         else {
             const facts = parameter.get.isRef
                 ? TypeFacts.pointer
-                : factsOf(elaboration.types, parameter.get.type);
+                : factsOf(elaboration, parameter.get.type);
             parameter.get.offset = result.frame.reserve(facts);
         }
         hasInoutParameter = hasInoutParameter
@@ -376,7 +376,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             elaboration.parameters[function_.firstParameter + i];
         const facts = parameter.isRef
             ? TypeFacts.pointer
-            : factsOf(elaboration.types, parameter.type);
+            : factsOf(*elaboration, parameter.type);
         reading.addDeclared(parameter.offset, facts.size);
         bindParameter(*elaboration, reading.source, parameter);
     }

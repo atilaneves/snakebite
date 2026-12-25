@@ -8,9 +8,12 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
 import snakebite.frontends.rules.expressions:
-    castRange, castTo, expression, lastOperand, operand;
+    anyOperand, castRange, castTo, expression;
+import snakebite.frontends.rules.equality: comparisonOfOthers;
 import snakebite.frontends.rules.operators:
-    BoolOperands, comparisonOf, foldedOperands, isComparison, operandsOf;
+    BoolOperands, comparisonOf, foldedOperands, isComparison, Operands,
+    operandsOf, unified, wordsOf;
+import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.types: commonType, factsOf;
 import snakebite.frontends.rules.value:
@@ -33,9 +36,17 @@ package struct Condition {
 }
 
 
+// The value of the condition at `node` as an integer, whose place stays when
+// more code is written.
+package Value conditionAt(Reading)(ref Reading reading, in NodeIndex node) {
+    const value = anyOperand(reading, node);
+    return reading.settled(asCondition(reading, value, node));
+}
+
+
 package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = reading.firstChild(node);
-    const value = lastOperand(reading, operand);
+    const value = conditionAt(reading, operand);
     checkCondition(reading, value);
     if (reading.isInvalid)
         return Value.init;
@@ -97,7 +108,7 @@ package Condition branchOn(Reading)(
     if (item.kind == Node.Kind.binary && item.operator.isComparison)
         return branchOnComparison(reading, node, jumpWhen, jumps);
 
-    const value = lastOperand(reading, node);
+    const value = conditionAt(reading, node);
     checkCondition(reading, value, place);
     if (reading.isInvalid)
         return Condition.init;
@@ -305,9 +316,16 @@ private Condition branchOnComparison(Reading)(
 
     const operator = reading.node(node).operator;
     // `auto`: a constant on the left goes to the right.
-    auto operands = operandsOf(reading, node, BoolOperands.kept);
+    auto operands = operandsOf(reading, node);
     if (reading.isInvalid)
         return Condition.init;
+    const words = wordsOf(reading, node, operands);
+    if (!words.isNull)
+        operands = words.get;
+    else if (!operands.areIntegers)
+        return branchOnOthers(reading, node, operands, jumpWhen, jumps);
+    else
+        operands = unified(reading, operands, BoolOperands.kept);
     if (operands.areConstant)
         return Condition.of(foldedOperands(reading, operator, operands));
 
@@ -338,6 +356,24 @@ private Condition branchOnComparison(Reading)(
 }
 
 
+// As `branchOn`, for a comparison of `operands` that are arrays or structs.
+private Condition branchOnOthers(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+    in bool jumpWhen,
+    ref CodeWriter.PendingJumps jumps,
+) {
+    const value = comparisonOfOthers(reading, node, operands);
+    if (!reading.isInvalid)
+        reading.addPending(
+            jumps,
+            reading.branch(jumpWhen, value.place, bool.sizeof),
+        );
+    return Condition.init;
+}
+
+
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const deciding = decidingValueOf(reading.node(node).kind);
@@ -354,13 +390,14 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const left = branchOnLeft(reading, node, end);
     // Reads the right operand, and converts it.
     Value rightValue() {
-        const value = expression(reading, rightNode);
+        const read = expression(reading, rightNode);
         // One that gives nothing makes the whole expression give nothing.
-        if (!reading.isInvalid && !value.isInteger)
+        if (!reading.isInvalid && !read.isUsable)
             reading.notImplemented(
                 rightNode,
-                "an operand of `&&` or `||` that is not an integer",
+                "an operand of `&&` or `||` that has no value",
             );
+        const value = asCondition(reading, read, rightNode);
         checkCondition(reading, value);
         return castTo(reading, value, BasicType.bool_);
     }

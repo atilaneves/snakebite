@@ -22,7 +22,7 @@ package Value folded(in Operator operator, in Value operand)
         case plus: return operand;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
-                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual, identical, notIdentical,
                 concatenate:
             internalFailure("this operator does not have one operand");
     }
@@ -84,8 +84,8 @@ in (left.basic == right.basic)
             const bits = type == BasicType.int_ ? cast(uint) a : a;
             return of(bits >> b);
         }
-        case equal: return of(a == b);
-        case notEqual: return of(a != b);
+        case equal, identical: return of(a == b);
+        case notEqual, notIdentical: return of(a != b);
         case lessThan:
             return of(isUnsigned ? a < b : cast(long) a < cast(long) b);
         case lessOrEqual:

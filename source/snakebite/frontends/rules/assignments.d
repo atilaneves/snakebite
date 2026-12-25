@@ -10,6 +10,7 @@ import snakebite.frontends.rules.expressions:
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
+import snakebite.frontends.rules.pointers: isPointer, moved;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: placeAt, unplaced;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
@@ -27,6 +28,7 @@ private Value targetOf(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.aggregates: hasFixedField;
     import std.conv: text;
 
     const item = reading.node(node);
@@ -75,6 +77,11 @@ private Value targetOf(Reading)(
                 | Qualifiers.inout_;
             if (!target.hasAddress || (target.type.qualifiers & constant))
                 break;
+            if (hasFixedField(reading.elaboration, target.type))
+                reading.notImplemented(
+                    node,
+                    "an assignment to a value with a field that is `const`",
+                );
             return target;
         }
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -98,17 +105,37 @@ private bool kindIsMember(in Node item) @safe @nogc nothrow pure {
 }
 
 
-// As `targetOf`, for an operator on integers.
-private Value integerTargetOf(Reading)(
+// As `targetOf`, for an operator on integers and pointers.
+private Value numberTargetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
     const target = targetOf(reading, node);
-    if (!reading.isInvalid && !target.isInteger)
+    if (!reading.isInvalid && !target.isInteger
+            && !isPointer(reading, target))
         reading.notImplemented(
             node,
             "an assignment with an operator to a value that is no integer",
         );
+    return target;
+}
+
+
+// Changes the pointer `target` with the operator at `node` and `index`.
+private Value movedTarget(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value target,
+    in Value index,
+) {
+    if (reading.isInvalid)
+        return Value.init;
+    const operator = reading.node(node).operator;
+    if (operator != Operator.add && operator != Operator.subtract)
+        return reading.invalid;
+    const value = moved(reading, node, operator, target, index);
+    reading.store(value, target.place);
+    reading.addEffect;
     return target;
 }
 
@@ -149,9 +176,13 @@ package Value compoundAssignment(Reading)(
 ) {
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const target = integerTargetOf(reading, parts.target);
+    const target = numberTargetOf(reading, parts.target);
     if (reading.isInvalid)
         return Value.init;
+    if (!target.isInteger) {
+        const index = lastOperand(reading, parts.value);
+        return movedTarget(reading, node, target, index);
+    }
     if (target.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
@@ -258,13 +289,18 @@ package Value step(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
-    const target = integerTargetOf(reading, reading.firstChild(node));
+    const target = numberTargetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
     if (target.basic == BasicType.bool_)
         return reading.invalid;
 
     const result = kept == Kept.oldValue ? reading.owned(target) : target;
+    if (!target.isInteger) {
+        const step = Value.ofConstant(/*constant*/ 1, BasicType.long_);
+        movedTarget(reading, node, target, step);
+        return result;
+    }
     const one = Value.ofConstant(/*constant*/ 1, target.basic);
     writeArithmetic(
         reading,

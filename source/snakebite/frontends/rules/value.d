@@ -146,6 +146,15 @@ package enum Owner : ubyte {
 }
 
 
+// The owner of what a value refers to that has parts that refer to storage of
+// `left` and of `right`.
+package Owner joined(in Owner left, in Owner right) @safe @nogc nothrow pure {
+    if (left == right || right == Owner.other)
+        return left;
+    return left == Owner.other ? right : Owner.unknown;
+}
+
+
 // What the rules know of an expression after they read it: its type, and
 // where its value is. No tree of the expression is kept.
 package(snakebite.frontends) struct Value {
@@ -184,6 +193,10 @@ package(snakebite.frontends) struct Value {
     // changes when that does, and no instruction may use the storage for
     // something else.
     package bool isShared;
+    // Whether the storage was made for this value alone, so that a variable
+    // can take it. This is the value of a literal with more than one part: D
+    // folds the constants of one.
+    package bool isNew;
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -239,6 +252,14 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // The value of a literal, whose storage at `place` has no other use.
+    package static Value ofNew(in size_t place, in Type type) {
+        // `auto`: it gets the storage.
+        auto value = ofPlace(place, type);
+        value.isNew = true;
+        return value;
+    }
+
     // The value of a variable or of an element, whose storage is at `place`.
     package static Value ofStorage(in size_t place, in Type type) {
         // `auto`: it gets the storage.
@@ -283,6 +304,7 @@ package(snakebite.frontends) struct Value {
         value._payload = place;
         value._location = Location.stored;
         value.isShared = false;
+        value.isNew = false;
         value.hasAddress = false;
         value.owner = Owner.other;
         return value;

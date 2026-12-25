@@ -1,0 +1,207 @@
+module snakebite.frontends.rules.pointers;
+
+
+private:
+
+
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.expressions: castTo;
+import snakebite.frontends.rules.operators:
+    Operands, writeArithmetic, writeCombination;
+import snakebite.frontends.rules.ranges: Range;
+import snakebite.frontends.rules.reading: unplaced;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType, Operator;
+
+
+package bool isPointer(Reading)(ref Reading reading, in Value value) {
+    return value.isUsable
+        && reading.elaboration.kindOf(value.type) == TypeTable.Kind.pointer;
+}
+
+
+package bool isPointerOrNull(Reading)(ref Reading reading, in Value value) {
+    return value.type.isAny(BasicType.null_) || isPointer(reading, value);
+}
+
+
+// The address that the pointer `value` is, as an integer.
+package Value asWord(in Value value) @safe @nogc nothrow pure {
+    if (value.isConstant)
+        return Value.ofConstant(/*constant*/ 0, BasicType.ulong_);
+    // `auto`: it gets the range.
+    auto word = value.reinterpreted(Type(BasicType.ulong_));
+    word.range = Range.of(BasicType.ulong_);
+    return word;
+}
+
+
+// `p + i`, `i + p`, `p - i` or `p - q`, at `node`.
+package Value pointerArithmetic(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    const operator = reading.node(node).operator;
+    const isLeft = isPointer(reading, operands.left);
+    const isRight = isPointer(reading, operands.right);
+    if (isLeft && isRight && operator == Operator.subtract)
+        return difference(reading, node, operands);
+    const isMove = operator == Operator.add
+        ? (isLeft && operands.right.isInteger)
+            || (isRight && operands.left.isInteger)
+        : operator == Operator.subtract && isLeft
+            && operands.right.isInteger;
+    if (!isMove)
+        reading.notImplemented(
+            node,
+            "an operator on a value that is not an integer",
+        );
+    return isLeft
+        ? moved(reading, node, operator, operands.left, operands.right)
+        : moved(reading, node, operator, operands.right, operands.left);
+}
+
+
+// The pointer `pointer` after the `operator`, `add` or `subtract`, with
+// `index`: it goes over that number of values.
+package Value moved(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operator operator,
+    in Value pointer,
+    in Value index,
+) {
+    // D has the range of a memory access to check in `@safe` code.
+    reading.findings.isSafe = false;
+    const offset = byteOffset(
+        reading,
+        index,
+        strideOf(reading, node, pointer.type),
+    );
+    writeArithmetic(
+        reading,
+        operator,
+        Operands(pointer.asWord, offset),
+        unplaced,
+    );
+    // `auto`: it gets the owner.
+    auto result = Value.ofResult(pointer.type);
+    result.points = pointer.points;
+    return result;
+}
+
+
+// The size of what a pointer of the type `type` points to, as D counts it:
+// one byte for `void`.
+private ulong strideOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.layouts: layoutOf;
+
+    return layoutOf(
+        reading.elaboration,
+        reading.source,
+        node,
+        reading.elaboration.nextOf(type),
+    ).size;
+}
+
+
+// The number of bytes of `index` values with `stride` bytes.
+private Value byteOffset(Reading)(
+    ref Reading reading,
+    in Value index,
+    in ulong stride,
+) {
+    const number = reading.settled(castTo(reading, index, BasicType.long_));
+    if (number.isConstant)
+        return Value.ofConstant(number.constant * stride, BasicType.ulong_);
+    // Not `auto`, which is `const` here: a multiplication changes it.
+    Value offset = number;
+    if (stride != 1) {
+        const size = Value.ofConstant(stride, BasicType.long_);
+        const factors = Operands(number, size);
+        writeArithmetic(reading, Operator.multiply, factors, unplaced);
+        offset = reading.settled(Value.ofResult(Type(BasicType.long_)));
+    }
+    return offset.reinterpreted(Type(BasicType.ulong_));
+}
+
+
+private Value difference(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    if (operands.left.type.unqualified != operands.right.type.unqualified
+            || operands.areConstant)
+        reading.notImplemented(node, "a difference of these pointers");
+    writeArithmetic(
+        reading,
+        Operator.subtract,
+        Operands(operands.left.asWord, operands.right.asWord),
+        unplaced,
+    );
+    const stride = strideOf(reading, node, operands.left.type);
+    const type = Type(BasicType.long_);
+    if (stride == 1)
+        return Value.ofResult(type);
+    if (stride == 0)
+        reading.notImplemented(node, "a difference of these pointers");
+    writeArithmetic(
+        reading,
+        Operator.divide,
+        Operands(
+            reading.settled(Value.ofResult(type)),
+            Value.ofConstant(stride, BasicType.long_),
+        ),
+        unplaced,
+    );
+    return Value.ofResult(type);
+}
+
+
+// The value `value` as a condition: a pointer is true when it is not null, and
+// a slice when it is not all zero. An integer is itself.
+package Value asCondition(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
+    import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+
+    if (reading.isInvalid || value.isInteger)
+        return value;
+    if (isPointerOrNull(reading, value))
+        return value.asWord;
+    const kind = reading.elaboration.kindOf(value.type);
+    if (kind != TypeTable.Kind.dynamicArray)
+        reading.notImplemented(node, "a condition of this type");
+    if (value.isConstant)
+        return value.asWord;
+    Value wordAt(in size_t offset) {
+        return Value.ofPlace(
+            CodeWriter.placeAfter(reading.placeOf(value), offset),
+            BasicType.ulong_,
+        );
+    }
+    const words =
+        Operands(wordAt(arrayLengthOffset), wordAt(arrayPointerOffset));
+    const isUnsigned = true;
+    writeCombination(
+        reading,
+        arithmeticHandler(Arithmetic.bitOr, isUnsigned),
+        words,
+        unplaced,
+    );
+    // `auto`: it gets what D knows of the expression.
+    auto result = Value.ofResult(Type(BasicType.ulong_));
+    result.assignment = value.assignment;
+    return result;
+}

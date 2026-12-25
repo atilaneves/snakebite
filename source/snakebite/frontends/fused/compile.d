@@ -149,7 +149,7 @@ private struct Compilation {
             const kind = elaboration.kindOf(parameter.type);
             const facts = parameter.isRef
                 ? TypeFacts.pointer
-                : factsOf(elaboration.types, parameter.type);
+                : factsOf(elaboration, parameter.type);
             argument =
                 HostCallLayout.Argument.of(parameter.offset, facts);
             // Nothing calls one from native code but `main`, which has none
@@ -166,7 +166,7 @@ private struct Compilation {
             ? TypeFacts.pointer
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
-                : factsOf(elaboration.types, type));
+                : factsOf(elaboration, type));
         writer.completeInto(
             function_.code,
             returnFacts,
@@ -188,23 +188,17 @@ private struct Compilation {
         return modules.spellingOf(syntax.identifierOf(name)).idup;
     }
 
-    // The address of a constant that has the low bytes of `bits` for each
-    // `elementSize` bytes.
-    package(snakebite.frontends) Address constant(
-        in ulong bits,
-        in size_t elementSize,
+    // The address of a constant with the layout `facts`, whose bytes `write`
+    // sets. They are zero before.
+    package(snakebite.frontends) Address constant(Write)(
         in TypeFacts facts,
+        scope Write write,
     ) {
         import snakebite.native.address: Target;
 
         // `auto`: it gets its bytes.
         auto placed = _module.reserveConstant(facts);
-        // The low bytes of the value come first in memory.
-        const(void)[] bytes = (&bits)[0 .. 1];
-        const numBytes =
-            bytes.length < elementSize ? bytes.length : elementSize;
-        for (size_t start = 0; start < facts.size; start += elementSize)
-            placed.bytes[start .. start + numBytes] = bytes[0 .. numBytes];
+        write(cast(ubyte[]) placed.bytes);
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
     }
 

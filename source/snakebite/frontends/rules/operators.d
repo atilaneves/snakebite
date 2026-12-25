@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    castRange, castTo, keptBefore, lastOperand, operand;
+    anyOperand, castRange, castTo, keptBefore, lastOperand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
@@ -17,6 +17,7 @@ import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, OperandParts, Operator;
+import std.typecons: nullable, Nullable;
 
 
 // The two operands of an operator.
@@ -34,6 +35,10 @@ package struct Operands {
     package bool areConstant() const @safe @nogc nothrow pure {
         return left.isConstant && right.isConstant;
     }
+
+    package bool areIntegers() const @safe @nogc nothrow pure {
+        return left.isInteger && right.isInteger;
+    }
 }
 
 
@@ -45,15 +50,11 @@ package enum BoolOperands {
 }
 
 
-// Reads the operands of the operator at `node` and converts them to one type.
-package Operands operandsOf(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in BoolOperands bools,
-) {
+// Reads the operands of the operator at `node`.
+package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!OperandParts(node);
-    const left = operand(reading, parts.left);
-    return unified(reading, operandsAfter(reading, left, parts.right), bools);
+    const left = anyOperand(reading, parts.left);
+    return operandsAfter(reading, left, parts.right);
 }
 
 
@@ -65,12 +66,13 @@ private Operands operandsAfter(Reading)(
 ) {
     Operands operands;
     operands.left = keptBefore(reading, left, right);
-    operands.right = lastOperand(reading, right);
+    operands.right = reading.settled(anyOperand(reading, right));
     return operands;
 }
 
 
-private Operands unified(Reading)(
+// The operands of an operator on integers, converted to one type.
+package Operands unified(Reading)(
     ref Reading reading,
     in Operands operands,
     in BoolOperands bools,
@@ -109,12 +111,16 @@ package Value binaryValue(Reading)(
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
     // `auto`: each operator is the left operand of the next one.
-    auto value = operand(reading, chain.operand);
+    auto value = anyOperand(reading, chain.operand);
     foreach (each; chain) {
         const right = reading.parts!OperandParts(each).right;
         const operands = operandsAfter(reading, value, right);
         if (reading.isInvalid)
             return Value.init;
+        if (!operands.areIntegers) {
+            value = resultOfOthers(reading, each, operands);
+            continue;
+        }
         value = resultOf(reading, reading.node(each).operator, operands);
         value = value.withQualifiersOf(reading.node(each).operator, operands);
     }
@@ -176,6 +182,63 @@ private Value resultOf(Reading)(
         case other:
             internalFailure("this operator does not have two operands");
     }
+}
+
+
+// The value of the operator at `node` on `operands`, one of which is not an
+// integer.
+private Value resultOfOthers(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.equality: comparisonOfOthers;
+    import snakebite.frontends.rules.pointers: pointerArithmetic;
+
+    const operator = reading.node(node).operator;
+    final switch (operator.familyOf) with (Family) {
+        case Family.arithmetic:
+            return pointerArithmetic(reading, node, operands);
+        case Family.comparison: {
+            const words = wordsOf(reading, node, operands);
+            return words.isNull
+                ? comparisonOfOthers(reading, node, operands)
+                : .comparison(reading, operator, words.get);
+        }
+        case Family.bitwise, Family.shift, Family.concatenation:
+            reading.notImplemented(
+                node,
+                "an operator on a value that is not an integer",
+            );
+        case other:
+            internalFailure("this operator does not have two operands");
+            return Value.init;
+    }
+}
+
+
+// The addresses that `operands` are, as integers, for the comparison at `node`,
+// or null when they are no pointers.
+package Nullable!Operands wordsOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    if (!isPointerOrNull(reading, operands.left)
+            || !isPointerOrNull(reading, operands.right))
+        return Nullable!Operands.init;
+    const left = operands.left.type;
+    const right = operands.right.type;
+    if (conversionOf(*elaboration, left, right) == Match.none
+            && conversionOf(*elaboration, right, left) == Match.none)
+        reading.notImplemented(node, "a comparison of these pointers");
+    return Operands(operands.left.asWord, operands.right.asWord).nullable;
 }
 
 
@@ -299,7 +362,7 @@ private imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
         case bitOr: return Arithmetic.bitOr;
         case bitXor: return Arithmetic.bitXor;
         case none, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
-                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual, identical, notIdentical,
                 negate, plus, complement, concatenate:
             internalFailure("this operator is not an arithmetic one");
     }
@@ -327,7 +390,7 @@ private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
         case shiftLeft, shiftRight, unsignedShiftRight:
             return Family.shift;
         case lessThan, lessOrEqual, greaterThan, greaterOrEqual, equal,
-                notEqual:
+                notEqual, identical, notIdentical:
             return Family.comparison;
         case concatenate:
             return Family.concatenation;
@@ -422,7 +485,7 @@ shiftOf(in Operator operator) @safe @nogc nothrow pure {
         case unsignedShiftRight: return ShiftPlan.Operator.unsignedRight;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, lessThan, lessOrEqual, greaterThan, greaterOrEqual,
-                equal, notEqual, negate, plus, complement, concatenate:
+                equal, notEqual, identical, notIdentical, negate, plus, complement, concatenate:
             internalFailure("this operator is not a shift");
     }
 }
@@ -456,8 +519,8 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
         case lessOrEqual: return Comparison.lessOrEqual;
         case greaterThan: return Comparison.greaterThan;
         case greaterOrEqual: return Comparison.greaterOrEqual;
-        case equal: return Comparison.equal;
-        case notEqual: return Comparison.notEqual;
+        case equal, identical: return Comparison.equal;
+        case notEqual, notIdentical: return Comparison.notEqual;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, shiftLeft, shiftRight, unsignedShiftRight, negate,
                 plus, complement, concatenate:

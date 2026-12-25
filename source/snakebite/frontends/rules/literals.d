@@ -1,0 +1,105 @@
+module snakebite.frontends.rules.literals;
+
+
+private:
+
+
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: joined, Owner, Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+
+
+// The value of `S(a, b)` at `node`, where `callee` is the node of `S`, the
+// struct or the union `type`: each argument gives a field its value, and the
+// fields after them get their initial values. The code makes the value at
+// `wanted` if that is a place.
+package Value structLiteral(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex callee,
+    in Type type,
+    in CodeWriter.Destination wanted,
+) {
+    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import std.range: walkLength;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const aggregate = demandFields(*elaboration, type);
+    // `auto`: a loop goes over it.
+    auto arguments = reading.source.childrenAfter(node, callee);
+    const numArguments = arguments.save.walkLength;
+    if (numArguments > aggregate.numFields)
+        return reading.invalid;
+    checkRunnable(reading, Value.ofInitial(type), node);
+    if (numArguments == 0)
+        return Value.ofInitial(type);
+    const isUnion =
+        elaboration.kindOf(type) == TypeTable.Kind.union_;
+    if (isUnion && numArguments > 1)
+        reading.notImplemented(node, "a union with a value for two fields");
+
+    const place = wanted.isNull
+        ? reading.reserveVariable(reading.factsOf(type))
+        : wanted.get;
+    if (!isFilled(reading, type, numArguments))
+        reading.store(Value.ofInitial(type), place);
+    // `auto`: it gets the owner of what the fields refer to.
+    auto result = Value.ofNew(place, type);
+    // Not `auto`, which is `const` here: it goes from each field to the next.
+    uint index = aggregate.first.value;
+    foreach (argument; arguments) {
+        const points = storeField(reading, type, index++, argument, place);
+        if (reading.isInvalid)
+            return Value.init;
+        result.points = result.points.joined(points);
+    }
+    return result;
+}
+
+
+// Whether the first `numGiven` fields of `type` have each byte of it. D makes
+// the other bytes zero.
+private bool isFilled(Reading)(
+    ref Reading reading,
+    in Type type,
+    in size_t numGiven,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const aggregate = elaboration.aggregateOf(type);
+    size_t numBytes;
+    foreach (index; aggregate.indices[0 .. numGiven])
+        numBytes += reading.factsOf(elaboration.fields[index].type).size;
+    return numBytes == aggregate.layout.size;
+}
+
+
+// Writes the value at `argument` to the field `index` of the value of `type`
+// at `place`. The result is the owner of what it refers to.
+private Owner storeField(Reading)(
+    ref Reading reading,
+    in Type type,
+    in uint index,
+    in NodeIndex argument,
+    in size_t place,
+) {
+    import snakebite.frontends.rules.aggregates: FieldIndex;
+    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.reading: placeAt;
+
+    const field = reading.elaboration.fields[FieldIndex(index)];
+    const target =
+        CodeWriter.placeAfter(place, cast(size_t) field.offset);
+    const fieldType =
+        reading.elaboration.qualified(field.type, type.qualifiers);
+    reading.wanted = placeAt(target);
+    const value = converted(reading, argument, fieldType);
+    if (reading.isInvalid)
+        return Owner.other;
+    reading.store(value, target);
+    return value.points;
+}

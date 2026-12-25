@@ -507,21 +507,39 @@ private void aggregate(ref Parser parser) @safe {
 }
 
 
-// A field with a type and a name only, or a member that this frontend does not
-// have.
+// Fields of one type, as in `int a, b = 2;`, or a member that this frontend
+// does not have.
 private void aggregateMember(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: startsType;
 
     if (parser.token == Token.Kind.end)
         return parser.fail;
-    const field = parser.open(Node.Kind.field);
-    if (parser.token.isName || startsType(parser.token)) {
-        parser.wholeType;
-        if (parser.token.isName && parser.peek == Token.Kind.semicolon) {
-            parser.plainName;
-            parser.advance;
-            return parser.close(field);
-        }
+    const start = parser.token.start;
+    // `auto`: each name gets a field.
+    auto field = parser.open(Node.Kind.field);
+    if (!parser.token.isName && !startsType(parser.token))
+        return missingInstead(parser, field, missingMember);
+    parser.wholeType;
+    while (true) {
+        const next = parser.peek;
+        const isField = parser.token.isName && (next == Token.Kind.semicolon
+            || next == Token.Kind.comma || next == Token.Kind.assign);
+        if (!isField)
+            return missingInstead(parser, field, missingMember);
+        parser.plainName;
+        if (!parser.accept(Token.Kind.assign))
+            parser.absent;
+        else if (parser.token == Keyword.void_)
+            return missingInstead(parser, field, missingMember);
+        else
+            parser.wholeAssignment;
+        parser.close(field);
+        if (!parser.accept(Token.Kind.comma))
+            return endOfDeclaration(parser);
+        field = parser.open(Node.Kind.field);
+        parser.typeAt(start);
     }
-    missingInstead(parser, field, "this member of a struct");
 }
+
+
+private enum missingMember = "this member of a struct";

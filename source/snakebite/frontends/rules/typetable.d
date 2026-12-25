@@ -5,7 +5,6 @@ private:
 
 
 import snakebite.frontends.syntax.numbers: Number;
-static import snakebite.frontends.syntax.representation;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
@@ -345,24 +344,6 @@ package(snakebite.frontends) struct TypeTable {
             || kindOf(type) == Kind.dynamicArray;
         // What it refers to has the qualifiers too.
         return isReference ? type.unqualified : type;
-    }
-
-    // Whether the rules for functions have values of `type`.
-    package bool isOfFunctions(in Type type) {
-        final switch (kindOf(type)) with (Kind) {
-            case basic:
-                return snakebite.frontends.syntax.representation
-                    .isOfFunctions(type.basic) && !type.isAny(BasicType.void_);
-            case pointer:
-                return true;
-            case dynamicArray:
-                return isOfFunctions(nextOf(type));
-            case staticArray:
-                return lengthOf(type) != 0 && isOfFunctions(nextOf(type));
-            case associativeArray, enum_, struct_, union_, functionLiteral,
-                    placeholder:
-                return false;
-        }
     }
 
     // The place of `entry`, which the table gets when it is new.

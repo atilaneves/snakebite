@@ -185,7 +185,7 @@ package Range rangeOf(
             case none, add, subtract, multiply, divide, modulo, bitAnd,
                     bitOr, bitXor, shiftLeft, shiftRight, unsignedShiftRight,
                     lessThan, lessOrEqual, greaterThan, greaterOrEqual,
-                    equal, notEqual, concatenate:
+                    equal, notEqual, identical, notIdentical, concatenate:
                 internalFailure("this operator does not have one operand");
         }
     }();
@@ -240,7 +240,7 @@ package Range rangeOf(
             case unsignedShiftRight:
                 return shiftedRight(left.castToUnsigned(maskOf(type)), right);
             case none, negate, plus, complement, lessThan, lessOrEqual,
-                    greaterThan, greaterOrEqual, equal, notEqual,
+                    greaterThan, greaterOrEqual, equal, notEqual, identical, notIdentical,
                     concatenate:
                 internalFailure("this operator does not have such a range");
         }

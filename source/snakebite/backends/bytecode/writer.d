@@ -487,6 +487,26 @@ package(snakebite) struct CodeWriter {
         emit(&opLogicalNot, place, unused, width);
     }
 
+    // Replaces the first byte at `left` with the answer whether the `size`
+    // bytes there and at `right` are equal.
+    package(snakebite) void compareBytes(
+        in size_t left,
+        in size_t right,
+        in size_t size,
+    ) {
+        emit(&opStaticArrayEqual, left, right, size);
+    }
+
+    // As above, for the elements of the slices at `left` and at `right`, which
+    // have `elementSize` bytes.
+    package(snakebite) void compareElements(
+        in size_t left,
+        in size_t right,
+        in size_t elementSize,
+    ) {
+        emit(&opArrayEqual, left, right, elementSize);
+    }
+
     // The place of the bytes at `displacement` after the ones at `place`.
     package(snakebite) static size_t placeAfter(
         in size_t place,
@@ -501,6 +521,14 @@ package(snakebite) struct CodeWriter {
         @safe @nogc nothrow pure
     {
         return indirectStorage(slot);
+    }
+
+    // Whether `place` is in the frame, and not at an address that the frame
+    // has.
+    package(snakebite) static bool isInFrame(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        return place.isFrameOperand;
     }
 
     // Writes the address of `place` to the frame at `destination`.

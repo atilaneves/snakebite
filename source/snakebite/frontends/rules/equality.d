@@ -1,0 +1,227 @@
+module snakebite.frontends.rules.equality;
+
+
+private:
+
+
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.aggregates: Aggregate, demandFields;
+import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.operators: Operands;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, Operator, Qualifiers;
+
+
+// The value of the comparison at `node` of `operands`, which are arrays or
+// structs.
+package Value comparisonOfOthers(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    const operator = reading.node(node).operator;
+    const isIdentity =
+        operator == Operator.identical || operator == Operator.notIdentical;
+    if (!isIdentity && operator != Operator.equal
+            && operator != Operator.notEqual)
+        reading.notImplemented(node, "an order of values that are no numbers");
+    const same = sameTypes(reading, node, operands);
+    if (reading.isInvalid)
+        return Value.init;
+    const place = isIdentity
+        ? bytesEqual(reading, same)
+        : partsEqual(reading, node, same);
+    if (operator == Operator.notEqual || operator == Operator.notIdentical)
+        reading.reduceToNot(place, bool.sizeof);
+    return Value.ofPlace(place, BasicType.bool_);
+}
+
+
+// The operands with one type, but for the qualifiers.
+private Operands sameTypes(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.entities: sliceOfArray;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const left = operands.left;
+    const right = operands.right;
+    const leftKind = elaboration.kindOf(left.type);
+    const rightKind = elaboration.kindOf(right.type);
+    if (leftKind == TypeTable.Kind.dynamicArray
+            && right.type.isAny(BasicType.null_))
+        return Operands(left, Value.ofInitial(left.type));
+    if (rightKind == TypeTable.Kind.dynamicArray
+            && left.type.isAny(BasicType.null_))
+        return Operands(Value.ofInitial(right.type), right);
+
+    enum all = cast(Qualifiers) (Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.shared_ | Qualifiers.inout_);
+    // An array can be compared with a slice.
+    const isMixed = (leftKind == TypeTable.Kind.staticArray
+            && rightKind == TypeTable.Kind.dynamicArray)
+        || (leftKind == TypeTable.Kind.dynamicArray
+            && rightKind == TypeTable.Kind.staticArray);
+    if (isMixed) {
+        const isLeft = leftKind == TypeTable.Kind.staticArray;
+        // The slice does not leave the function.
+        const isSafe = reading.findings.isSafe;
+        const sliced = Operands(
+            isLeft ? sliceOfArray(reading, left, node) : left,
+            isLeft ? right : sliceOfArray(reading, right, node),
+        );
+        reading.findings.isSafe = isSafe;
+        return sameTypes(reading, node, sliced);
+    }
+    const isSame = elaboration.without(left.type, all)
+        == elaboration.without(right.type, all);
+    const isKnown = leftKind == TypeTable.Kind.dynamicArray
+        || leftKind == TypeTable.Kind.staticArray || leftKind.isAggregate;
+    if (!isSame || !isKnown)
+        reading.notImplemented(node, "a comparison of these two types");
+    return operands;
+}
+
+
+// Compares each byte of the operands. The result is the place of a `bool`.
+private size_t bytesEqual(Reading)(
+    ref Reading reading,
+    in Operands operands,
+) {
+    // The instruction writes the result to the left operand.
+    const left = reading.owned(operands.left).place;
+    const size = reading.factsOf(operands.left.type).size;
+    reading.compareBytes(left, reading.placeOf(operands.right), size);
+    return left;
+}
+
+
+// Compares the operands as `==` does. The result is the place of a `bool`.
+private size_t partsEqual(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const type = operands.left.type;
+    const kind = elaboration.kindOf(type);
+    if (kind == TypeTable.Kind.dynamicArray) {
+        const element = elaboration.nextOf(type);
+        if (!isMemory(*elaboration, element))
+            reading.notImplemented(node, "a comparison of these elements");
+        const left = reading.owned(operands.left).place;
+        reading.compareElements(
+            left,
+            reading.placeOf(operands.right),
+            reading.factsOf(element).size,
+        );
+        return left;
+    }
+    if (kind == TypeTable.Kind.staticArray) {
+        if (!isMemory(*elaboration, elaboration.nextOf(type)))
+            reading.notImplemented(node, "a comparison of these elements");
+        return bytesEqual(reading, operands);
+    }
+    return needsParts(*elaboration, type)
+        ? fieldsEqual(reading, node, operands)
+        : bytesEqual(reading, operands);
+}
+
+
+// Whether dmd compares arrays with elements of `type` as bytes, and not with a
+// function of druntime.
+private bool isMemory(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.layouts: innermost;
+    import std.algorithm.searching: all;
+
+    const inner = innermost(elaboration.types, type);
+    final switch (elaboration.kindOf(inner)) with (TypeTable.Kind) {
+        case basic, pointer:
+            return true;
+        case struct_, union_:
+            return demandFields(elaboration, inner).indices.all!(
+                index => isMemory(elaboration, elaboration.fields[index].type)
+            );
+        case dynamicArray, staticArray, associativeArray, enum_,
+                functionLiteral, placeholder:
+            return false;
+    }
+}
+
+
+// Whether dmd compares two values of the aggregate `type` field by field, and
+// not as bytes.
+private bool needsParts(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.layouts: innermost;
+
+    const aggregate = demandFields(elaboration, type);
+    if (elaboration.kindOf(type) == TypeTable.Kind.union_
+            && aggregate.numFields != 1)
+        return false;
+    foreach (index; aggregate.indices) {
+        const field =
+            innermost(elaboration.types, elaboration.fields[index].type);
+        const kind = elaboration.kindOf(field);
+        const isIn = kind == TypeTable.Kind.dynamicArray
+            || (kind.isAggregate && needsParts(elaboration, field));
+        if (isIn)
+            return true;
+    }
+    return false;
+}
+
+
+// Compares each field, up to the first two that are not equal. The result is
+// the place of a `bool`.
+private size_t fieldsEqual(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const type = operands.left.type;
+    const left = reading.placeOf(operands.left);
+    const right = reading.placeOf(operands.right);
+    const result = reading.reserveVariable(
+        reading.factsOf(Type(BasicType.bool_)),
+    );
+    CodeWriter.PendingJumps end;
+    foreach (index; demandFields(*elaboration, type).indices) {
+        const field = elaboration.fields[index];
+        Value fieldAt(in size_t place) {
+            return Value.ofStorage(
+                CodeWriter.placeAfter(place, cast(size_t) field.offset),
+                field.type,
+            );
+        }
+        const each = Operands(fieldAt(left), fieldAt(right));
+        const kind = elaboration.kindOf(field.type);
+        const hasParts = kind == TypeTable.Kind.dynamicArray
+            || kind == TypeTable.Kind.staticArray || kind.isAggregate;
+        const place = hasParts
+            ? partsEqual(reading, node, each)
+            : bytesEqual(reading, each);
+        reading.copyValue(result, place, bool.sizeof);
+        const isEnd = false;
+        reading.addPending(
+            end,
+            reading.branch(isEnd, result, bool.sizeof),
+        );
+    }
+    reading.resolveHere(end);
+    return result;
+}

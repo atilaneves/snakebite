@@ -103,6 +103,9 @@ package(snakebite.frontends) enum Operator : ubyte {
     greaterOrEqual,
     equal,
     notEqual,
+    // `is` and `!is`.
+    identical,
+    notIdentical,
     concatenate,
     // Of one operand.
     negate,
@@ -671,6 +674,7 @@ package(snakebite.frontends) struct AggregateParts {
 package(snakebite.frontends) struct FieldParts {
     package(snakebite.frontends) NodeIndex type;
     package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex initializer; // can be absent
 }
 
 

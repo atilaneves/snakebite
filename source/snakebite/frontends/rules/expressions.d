@@ -32,6 +32,7 @@ package Value expression(Reading)(
 
     if (reading.isInvalid)
         return Value.init;
+    const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case integer:
@@ -59,7 +60,7 @@ package Value expression(Reading)(
         case cast_:
             return explicitCast(reading, node);
         case call:
-            return callValue(reading, node);
+            return callValue(reading, node, wanted);
         case comma:
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
@@ -68,10 +69,10 @@ package Value expression(Reading)(
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, slot, dot, index, slice, moduleScope, instance:
+        case name, slot, dot, index, slice, moduleScope, instance, addressOf,
+                dereference:
             return valueOf(reading, entityOf(reading, node), node);
-        case null_, otherLiteral, functionLiteral, missing, addressOf,
-                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
+        case null_, otherLiteral, functionLiteral, missing, arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
             return knownAt(reading, node);
 
@@ -325,6 +326,7 @@ private Value explicitCast(Reading)(
 ) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
 
     const parts = reading.parts!CastParts(node);
     const type = typeAt(reading.elaboration, reading.source, parts.type);
@@ -342,6 +344,14 @@ private Value explicitCast(Reading)(
         auto same = value.reinterpreted(type.get);
         same.isAddressUnknown = value.hasAddress;
         return same;
+    }
+    if (type.get.isAny(BasicType.bool_) && isPointerOrNull(reading, value))
+        return castTo(reading, value.asWord, BasicType.bool_);
+    if (isPointerOrNull(reading, value) && reading.elaboration
+            .kindOf(type.get) == TypeTable.Kind.pointer) {
+        // It says that the memory has values of another type.
+        reading.findings.isSafe = false;
+        return value.reinterpreted(type.get);
     }
     const isInteger =
         type.get.isBasic && type.get.basic.isOfFunctions;

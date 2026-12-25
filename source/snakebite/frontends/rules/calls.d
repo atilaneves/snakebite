@@ -4,6 +4,7 @@ module snakebite.frontends.rules.calls;
 private:
 
 
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration:
     CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
@@ -17,7 +18,16 @@ import std.typecons: nullable, Nullable;
 
 
 // The value of the call at `node`.
-package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
+//
+// A literal of a struct is made at `wanted` if that is a place.
+package Value callValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in CodeWriter.Destination wanted,
+) {
+    import snakebite.frontends.rules.literals: structLiteral;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
     const calleeNode = reading.firstChild(node);
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
@@ -31,6 +41,8 @@ package Value callValue(Reading)(ref Reading reading, in NodeIndex node) {
     const callee = calleeOf(reading, calleeNode);
     if (reading.isInvalid)
         return Value.init;
+    if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
+        return structLiteral(reading, node, calleeNode, callee.type, wanted);
     if (!readArguments(reading, node, calleeNode, firstCalled))
         return Value.init;
     return callOf(reading, node, callee, firstHeld, firstCalled);
@@ -352,7 +364,7 @@ private size_t writeCall(Reading)(
         return 0;
     else {
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
-        import snakebite.backends.bytecode.writer: CodeWriter, inWindow;
+        import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
 

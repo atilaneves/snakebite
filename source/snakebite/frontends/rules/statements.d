@@ -251,7 +251,9 @@ private void declareVariable(Reading)(
         value = initialOf(reading, type);
 
     const item = reading.node(node);
-    const place = reading.reserveVariable(reading.factsOf(type));
+    const place = value.isNew
+        ? value.place
+        : reading.reserveVariable(reading.factsOf(type));
     if (item.kind != Node.Kind.uninitialized)
         reading.store(value, place);
     // `auto`: it can get a value.
@@ -322,12 +324,12 @@ private Flow assertStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.expressions: operand;
+    import snakebite.frontends.rules.conditions: conditionAt;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
-    const value = operand(reading, parts.condition);
+    const value = conditionAt(reading, parts.condition);
     if (reading.isInvalid)
         return Flow.init;
     if (value.assignment != Assignment.none)

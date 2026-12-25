@@ -94,7 +94,7 @@ private bool isValid(Lookup)(
     in Scope scope_,
     in Declaration declaration,
 ) {
-    import snakebite.frontends.rules.aggregates: isInItself;
+    import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.declarations: hasValidParameters;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.names: moduleMeaningAt;
@@ -123,7 +123,7 @@ private bool isValid(Lookup)(
     if (kind == Node.Kind.enumType)
         return hasValidMembers(elaboration, meaning.type);
     return kind != Node.Kind.aggregate
-        || !isInItself(elaboration, meaning.type);
+        || isValidAggregate(elaboration, meaning.type);
 }
 
 
