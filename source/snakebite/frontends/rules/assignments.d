@@ -26,7 +26,6 @@ import snakebite.frontends.syntax.representation:
 // changes, or no value when D refuses the assignment.
 private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.aggregates: hasFixedField;
     import std.conv: text;
 
     const item = reading.node(node);
@@ -76,15 +75,8 @@ private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
                     node,
                     "an assignment to a member or to elements",
                 );
-            enum constant = Qualifiers.const_ | Qualifiers.immutable_
-                | Qualifiers.inout_;
-            if (!target.hasAddress || (target.type.qualifiers & constant))
+            if (!target.hasAddress || !canChange(reading, target.type, node))
                 break;
-            if (hasFixedField(*reading.elaboration, target.type))
-                reading.notImplemented(
-                    node,
-                    "an assignment to a value with a field that is `const`",
-                );
             return target;
         }
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -97,6 +89,28 @@ private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
             internalFailure(text(item.kind, " is not an expression"));
     }
     return reading.invalid;
+}
+
+
+// Whether the assignment at `node` can change a variable or an element of
+// `type`.
+package bool canChange(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: hasFixedField;
+
+    enum constant = Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.inout_;
+    if (type.qualifiers & constant)
+        return false;
+    if (hasFixedField(*reading.elaboration, type))
+        reading.notImplemented(
+            node,
+            "an assignment to a value with a field that is `const`",
+        );
+    return true;
 }
 
 

@@ -34,7 +34,7 @@ package Value comparisonOfOthers(Reading)(
     if (!isIdentity && operands.left.isText && operands.right.isText
             && operands.left.type == operands.right.type) {
         // dmd folds the comparison.
-        const isEqual = operands.left.constant == operands.right.constant;
+        const isEqual = operands.left.text == operands.right.text;
         return Value.ofConstant(
             isEqual == (operator == Operator.equal),
             BasicType.bool_,
@@ -104,18 +104,14 @@ private Operands sliced(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
-    import snakebite.frontends.rules.entities: sliceOfArray;
+    import snakebite.frontends.rules.arrays: innerSlice;
 
-    // The slices do not leave the function.
-    const isSafe = reading.findings.isSafe;
     Value slice(in Value value) {
         const isArray = reading.elaboration.kindOf(value.type)
             == TypeTable.Kind.staticArray;
-        return isArray ? sliceOfArray(reading, value, node) : value;
+        return isArray ? innerSlice(reading, value, node) : value;
     }
-    const result = Operands(slice(operands.left), slice(operands.right));
-    reading.findings.isSafe = isSafe;
-    return result;
+    return Operands(slice(operands.left), slice(operands.right));
 }
 
 

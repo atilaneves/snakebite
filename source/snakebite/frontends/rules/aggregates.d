@@ -46,10 +46,19 @@ package struct Aggregate {
         missing,
     }
 
-    // `inProgress` and `invalid` mean here that a value of the aggregate is
-    // in itself, in the first case perhaps.
+    // What the rules know of the layout.
+    package enum LayoutState : ubyte {
+        unread,
+        // Something measures the fields. A value of the aggregate that is one
+        // of them, or in one, is in itself.
+        inProgress,
+        known,
+        // A value of the aggregate is in itself, which D does not permit.
+        endless,
+    }
+
     package State state;
-    package State layoutState;
+    package LayoutState layoutState;
     // Whether the rules for functions have a value of each field.
     package bool isOfFunctions;
     package bool canHoldAddress;
@@ -220,7 +229,7 @@ package bool isValidAggregate(Lookup)(
     foreach (index; demandFields(elaboration, type).indices)
         if (!initialOf(elaboration, type, index).isValid)
             return false;
-    return measure(elaboration, type) != Aggregate.State.invalid;
+    return measure(elaboration, type) != Aggregate.LayoutState.endless;
 }
 
 

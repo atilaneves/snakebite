@@ -209,7 +209,7 @@ private Match ofAggregate(Lookup)(
     if (canQualify(from.qualifiers, to.qualifiers))
         return Match.qualifies;
     const aggregate = demandFields(elaboration, from);
-    if (measure(elaboration, from) == Aggregate.State.invalid)
+    if (measure(elaboration, from) == Aggregate.LayoutState.endless)
         return Match.none;
     const isUnion = elaboration.kindOf(from) == TypeTable.Kind.union_;
     // `auto`: each field can make it worse.

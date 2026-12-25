@@ -71,32 +71,21 @@ package Value elementsAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.aggregates: hasFixedField;
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.assignments: canChange;
     import snakebite.frontends.rules.order: heldBefore;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssignParts(node);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    // The slice of the target does not leave the expression.
-    const isSafe = reading.findings.isSafe;
-    const target = anyOperand(reading, parts.target);
-    reading.findings.isSafe = isSafe;
+    const target = sliceToAssign(reading, parts.target);
     if (reading.isInvalid)
         return Value.init;
     if (elaboration.kindOf(target.type) != TypeTable.Kind.dynamicArray)
         reading.notImplemented(node, "an assignment to this slice");
     const element = elaboration.nextOf(target.type);
-    enum constant = Qualifiers.const_ | Qualifiers.immutable_
-        | Qualifiers.inout_;
-    if (element.qualifiers & constant)
+    if (!canChange(reading, element, node))
         return reading.invalid;
-    if (hasFixedField(*elaboration, element))
-        reading.notImplemented(
-            node,
-            "an assignment to a value with a field that is `const`",
-        );
 
     const slice = heldBefore(reading, target, parts.value);
     assignElements(reading, slice, parts.value, node);
@@ -110,6 +99,16 @@ package Value elementsAssignment(Reading)(
 }
 
 
+// The slice at `node` whose elements get a value. It does not leave the
+// expression.
+private Value sliceToAssign(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    scope safety = reading.keepSafety;
+    return anyOperand(reading, node);
+}
+
+
 // Gives the elements of `slice` the value at `valueNode`.
 private void assignElements(Reading)(
     ref Reading reading,
@@ -117,7 +116,6 @@ private void assignElements(Reading)(
     in NodeIndex valueNode,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: sliceOfArray;
     import snakebite.frontends.rules.expressions: anyOperand;
 
     // `auto`: the rules change it.
@@ -145,12 +143,10 @@ private void assignElements(Reading)(
         return;
     }
 
-    const isSafe = reading.findings.isSafe;
-    const source =
-        elaboration.kindOf(value.type) == TypeTable.Kind.staticArray
-            ? sliceOfArray(reading, value, valueNode)
-            : asElements(reading, value, element, valueNode);
-    reading.findings.isSafe = isSafe;
+    const kind = elaboration.kindOf(value.type);
+    const source = kind == TypeTable.Kind.staticArray
+        ? innerSlice(reading, value, valueNode)
+        : asElements(reading, value, element, valueNode);
     if (reading.isInvalid)
         return;
     const from = elaboration.nextOf(source.type);
@@ -230,7 +226,6 @@ private Value literalAsElements(Reading)(
     in Type element,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: sliceOfArray;
     import std.range: walkLength;
 
     // `auto`: the rules change it.
@@ -246,10 +241,7 @@ private Value literalAsElements(Reading)(
     if (reading.isInvalid)
         return Value.init;
     literal.hasAddress = true;
-    const isSafe = reading.findings.isSafe;
-    const slice = sliceOfArray(reading, literal, node);
-    reading.findings.isSafe = isSafe;
-    return slice;
+    return innerSlice(reading, literal, node);
 }
 
 
@@ -361,16 +353,24 @@ private Value wholeSlice(Reading)(
     in Type type,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: sliceOfArray;
-
     // `auto`: it gets an address.
     auto target = array.reinterpreted(type);
     target.hasAddress = true;
-    const isSafe = reading.findings.isSafe;
-    const slice = sliceOfArray(reading, target, node);
-    // The slice does not leave the expression.
-    reading.findings.isSafe = isSafe;
-    return slice;
+    return innerSlice(reading, target, node);
+}
+
+
+// The static array `array` of the expression at `node` as a slice that does not
+// leave the expression.
+package Value innerSlice(Reading)(
+    ref Reading reading,
+    in Value array,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: sliceOfArray;
+
+    scope safety = reading.keepSafety;
+    return sliceOfArray(reading, array, node);
 }
 
 

@@ -647,8 +647,7 @@ private Match ofArgument(Lookup)(
         if (parameter.isNone || scope_.node(parameter).parameterUse.kind
                 != ParameterUse.Kind.value)
             scope_.notImplemented(node, "a value for this parameter");
-        const typeNode =
-            scope_.parts!TemplateParameterParts(parameter).type;
+        const typeNode = scope_.parts!TemplateParameterParts(parameter).type;
         const isSame = !parameters.areIn(typeNode)
             && typeAt(elaboration, scope_, typeNode)
                 == elaboration.valueOf(argument).type;

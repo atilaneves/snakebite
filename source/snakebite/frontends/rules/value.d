@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
 
 
@@ -183,10 +184,9 @@ package(snakebite.frontends) struct Value {
 
     // The bits of a constant, as `normalised` gives them, the storage operand
     // of a stored value, or the instruction that makes a result. For a constant
-    // of a type that is not an integer it is the number of a text, or 0 when
-    // the value is the initial one of the type. The rules copy a value for each
-    // operand, so this is no `SumType`: such a field makes D assign the whole
-    // value field by field and not as one block.
+    // of a type that is not an integer it is what `bitsOf` gives. The rules
+    // copy a value for each operand, so this is no `SumType`: such a field makes
+    // D assign the whole value field by field and not as one block.
     private ulong _payload;
     package Type type;
     // Whether an assignment can change the value and `ref` can refer to it.
@@ -252,17 +252,28 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
-    // The string constant of `type` whose text has the bits `bits`: see
-    // `Meanings.ofText`. A static array has the text itself.
-    package static Value ofText(in ulong bits, in Type type) {
+    // The string constant of `type` with the text at `text`, or the initial
+    // value of `type` for none. A static array has the text itself.
+    package static Value ofText(in TextIndex text, in Type type) {
+        import snakebite.frontends.rules.meanings: bitsOf;
+
         // `auto`: it gets the bits.
         auto value = ofInitial(type);
-        value._payload = bits;
+        value._payload = bitsOf(text);
         return value;
     }
 
     package bool isText() const {
         return isConstant && !type.isBasic && _payload != 0;
+    }
+
+    // The place of the text of a string constant.
+    package TextIndex text() const
+    in (isText)
+    {
+        import snakebite.frontends.rules.meanings: textOfBits;
+
+        return textOfBits(_payload);
     }
 
     package static Value ofPlace(in size_t place, in BasicType type) {

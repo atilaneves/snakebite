@@ -242,8 +242,7 @@ private Value behind(Reading)(
         ? Type(BasicType.noreturn_)
         : reading.elaboration.nextOf(pointer.type);
     // An address in other storage goes to the frame.
-    const isInFrame =
-        !pointer.isShared || CodeWriter.isInFrame(pointer.place);
+    const isInFrame = !pointer.isShared || CodeWriter.isInFrame(pointer.place);
     const slot = isInFrame
         ? reading.placeOf(pointer)
         : reading.owned(pointer).place;
@@ -283,11 +282,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     if (value.isConstant)
         reading.notImplemented(node, "the address of a constant variable");
     reading.findings.isSafe = false;
-    return addressAs(
-        reading,
-        value,
-        reading.elaboration.pointerTo(value.type),
-    );
+    return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
 }
 
 
@@ -714,10 +709,7 @@ private Value lengthOf(Reading)(
             BasicType.ulong_,
         );
     if (array.isText)
-        return Value.ofConstant(
-            reading.lengthOfText(array),
-            BasicType.ulong_,
-        );
+        return Value.ofConstant(reading.lengthOfText(array), BasicType.ulong_);
     const length = Value.ofPlace(
         CodeWriter.placeAfter(reading.placeOf(slice), arrayLengthOffset),
         BasicType.ulong_,

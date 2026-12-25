@@ -151,8 +151,7 @@ package void declaration(ref Parser parser) @safe {
         return localImport(parser);
     if (parser.token.isName && parser.peek == Token.Kind.assign)
         return aliasAssign(parser);
-    const isLocalEnum =
-        parser.token == Keyword.enum_ && startsEnumType(parser);
+    const isLocalEnum = parser.token == Keyword.enum_ && startsEnumType(parser);
     if (!isLocalEnum && knownDeclaration(parser))
         return;
 

@@ -126,8 +126,7 @@ private bool isTargetOfConstant(
     if (to == BasicType.char_ && isWide)
         return range.isUpTo(maxAscii);
     if (to == BasicType.wchar_ && from == BasicType.dchar_
-            && !range.isUpTo(maxBeforeSurrogates)
-            && range.isUpTo(maxSurrogate))
+            && !range.isUpTo(maxBeforeSurrogates) && range.isUpTo(maxSurrogate))
         return false;
     return range.fits(to)
         || (to.sizeOf >= int.sizeof && to.sizeOf >= from.sizeOf);

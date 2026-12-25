@@ -39,9 +39,8 @@ package Character characterOf(in char[] literal) @safe @nogc nothrow pure {
         const isWidest = rest.length > 1 && rest[1] == 'U';
         const escape = takeEscape(rest);
         const isAlone = rest.length == 0;
-        const type = isWide
-            ? BasicType.wchar_
-            : (isWidest ? BasicType.dchar_ : BasicType.char_);
+        const narrowType = isWide ? BasicType.wchar_ : BasicType.char_;
+        const type = isWidest ? BasicType.dchar_ : narrowType;
         return escape.finding == Finding.valid && !isAlone
             ? Character(Finding.invalid)
             : Character(escape.finding, type, escape.value);
@@ -51,13 +50,9 @@ package Character characterOf(in char[] literal) @safe @nogc nothrow pure {
         return Character(Finding.invalid);
     // As dmd, which takes a character from here on as a `dchar`.
     enum dchar firstWidest = 0xFFFE;
-    if (c.get < firstWidest)
-        return Character(
-            Finding.valid,
-            c.get.isAsciiCode ? BasicType.char_ : BasicType.wchar_,
-            c.get,
-        );
-    return Character(Finding.valid, BasicType.dchar_, c.get);
+    const narrowType = c.get.isAsciiCode ? BasicType.char_ : BasicType.wchar_;
+    const type = c.get < firstWidest ? narrowType : BasicType.dchar_;
+    return Character(Finding.valid, type, c.get);
 }
 
 
@@ -182,8 +177,7 @@ private Nullable!dchar takeCharacter(ref const(char)[] rest)
 
     size_t numUnits;
     const c = decodeFront!(Yes.useReplacementDchar)(rest, numUnits);
-    const isReplaced =
-        c == replacementDchar && numUnits != numReplacementUnits;
+    const isReplaced = c == replacementDchar && numUnits != numReplacementUnits;
     return isReplaced ? Nullable!dchar.init : Nullable!dchar(c);
 }
 
@@ -223,8 +217,7 @@ package Escape takeEscape(ref const(char)[] rest) @safe @nogc nothrow pure {
         return Escape(Finding.valid, values[known], /*isByte*/ true);
     }
     if (letter.isOctalDigit) {
-        const numDigits =
-            numDigitsOf(digits, octalBase, maxOctalDigits);
+        const numDigits = numDigitsOf(digits, octalBase, maxOctalDigits);
         const value = numberOf(digits[0 .. numDigits], octalBase);
         rest = digits[numDigits .. $];
         return value > char.max

@@ -91,16 +91,15 @@ private Layout ofAggregate(Lookup)(
     if (elaboration.isBeingRead(type))
         scope_.notImplemented(node, "a layout that depends on itself");
     demandFields(elaboration, type);
-    if (measure(elaboration, type) != Aggregate.State.known)
+    if (measure(elaboration, type) != Aggregate.LayoutState.known)
         scope_.notImplemented(node, "the layout of a type that is in itself");
     return elaboration.aggregateOf(type).layout;
 }
 
 
 // Finds the layout of the aggregate `type`, whose fields are known, and what
-// follows from it. The result is `known`, or `invalid` when a value of the
-// type is in itself, which D does not permit.
-package Aggregate.State measure(Lookup)(
+// follows from it. The result is `known` or `endless`.
+package Aggregate.LayoutState measure(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
@@ -108,12 +107,12 @@ package Aggregate.State measure(Lookup)(
     import std.algorithm.comparison: max;
 
     const state = elaboration.aggregateOf(type).layoutState;
-    if (state == Aggregate.State.inProgress)
-        return Aggregate.State.invalid;
-    if (state != Aggregate.State.unread)
+    if (state == Aggregate.LayoutState.inProgress)
+        return Aggregate.LayoutState.endless;
+    if (state != Aggregate.LayoutState.unread)
         return state;
 
-    elaboration.aggregateOf(type).layoutState = Aggregate.State.inProgress;
+    elaboration.aggregateOf(type).layoutState = Aggregate.LayoutState.inProgress;
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
     const node = elaboration.declaredType(type).node;
     const scope_ = elaboration.scopeOfDeclared(type);
@@ -137,9 +136,9 @@ package Aggregate.State measure(Lookup)(
         const inner = innermost(elaboration.types, field);
         if (elaboration.kindOf(inner).isAggregate) {
             demandFields(elaboration, inner);
-            if (measure(elaboration, inner) != Aggregate.State.known)
+            if (measure(elaboration, inner) != Aggregate.LayoutState.known)
                 return elaboration.aggregateOf(type).layoutState =
-                    Aggregate.State.invalid;
+                    Aggregate.LayoutState.endless;
         }
         const layout = layoutOf(elaboration, scope_, node, field);
         const offset = isUnion ? 0 : offsetAfter(end, layout.alignment);
@@ -158,7 +157,7 @@ package Aggregate.State measure(Lookup)(
     aggregate.isOfFunctions = isOfFunctions;
     aggregate.canHoldAddress = canHoldAddress;
     aggregate.hasFixedField = hasFixedField;
-    return aggregate.layoutState = Aggregate.State.known;
+    return aggregate.layoutState = Aggregate.LayoutState.known;
 }
 
 
@@ -215,7 +214,7 @@ package bool isOfFunctions(Lookup)(
                 && isOfFunctions(elaboration, elaboration.nextOf(type));
         case struct_, union_:
             return readFields(elaboration, type) == Aggregate.State.known
-                && measure(elaboration, type) == Aggregate.State.known
+                && measure(elaboration, type) == Aggregate.LayoutState.known
                 && elaboration.aggregateOf(type).isOfFunctions;
         case associativeArray, enum_, functionLiteral, placeholder:
             return false;
@@ -229,7 +228,7 @@ private bool isBeingMeasured(Lookup)(
 ) {
     return elaboration.kindOf(type).isAggregate
         && elaboration.aggregateOf(type).layoutState
-            == Aggregate.State.inProgress;
+            == Aggregate.LayoutState.inProgress;
 }
 
 
@@ -259,8 +258,7 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
             return facts;
         }
         case staticArray: {
-            const element =
-                .factsOf(elaboration, elaboration.nextOf(type));
+            const element = .factsOf(elaboration, elaboration.nextOf(type));
             const length = cast(size_t) elaboration.lengthOf(type);
             const TypeFacts facts = {
                 size: element.size * length,

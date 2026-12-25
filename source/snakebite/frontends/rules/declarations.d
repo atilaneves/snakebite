@@ -87,8 +87,8 @@ private Meaning declared(Lookup)(
             );
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_, dollar,
-                obsoleteType, typeKeyword, templateRecord, importedName,
+                continue_, slot, plainName, null_, otherLiteral, string_,
+                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, missing, variable, uninitialized,
                 compound, expression, if_, while_, do_, for_, return_, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,

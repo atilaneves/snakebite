@@ -8,7 +8,7 @@ import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    ModuleIndex, Number, TemplateIndex;
+    ModuleIndex, Number, TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.representation: BasicType;
 
 
@@ -177,6 +177,19 @@ package struct TypedValue {
 }
 
 
+// The bits of a constant of a type that is not an integer: the text of a string
+// constant, or 0 when it has no text and is the initial value of its type.
+package ulong bitsOf(in TextIndex text) @safe @nogc nothrow pure {
+    return text.isNone ? 0 : ulong(text.value) + 1;
+}
+
+
+// The text whose bits `bitsOf` gives, or none.
+package TextIndex textOfBits(in ulong bits) @safe @nogc nothrow pure {
+    return bits == 0 ? TextIndex.init : TextIndex(cast(uint) (bits - 1));
+}
+
+
 // Templates that one name declares in one scope.
 package struct Symbol {
     package ModuleIndex module_;
@@ -239,18 +252,22 @@ package struct Meanings {
         return _symbols[meaning.index];
     }
 
-    // The bits of a string value whose characters have the bytes of `text`.
-    // They are not zero: that is the value `null`.
-    package uint ofText(in char[] text) {
-        return _texts.intern(text) + 1;
+    // The place of the text of a string constant whose characters have the
+    // bytes of `text`.
+    package TextIndex ofText(in char[] text) {
+        return TextIndex(_texts.intern(text));
     }
 
-    // The text that `ofText` gave the bits `bits`. It stays where it is only
-    // until a new text is made.
-    package const(char)[] textOf(in ulong bits) const @nogc return
-    in (bits != 0)
+    // The text at `index`. It stays where it is only until a new text is made.
+    package const(char)[] textAt(in TextIndex index) const @nogc return
+    in (!index.isNone)
     {
-        return _texts[cast(uint) bits - 1];
+        return _texts[index.value];
+    }
+
+    // The place of the text at `left` with the one at `right` after it.
+    package TextIndex joined(in TextIndex left, in TextIndex right) {
+        return ofText(textAt(left) ~ textAt(right));
     }
 
     // The sequence of `items`, none of which is a sequence.

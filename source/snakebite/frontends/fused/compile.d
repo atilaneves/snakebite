@@ -51,7 +51,7 @@ private struct Compilation {
     import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.syntax.column: Column;
-    import snakebite.frontends.syntax.numbers: ModuleIndex, Number;
+    import snakebite.frontends.syntax.numbers: ModuleIndex, TextIndex;
     import snakebite.memory.arrays: Arrays;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
@@ -77,7 +77,6 @@ private struct Compilation {
     // The names of the source files that a check can print, or null.
     private Column!(Address, ModuleIndex) _fileNames;
     // The texts of the string literals that the functions use, or null.
-    private alias TextIndex = Number!"text";
     private Column!(Address, TextIndex) _texts;
 
     // The name of the source file of the program as the program sees it.
@@ -231,13 +230,12 @@ private struct Compilation {
         return keptText(_fileNames, module_, fileNameOf(module_));
     }
 
-    // The address of a copy of `text`, the text with the number `number` in
-    // the rules.
+    // The address of a copy of `text`, which the rules have at `index`.
     package(snakebite.frontends) Address textAddress(
-        in uint number,
+        in TextIndex index,
         in char[] text,
     ) {
-        return keptText(_texts, TextIndex(number), text);
+        return keptText(_texts, index, text);
     }
 
     // The address of the copy of `text` that `addresses` has, or gets, at

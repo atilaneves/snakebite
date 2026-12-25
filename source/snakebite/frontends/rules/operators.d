@@ -218,11 +218,8 @@ private Value resultOfOthers(Reading)(
             if (operands.left.isText && operands.right.isText
                     && operands.left.type == operands.right.type)
                 return Value.ofText(
-                    reading.elaboration.ofText(
-                        reading.elaboration.textOf(operands.left.constant)
-                            ~ reading.elaboration
-                                .textOf(operands.right.constant),
-                    ),
+                    reading.elaboration
+                        .joined(operands.left.text, operands.right.text),
                     operands.left.type,
                 );
             reading.notImplemented(node, "a `~` of arrays");
