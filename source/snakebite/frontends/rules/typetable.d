@@ -59,6 +59,7 @@ package struct Type {
         return type;
     }
 
+    pragma(inline, true)
     private TypeIndex index() const @safe @nogc nothrow pure {
         return TypeIndex(_bits >> numQualifierBits & indexMask);
     }
@@ -208,6 +209,8 @@ package(snakebite.frontends) struct TypeTable {
             _entries.put(Entry(Kind.basic));
     }
 
+    // The rules ask it for each operand.
+    pragma(inline, true)
     package(snakebite.frontends) Kind kindOf(in Type type) const @nogc {
         return type.isBasic ? Kind.basic : _entries[type.index]._kind;
     }
@@ -224,9 +227,12 @@ package(snakebite.frontends) struct TypeTable {
 
     // `type`, or the type of its values when it is an enum. The values of an
     // enum can be of another enum, and this goes on to a type that is none.
+    pragma(inline, true)
     package Type valuesOf(in Type type) {
-        if (kindOf(type) != Kind.enum_)
-            return type;
+        return kindOf(type) == Kind.enum_ ? valuesOfEnum(type) : type;
+    }
+
+    private Type valuesOfEnum(in Type type) {
         // `auto`: the loop changes it.
         auto values = nextOf(type);
         while (kindOf(values) == Kind.enum_)

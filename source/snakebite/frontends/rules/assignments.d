@@ -305,9 +305,13 @@ package Value compoundAssignment(Reading)(
     if (target.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
-    // The right operand comes first: its effects can change the target. Some
-    // operations on floating point values use the target from before it.
-    const before = canAssign(reading, parts.value)
+    // The right operand comes first: its effects can change the target. dmd
+    // takes a target that it promotes from before it, and most of these are a
+    // `float`. The type of the operation is not known yet.
+    bool canChange() {
+        return canAssign(reading, parts.value);
+    }
+    const before = target.basic == BasicType.float_ && canChange()
         ? reading.owned(target)
         : target;
     const value = target.basic == BasicType.bool_
@@ -319,6 +323,13 @@ package Value compoundAssignment(Reading)(
     if (target.isFloating || value.isFloating) {
         reading.addEffect;
         noteChange(reading, target);
+        // dmd and ldc do not agree on the value of the target here.
+        const isPromoted = !target.isFloating || value.basic > target.basic;
+        if (isPromoted && target.basic != BasicType.float_ && canChange)
+            reading.notImplemented(
+                node,
+                "an assignment that promotes a target that its step can change",
+            );
         return floatingAssignment(reading, operator, target, before, value);
     }
 

@@ -284,7 +284,9 @@ package Value knownValue(Lookup)(
 }
 
 
-// What the rules for expressions know of the constant `value`.
+// What the rules for expressions know of the constant `value`. Most are
+// integers, and an operand that is one needs no call for this.
+pragma(inline, true)
 package Value valueOfTyped(in TypedValue value) @safe @nogc nothrow pure {
     import snakebite.frontends.rules.meanings: textOfBits;
 

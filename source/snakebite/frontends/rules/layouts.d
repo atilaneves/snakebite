@@ -340,8 +340,22 @@ private bool isBeingMeasured(Lookup)(
 
 
 // The layout of a value of `type`, a type that the rules for functions have.
+// Most values are of a basic type.
+pragma(inline, true)
 package(snakebite.frontends)
 imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.types: factsOf;
+
+    return type.isBasic
+        ? type.basic.factsOf
+        : factsOfOther(elaboration, type);
+}
+
+
+private imported!"snakebite.native.value".TypeFacts factsOfOther(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
