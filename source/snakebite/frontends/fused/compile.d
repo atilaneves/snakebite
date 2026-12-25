@@ -279,6 +279,7 @@ private struct Compilation {
     private Validity addStartData(ref Elaboration!Compilation elaboration) {
         import snakebite.backends.bytecode.runner: StartFunction;
         import snakebite.frontends.rules.checks: mainOf;
+        import snakebite.frontends.rules.mangling: hasPlainSymbol;
         import snakebite.frontends.syntax.representation: BasicType;
         import snakebite.start.data: MainStart;
 
@@ -301,7 +302,13 @@ private struct Compilation {
         if (function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
+        if (function_.isElsewhere)
+            modules.syntaxOf(Modules.root)
+                .notImplementedAt(/*position*/ 0, "a `main` with no body");
+        const linkage =
+            elaboration.templateOf(function_.instance).attributes.linkage;
         _module.start.main = MainStart(
+            cLinkage: hasPlainSymbol(linkage),
             returnsVoid: isVoid,
             function_: new StartFunction(_runner, function_.code),
         );

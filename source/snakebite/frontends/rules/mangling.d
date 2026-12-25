@@ -36,10 +36,10 @@ package const(char)[] symbolOf(Lookup)(
     if (isInModule) {
         const scope_ = elaboration.scopeOf(function_.instance);
         const name = scope_.identifierOf(template_.name);
-        if (name == Identifiers.WellKnown.main_)
-            return "_Dmain";
         if (hasPlainSymbol(attributes.linkage))
             return elaboration.spellingOf(name);
+        if (name == Identifiers.WellKnown.main_)
+            return "_Dmain";
     }
     writer.put("_D");
     writer.functionName(function_.instance);
@@ -123,7 +123,9 @@ private Mangler!Lookup start(Lookup)(ref Elaboration!Lookup elaboration) {
 
 
 // Whether the symbol of a function of a module is its name.
-private bool hasPlainSymbol(in Linkage linkage) @safe @nogc nothrow pure {
+package(snakebite.frontends) bool hasPlainSymbol(in Linkage linkage)
+    @safe @nogc nothrow pure
+{
     final switch (linkage) with (Linkage) {
         case default_, d:
             return false;
