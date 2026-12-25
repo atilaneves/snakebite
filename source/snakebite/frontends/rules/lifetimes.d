@@ -317,14 +317,14 @@ private void callOwn(Reading)(
 
 
 // Which element of an array is the first one that something is done to.
-private enum Order {
+package enum Order {
     first,
     last,
 }
 
 
 // Does `each` to each element of the static array of `type` at `place`.
-private void eachElement(alias each, Reading)(
+package void eachElement(alias each, Reading)(
     ref Reading reading,
     in Type type,
     in size_t place,

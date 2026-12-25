@@ -102,9 +102,18 @@ private Entity ofMember(Reading)(
         .aggregateOf(value.get.type).has(meaning.field);
     if (isOwn)
         return Entity(fieldValue(reading, value.get, meaning.field, node));
-    if (!Reading.hasCode)
+    if (!Reading.hasCode || isInContext(reading))
         reading.notImplemented(node, "a field with no `this`");
     return Entity(reading.invalid);
+}
+
+
+// Whether the source of the reading is in a function of a struct whose values
+// have a context: it can use what is around the struct.
+package bool isInContext(Reading)(ref Reading reading) {
+    const this_ = thisValue(reading);
+    return !this_.isNull && !reading.elaboration
+        .aggregateOf(this_.get.type).contextFunction.isNone;
 }
 
 
@@ -395,6 +404,12 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
                 BasicType.ulong_,
             ));
         }
+    }
+    if (reading.source.identifierAt(parts.name)
+            == Identifiers.WellKnown.offsetof_) {
+        const offset = offsetOf(reading, parts.base);
+        if (!offset.isNull)
+            return Entity(offset.get);
     }
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
@@ -716,12 +731,48 @@ private Entity property(Reading)(
 }
 
 
+// The offset of the field `a.b` that the expression at `node` is, where `a` is a
+// type or a value, or null.
+private Nullable!Value offsetOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    if (reading.node(node).kind != Node.Kind.dot)
+        return Nullable!Value.init;
+    const parts = reading.parts!DotParts(node);
+    const start = reading.mark;
+    const base = entityOf(reading, parts.base);
+    // Nothing runs it: only its type counts.
+    reading.discardSince(start);
+    if (reading.isInvalid)
+        return Nullable!Value.init;
+    const type = base.isValue ? base.value.type : base.meaning.type;
+    const isKnown = (base.isValue || base.meaning.isType)
+        && reading.elaboration.kindOf(type).isAggregate;
+    if (!isKnown)
+        return Nullable!Value.init;
+    const name = reading.source.identifierAt(parts.name);
+    const field = memberIn(reading, type, name, node);
+    if (!field.isField)
+        return Nullable!Value.init;
+    layoutOf(reading.elaboration, reading.source, node, type);
+    return Nullable!Value(Value.ofConstant(
+        reading.elaboration.fields[field.field].offset,
+        BasicType.ulong_,
+    ));
+}
+
+
 // The value `a` when the expression at `node` is `a.tupleof`, the fields of a
 // value of a struct, or null.
 private Nullable!Value valueOfTupleof(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates: demandFields;
     import snakebite.frontends.rules.typetable: isAggregate;
 
     if (reading.node(node).kind != Node.Kind.dot)
@@ -739,8 +790,13 @@ private Nullable!Value valueOfTupleof(Reading)(
         return Nullable!Value.init;
     }
     const value = valueOf(reading, base, parts.base);
-    if (!reading.isInvalid
-            && !reading.elaboration.kindOf(value.type).isAggregate)
+    if (reading.isInvalid)
+        return Nullable!Value(value);
+    // dmd has the context of a value as a field here.
+    const isKnown = reading.elaboration.kindOf(value.type).isAggregate
+        && demandFields(reading.elaboration, value.type)
+            .contextFunction.isNone;
+    if (!isKnown)
         reading.notImplemented(node, "`.tupleof` of this value");
     return Nullable!Value(value);
 }

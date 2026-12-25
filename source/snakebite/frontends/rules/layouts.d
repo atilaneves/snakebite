@@ -127,7 +127,12 @@ package Aggregate.State measure(Lookup)(
     // `auto`: as `alignment`.
     auto hasPostblit =
         declares(elaboration, type, Identifiers.WellKnown.__postblit_);
-    bool canHoldAddress;
+    const isNested =
+        !elaboration.aggregateOf(type).contextFunction.isNone;
+    // Not `auto`, which is `const` here: a field can change it.
+    bool hasContext = isNested;
+    // Not `auto`, as `hasContext`.
+    bool canHoldAddress = isNested;
     bool hasFixedField;
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
     foreach (index; elaboration.aggregateOf(type).indices) {
@@ -141,6 +146,7 @@ package Aggregate.State measure(Lookup)(
             const own = elaboration.aggregateOf(inner);
             hasDestructor = hasDestructor || own.hasDestructor;
             hasPostblit = hasPostblit || own.hasPostblit;
+            hasContext = hasContext || own.hasContext;
         }
         const layout = layoutOf(elaboration, scope_, node, field);
         const offset = isUnion ? 0 : alignedUp(end, layout.alignment);
@@ -154,6 +160,12 @@ package Aggregate.State measure(Lookup)(
     }
     // `auto`: it gets what was found.
     auto aggregate = &elaboration.aggregateOf(type);
+    if (isNested) {
+        aggregate.contextOffset = alignedUp(end, size_t.alignof);
+        end = aggregate.contextOffset + size_t.sizeof;
+        alignment = max(alignment, size_t.alignof);
+    }
+    aggregate.hasContext = hasContext;
     // One with no fields has one byte.
     aggregate.layout = Layout(alignedUp(max(end, 1), alignment), alignment);
     // Nothing says which field of a union to copy or to destroy.

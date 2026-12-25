@@ -264,6 +264,7 @@ private void declareVariable(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
+    import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType;
 
@@ -320,6 +321,8 @@ private void declareVariable(Reading)(
         : reading.reserveVariable(reading.factsOf(type));
     if (item.kind != Node.Kind.uninitialized)
         construct(reading, value, place, node);
+    if (isInitial && item.kind != Node.Kind.uninitialized)
+        giveContexts(reading, type, place, node);
     endExpression(reading, reading.firstTemporary, node);
     if (!hasLifetime(reading, type)
             || !isReturnedVariable(reading, item.memberSlot, type))

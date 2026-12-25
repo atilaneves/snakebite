@@ -23,6 +23,8 @@ package Value structLiteral(Reading)(
     in CodeWriter.Destination wanted,
 ) {
     import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.contexts:
+        giveContext, giveContexts, hasContext;
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.searching: any;
@@ -37,7 +39,7 @@ package Value structLiteral(Reading)(
     if (numArguments > aggregate.numFields)
         return reading.invalid;
     checkRunnable(reading, Value.ofInitial(type), node);
-    if (numArguments == 0)
+    if (numArguments == 0 && !hasContext(reading, type))
         return Value.ofInitial(type);
     const isUnion =
         elaboration.kindOf(type) == TypeTable.Kind.union_;
@@ -51,6 +53,14 @@ package Value structLiteral(Reading)(
         : wanted.get;
     if (isNamed || !isFilled(reading, type, numArguments))
         reading.store(Value.ofInitial(type), place);
+    if (numArguments == 0)
+        giveContexts(reading, type, place, node);
+    else if (numArguments == aggregate.numFields)
+        giveContext(reading, type, place, node);
+    else if (hasContext(reading, type)) {
+        // dmd gives the fields with no value in the text their context.
+        giveContexts(reading, type, place, node);
+    }
     // `auto`: it gets the owner of what the fields refer to.
     auto result = Value.ofNew(place, type);
     result.isLiteral = true;

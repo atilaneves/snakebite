@@ -107,13 +107,20 @@ private Value constructed(Reading)(
     in CodeWriter.Destination wanted,
 ) {
     import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.contexts: hasContext;
     import snakebite.frontends.rules.expressions: checkRunnable;
 
     checkRunnable(reading, Value.ofInitial(type), node);
-    if (reading.source.childrenAfter(node, calleeNode).empty)
+    if (reading.source.childrenAfter(node, calleeNode).empty) {
+        if (hasContext(reading, type))
+            reading.notImplemented(
+                node,
+                "this value of a struct with a constructor in a function",
+            );
         return hasDefault(reading.elaboration, type)
             ? Value.ofInitial(type)
             : reading.invalid;
+    }
     return constructedWith(
         reading,
         node,
@@ -164,6 +171,8 @@ private Value constructedWith(Reading, PutArguments)(
     in CodeWriter.Destination wanted,
     scope PutArguments putArguments,
 ) {
+    import snakebite.frontends.rules.contexts: giveContexts;
+
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
     const receiverType =
@@ -172,6 +181,7 @@ private Value constructedWith(Reading, PutArguments)(
         ? reading.reserveVariable(reading.factsOf(type))
         : wanted.get;
     reading.store(Value.ofInitial(type), place);
+    giveContexts(reading, type, place, node);
     const firstCalled = elaboration.callArguments.length;
     const called = Callee(constructor, HasReceiver.yes);
     elaboration.callArguments
@@ -306,7 +316,7 @@ private Nullable!Value receiverFor(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: aggregateOfMembers;
-    import snakebite.frontends.rules.entities: thisValue;
+    import snakebite.frontends.rules.entities: isInContext, thisValue;
     import snakebite.frontends.rules.meanings: InstanceIndex;
     import snakebite.frontends.rules.withs: subjectFor;
 
@@ -336,6 +346,12 @@ private Nullable!Value receiverFor(Reading)(
     const this_ = thisValue(reading);
     const isOwn =
         !this_.isNull && this_.get.type.unqualified == type.get;
+    const isPlainName = reading.node(name).kind != Node.Kind.dot;
+    if (!isOwn && isPlainName && isInContext(reading))
+        reading.notImplemented(
+            node,
+            "a member of the struct around a function in a struct",
+        );
     return isOwn ? this_ : Nullable!Value.init;
 }
 

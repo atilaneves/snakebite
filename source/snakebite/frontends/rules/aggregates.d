@@ -50,6 +50,12 @@ package struct Aggregate {
     package bool canHoldAddress;
     // Whether D permits no assignment to a field, or to a part of one.
     package bool hasFixedField;
+    // The function whose frame a value has the address of, its context, or none.
+    // The address is after the fields.
+    package InstanceIndex contextFunction;
+    package ulong contextOffset;
+    // Whether a value has a context, its own or one of a field.
+    package bool hasContext;
     // Whether the end of a value runs a function, its own or one of a field.
     package bool hasDestructor;
     // Whether a copy of a value does.
@@ -172,7 +178,8 @@ package Aggregate.State readFields(Lookup)(
     const missing = missingMember(scope_, body_);
     if (!missing.isNone)
         return ended(Aggregate.State.missing, missing);
-    checkContext(elaboration, type);
+    elaboration.aggregateOf(type).contextFunction =
+        contextFunctionOf(elaboration, type);
 
     elaboration.aggregateOf(type).state = Aggregate.State.inProgress;
     // The type of a field can ask for the fields of another aggregate, and
@@ -210,28 +217,56 @@ package Aggregate.State readFields(Lookup)(
 }
 
 
-// Stops at a struct whose values have the address of the frame of the function
-// around it: D gives them one when the struct has a function that is not
-// `static` and is not `static` itself.
-private void checkContext(Lookup)(
+// The function around the struct `type` if D gives the values of the struct the
+// address of its frame, or none: the struct has a function that is not `static`
+// and is not `static` itself.
+private InstanceIndex contextFunctionOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.syntax.representation: TemplateParts;
-
     const scope_ = elaboration.scopeOfMembers(type);
     const outer = elaboration.instance(scope_.instance).outer;
     if (outer.isNone || !elaboration.templateOf(outer).isFunction
             || elaboration.templateOf(scope_.instance).attributes.isStatic
             || elaboration.kindOf(type) == TypeTable.Kind.union_)
-        return;
-    foreach (node; scope_.tree(bodyOfMembers(elaboration, type)))
-        if (node.kind == Node.Kind.templateRecord
-                && !scope_.template_(node.template_).thisSlot.isNone)
-            scope_.notImplemented(
-                elaboration.declaredType(type).node,
-                "a struct with a function in a function",
-            );
+        return InstanceIndex.init;
+    return hasFunctionWithThis(
+        elaboration,
+        scope_,
+        bodyOfMembers(elaboration, type),
+    )
+        ? outer
+        : InstanceIndex.init;
+}
+
+
+// Whether the declarations at `body_` of a struct have a function that is
+// called on a value.
+private bool hasFunctionWithThis(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex body_,
+) {
+    import snakebite.frontends.syntax.representation: TemplateParts;
+
+    foreach (member; scope_.children(body_)) {
+        const kind = scope_.node(member).kind;
+        // What the condition says can depend on the fields.
+        if (kind == Node.Kind.staticIf)
+            foreach (node; scope_.tree(member))
+                if (node.kind == Node.Kind.templateRecord
+                        && !scope_.template_(node.template_).thisSlot.isNone)
+                    scope_.notImplemented(
+                        member,
+                        "a function in a `static if` of a struct in a function",
+                    );
+        if (kind != Node.Kind.template_)
+            continue;
+        const record = scope_.parts!TemplateParts(member).record;
+        if (!scope_.template_(scope_.node(record).template_).thisSlot.isNone)
+            return true;
+    }
+    return false;
 }
 
 

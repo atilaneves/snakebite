@@ -534,8 +534,9 @@ private void aggregate(ref Parser parser, in IsStatic isStatic) @safe {
     }
     parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
-    members(parser, isStatic);
+    // The members can use the name.
     setSlot(parser, aggregate, name);
+    members(parser, isStatic);
     parser.close(aggregate);
 }
 

@@ -214,6 +214,9 @@ private Match ofAggregate(Lookup)(
     const aggregate = demandFields(elaboration, from);
     if (measure(elaboration, from) == Aggregate.State.invalid)
         return Match.none;
+    // The context is a pointer to what is not `const`.
+    if (!aggregate.contextFunction.isNone)
+        return Match.none;
     const isUnion = elaboration.kindOf(from) == TypeTable.Kind.union_;
     // `auto`: each field can make it worse.
     auto result = Match.qualifies;

@@ -148,6 +148,12 @@ package Meaning ofType(Lookup)(
         case tupleof_.value:
             if (!kind.isAggregate)
                 break;
+            // dmd has the context as a field here.
+            if (!demandFields(elaboration, type).contextFunction.isNone)
+                scope_.notImplemented(
+                    node,
+                    "`.tupleof` of a struct with a function in a function",
+                );
             foreach (index; demandFields(elaboration, type).indices)
                 elaboration.hold(Meaning(index));
             {
