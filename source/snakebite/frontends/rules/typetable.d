@@ -47,6 +47,7 @@ package struct Type {
         return type;
     }
 
+    pragma(inline, true)
     private TypeIndex index() const @safe @nogc nothrow pure {
         return TypeIndex(_bits >> numQualifierBits);
     }

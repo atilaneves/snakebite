@@ -351,6 +351,8 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // Each value asks it, so there is no call for it.
+    pragma(inline, true)
     private static Range rangeOf(in Type type) {
         return type.isBasic && type.basic.isOfFunctions
             ? Range.of(type.basic)

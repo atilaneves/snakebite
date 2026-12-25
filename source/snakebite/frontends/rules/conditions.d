@@ -763,11 +763,12 @@ private Value chosenArm(Reading)(
         other = expression(reading, takesFirst ? parts.second : parts.first);
     });
     joinPaths(reading, setInChosen);
-    if (hasLifetime(reading, chosen.type) || hasLifetime(reading, other.type))
-        reading.notImplemented(parts.first, conditionalOfLives);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     if (!chosen.isInteger || !other.isInteger) {
+        if (hasLifetime(reading, chosen.type)
+                || hasLifetime(reading, other.type))
+            reading.notImplemented(parts.first, conditionalOfLives);
         const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, chosen, other, parts.first);

@@ -161,8 +161,11 @@ package struct Instances {
     ) const @nogc {
         return _index.find(
             hash,
-            (in RequestIndex index) => _requests[index]._symbol == symbol
-                && argumentsOf(index) == arguments,
+            (in RequestIndex index) {
+                pragma(inline, true);
+                return _requests[index]._symbol == symbol
+                    && argumentsOf(index) == arguments;
+            },
         );
     }
 

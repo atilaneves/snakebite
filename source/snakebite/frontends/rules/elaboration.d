@@ -345,6 +345,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
 
+    // The rules make a scope for each member that they look up.
+    pragma(inline, true)
     package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
@@ -358,6 +360,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // The template of the instance `index`.
+    // It is two reads, so there is no call for it.
+    pragma(inline, true)
     package ref const(Template) templateOf(in InstanceIndex index) {
         const item = &_instances.instance(index);
         return scopeOf(item.module_).template_(item.template_);
