@@ -37,7 +37,7 @@ package Meaning moduleDeclaration(Lookup)(
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
                 foreachForm, variableRecord, variable, uninitialized, compound,
                 expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
@@ -100,7 +100,7 @@ private Meaning declared(Lookup)(
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
                 foreachForm, variableRecord, namedArgument, with_, missing,
                 variable, uninitialized, compound, expression, if_, while_, do_,
@@ -281,7 +281,7 @@ package bool declareOne(Lookup)(
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
                 variableRecord, variable, uninitialized, compound, expression,
                 if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,

@@ -9,7 +9,8 @@ import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: TextIndex;
-import snakebite.frontends.syntax.representation: isOfFunctions;
+import snakebite.frontends.syntax.representation:
+    BasicType, isFloating, isIntegerOrVoid;
 
 
 // Writes the constant `value`, of a type that the rules for functions have, to
@@ -21,6 +22,8 @@ package void writeConstant(Lookup)(
 ) {
     if (value.isInteger)
         writeWord(value.constant, bytes);
+    else if (value.isFloating)
+        writeFloating(elaboration.realOf(value.constant), value.basic, bytes);
     else if (value.isText)
         writeText(elaboration, value.text, value.type, bytes);
     else
@@ -42,7 +45,9 @@ package void writeInitial(Lookup)(
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            return writeWord(type.initialBits, bytes);
+            return type.basic.isFloating
+                ? writeFloating(real.nan, type.basic, bytes)
+                : writeWord(type.initialBits, bytes);
         case pointer, dynamicArray:
             return;
         case staticArray: {
@@ -72,6 +77,7 @@ private void writeFields(Lookup)(
     scope ubyte[] bytes,
 ) {
     import snakebite.frontends.rules.aggregates: initialOf;
+    import snakebite.frontends.rules.checking: valueOfTyped;
     import snakebite.frontends.rules.layouts: factsOf;
 
     foreach (index; elaboration.aggregateOf(type).indices) {
@@ -80,8 +86,12 @@ private void writeFields(Lookup)(
         const offset = cast(size_t) field.offset;
         const end = offset + factsOf(elaboration, field.type).size;
         const text = initialText(elaboration, field.type, initial);
-        if (field.type.basicOfValues.isOfFunctions && initial.isValue)
-            writeWord(elaboration.valueOf(initial).bits, bytes[offset .. end]);
+        const basic = field.type.basicOfValues;
+        const isNumber = basic.isIntegerOrVoid || basic.isFloating;
+        if (isNumber && initial.isValue) {
+            const value = valueOfTyped(elaboration.valueOf(initial));
+            writeConstant(elaboration, value, bytes[offset .. end]);
+        }
         else if (!text.isNone)
             writeText(elaboration, text, field.type, bytes[offset .. end]);
         else
@@ -102,7 +112,8 @@ private TextIndex initialText(Lookup)(
 ) {
     import snakebite.frontends.rules.meanings: textOfBits;
 
-    return initial.isValue && !type.basicOfValues.isOfFunctions
+    const basic = type.basicOfValues;
+    return initial.isValue && !basic.isIntegerOrVoid && !basic.isFloating
         ? textOfBits(elaboration.valueOf(initial).bits)
         : TextIndex.init;
 }
@@ -129,6 +140,38 @@ private void writeText(Lookup)(
     writeWord(text.length / size, wordAt(bytes, arrayLengthOffset));
     const address = elaboration.addressOfText(index);
     writeWord(address.word, wordAt(bytes, arrayPointerOffset));
+}
+
+
+// Writes `value` as one of the floating point type `type` to `bytes`, which are
+// zero.
+private void writeFloating(
+    in real value,
+    in BasicType type,
+    scope ubyte[] bytes,
+) @safe @nogc nothrow pure {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.syntax.reals: RealBits;
+
+    // The same bytes as a value of this type.
+    static union Bits(T, Word) {
+        private T value;
+        private Word word;
+    }
+    switch (type) with (BasicType) {
+        case float_:
+            const Bits!(float, uint) bits = { value: value };
+            return writeWord(bits.word, bytes);
+        case double_:
+            const Bits!(double, ulong) bits = { value: value };
+            return writeWord(bits.word, bytes);
+        case real_:
+            const bits = RealBits.of(value);
+            writeWord(bits.fraction, bytes[0 .. ulong.sizeof]);
+            return writeWord(bits.signAndExponent, bytes[ulong.sizeof .. $]);
+        default:
+            internalFailure("this type is no floating point type");
+    }
 }
 
 

@@ -20,7 +20,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ForeachParts, isOfFunctions, Node, Operator, ParameterParts,
+    BasicType, ForeachParts, isIntegerOrVoid, Node, Operator, ParameterParts,
     Qualifiers;
 import std.typecons: Nullable, nullable;
 
@@ -266,7 +266,7 @@ private Type typeOfNumbers(Reading)(
         return elaboration.qualified(first.type, qualifiers.get);
     }
     const type = typeAt(*elaboration, reading.source, typeNode);
-    if (type.isNull || !type.get.basicOfValues.isOfFunctions
+    if (type.isNull || !type.get.basicOfValues.isIntegerOrVoid
             || type.get.isAny(BasicType.void_)) {
         if (!type.isNull)
             reading.notImplemented(typeNode, "this type of a loop variable");
@@ -552,7 +552,7 @@ private Type typeOfIndex(Reading)(
         return elaboration
             .qualified(Type(BasicType.ulong_), qualifiers.get);
     const type = typeAt(*elaboration, reading.source, typeNode);
-    if (type.isNull || !type.get.basicOfValues.isOfFunctions
+    if (type.isNull || !type.get.basicOfValues.isIntegerOrVoid
             || type.get.isAny(BasicType.void_)) {
         reading.invalid;
         return Type(BasicType.void_);

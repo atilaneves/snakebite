@@ -6,11 +6,12 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
+import snakebite.frontends.rules.typeconversions: isArithmetic;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, Children;
+import snakebite.frontends.syntax.representation:
+    BasicType, Children, isFloating;
 import std.typecons: nullable, Nullable;
 
 

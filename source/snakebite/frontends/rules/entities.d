@@ -82,7 +82,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 return Entity(call.get);
             goto case;
         }
-        case name, slot, moduleScope, null_, otherLiteral, string_,
+        case name, slot, moduleScope, null_, floating_, string_,
                 functionLiteral, missing, arrayLiteral, is_, traits, basicType,
                 obsoleteType, qualified, pointer, typeof_, vector,
                 namedArgument:
@@ -168,12 +168,14 @@ package Nullable!Value thisValue(Reading)(ref Reading reading) {
 
 // The value of the variable or the parameter that `meaning` is.
 private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.meanings: TypedValue;
+
     const local = reading.elaboration.locals[meaning.local];
     if (!local.constant.isNull) {
         // `auto`: it gets what D knows of the variable.
         auto constant =
-            Value.ofConstant(local.constant.get, local.type.basicOfValues);
-        constant.type = local.type;
+            valueOfTyped(TypedValue(local.type, local.constant.get));
         constant.hasAddress = true;
         constant.owner = Owner.function_;
         return constant;

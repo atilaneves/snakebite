@@ -68,6 +68,10 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const own = anyOperand(reading, parts.condition);
     if (reading.isInvalid)
         return Flow.init;
+    if (own.isFloating) {
+        reading.invalid;
+        return Flow.init;
+    }
     if (!own.isInteger || own.type.isAny(BasicType.void_))
         reading.notImplemented(
             parts.condition,

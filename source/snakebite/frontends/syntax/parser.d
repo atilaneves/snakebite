@@ -351,7 +351,6 @@ package(snakebite.frontends) struct Parser {
         with (Token.Kind) switch (token.kind) {
             case foreignIdentifier:
                 missing("an identifier with a character that is not ASCII");
-            case floating: missing("a floating point literal");
             case character: missing("a character literal");
             case string_: missing("a string literal");
             case at_: missing("an attribute");
@@ -1605,8 +1604,7 @@ package(snakebite.frontends) struct Parser {
                 return;
 
             case floating:
-                addLeaf(Node.Kind.otherLiteral);
-                return;
+                return floatingLiteral;
 
             case character:
                 return characterLiteral;
@@ -1664,6 +1662,17 @@ package(snakebite.frontends) struct Parser {
             return;
         const literal = _syntax.addLiteral(character.value);
         _nodes.add(Node.ofInteger(character.type, literal), token.start);
+        advance;
+    }
+
+    private void floatingLiteral() {
+        import snakebite.frontends.syntax.reals: realOf;
+
+        const value = realOf(_syntax.textOf(token), token.type);
+        if (value.isNull)
+            return fail;
+        const literal = _syntax.addLiteral(value.get);
+        _nodes.add(Node.ofFloating(token.type, literal), token.start);
         advance;
     }
 

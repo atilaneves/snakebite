@@ -14,7 +14,7 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isOfFunctions, Node, Qualifiers, StaticVariableParts,
+    BasicType, isFloating, isIntegerOrVoid, Node, Qualifiers, StaticVariableParts,
     VariableRecord;
 import snakebite.native.address: Address;
 
@@ -308,11 +308,12 @@ package Value variableValue(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const variable = elaboration.variableAt(index);
-    const isInteger = variable.type.basicOfValues.isOfFunctions;
+    const basic = variable.type.basicOfValues;
+    const isNumber = basic.isIntegerOrVoid || basic.isFloating;
     // D reads a string for its text only where it needs a constant.
     const isText = !Reading.hasCode && reading.function_.isNone
         && isOfCharacters(elaboration.types, variable.type);
-    const isKnown = variable.isFixed && (isInteger || isText)
+    const isKnown = variable.isFixed && (isNumber || isText)
         && !variable.record.isExtern && hasInitializer(*elaboration, variable);
     if (!isKnown)
         return storedVariable(reading, index, node);

@@ -12,6 +12,7 @@ import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
+import snakebite.frontends.rules.floating: floatingCast, isLossless;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
@@ -19,7 +20,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, isOfFunctions, Node, Operator;
+    BasicType, CastParts, isFloating, isIntegerOrVoid, Node, Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -75,7 +76,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case name, slot, dot, index, slice, moduleScope, instance, addressOf,
                 dereference:
             return valueOf(reading, entityOf(reading, node), node);
-        case null_, otherLiteral, string_, functionLiteral, missing,
+        case null_, floating_, string_, functionLiteral, missing,
                 arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
                 namedArgument,
                 pointer, typeof_, vector:
@@ -155,6 +156,18 @@ package Value lastOperand(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// As `lastOperand`, for an operand that is a number.
+package Value lastNumber(Reading)(ref Reading reading, in NodeIndex node) {
+    const value = anyOperand(reading, node);
+    if (!reading.isInvalid && !value.isNumber)
+        reading.notImplemented(
+            node,
+            "an operator on a value that is not a number",
+        );
+    return reading.settled(value);
+}
+
+
 // Reads the expression at `node` and converts it to `type` as D does with no
 // cast.
 package Value converted(Reading)(
@@ -188,7 +201,7 @@ package Value implicitlyConverted(Reading)(
         return Value.init;
     if (value.type == type)
         return value;
-    const isInteger = type.isBasic && type.basic.isOfFunctions
+    const isInteger = type.isBasic && type.basic.isIntegerOrVoid
         && !type.isAny(BasicType.void_);
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
@@ -256,6 +269,16 @@ private Value otherConverted(Reading)(
     }
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
         reading.notImplemented(node, "a conversion to this type");
+    if (value.isNumber && type.basicOfValues.isFloating) {
+        if (value.isInteger && value.isConstant
+                && !isLossless(value, type.basicOfValues))
+            return reading.invalid;
+        // `auto`: it gets the qualifiers.
+        auto number = castTo(reading, value, type.basicOfValues);
+        number.type = type;
+        number.hasAddress = false;
+        return number;
+    }
     if (value.type.isAny(BasicType.null_))
         return Value.ofInitial(type);
     if (from == TypeTable.Kind.staticArray
@@ -278,7 +301,7 @@ private bool canHaveEnum(in Node item) @safe @nogc nothrow pure {
 
     switch (item.kind) with (Node.Kind) {
         case integer, boolean, slot, name, dot, call, index, string_, null_,
-                otherLiteral:
+                floating_:
             return false;
         case binary:
             return item.operator.isBitwise;
@@ -303,6 +326,8 @@ package Value castTo(Reading)(
         return value.type.isBasic
             ? value
             : value.reinterpreted(value.type.plain);
+    if (value.basic.isFloating || type.isFloating)
+        return floatingCast(reading, value, type);
     if (value.isConstant) {
         // `auto`: it gets what D knows of `value`.
         auto constant = Value.ofConstant(value.constant, type);
@@ -403,8 +428,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return value.reinterpreted(type.get);
     }
     const basic = type.get.basicOfValues;
-    if (!value.isInteger || !basic.isOfFunctions)
-        reading.notImplemented(node, "a cast that is not one of integers");
+    if (!value.isNumber || !(basic.isIntegerOrVoid || basic.isFloating))
+        reading.notImplemented(node, "a cast that is not one of numbers");
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);
     result.type = type.get;

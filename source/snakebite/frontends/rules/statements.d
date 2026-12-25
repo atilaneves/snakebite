@@ -16,8 +16,8 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, Node,
-    OperandParts, Operator, Qualifiers, StaticIfParts, VariableParts,
+    AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, isFloating,
+    Node, OperandParts, Operator, Qualifiers, StaticIfParts, VariableParts,
     WhileParts;
 import std.typecons: Nullable;
 
@@ -183,7 +183,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
-                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                floating_, string_, dollar, obsoleteType, typeKeyword,
                 templateRecord, functionLiteral, foreachForm, variableRecord,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, typeof_, vector, is_,
@@ -423,9 +423,10 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
-    if (value.isInteger && (type.qualifiers & fixed)
+    if (value.isNumber && (type.qualifiers & fixed)
             && item.kind != Node.Kind.uninitialized) {
-        declared.range = value.range;
+        if (value.isInteger)
+            declared.range = value.range;
         if (value.isConstant)
             declared.constant = value.constant;
     }
@@ -531,7 +532,7 @@ private Value initialOf(Reading)(ref Reading reading, in Type type) {
             : reading.invalid;
     }
     // `auto`: it gets the qualifiers.
-    auto value = type.isBasic
+    auto value = type.isBasic && !type.basic.isFloating
         ? Value.ofConstant(type.initialBits, type.basic)
         : Value.ofInitial(type);
     value.type = type;

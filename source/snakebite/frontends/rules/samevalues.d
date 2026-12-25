@@ -93,7 +93,7 @@ private Nullable!Named namedAt(Lookup)(
         case instance:
             return namedByInstance(elaboration, scope_, node);
         case basicType, parameter, absent, break_, continue_, breakTo,
-                continueTo, goto_, gotoDefault, plainName, otherLiteral,
+                continueTo, goto_, gotoDefault, plainName, floating_,
                 string_, dollar, obsoleteType, typeKeyword, templateRecord,
                 importedName, functionLiteral, foreachForm, variableRecord,
                 missing, variable, uninitialized, compound, expression, if_,

@@ -49,7 +49,7 @@ package bool isMerged(
         }
         case name, parameter, integer, boolean, absent, break_, continue_,
                 breakTo, continueTo, goto_, gotoDefault, slot, plainName, null_,
-                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                floating_, string_, dollar, obsoleteType, typeKeyword,
                 templateRecord, importedName, functionLiteral, foreachForm,
                 variableRecord, namedArgument, with_, missing, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
@@ -130,7 +130,7 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
         }
         case name, parameter, integer, boolean, absent, break_, continue_,
                 breakTo, continueTo, goto_, gotoDefault, slot, plainName, null_,
-                otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                floating_, string_, dollar, obsoleteType, typeKeyword,
                 templateRecord, importedName, functionLiteral, foreachForm,
                 variableRecord, namedArgument, with_, missing, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
@@ -180,7 +180,7 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                 break;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, otherLiteral, string_, dollar,
+                    plainName, null_, floating_, string_, dollar,
                     obsoleteType, typeKeyword, templateRecord, importedName,
                     functionLiteral, foreachForm, variableRecord, namedArgument,
                     with_, missing, variable, uninitialized, compound,

@@ -92,7 +92,7 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex node) {
     with (Node.Kind) switch (item.kind) {
         // A division can fail, but dmd and ldc do not agree on the order of
         // that and of the load of the other operand.
-        case integer, boolean, null_, otherLiteral, string_, dollar,
+        case integer, boolean, null_, floating_, string_, dollar,
                 basicType:
             return false;
         case binary, unary, conditional, cast_, andAnd, orOr, not, assign,

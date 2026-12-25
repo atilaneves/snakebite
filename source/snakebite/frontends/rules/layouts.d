@@ -239,12 +239,13 @@ package bool isOfFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    static import snakebite.frontends.syntax.representation;
+    import snakebite.frontends.syntax.representation:
+        isFloating, isIntegerOrVoid;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            return snakebite.frontends.syntax.representation
-                .isOfFunctions(type.basic) && !type.isAny(BasicType.void_);
+            return type.basic.isFloating || (type.basic.isIntegerOrVoid
+                && !type.isAny(BasicType.void_));
         case pointer:
             return true;
         case dynamicArray: {

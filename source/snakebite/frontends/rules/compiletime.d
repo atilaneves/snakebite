@@ -5,13 +5,13 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
-import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, IndexParts, IsParts, isOfFunctions, Node,
-    OperandParts, SliceParts, Template;
+    BasicType, ConditionalParts, IndexParts, isFloating, isIntegerOrVoid,
+    IsParts, Node, OperandParts, SliceParts, Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -104,11 +104,11 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             );
         case null_:
             return elaboration.ofValue(TypedValue(Type(BasicType.null_)));
-        case otherLiteral:
-            scope_.notImplemented(
-                node,
-                "a floating point value at compile time",
-            );
+        case floating_:
+            return elaboration.ofValue(TypedValue(
+                Type(item.type),
+                elaboration.bitsOf(scope_.realOf(item)),
+            ));
         case string_:
             return stringMeaning(elaboration, scope_, item);
         case not: {
@@ -222,8 +222,10 @@ package Nullable!bool truthOf(Lookup)(
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
+    if (value.type.basicOfValues.isFloating)
+        return nullable(!isZeroOfBits(value.bits));
     if (value.type.basicOfValues > BasicType.dchar_)
-        scope_.notImplemented(node, "a condition that is not an integer");
+        scope_.notImplemented(node, "a condition that is not a number");
     return nullable(value.bits != 0);
 }
 
@@ -349,7 +351,7 @@ private bool isValidDropped(Lookup)(
     if (type.isNull)
         return false;
     const basic = type.get.basicOfValues;
-    if (!basic.isOfFunctions || basic == BasicType.void_)
+    if (!basic.isIntegerOrVoid || basic == BasicType.void_)
         scope_.notImplemented(node, "a condition that is not an integer");
     return true;
 }

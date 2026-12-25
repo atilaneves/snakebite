@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
-import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
+import snakebite.frontends.syntax.representation:
+    BasicType, isFloating, isIntegerOrVoid;
 
 
 private struct TypeSet {
@@ -20,7 +21,7 @@ private struct TypeSet {
     }
 
     private void add(in BasicType type) @safe @nogc nothrow pure
-    in (type.isOfFunctions)
+    in (type.isIntegerOrVoid)
     {
         _bits |= cast(ushort) (1U << type);
     }
@@ -231,7 +232,16 @@ package(snakebite.frontends) struct Value {
 
     // Whether the operators on integers take the value.
     package bool isInteger() const {
-        return isUsable && basic.isOfFunctions;
+        return isUsable && basic.isIntegerOrVoid;
+    }
+
+    package bool isFloating() const {
+        return isUsable && basic.isFloating;
+    }
+
+    // Whether the operators on numbers take the value.
+    package bool isNumber() const {
+        return isInteger || isFloating;
     }
 
     package static Value ofConstant(in ulong constant, in BasicType type) {
@@ -255,6 +265,15 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // The constant of the floating point type `type` with the bits `bits`: see
+    // `Meanings.bitsOf`.
+    package static Value ofFloating(in ulong bits, in Type type) {
+        // `auto`: it gets the bits.
+        auto value = ofInitial(type);
+        value._payload = bits;
+        return value;
+    }
+
     // The string constant of `type` with the text at `text`, or the initial
     // value of `type` for none. A static array has the text itself.
     package static Value ofText(in TextIndex text, in Type type) {
@@ -267,7 +286,8 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool isText() const {
-        return isConstant && !basic.isOfFunctions && _payload != 0;
+        return isConstant && !basic.isIntegerOrVoid && !basic.isFloating
+            && _payload != 0;
     }
 
     // The place of the text of a string constant.
@@ -321,7 +341,7 @@ package(snakebite.frontends) struct Value {
 
     private static Range rangeOf(in Type type) {
         const basic = type.basicOfValues;
-        return basic.isOfFunctions
+        return basic.isIntegerOrVoid
             ? Range.of(basic)
             : Range.of(BasicType.ulong_);
     }
@@ -456,6 +476,12 @@ package(snakebite.frontends) struct Value {
     }
 
     package Truth truth() const {
-        return isConstant ? truthOf(constant != 0) : _truth;
+        import snakebite.frontends.rules.meanings: isZeroOfBits;
+
+        if (!isConstant)
+            return _truth;
+        return truthOf(
+            basic.isFloating ? !isZeroOfBits(constant) : constant != 0,
+        );
     }
 }

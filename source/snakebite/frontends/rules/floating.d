@@ -1,0 +1,347 @@
+module snakebite.frontends.rules.floating;
+
+
+// The rules for floating point values. dmd computes with constants of each of
+// the types as with a `real`, and only code that uses one gives it the
+// precision of its type.
+private:
+
+
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.operators: Operands;
+import snakebite.frontends.rules.reading: unplaced;
+import snakebite.frontends.rules.types: factsOf;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.syntax.representation:
+    BasicType, isFloating, Operator;
+
+
+// The constant `value` of `type`.
+package Value floatingConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in real value,
+    in Type type,
+) {
+    import snakebite.frontends.syntax.reals: RealBits;
+
+    return Value.ofFloating(elaboration.bitsOf(RealBits.of(value)), type);
+}
+
+
+// The value of the constant `value`, which is a number.
+package real realOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Value value,
+) {
+    if (value.basic.isFloating)
+        return elaboration.realOf(value.constant);
+    return value.basic.factsOf.isUnsigned
+        ? value.constant
+        : cast(long) value.constant;
+}
+
+
+// The number `value` as one of `type`, where one of the two types is a floating
+// point one and the types are not the same.
+package Value floatingCast(Reading)(
+    ref Reading reading,
+    in Value value,
+    in BasicType type,
+) {
+    import snakebite.frontends.rules.value: Truth;
+    import snakebite.language.operators.floating: numberCast;
+
+    if (type == BasicType.bool_) {
+        if (value.isConstant)
+            return Value.ofConstant(value.truth == Truth.alwaysTrue, type);
+        const truth = reading.owned(value);
+        reading.reduceFloatingToBool(truth.place, value.basic.factsOf.size);
+        return Value.ofPlace(truth.place, type);
+    }
+    if (value.isConstant) {
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const number = realOf(*elaboration, value);
+        return type.isFloating
+            ? floatingConstant(*elaboration, number, Type(type))
+            : Value.ofConstant(integerOf(number, type), type);
+    }
+    const from = value.basic.factsOf;
+    const to = type.factsOf;
+    const source = reading.settled(value).place;
+    reading.convertNumber(numberCast(from, to), unplaced, source, to, from);
+    return reading.lastResult(Type(type));
+}
+
+
+// What dmd makes of the constant `value` in a cast to the integer type `type`.
+private ulong integerOf(in real value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    import snakebite.failure.report: internalFailure;
+
+    final switch (type) with (BasicType) {
+        case byte_, short_, long_:
+            return cast(long) value;
+        case ubyte_, char_, ushort_, wchar_, ulong_:
+            return cast(ulong) value;
+        case int_:
+            return cast(int) value;
+        case uint_, dchar_:
+            return cast(uint) value;
+        case void_, bool_, float_, double_, real_, null_, noreturn_:
+            internalFailure("a cast of a number to a type that is no integer");
+    }
+}
+
+
+// Whether a constant with the value of the integer constant `value` is in the
+// floating point type `type`: D converts it with no cast only then.
+package bool isLossless(in Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    const isUnsigned = value.basic.factsOf.isUnsigned;
+    bool isIn(T)() {
+        if (isUnsigned)
+            return cast(ulong) cast(T) value.constant == value.constant;
+        const number = cast(long) value.constant;
+        return cast(long) cast(T) number == number;
+    }
+    if (type == BasicType.float_)
+        return isIn!float;
+    return type == BasicType.double_ ? isIn!double : isIn!real;
+}
+
+
+// Whether `operands` are numbers, and one of them is a floating point one.
+package bool areFloating(in Operands operands) @safe @nogc nothrow pure {
+    return operands.left.isNumber && operands.right.isNumber
+        && (operands.left.isFloating || operands.right.isFloating);
+}
+
+
+// `operands`, two numbers, converted to the type that D gives both.
+package Operands unifiedNumbers(Reading)(
+    ref Reading reading,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.expressions: castTo;
+    import snakebite.frontends.rules.types: commonType;
+
+    const type = commonType(operands.left.basic, operands.right.basic);
+    return Operands(
+        reading.settled(castTo(reading, operands.left, type)),
+        reading.settled(castTo(reading, operands.right, type)),
+    );
+}
+
+
+// The value of the arithmetic operator `operator` on `operands`, two values of
+// one floating point type. The code can write it to `wanted`.
+package Value floatingArithmetic(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+    in CodeWriter.Destination wanted = unplaced,
+) {
+    import snakebite.backends.bytecode.writer: floatingHandler;
+    import snakebite.frontends.rules.operators:
+        arithmeticOf, writeCombination;
+
+    const type = operands.type;
+    if (operands.areConstant) {
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const value = folded(
+            operator,
+            realOf(*elaboration, operands.left),
+            realOf(*elaboration, operands.right),
+        );
+        return floatingConstant(*elaboration, value, Type(type));
+    }
+    if (operator == Operator.modulo) {
+        // The instruction has no form with a destination of its own.
+        const left = reading.owned(operands.left).place;
+        const right = reading.placeOf(operands.right);
+        reading.floatingRemainder(left, right, type.factsOf.size);
+        return Value.ofPlace(left, type);
+    }
+    // `auto`: a handler is a pointer to a function that changes the frame.
+    auto handler = floatingHandler(arithmeticOf(operator));
+    writeCombination(reading, handler, operands, wanted);
+    return wanted.isNull
+        ? reading.lastResult(Type(type))
+        : Value.ofPlace(wanted.get, type);
+}
+
+
+private real folded(in Operator operator, in real left, in real right)
+    @safe @nogc nothrow pure
+{
+    import snakebite.failure.report: internalFailure;
+
+    switch (operator) with (Operator) {
+        case add: return left + right;
+        case subtract: return left - right;
+        case multiply: return left * right;
+        case divide: return left / right;
+        case modulo: return left % right;
+        default: internalFailure("this operator is not an arithmetic one");
+    }
+}
+
+
+// The value of the comparison `operator` of `operands`, two values of one
+// floating point type.
+package Value floatingComparison(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.backends.bytecode.writer: floatingComparisonHandler;
+    import snakebite.frontends.rules.operators:
+        comparisonOf, isIdentity, writeCombination;
+
+    if (operands.areConstant)
+        return Value.ofConstant(
+            foldedComparison(reading, operator, operands),
+            BasicType.bool_,
+        );
+    if (operator.isIdentity)
+        return identity(reading, operator, operands);
+    // `auto`: a handler is a pointer to a function that changes the frame.
+    auto handler = floatingComparisonHandler(comparisonOf(operator));
+    writeCombination(reading, handler, operands, unplaced);
+    return reading.lastResult(Type(BasicType.bool_));
+}
+
+
+package bool foldedComparison(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.backends.bytecode.vm: Comparison;
+    import snakebite.frontends.rules.operators: comparisonOf, isIdentity;
+    import snakebite.frontends.syntax.reals: RealBits;
+
+    const left = realOf(*reading.elaboration, operands.left);
+    const right = realOf(*reading.elaboration, operands.right);
+    if (operator.isIdentity) {
+        const isSame = RealBits.of(left) == RealBits.of(right);
+        return isSame == (operator == Operator.identical);
+    }
+    final switch (comparisonOf(operator)) with (Comparison) {
+        case lessThan: return left < right;
+        case lessOrEqual: return left <= right;
+        case greaterThan: return left > right;
+        case greaterOrEqual: return left >= right;
+        case equal: return left == right;
+        case notEqual: return left != right;
+    }
+}
+
+
+// `is` or `!is`: whether the two values have the same bytes.
+private Value identity(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.language.operators.equality: EqualityPlan;
+
+    const left = reading.owned(operands.left).place;
+    reading.compareValues(
+        EqualityPlan.ofFloating(operands.type.factsOf.size),
+        left,
+        reading.placeOf(operands.right),
+        /*isNegated*/ operator == Operator.notIdentical,
+    );
+    return Value.ofPlace(left, BasicType.bool_);
+}
+
+
+// `-a` or `+a` for the floating point value `operand`.
+package Value floatingUnary(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Value operand,
+) {
+    if (operator == Operator.complement)
+        return reading.invalid;
+    // D puts the operand in the place of `+a`.
+    if (operator == Operator.plus)
+        return operand;
+    if (operand.isConstant) {
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const value = -realOf(*elaboration, operand);
+        return floatingConstant(*elaboration, value, operand.type);
+    }
+    const place = reading.owned(operand).place;
+    reading.negateFloating(place, operand.basic.factsOf.size);
+    return Value.ofPlace(place, operand.type);
+}
+
+
+// The value of a compound assignment to the number `target`, whose operation
+// has a floating point type. `before` has the value of `target` from before the
+// code of `step` ran.
+package Value floatingAssignment(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Value target,
+    in Value before,
+    in Value step,
+) {
+    import snakebite.frontends.rules.assignments: destinationOf;
+    import snakebite.frontends.rules.expressions: castTo;
+    import snakebite.frontends.rules.operators: isArithmeticOperator;
+    import snakebite.frontends.rules.types: commonType;
+    import snakebite.language.operators.floating:
+        operationSizeFor, readsPromotedFirst;
+
+    if (!operator.isArithmeticOperator)
+        return reading.invalid;
+    const operationType = commonType(target.basic, step.basic);
+    const targetSize = target.basic.factsOf.size;
+    const operationSize = operationType.factsOf.size;
+    const crossesKind = !target.isFloating;
+    const isUlong = target.basic == BasicType.ulong_;
+    const type = crossesKind
+        ? floatingTypeOf(operationSizeFor(isUlong, operationSize))
+        : operationType;
+    const isReadFirst =
+        readsPromotedFirst(crossesKind, targetSize, operationSize);
+    const operands = Operands(
+        reading.settled(castTo(reading, isReadFirst ? before : target, type)),
+        // The step first gets the type of the operation, and then the one that
+        // the code uses.
+        reading.settled(castTo(
+            reading,
+            castTo(reading, step, operationType),
+            type,
+        )),
+    );
+    const isInPlace = type == target.basic;
+    const result = floatingArithmetic(
+        reading,
+        operator,
+        operands,
+        isInPlace ? destinationOf(target) : unplaced,
+    );
+    const isStored = isInPlace && operator != Operator.modulo;
+    if (!isStored)
+        reading.store(castTo(reading, result, target.basic), target.place);
+    return target;
+}
+
+
+// The floating point type with `size` bytes.
+private BasicType floatingTypeOf(in size_t size) @safe @nogc nothrow pure {
+    if (size == float.sizeof)
+        return BasicType.float_;
+    return size == double.sizeof ? BasicType.double_ : BasicType.real_;
+}

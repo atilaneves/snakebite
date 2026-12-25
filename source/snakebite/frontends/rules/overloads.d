@@ -859,7 +859,7 @@ private Meaning special(Lookup)(
                         moduleScope, integer, absent:
                     break;
                 case parameter, boolean, break_, continue_, breakTo, continueTo,
-                        goto_, gotoDefault, plainName, null_, otherLiteral,
+                        goto_, gotoDefault, plainName, null_, floating_,
                         string_, dollar, obsoleteType, typeKeyword,
                         templateRecord, importedName, functionLiteral,
                         foreachForm, variableRecord, missing, variable,

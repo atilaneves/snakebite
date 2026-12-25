@@ -95,6 +95,38 @@ package(snakebite) Instruction.Handler comparisonHandler(
 }
 
 
+// The two-address handler of `operation` on floating point values.
+package(snakebite) Instruction.Handler floatingHandler(
+    in Arithmetic operation,
+) @safe @nogc nothrow pure {
+    final switch (operation) with (Arithmetic) {
+        case add: return &opFloatAdd;
+        case subtract: return &opFloatSubtract;
+        case multiply: return &opFloatMultiply;
+        case divide: return &opFloatDivide;
+        case modulo: return &opFloatModulo;
+        case bitAnd, bitOr, bitXor:
+            internalFailure("a floating point value has no such operator");
+    }
+}
+
+
+// The two-address handler that compares two floating point values. The
+// operators of the host keep the rules of D for NaN and for the sign of zero.
+package(snakebite) Instruction.Handler floatingComparisonHandler(
+    in Comparison comparison,
+) @safe @nogc nothrow pure {
+    final switch (comparison) with (Comparison) {
+        case lessThan: return &opFloatLessThan;
+        case lessOrEqual: return &opFloatLessOrEqual;
+        case greaterThan: return &opFloatGreaterThan;
+        case greaterOrEqual: return &opFloatGreaterOrEqual;
+        case equal: return &opFloatEqual;
+        case notEqual: return &opFloatNotEqual;
+    }
+}
+
+
 // The comparison that gives the same answer with its operands swapped.
 package(snakebite) Comparison mirrored(
     in Comparison operation,
@@ -500,6 +532,67 @@ package(snakebite) struct CodeWriter {
     ) {
         convert(kind, destination.get(noPlace), source, width, sourceWidth);
         _numUnplaced += destination.isNull;
+    }
+
+    // Converts the value at `source`, of a type with the facts `from`, to one of
+    // a type with the facts `to`, for a kind that reads the whole value.
+    package(snakebite) void convertNumber(
+        in CastKind kind,
+        in Destination destination,
+        in size_t source,
+        in TypeFacts to,
+        in TypeFacts from,
+    ) {
+        with (CastKind) final switch (kind) {
+            case complexToReal, complexToImaginary, complexWidth,
+                    realToComplex, imaginaryToComplex, floatToPointer,
+                    pointerToFloat, floatWidth:
+                return convert(kind, destination, source, to.size, from.size);
+            case complexToIntegral, floatToIntegral:
+                return convert(
+                    kind,
+                    destination,
+                    source,
+                    castSizeWithSignedness(to.size, to.isUnsigned),
+                    from.size,
+                );
+            case integralToComplex, integralToFloat:
+                return convert(
+                    kind,
+                    destination,
+                    source,
+                    to.size,
+                    castSizeWithSignedness(from.size, from.isUnsigned),
+                );
+            case copy, classReference, zero, truth, sarrayToSlice,
+                    sarrayToPointer, sliceToPointer, pointerToArray,
+                    pointerToIntegral, delegateToPointer, reinterpretSlice,
+                    narrow, widenSigned, widenUnsigned:
+                internalFailure("this kind does not read a whole number");
+        }
+    }
+
+    // Replaces the floating point value at `left`, `width` bytes, with the
+    // remainder of its division by the one at `right`.
+    package(snakebite) void floatingRemainder(
+        in size_t left,
+        in size_t right,
+        in size_t width,
+    ) {
+        emit(&opFloatModulo, left, right, width);
+    }
+
+    // As `negate`, for a floating point value.
+    package(snakebite) void negateFloating(in size_t place, in size_t width) {
+        emit(&opFloatNegate, place, unused, width);
+    }
+
+    // As `reduceToBool`, for a floating point value.
+    package(snakebite) void reduceFloatingToBool(
+        in size_t place,
+        in size_t width,
+    ) {
+        emit(&opFloatToBool, place, place, width);
     }
 
     // Replaces the value at `place`, `width` bytes, with its negation.

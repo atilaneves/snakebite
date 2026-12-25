@@ -14,6 +14,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ImportIndex, LiteralIndex, MemberSlot, NameIndex,
     NodeIndex, StorageBits, StringIndex, TemplateIndex, VariableRecordIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
+import snakebite.frontends.syntax.reals: RealBits;
 import snakebite.frontends.syntax.source: Source;
 import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
@@ -45,12 +46,18 @@ package(snakebite.frontends) enum BasicType : ubyte {
 }
 
 
-// Whether the type is `void`, `bool`, an integer type or a character type: the
-// basic types that the rules for functions have.
-package(snakebite.frontends) bool isOfFunctions(in BasicType type)
+// Whether the type is `void`, `bool`, an integer type or a character type.
+package(snakebite.frontends) bool isIntegerOrVoid(in BasicType type)
     @safe @nogc nothrow pure
 {
     return type <= BasicType.dchar_;
+}
+
+
+package(snakebite.frontends) bool isFloating(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type >= BasicType.float_ && type <= BasicType.real_;
 }
 
 
@@ -139,7 +146,7 @@ package(snakebite.frontends) struct Node {
         plainName,       // `name`: no scope is searched for it, as after a
                          // `.` and in a declaration
         null_,
-        otherLiteral,    // a floating point literal
+        floating_,    // a floating point literal
         string_,         // `string_`
         dollar,
         obsoleteType,    // `cent` or `ucent`: a keyword that names no type
@@ -264,6 +271,12 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.integer, type, literal.value);
     }
 
+    package static Node ofFloating(in BasicType type, in LiteralIndex literal)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.floating_, type, literal.value);
+    }
+
     package static Node ofString(in StringIndex string_)
         @safe @nogc nothrow pure
     {
@@ -385,7 +398,7 @@ package(snakebite.frontends) struct Node {
         final switch (kind) with (Kind) {
             case basicType, name, integer, boolean, absent, break_, continue_,
                     breakTo, continueTo, goto_, gotoDefault, slot, plainName,
-                    null_, otherLiteral, string_, dollar, obsoleteType,
+                    null_, floating_, string_, dollar, obsoleteType,
                     typeKeyword, templateRecord, importedName, functionLiteral,
                     foreachForm, variableRecord, missing:
                 return false;
@@ -413,7 +426,8 @@ package(snakebite.frontends) struct Node {
 
     package(snakebite.frontends) BasicType type() const
         @safe @nogc nothrow pure
-    in (kind == Kind.basicType || kind == Kind.integer)
+    in (kind == Kind.basicType || kind == Kind.integer
+        || kind == Kind.floating_)
     {
         return cast(BasicType) _small;
     }
@@ -528,7 +542,7 @@ package(snakebite.frontends) struct Node {
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, otherLiteral, string_, dollar,
+                    plainName, null_, floating_, string_, dollar,
                     obsoleteType, typeKeyword, templateRecord, importedName,
                     functionLiteral, foreachForm, variableRecord, namedArgument,
                     with_, missing, variable, uninitialized, compound,
@@ -572,7 +586,7 @@ package(snakebite.frontends) struct Node {
                 return ConditionForm.is_;
             case basicType, name, parameter, integer, absent, break_, continue_,
                     breakTo, continueTo, goto_, gotoDefault, slot, plainName,
-                    null_, otherLiteral, string_, dollar, obsoleteType,
+                    null_, floating_, string_, dollar, obsoleteType,
                     typeKeyword, templateRecord, importedName, functionLiteral,
                     foreachForm, variableRecord, namedArgument, with_, missing,
                     variable, uninitialized, compound, expression, if_, while_,
@@ -641,7 +655,7 @@ package(snakebite.frontends) struct Node {
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, otherLiteral, string_, dollar,
+                    plainName, null_, floating_, string_, dollar,
                     obsoleteType, typeKeyword, templateRecord, functionLiteral,
                     foreachForm, variableRecord, missing, variable,
                     uninitialized, compound, expression, if_, while_, do_, for_,
@@ -705,7 +719,7 @@ package(snakebite.frontends) struct Node {
     }
 
     private LiteralIndex literal() const @safe @nogc nothrow pure
-    in (kind == Kind.integer)
+    in (kind == Kind.integer || kind == Kind.floating_)
     {
         return LiteralIndex(_operand);
     }
@@ -1936,6 +1950,25 @@ package(snakebite.frontends) struct Representation {
 
     package LiteralIndex addLiteral(in ulong value) @safe nothrow pure {
         return _literals.put(value);
+    }
+
+    // As above, for a floating point literal, which has the place of two.
+    package LiteralIndex addLiteral(in RealBits value) @safe nothrow pure {
+        const index = _literals.put(value.fraction);
+        _literals.put(value.signAndExponent);
+        return index;
+    }
+
+    // The value of the floating point literal `node`.
+    package(snakebite.frontends) RealBits realOf(in Node node) const
+        @safe @nogc nothrow pure
+    {
+        const index = node.literal;
+        const next = LiteralIndex(index.value + 1);
+        return RealBits(
+            _literals[index],
+            cast(ushort) _literals[next],
+        );
     }
 
     // Adds the string literal `literal`. The result says if it is one.

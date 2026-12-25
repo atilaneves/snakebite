@@ -12,19 +12,21 @@ import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
 import snakebite.frontends.rules.equality: comparisonOfOthers;
+import snakebite.frontends.rules.floating:
+    areFloating, floatingComparison, unifiedNumbers;
 import snakebite.frontends.rules.operators:
-    BoolOperands, comparisonOf, foldedOperands, isComparison, Operands,
-    operandsOf, unified, wordsOf;
+    BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
+    Operands, operandsOf, unified, wordsOf;
 import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.types:
-    commonTypeOfArms, factsOf, isCharacter, promoted;
+    commonType, commonTypeOfArms, factsOf, isCharacter, promoted;
 import snakebite.frontends.rules.typetable: Type, withMerged;
 import snakebite.frontends.rules.value:
     Assignment, Conversions, Owner, Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, Node, OperandParts, Qualifiers;
+    BasicType, ConditionalParts, isFloating, Node, OperandParts, Qualifiers;
 
 
 // What D knows of a condition after it folded the constants.
@@ -373,12 +375,29 @@ private Condition branchOnComparison(Reading)(
     if (reading.isInvalid)
         return Condition.init;
     const words = wordsOf(reading, node, operands);
+    const areFloating = operands.areFloating;
     if (!words.isNull)
         operands = words.get;
+    else if (areFloating)
+        operands = unifiedNumbers(reading, operands);
     else if (!operands.areIntegers)
-        return branchOnOthers(reading, node, operands, jumpWhen, jumps);
+        return branchOnOthers(
+            reading,
+            comparisonOfOthers(reading, node, operands),
+            node,
+            jumpWhen,
+            jumps,
+        );
     else
         operands = unified(reading, operands, BoolOperands.kept);
+    if (areFloating && (operands.areConstant || operator.isIdentity))
+        return branchOnOthers(
+            reading,
+            reading.settled(floatingComparison(reading, operator, operands)),
+            node,
+            jumpWhen,
+            jumps,
+        );
     if (operands.areConstant)
         return Condition.of(foldedOperands(reading, operator, operands));
 
@@ -393,7 +412,9 @@ private Condition branchOnComparison(Reading)(
     if (reading.isInvalid)
         return Condition.init;
     const facts = operands.type.factsOf;
-    const kind = facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed;
+    const integerKind =
+        facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed;
+    const kind = areFloating ? CompareKind.floating : integerKind;
     const left = operands.left.place;
     size_t branchTo(Right)(in Right right) {
         return reading.branchOnComparison(
@@ -425,19 +446,16 @@ private Value beforeBranchOfTwo(Reading)(
 }
 
 
-// As `branchOn`, for a comparison of `operands` that are arrays or structs.
+// As `branchOn`, for a comparison at `node` whose value `answer` no branch
+// gives.
 private Condition branchOnOthers(Reading)(
     ref Reading reading,
+    in Value answer,
     in NodeIndex node,
-    in Operands operands,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    const value = beforeBranch(
-        reading,
-        comparisonOfOthers(reading, node, operands),
-        node,
-    );
+    const value = beforeBranch(reading, answer, node);
     if (reading.isInvalid)
         return Condition.init;
     if (value.isConstant)
@@ -560,6 +578,18 @@ package Value conditionalValue(Reading)(
         return Value.init;
     }
 
+    if (first.type != second.type && Operands(first, second).areFloating) {
+        const common = commonType(first.basic, second.basic);
+        const both = storedArms(
+            reading,
+            first,
+            second,
+            common,
+            place,
+            afterFirst,
+        );
+        return Value.ofPlace(both, common);
+    }
     if (!first.isInteger || !second.isInteger) {
         if (first.type.isAny(BasicType.null_))
             reading.notImplemented(node, "a `?:` with `null` arms");
@@ -574,10 +604,8 @@ package Value conditionalValue(Reading)(
 
     const resultType = choiceType(reading, first, second, node);
     const type = resultType.basic;
-    const isFirstInPlace = type.factsOf.size == first.basic.factsOf.size;
-    // The type of the first arm is known only after the second one, so the
-    // conversion of the first one comes after both.
-    const resultPlace = isFirstInPlace ? place : reading.temporary(type);
+    const resultPlace =
+        storedArms(reading, first, second, type, place, afterFirst);
     // `auto`: it gets what D knows of the arms.
     auto result = Value.ofPlace(resultPlace, type);
     result.isChoice = true;
@@ -592,10 +620,30 @@ package Value conditionalValue(Reading)(
         firstArm.folded & secondArm.folded,
         firstArm.folded & secondArm.folded,
     );
+    return result;
+}
+
+
+// Stores the arm `second` of a `?:`, whose code is the last one, as a value of
+// `type`. The arm `first` is at `place`, and the jumps `afterFirst` come from
+// it. The result is the place of the value of both.
+private size_t storedArms(Reading)(
+    ref Reading reading,
+    in Value first,
+    in Value second,
+    in BasicType type,
+    in size_t place,
+    ref CodeWriter.PendingJumps afterFirst,
+) {
+    const isFirstInPlace = type.factsOf.size == first.basic.factsOf.size
+        && type.isFloating == first.basic.isFloating;
+    // The type of the first arm is known only after the second one, so the
+    // conversion of the first one comes after both.
+    const resultPlace = isFirstInPlace ? place : reading.temporary(type);
     reading.store(castTo(reading, second, type), resultPlace);
     if (isFirstInPlace) {
         reading.resolveHere(afterFirst);
-        return result;
+        return resultPlace;
     }
 
     CodeWriter.PendingJumps end;
@@ -604,7 +652,7 @@ package Value conditionalValue(Reading)(
     const storedFirst = Value.ofPlace(place, first.basic);
     reading.store(castTo(reading, storedFirst, type), resultPlace);
     reading.resolveHere(end);
-    return result;
+    return resultPlace;
 }
 
 
@@ -667,6 +715,8 @@ private Value chosenArm(Reading)(
         reading.notImplemented(parts.first, conditionalOfLives);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
+    if (chosen.type != other.type && Operands(chosen, other).areFloating)
+        return castTo(reading, chosen, commonType(chosen.basic, other.basic));
     if (!chosen.isInteger || !other.isInteger) {
         const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.

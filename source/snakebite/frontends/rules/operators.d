@@ -7,7 +7,9 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, lastOperand;
+    anyOperand, castRange, castTo, lastNumber;
+import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
+    floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
@@ -128,11 +130,13 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
         if (operands.left.type != operands.right.type
                 && !areComparable(reading, each, operands))
             return reading.invalid;
-        if (!operands.areIntegers) {
+        if (!operands.areIntegers && !operands.areFloating) {
             value = resultOfOthers(reading, each, operands);
             continue;
         }
-        value = resultOf(reading, reading.node(each).operator, operands);
+        value = operands.areIntegers
+            ? resultOf(reading, reading.node(each).operator, operands)
+            : floatingResult(reading, reading.node(each).operator, operands);
         value = value.withQualifiersOf(reading.node(each).operator, operands);
     }
     return value;
@@ -223,8 +227,23 @@ private Value resultOf(Reading)(
 }
 
 
-// The value of the operator at `node` on `operands`, one of which is not an
-// integer.
+// As `resultOf`, for numbers of which one is a floating point one.
+private Value floatingResult(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    if (!operator.isArithmeticOperator && !operator.isComparison)
+        return reading.invalid;
+    const numbers = unifiedNumbers(reading, operands);
+    return operator.isComparison
+        ? floatingComparison(reading, operator, numbers)
+        : floatingArithmetic(reading, operator, numbers);
+}
+
+
+// The value of the operator at `node` on `operands`, one of which is not a
+// number.
 private Value resultOfOthers(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -410,7 +429,7 @@ package void writeCombination(Reading, Handler)(
 }
 
 
-private imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
+package imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
     in Operator operator,
 ) @safe @nogc nothrow pure {
     import snakebite.backends.bytecode.writer: Arithmetic;
@@ -467,6 +486,13 @@ private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
 // Whether the operator is `is` or `!is`.
 package bool isIdentity(in Operator operator) @safe @nogc nothrow pure {
     return operator == Operator.identical || operator == Operator.notIdentical;
+}
+
+
+package bool isArithmeticOperator(in Operator operator)
+    @safe @nogc nothrow pure
+{
+    return operator.familyOf == Family.arithmetic;
 }
 
 
@@ -605,9 +631,11 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
-    const operand = lastOperand(reading, reading.firstChild(node));
+    const operand = lastNumber(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
+    if (operand.isFloating)
+        return floatingUnary(reading, operator, operand);
     const type = operand.basic.promoted;
     // D puts the operand in the place of `+a`, after it converts it.
     if (operator == Operator.plus && operand.basic == type

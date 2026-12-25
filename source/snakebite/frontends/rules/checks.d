@@ -214,7 +214,7 @@ private bool isValidNow(Lookup)(
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
                 variableRecord, namedArgument, with_, missing, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,

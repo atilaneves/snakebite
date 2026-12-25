@@ -318,12 +318,12 @@ private struct Mangler(Lookup) {
         in imported!"snakebite.frontends.rules.meanings".TypedValue value,
     ) {
         import snakebite.frontends.rules.meanings: textOfBits;
-        import snakebite.frontends.syntax.representation: isOfFunctions;
+        import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
         const plain = _elaboration.valuesOf(value.type);
         if (plain.isAny(BasicType.null_))
             return output.put('n');
-        if (plain.isBasic && plain.basic.isOfFunctions) {
+        if (plain.isBasic && plain.basic.isIntegerOrVoid) {
             const isNegative = cast(long) value.bits < 0;
             output.put(isNegative ? 'N' : 'i');
             return output.putNumber(isNegative ? -value.bits : value.bits);

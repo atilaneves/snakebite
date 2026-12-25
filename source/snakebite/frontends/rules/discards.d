@@ -15,7 +15,7 @@ import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, ConditionalParts, isOfFunctions, Node,
+    BasicType, CastParts, ConditionalParts, isIntegerOrVoid, Node,
     OperandParts, Operator;
 
 
@@ -97,7 +97,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             if (type.get.isAny(BasicType.void_))
                 return Discarded(Value.init, Use.accepted);
             if (!isIntegerOrVoid(operand.value)
-                    || !type.get.basicOfValues.isOfFunctions)
+                    || !type.get.basicOfValues.isIntegerOrVoid)
                 reading.notImplemented(
                     node,
                     "a cast that is not one of integers",
@@ -117,7 +117,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, binary, not:
-        case null_, otherLiteral, string_, dollar, functionLiteral, missing,
+        case null_, floating_, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
                 namedArgument,
                 basicType, obsoleteType, qualified, pointer, typeof_, vector:
@@ -137,7 +137,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private bool isIntegerOrVoid(in Value value) @safe @nogc nothrow pure {
-    return value.basic.isOfFunctions;
+    return value.basic.isIntegerOrVoid;
 }
 
 

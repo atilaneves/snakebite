@@ -9,6 +9,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ModuleIndex, Number, TemplateIndex, TextIndex;
+import snakebite.frontends.syntax.reals: RealBits;
 import snakebite.frontends.syntax.representation: BasicType;
 
 
@@ -214,12 +215,21 @@ package(snakebite.frontends) struct Meaning {
 package struct TypedValue {
     package Type type;
     // The bits of an integer or a `bool`, as `normalised` gives them. For
-    // another type it is 0 and the value is the initial one of the type.
+    // another type they are what `bitsOf` gives, or 0 for the initial value of
+    // the type.
     package ulong bits;
 }
 
 
-// The bits of a constant of a type that is not an integer: the text of a string
+// Whether the constant of a floating point type with the bits `bits` is zero.
+// The last bit says it, and the other ones say which value it is, or that it is
+// the initial one, a NaN.
+package bool isZeroOfBits(in ulong bits) @safe @nogc nothrow pure {
+    return (bits & 1) != 0;
+}
+
+
+// The bits of a constant of a type that is not a number: the text of a string
 // constant, or 0 when it has no text and is the initial value of its type.
 package ulong bitsOf(in TextIndex text) @safe @nogc nothrow pure {
     return text.isNone ? 0 : ulong(text.value) + 1;
@@ -256,6 +266,7 @@ package struct Meanings {
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
+    private Table!RealBits _reals;
 
     // Such an object would not have the two values of `bool`.
     @disable this();
@@ -270,6 +281,7 @@ package struct Meanings {
         _symbols = Table!Symbol(numExpectedOthers);
         _sequences = Sequences!Meaning(numExpectedOthers);
         _texts = Sequences!char(numExpectedOthers);
+        _reals = Table!RealBits(numExpectedOthers);
         foreach (value; [false, true])
             ofValue(TypedValue(Type(BasicType.bool_), value));
     }
@@ -292,6 +304,21 @@ package struct Meanings {
     in (meaning.isSymbol)
     {
         return _symbols[meaning.index];
+    }
+
+    // The bits of a constant of a floating point type with the value `value`:
+    // see `isZeroOfBits`.
+    package ulong bitsOf(in RealBits value) {
+        const index = ulong(_reals.intern(value));
+        const isZero = value.value == 0;
+        return (index + 1) << 1 | isZero;
+    }
+
+    // The value of a constant of a floating point type with the bits `bits`.
+    package real realOf(in ulong bits) const @nogc {
+        return bits == 0
+            ? real.nan
+            : _reals[cast(uint) ((bits >> 1) - 1)].value;
     }
 
     // The place of the text of a string constant whose characters have the

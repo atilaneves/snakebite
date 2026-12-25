@@ -6,7 +6,8 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+import snakebite.frontends.syntax.representation:
+    BasicType, isFloating, Qualifiers;
 
 
 // How well a type or an argument goes where another one is asked for, from
@@ -110,11 +111,6 @@ package Type withNoQualifiers(Lookup)(
     enum all = cast(Qualifiers) (Qualifiers.const_ | Qualifiers.immutable_
         | Qualifiers.shared_ | Qualifiers.inout_);
     return elaboration.without(type, all);
-}
-
-
-package bool isFloating(in BasicType type) @safe @nogc nothrow pure {
-    return type >= BasicType.float_ && type <= BasicType.real_;
 }
 
 

@@ -20,8 +20,8 @@ import snakebite.backends.bytecode.emitted: ColdRange, finish,
 import snakebite.backends.bytecode.inlining: appendInlined, InlineBody;
 import snakebite.backends.bytecode.program: Module, Program;
 import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler,
-    CodeWriter, inWindow, mirrored, shiftHandler, swappedForm,
-    threeAddress, windowCallHandler;
+    CodeWriter, floatingComparisonHandler, floatingHandler, inWindow,
+    mirrored, shiftHandler, swappedForm, threeAddress, windowCallHandler;
 import snakebite.language.traversal.lowering: LoweringVisitor;
 import snakebite.language.operators.comparison:
     IdentityPlan, identityPlan, ComparisonPlan, comparisonPlan;
@@ -947,8 +947,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         UnaExp, UnrolledLoopStatement, UshrExp, VarDeclaration, VarExp,
         VectorArrayExp, VectorExp, WithStatement, XorExp;
     import snakebite.backends.bytecode.vm:
-        Arg, AssertSite, CallSite, ClosureSlot, castSizeWithSignedness,
-        discardResult, indirectStorage, ExceptionHandler, Function, Instruction,
+        Arg, AssertSite, CallSite, ClosureSlot, discardResult, indirectStorage, ExceptionHandler, Function, Instruction,
         recordRelocs, opAdd3, opMultiply3, CheckedAccess, opIndexPointer,
         opIndexSlice, opIndexStatic, checkedIndexHandler, CompareKind,
         Comparison, decodesIndirect, RegisterFamily, registerFamily,
@@ -958,9 +957,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opCastFixedAs, opCastWidenSigned, opCastWidenUnsigned, opComplement,
         opAlloca, opComplex, opComplexNegate, opConstant, opCopy,
         opLoadThenCopy, opThenReturn, opEqual, opFloatAbs, opFloatAdd,
-        opFloatDivide, opFloatEqual, opFloatGreaterOrEqual, opFloatGreaterThan,
-        opFloatLessOrEqual, opFloatLessThan, opFloatModulo, opFloatMultiply,
-        opFloatNegate, opFloatNotEqual, opFloatSqrt, opFloatSubtract,
+        opFloatNegate, opFloatSqrt, opFloatSubtract,
         opFloatToBool, opFloatWidthCast, opFrameAddress,
         opGreaterOrEqualUnsigned, opGreaterThanUnsigned, opLessOrEqualUnsigned,
         opLessThanUnsigned, opLoadBitfield, opLoadIndirect, opMultiply,
@@ -3959,55 +3956,17 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         return storedOffset;
     }
 
-    // Emits a cast whose operand already sits at `source`. The two sizes an
-    // instruction carries are the cast's own, and `castSizeWithSignedness`
-    // folds in the one signedness a kind reads: the source's for a kind that
-    // reads an integral value, the destination's for one that writes it.
+    // Emits a cast whose operand already sits at `source`.
     private void emitPackedCast(
         in CastPlan plan, in size_t destination, in size_t source,
     ) {
-        with (CastKind) final switch (plan.kind) {
-            case complexToReal, complexToImaginary,
-                    complexWidth, realToComplex, imaginaryToComplex,
-                    floatToPointer, pointerToFloat, floatWidth:
-                _code.convert(
-                    plan.kind,
-                    destination,
-                    source,
-                    plan.destFacts.size,
-                    plan.sourceFacts.size,
-                );
-                return;
-            case complexToIntegral, floatToIntegral:
-                _code.convert(
-                    plan.kind,
-                    destination,
-                    source,
-                    castSizeWithSignedness(
-                        plan.destFacts.size,
-                        plan.destFacts.isUnsigned,
-                    ),
-                    plan.sourceFacts.size,
-                );
-                return;
-            case integralToComplex, integralToFloat:
-                _code.convert(
-                    plan.kind,
-                    destination,
-                    source,
-                    plan.destFacts.size,
-                    castSizeWithSignedness(
-                        plan.sourceFacts.size,
-                        plan.sourceFacts.isUnsigned,
-                    ),
-                );
-                return;
-            case copy, classReference, zero, truth, sarrayToSlice,
-                    sarrayToPointer, sliceToPointer, pointerToArray,
-                    pointerToIntegral, delegateToPointer, reinterpretSlice,
-                    narrow, widenSigned, widenUnsigned:
-                internalFailure("this kind does not take a packed operand pair");
-        }
+        _code.convertNumber(
+            plan.kind,
+            CodeWriter.Destination(destination),
+            source,
+            plan.destFacts,
+            plan.sourceFacts,
+        );
     }
 
     private void emitStaticLoad(
@@ -7168,11 +7127,16 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         import std.conv: text;
 
         with (EXP) switch (expression.op) {
-            case add, addAssign, plusPlus: return &opFloatAdd;
-            case min, minAssign, minusMinus: return &opFloatSubtract;
-            case mul, mulAssign: return &opFloatMultiply;
-            case div, divAssign: return &opFloatDivide;
-            case mod, modAssign: return &opFloatModulo;
+            case add, addAssign, plusPlus:
+                return floatingHandler(Arithmetic.add);
+            case min, minAssign, minusMinus:
+                return floatingHandler(Arithmetic.subtract);
+            case mul, mulAssign:
+                return floatingHandler(Arithmetic.multiply);
+            case div, divAssign:
+                return floatingHandler(Arithmetic.divide);
+            case mod, modAssign:
+                return floatingHandler(Arithmetic.modulo);
             default:
                 internalFailure(text("`", expressionText(expression), "`: dmd ",
                     "rejects bitwise and shift operators on floating ",
@@ -7279,10 +7243,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 return;
             }
 
-            // Host floating-point operators preserve D's NaN and signed-zero
-            // semantics for equality and ordering. Integral equality instead
-            // compares the stored bits, which would make a NaN equal itself and
-            // positive and negative zero unequal.
+            // Integral equality compares the stored bits, which would make a
+            // NaN equal itself and positive and negative zero unequal.
             case floating: {
                 auto floatHandler = floatComparisonHandler(expression);
 
@@ -7338,20 +7300,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     }
 
     private Instruction.Handler floatComparisonHandler(BinExp expression) {
-        import std.conv: text;
-
-        with (EXP) switch (expression.op) {
-            case lessThan: return &opFloatLessThan;
-            case lessOrEqual: return &opFloatLessOrEqual;
-            case greaterThan: return &opFloatGreaterThan;
-            case greaterOrEqual: return &opFloatGreaterOrEqual;
-            case equal: return &opFloatEqual;
-            case notEqual: return &opFloatNotEqual;
-            default:
-                internalFailure(text("`", expressionText(expression), "`: dmd ",
-                    "builds a `CmpExp` or `EqualExp` only for these ",
-                    "operators"));
-        }
+        const comparison = comparisonOf(expression.op);
+        if (comparison.isNull)
+            internalFailure;
+        return floatingComparisonHandler(comparison.get);
     }
 
     // A delegate orders as one unsigned integer whose high word is its

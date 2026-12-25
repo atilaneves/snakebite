@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castTo, converted, lastOperand;
+    anyOperand, castTo, converted, lastNumber, lastOperand;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -64,7 +64,7 @@ private Value targetOf(Reading)(
         case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
-                otherLiteral, string_, dollar, functionLiteral, missing,
+                floating_, string_, dollar, functionLiteral, missing,
                 addressOf,
                 dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
                 namedArgument,
@@ -144,11 +144,11 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     const target = targetOf(reading, node);
-    if (!reading.isInvalid && !target.isInteger
+    if (!reading.isInvalid && !target.isNumber
             && !isPointer(reading, target))
         reading.notImplemented(
             node,
-            "an assignment with an operator to a value that is no integer",
+            "an assignment with an operator to a value that is no number",
         );
     // D permits one only through an atomic operation.
     if (target.type.qualifiers & Qualifiers.shared_)
@@ -177,7 +177,7 @@ private Value movedTarget(Reading)(
 
 
 // The place of a variable or of an element for an instruction that writes it.
-private CodeWriter.Destination destinationOf(in Value target)
+package CodeWriter.Destination destinationOf(in Value target)
     @safe @nogc nothrow pure
 {
     return placeAt(target.place);
@@ -219,7 +219,8 @@ package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.order: placedBefore;
+    import snakebite.frontends.rules.floating: floatingAssignment;
+    import snakebite.frontends.rules.order: canAssign, placedBefore;
 
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
@@ -230,19 +231,27 @@ package Value compoundAssignment(Reading)(
     );
     if (reading.isInvalid)
         return Value.init;
-    if (!target.isInteger) {
+    if (!target.isNumber) {
         const index = lastOperand(reading, parts.value);
         return movedTarget(reading, node, target, index);
     }
     if (target.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
-    // The right operand comes first: its effects can change the target.
+    // The right operand comes first: its effects can change the target. Some
+    // operations on floating point values use the target from before it.
+    const before = canAssign(reading, parts.value)
+        ? reading.owned(target)
+        : target;
     const value = target.basic == BasicType.bool_
         ? reading.settled(converted(reading, parts.value, target.type))
-        : lastOperand(reading, parts.value);
+        : lastNumber(reading, parts.value);
     if (reading.isInvalid)
         return Value.init;
+    if (target.isFloating || value.isFloating) {
+        reading.addEffect;
+        return floatingAssignment(reading, operator, target, before, value);
+    }
 
     const operationType = commonType(target.basic, value.basic);
     // The operation can write the target only when it has the same size.
@@ -339,6 +348,9 @@ package Value step(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
+    import snakebite.frontends.rules.floating:
+        floatingAssignment, floatingConstant;
+
     const target = numberTargetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
@@ -346,9 +358,17 @@ package Value step(Reading)(
         return reading.invalid;
 
     const result = kept == Kept.oldValue ? reading.owned(target) : target;
-    if (!target.isInteger) {
+    if (!target.isNumber) {
         const step = Value.ofConstant(/*constant*/ 1, BasicType.long_);
         movedTarget(reading, node, target, step);
+        return result;
+    }
+    if (target.isFloating) {
+        const one =
+            floatingConstant(*reading.elaboration, /*value*/ 1, target.type);
+        const operator = reading.node(node).operator;
+        floatingAssignment(reading, operator, target, target, one);
+        reading.addEffect;
         return result;
     }
     const one = Value.ofConstant(/*constant*/ 1, target.basic);

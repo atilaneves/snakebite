@@ -341,7 +341,7 @@ private Match deduced(Lookup)(
         case pointer, Node.Kind.slice, index, vector:
             return ofParts(elaboration, parameters, node, outer, type);
         case parameter, integer, boolean, absent, break_, continue_, breakTo,
-                continueTo, goto_, gotoDefault, plainName, null_, otherLiteral,
+                continueTo, goto_, gotoDefault, plainName, null_, floating_,
                 string_, dollar, obsoleteType, typeKeyword, templateRecord,
                 importedName, functionLiteral, foreachForm, variableRecord,
                 missing, variable, uninitialized, compound, expression, if_,
@@ -697,7 +697,7 @@ private bool isTable(in Scope scope_, in NodeIndex node)
         case Node.Kind.index:
             return true;
         case parameter, integer, boolean, absent, break_, continue_, breakTo,
-                continueTo, goto_, gotoDefault, plainName, null_, otherLiteral,
+                continueTo, goto_, gotoDefault, plainName, null_, floating_,
                 string_, dollar, typeKeyword, templateRecord, importedName,
                 functionLiteral, foreachForm, variableRecord, missing, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,

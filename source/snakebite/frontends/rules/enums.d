@@ -125,10 +125,10 @@ package Meaning limitOf(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.types: factsOf;
-    import snakebite.frontends.syntax.representation: isOfFunctions;
+    import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
     const basic = enum_.basicOfValues;
-    if (!basic.isOfFunctions)
+    if (!basic.isIntegerOrVoid)
         scope_.notImplemented(node, "a limit of an enum of this type");
     const isUnsigned = basic.factsOf.isUnsigned;
     bool isBefore(in ulong left, in ulong right) {
@@ -284,9 +284,9 @@ private Nullable!ulong following(in Type type, in ulong bits)
     @safe @nogc nothrow pure
 {
     import snakebite.frontends.rules.properties: limitsOf;
-    import snakebite.frontends.syntax.representation: isOfFunctions;
+    import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
-    if (!type.isBasic || !type.basic.isOfFunctions)
+    if (!type.isBasic || !type.basic.isIntegerOrVoid)
         return Nullable!ulong.init;
     return bits == limitsOf(type.basic).greatest
         ? Nullable!ulong.init

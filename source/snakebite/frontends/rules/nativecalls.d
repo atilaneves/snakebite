@@ -135,7 +135,7 @@ package Value promoted(Reading)(
     ref Reading reading,
     in CallArgument argument,
 ) {
-    import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
     const value = reading.withoutEnum(
@@ -187,7 +187,11 @@ package Value promoted(Reading)(
             );
         case void_:
             return reading.invalid;
-        case noreturn_, float_, double_, real_:
+        case float_:
+            return castTo(reading, value, double_);
+        case double_, real_:
+            return value;
+        case noreturn_:
             reading.notImplemented(
                 argument.node,
                 "this argument of a variadic function",
