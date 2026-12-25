@@ -93,11 +93,20 @@ package InstanceIndex choose(Lookup)(
             return InstanceIndex.init;
         if (match.get == Match.none)
             continue;
-        if (!best.isNone && module_.template_(template_).isFunction)
-            module_.notImplementedAt(
-                module_.positionOf(module_.template_(template_).calledWith),
-                "the choice between two functions that both match",
-            );
+        const isFunction = module_.template_(template_).isFunction;
+        if (!best.isNone && isFunction) {
+            // The worst of the arguments decides, also between a function for
+            // a `const` value and one that can change it.
+            const old = elaboration.instance(best).template_;
+            const isKnown = match.get != bestMatch
+                && isPlain(module_, template_) && isPlain(module_, old);
+            if (!isKnown)
+                module_.notImplementedAt(
+                    module_.positionOf(
+                        module_.template_(template_).calledWith),
+                    "the choice between two functions that both match",
+                );
+        }
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
             const isNew =
@@ -120,6 +129,16 @@ package InstanceIndex choose(Lookup)(
         bestMatch = match.get;
     }
     return isAmbiguous ? InstanceIndex.init : best;
+}
+
+
+// Whether the template is a function with no parameters of a template.
+private bool isPlain(in Scope scope_, in TemplateIndex template_)
+    @safe @nogc nothrow pure
+{
+    import snakebite.frontends.syntax.representation: Template;
+
+    return scope_.template_(template_).form == Template.Form.function_;
 }
 
 
@@ -561,6 +580,7 @@ private Meaning special(Lookup)(
                         binary, unary, not, prefixStep, postfixStep, cast_,
                         call, addressOf, dereference, dot, instance,
                         arrayLiteral, typeof_, vector, is_, traits, alias_,
+                        namedArgument,
                         enumConstant, enumType, enumMember, aggregate, field,
                         template_, templateParameter, aliasAssign, staticIf,
                         staticForeach, staticAssert, assert_:

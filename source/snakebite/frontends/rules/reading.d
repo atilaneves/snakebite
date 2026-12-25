@@ -26,6 +26,48 @@ package struct Loop {
 }
 
 
+// The fields of `this` that a constructor gave a first value up to a place. It
+// has a bit for each of the first fields.
+package struct FieldsSet {
+    package enum maxNumFields = 64;
+
+    // On a path to the place.
+    private ulong _some;
+    // On each path to it.
+    private ulong _all;
+
+    package bool hasSome(in uint field) const @safe @nogc nothrow pure
+    in (field < maxNumFields)
+    {
+        return (_some >> field & 1) != 0;
+    }
+
+    package bool hasAll(in uint field) const @safe @nogc nothrow pure
+    in (field < maxNumFields)
+    {
+        return (_all >> field & 1) != 0;
+    }
+
+    package void add(in uint field, in bool isCertain)
+        @safe @nogc nothrow pure
+    in (field < maxNumFields)
+    {
+        _some |= 1UL << field;
+        if (isCertain)
+            _all |= 1UL << field;
+    }
+
+    // Another constructor gave each field its value.
+    package void addEach() @safe @nogc nothrow pure {
+        _some = _all = ulong.max;
+    }
+
+    package bool isEmpty() const @safe @nogc nothrow pure {
+        return _some == 0;
+    }
+}
+
+
 // What the rules give an instruction for the place of a result that
 // `Reading.store` places later.
 package enum unplaced = CodeWriter.Destination.init;
@@ -88,6 +130,11 @@ package struct Reading(Lookup, Writer) {
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
+    // How many statements around the position have a part that the program can
+    // skip.
+    package uint numBranches;
+    // The fields that the constructor gave a value.
+    package FieldsSet fieldsSet;
     // How many operations with a side effect the code has: an assignment or a
     // call. dmd drops some expressions that have none.
     private size_t _numEffects;

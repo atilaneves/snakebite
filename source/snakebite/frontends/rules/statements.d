@@ -144,14 +144,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.invalid;
             endExpression(reading, reading.firstTemporary, node);
             return flowSince(reading, start);
-        case if_:
-            return ifStatement(reading, node);
-        case while_:
-            return whileStatement(reading, node);
-        case do_:
-            return doStatement(reading, node);
-        case for_:
-            return forStatement(reading, node);
+        case if_, while_, do_, for_: {
+            ++reading.numBranches;
+            scope(exit) --reading.numBranches;
+            return branchingStatement(reading, node, kind);
+        }
         case return_:
             returnStatement(reading, node);
             enum leaving = Exits(leaves: true);
@@ -178,10 +175,27 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
+                namedArgument,
                 enumType, enumMember, field, templateParameter, aliasAssign,
                 staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
+}
+
+
+// A statement with parts that the program can skip.
+private Flow branchingStatement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Node.Kind kind,
+) {
+    if (kind == Node.Kind.if_)
+        return ifStatement(reading, node);
+    if (kind == Node.Kind.while_)
+        return whileStatement(reading, node);
+    return kind == Node.Kind.do_
+        ? doStatement(reading, node)
+        : forStatement(reading, node);
 }
 
 
@@ -261,6 +275,8 @@ private void declareVariable(Reading)(
     if (reading.isInvalid)
         return;
     const isInitial = reading.isAbsent(parts.initializer);
+    const isBraced = reading.node(parts.initializer).kind == Node.Kind.call
+        && reading.isAbsent(reading.firstChild(parts.initializer));
     beginExpression(reading);
     // `auto`: a type gives it a value.
     auto value = Value.init;
@@ -269,10 +285,14 @@ private void declareVariable(Reading)(
             reading.invalid;
             return;
         }
+        if (isBraced)
+            reading.notImplemented(node, "`{ a: b }` with no type");
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
         value = value.isUsable ? value.reinterpreted(type) : value;
-    } else if (!isInitial)
+    } else if (isBraced)
+        value = bracedValue(reading, parts.initializer, type);
+    else if (!isInitial)
         value = valueFor(
             reading,
             parts.initializer,
@@ -313,6 +333,38 @@ private void declareVariable(Reading)(
     const local = reading.elaboration.locals.put(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
+}
+
+
+// The value `{ a: b }` at `node` for a variable of `type`.
+private Value bracedValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: declares;
+    import snakebite.frontends.rules.lifetimes: made;
+    import snakebite.frontends.rules.literals: structLiteral;
+    import snakebite.frontends.rules.reading: unplaced;
+    import snakebite.frontends.rules.typetable: isAggregate;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    const isOfFields = reading.elaboration.kindOf(type).isAggregate
+        && !declares(
+            reading.elaboration,
+            type,
+            Identifiers.WellKnown.__ctor_,
+        );
+    if (!isOfFields)
+        reading.notImplemented(node, "`{ a: b }` for this type");
+    const literal = structLiteral(
+        reading,
+        node,
+        reading.firstChild(node),
+        type,
+        unplaced,
+    );
+    return made(reading, literal);
 }
 
 
@@ -785,7 +837,10 @@ private void returnValue(Reading)(
             reading.invalid;
             return;
         }
-        if (value.points != Owner.other)
+        // A pointer to what the caller has can go back to it.
+        const isOfCaller = value.points == Owner.caller
+            && reading.elaboration.kindOf(type) == TypeTable.Kind.pointer;
+        if (value.points != Owner.other && !isOfCaller)
             reading.notImplemented(
                 node,
                 "a function that returns a slice of its parameter",

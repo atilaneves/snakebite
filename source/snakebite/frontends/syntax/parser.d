@@ -700,7 +700,12 @@ package(snakebite.frontends) struct Parser {
         // The initializer does not see the variable.
         if (!hasInitializer || isUninitialized)
             absent;
-        else
+        else if (startsStructInitializer) {
+            const literal = open(Node.Kind.call);
+            absent;
+            arguments(Token.Kind.braceClose);
+            close(literal);
+        } else
             fullExpression!assignment;
         // An error in the text can leave the variable with no name.
         if (isInvalid)
@@ -715,6 +720,18 @@ package(snakebite.frontends) struct Parser {
             node.becomeUninitialized;
         _syntax.setNode(variable, node);
         _nodes.close(variable);
+    }
+
+    // Whether the text is as `{ a: b }` or `{}`, which gives a struct its
+    // fields. Another block is a function literal.
+    private bool startsStructInitializer() {
+        if (token != Token.Kind.braceOpen)
+            return false;
+        // `auto`: `next` moves it.
+        auto lexer = lexerAfterToken;
+        const first = lexer.next;
+        return first == Token.Kind.braceClose
+            || (first.isName && lexer.next == Token.Kind.colon);
     }
 
     package void absent() {
@@ -1201,13 +1218,22 @@ package(snakebite.frontends) struct Parser {
         noteExpression(first);
     }
 
-    private void arguments() {
+    // The arguments of a call, or the values of `{ a, b }`, whose last token is
+    // `end`.
+    private void arguments(in Token.Kind end = Token.Kind.parenClose) {
         advance;
-        while (token != Token.Kind.parenClose) {
+        while (token != end) {
+            const isNamed = token.isName && peek == Token.Kind.colon;
+            const named =
+                isNamed ? open(Node.Kind.namedArgument) : NodeIndex.init;
+            if (isNamed) {
+                plainName;
+                advance;
+            }
             nested!assignment;
-            if (token == Token.Kind.colon)
-                missing("a named argument");
-            if (token != Token.Kind.parenClose)
+            if (isNamed)
+                close(named);
+            if (token != end)
                 expect(Token.Kind.comma);
             if (isInvalid)
                 return;

@@ -170,6 +170,8 @@ package(snakebite.frontends) struct Node {
         prefixStep,      // target; `operator`, `add` or `subtract`
         postfixStep,     // target; `operator`, `add` or `subtract`
         cast_,           // `CastParts`
+        // The callee is absent in `{ a, b }`, the value of a variable whose
+        // type is a struct.
         call,            // callee, argument...
         addressOf,       // expression
         dereference,     // expression
@@ -180,6 +182,7 @@ package(snakebite.frontends) struct Node {
         index,           // `IndexParts`
         slice,           // `SliceParts`
         arrayLiteral,    // expression...
+        namedArgument,   // plainName, expression
         qualified,       // type; `qualifiers`
         pointer,         // type
         typeof_,         // expression
@@ -344,6 +347,7 @@ package(snakebite.frontends) struct Node {
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
+                    namedArgument,
                     qualified, pointer, typeof_, vector, is_, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
@@ -694,6 +698,12 @@ package(snakebite.frontends) struct EnumTypeParts {
 package(snakebite.frontends) struct EnumMemberParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex value; // can be absent
+}
+
+
+package(snakebite.frontends) struct NamedArgumentParts {
+    package(snakebite.frontends) NodeIndex name;
+    package(snakebite.frontends) NodeIndex value;
 }
 
 

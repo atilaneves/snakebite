@@ -79,6 +79,7 @@ package Value expression(Reading)(
             return valueOf(reading, entityOf(reading, node), node);
         case null_, otherLiteral, string_, functionLiteral, missing,
                 arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
+                namedArgument,
                 pointer, typeof_, vector:
             return knownAt(reading, node);
 

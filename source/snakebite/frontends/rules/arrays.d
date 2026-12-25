@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -317,6 +317,8 @@ package Value valueFor(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
+    if (isInitial && elaboration.kindOf(type).isAggregate)
+        return structFor(reading, node, type);
     if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
             || reading.node(node).kind == Node.Kind.arrayLiteral)
         return converted(reading, node, type);
@@ -366,6 +368,37 @@ package Value valueFor(Reading)(
             finishCopy(reading, type, array.place, node);
     }
     return made(reading, array);
+}
+
+
+// The value at `node` as the initial one of a variable of the struct `type`. D
+// gives a value of another type to a constructor.
+private Value structFor(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.calls: constructedFrom;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.meanings: Meaning;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    const value = anyOperand(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    const constructor = value.type.unqualified == type.unqualified
+        ? Meaning.unset
+        : memberOf(
+            reading.elaboration,
+            type,
+            Identifiers.WellKnown.__ctor_,
+            reading.source,
+            node,
+        );
+    return constructor == Meaning.unset
+        ? implicitlyConverted(reading, value, type, node)
+        : constructedFrom(reading, node, type, constructor, value);
 }
 
 

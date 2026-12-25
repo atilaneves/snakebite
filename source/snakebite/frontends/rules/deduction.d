@@ -225,6 +225,7 @@ private Match deduced(Lookup)(
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
                 addressOf, dereference, arrayLiteral, is_, traits, alias_,
+                namedArgument,
                 enumConstant, enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_:
@@ -590,6 +591,7 @@ private bool isTable(in Scope scope_, in NodeIndex node)
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
                 addressOf, dereference, arrayLiteral, is_, traits, alias_,
+                namedArgument,
                 enumConstant, enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_:

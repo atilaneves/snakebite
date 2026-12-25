@@ -373,6 +373,20 @@ private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
 
     const parts = reading.parts!DotParts(node);
     const start = reading.mark;
+    if (reading.source.identifierAt(parts.name)
+            == Identifiers.WellKnown.length_) {
+        const fields = valueOfTupleof(reading, parts.base);
+        if (reading.isInvalid)
+            return Entity(Value.init);
+        if (!fields.isNull) {
+            // Nothing runs the value: only its type counts.
+            reading.discardSince(start);
+            return Entity(Value.ofConstant(
+                reading.elaboration.aggregateOf(fields.get.type).numFields,
+                BasicType.ulong_,
+            ));
+        }
+    }
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
         return Entity(Value.init);
@@ -459,12 +473,12 @@ private Value fieldValue(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
+    const constant = constantField(reading, value, index, node);
+    if (reading.isInvalid || !constant.isNull)
+        return constant.get(Value.init);
     const holder = kept(reading, value, node);
     if (reading.isInvalid)
         return Value.init;
-    // dmd folds the constants of a literal.
-    if (value.isLiteral || value.isConstant)
-        reading.notImplemented(node, "a field of a literal");
     // The offset is that of a field in the layout.
     layoutOf(*elaboration, reading.source, node, value.type);
     const field = elaboration.fields[index];
@@ -486,6 +500,67 @@ private Value fieldValue(Reading)(
         part.points = value.points;
     checkRunnable(reading, part, node);
     return part;
+}
+
+
+// The field `index` of `value`, which the expression at `node` names, when it
+// is a constant in the text or an initial value, or null: dmd folds it.
+private Nullable!Value constantField(Reading)(
+    ref Reading reading,
+    in Value value,
+    in FieldIndex index,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: initialOf;
+    import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import std.range: drop;
+
+    if (!value.isLiteral && !value.isConstant)
+        return Nullable!Value.init;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    if (hasLifetime(reading, value.type))
+        reading.notImplemented(node, "a field of a literal");
+    const type = elaboration
+        .qualified(elaboration.fields[index].type, value.type.qualifiers);
+    // The value of a field that the text does not have.
+    Nullable!Value initial() {
+        const known = knownValue(
+            *elaboration,
+            elaboration.scopeOfMembers(value.type),
+            initialOf(*elaboration, value.type, index),
+            node,
+        );
+        return known.isUsable
+            ? known.reinterpreted(type).nullable
+            : reading.invalid.nullable;
+    }
+    if (value.isConstant)
+        return initial;
+    // The literal can also be in the base in another way.
+    const base = reading.node(node).kind == Node.Kind.dot
+        ? reading.parts!DotParts(node).base
+        : NodeIndex.init;
+    if (base.isNone || reading.node(base).kind != Node.Kind.call)
+        reading.notImplemented(node, "a field of a literal");
+    // `auto`: a loop goes over it.
+    auto arguments = reading.source
+        .childrenAfter(base, reading.firstChild(base));
+    foreach (argument; arguments.save)
+        if (reading.node(argument).kind == Node.Kind.namedArgument)
+            reading.notImplemented(node, "a field of a literal with names");
+    const first = elaboration.aggregateOf(value.type).first;
+    arguments = arguments.drop(index.value - first.value);
+    if (arguments.empty)
+        return initial;
+    const start = reading.mark;
+    const read = converted(reading, arguments.front, type);
+    reading.discardSince(start);
+    return read.isConstant
+        ? Nullable!Value(read)
+        : Nullable!Value.init;
 }
 
 
@@ -628,6 +703,56 @@ private Entity property(Reading)(
 }
 
 
+// The value `a` when the expression at `node` is `a.tupleof`, the fields of a
+// value of a struct, or null.
+private Nullable!Value valueOfTupleof(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    if (reading.node(node).kind != Node.Kind.dot)
+        return Nullable!Value.init;
+    const parts = reading.parts!DotParts(node);
+    if (reading.source.identifierAt(parts.name)
+            != Identifiers.WellKnown.tupleof_)
+        return Nullable!Value.init;
+    const start = reading.mark;
+    const base = entityOf(reading, parts.base);
+    const isValue = !reading.isInvalid && (base.isValue
+        || base.meaning.isValue || isFunction(reading, base.meaning));
+    if (!isValue) {
+        reading.discardSince(start);
+        return Nullable!Value.init;
+    }
+    const value = valueOf(reading, base, parts.base);
+    if (!reading.isInvalid
+            && !reading.elaboration.kindOf(value.type).isAggregate)
+        reading.notImplemented(node, "`.tupleof` of this value");
+    return Nullable!Value(value);
+}
+
+
+// The field of `value` with the number that the expression at `indexNode` is.
+private Value fieldAt(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex indexNode,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.expressions: operand;
+
+    const index = operand(reading, indexNode);
+    if (reading.isInvalid)
+        return Value.init;
+    const aggregate = reading.elaboration.aggregateOf(value.type);
+    if (!index.isConstant || index.constant >= aggregate.numFields)
+        return reading.invalid;
+    const field = cast(uint) (aggregate.first.value + index.constant);
+    return fieldValue(reading, value, FieldIndex(field), node);
+}
+
+
 // `a[b]`: an item of a sequence, the type of an array, or an element.
 private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
     static import snakebite.frontends.rules.compiletime;
@@ -635,6 +760,11 @@ private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.pointers: isPointer, moved;
 
     const parts = reading.parts!IndexParts(node);
+    const fields = valueOfTupleof(reading, parts.base);
+    if (reading.isInvalid)
+        return Entity(Value.init);
+    if (!fields.isNull)
+        return Entity(fieldAt(reading, fields.get, parts.index, node));
     const base = entityOf(reading, parts.base);
     if (reading.isInvalid)
         return Entity(Value.init);

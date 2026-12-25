@@ -23,13 +23,16 @@ import snakebite.frontends.syntax.representation:
 
 
 // The variable or the element that an assignment to the expression at `node`
-// changes, or no value when D refuses the assignment.
+// changes, or no value when D refuses the assignment. `isFirst` says that it
+// gives a field its first value.
 private Value targetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in bool isFirst = false,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: hasFixedField;
+    import snakebite.frontends.rules.constructors: isInConstructor;
     import std.conv: text;
 
     const item = reading.node(node);
@@ -65,6 +68,7 @@ private Value targetOf(Reading)(
                 otherLiteral, string_, dollar, functionLiteral, missing,
                 addressOf,
                 dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
+                namedArgument,
                 qualified, pointer, typeof_, vector: {
             reading.target = node;
             const target = anyOperand(reading, node);
@@ -77,6 +81,8 @@ private Value targetOf(Reading)(
                 );
             enum constant = Qualifiers.const_ | Qualifiers.immutable_
                 | Qualifiers.inout_;
+            if (isFirst)
+                return target;
             if (target.hasAddress && (target.type.qualifiers & constant)
                     && isInConstructor(reading))
                 reading.notImplemented(
@@ -102,21 +108,6 @@ private Value targetOf(Reading)(
             internalFailure(text(item.kind, " is not an expression"));
     }
     return reading.invalid;
-}
-
-
-// Whether the function that is being read is a constructor. D permits one to
-// give a constant field its value.
-private bool isInConstructor(Reading)(ref Reading reading) {
-    import snakebite.frontends.syntax.identifiers: Identifiers;
-
-    if (reading.source.instance.isNone)
-        return false;
-    const template_ =
-        reading.elaboration.templateOf(reading.source.instance);
-    return template_.isFunction && !template_.name.isNone
-        && reading.source.identifierOf(template_.name)
-            == Identifiers.WellKnown.__ctor_;
 }
 
 
@@ -175,16 +166,21 @@ package Value assignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.lifetimes: replace;
+    import snakebite.frontends.rules.constructors: setsFirst;
+    import snakebite.frontends.rules.lifetimes: construct, replace;
 
     const parts = reading.parts!AssignParts(node);
-    const target = targetOf(reading, parts.target);
+    const isFirst = setsFirst(reading, parts.target);
+    const target = targetOf(reading, parts.target, isFirst);
     if (reading.isInvalid)
         return Value.init;
     const value = valueFor(reading, parts.value, target.type, IsInitial.no);
     if (reading.isInvalid)
         return Value.init;
-    replace(reading, target, value, node);
+    if (isFirst)
+        construct(reading, value, target.place, node);
+    else
+        replace(reading, target, value, node);
     reading.addEffect;
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.

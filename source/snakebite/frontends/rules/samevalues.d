@@ -91,6 +91,7 @@ private Nullable!Named namedAt(Lookup)(
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
                 addressOf, dereference, dot, index, slice, arrayLiteral,
+                namedArgument,
                 qualified, pointer, typeof_, vector, alias_, enumConstant,
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,

@@ -8,6 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: joined, Owner, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: NamedArgumentParts, Node;
 
 
 // The value of `S(a, b)` at `node`, where `callee` is the node of `S`, the
@@ -21,9 +22,10 @@ package Value structLiteral(Reading)(
     in Type type,
     in CodeWriter.Destination wanted,
 ) {
-    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.aggregates: demandFields, memberOf;
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.typetable: TypeTable;
+    import std.algorithm.searching: any;
     import std.range: walkLength;
 
     // `auto`: the rules change it.
@@ -42,22 +44,47 @@ package Value structLiteral(Reading)(
     if (isUnion && numArguments > 1)
         reading.notImplemented(node, "a union with a value for two fields");
 
+    const isNamed = arguments.save
+        .any!(each => reading.node(each).kind == Node.Kind.namedArgument);
+    const start = reading.mark;
     const place = wanted.isNull
         ? reading.reserveVariable(reading.factsOf(type))
         : wanted.get;
-    if (!isFilled(reading, type, numArguments))
+    if (isNamed || !isFilled(reading, type, numArguments))
         reading.store(Value.ofInitial(type), place);
     // `auto`: it gets the owner of what the fields refer to.
     auto result = Value.ofNew(place, type);
     result.isLiteral = true;
     // Not `auto`, which is `const` here: it goes from each field to the next.
     uint index = aggregate.first.value;
+    const end = index + aggregate.numFields;
     foreach (argument; arguments) {
-        const points = storeField(reading, type, index++, argument, place);
+        // `auto`: a name takes the place of the whole argument.
+        auto valueNode = argument;
+        if (reading.node(argument).kind == Node.Kind.namedArgument) {
+            const parts = reading.parts!NamedArgumentParts(argument);
+            const name = reading.source.identifierAt(parts.name);
+            const member =
+                memberOf(*elaboration, type, name, reading.source, argument);
+            if (!member.isField)
+                return reading.invalid;
+            const field = member.field;
+            // D refuses two values for a field, and these come in an order.
+            if (field.value < index)
+                reading.notImplemented(argument, "fields in another order");
+            index = field.value;
+            valueNode = parts.value;
+        }
+        if (index == end)
+            return reading.invalid;
+        const points = storeField(reading, type, index++, valueNode, place);
         if (reading.isInvalid)
             return Value.init;
         result.points = result.points.joined(points);
     }
+    // The fields of a union are in one place.
+    if (isNamed && isUnion && reading.hasEffectSince(start))
+        reading.notImplemented(node, "a named field of a union");
     return result;
 }
 

@@ -121,6 +121,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             return checkedMeaning(elaboration, scope_, node);
         case functionLiteral:
             return literalMeaning(elaboration, scope_, node);
+        case namedArgument:
+            scope_.notImplemented(node, "a named argument");
         case arrayLiteral:
             scope_.notImplemented(node, "an array literal at compile time");
         case comma:

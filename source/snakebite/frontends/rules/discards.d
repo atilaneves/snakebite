@@ -119,6 +119,7 @@ package Discarded discarded(Reading)(
         case integer, boolean, binary, not:
         case null_, otherLiteral, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
+                namedArgument,
                 basicType, obsoleteType, qualified, pointer, typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, variable, uninitialized,

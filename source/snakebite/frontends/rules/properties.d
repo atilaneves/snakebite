@@ -87,7 +87,7 @@ package Meaning ofType(Lookup)(
     in IdentifierNumber name,
 ) {
     import snakebite.frontends.rules.compiletime: ofSize;
-    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.aggregates: demandFields, memberOf;
     static import snakebite.frontends.rules.enums;
     import snakebite.frontends.rules.layouts: layoutOf;
     import snakebite.frontends.rules.typeconversions: isFloating;
@@ -145,7 +145,19 @@ package Meaning ofType(Lookup)(
             if (type.isBasic || kind == TypeTable.Kind.pointer)
                 return Meaning.invalid;
             break;
-        case mangleof_.value, stringof_.value, tupleof_.value,
+        case tupleof_.value:
+            if (!kind.isAggregate)
+                break;
+            foreach (index; demandFields(elaboration, type).indices)
+                elaboration.hold(Meaning(index));
+            {
+                const numFields = elaboration.aggregateOf(type).numFields;
+                const first = elaboration.numHeld - numFields;
+                scope(exit) elaboration.releaseFrom(first);
+                return elaboration
+                    .ofSequence(elaboration.heldFrom(first)[0 .. numFields]);
+            }
+        case mangleof_.value, stringof_.value,
                 offsetof_.value, classinfo_.value:
             break;
         default:
