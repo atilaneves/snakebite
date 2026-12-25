@@ -418,8 +418,8 @@ private void enumDeclaration(ref Parser parser) @safe {
     const enum_ = parser.open(Node.Kind.enumConstant);
     parser.advance;
     // dmd permits some of them only, by rules for each combination.
-    if (hasBareQualifier(parser))
-        return missingInstead(parser, enum_, "an `enum` with a qualifier");
+    if (hasBareQualifier(parser) || parser.token == Token.Kind.at_)
+        return missingInstead(parser, enum_, "an `enum` with an attribute");
     const start = parser.token.start;
     const typeNode = parser.nextNode;
     const next = parser.peek;

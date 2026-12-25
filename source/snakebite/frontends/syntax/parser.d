@@ -1131,6 +1131,7 @@ package(snakebite.frontends) struct Parser {
                     break;
                 case dot:
                     failIfType(first);
+                    stopAfterSlicedIndex(first);
                     dotSuffix(this, first);
                     break;
                 case bracketOpen:
@@ -1156,6 +1157,14 @@ package(snakebite.frontends) struct Parser {
                     return;
             }
         }
+    }
+
+    // Stops at the `.` of `a[][b].c`, whose nodes start at `first`, in a text
+    // that can be a type: dmd takes `a[][b]` for a type then, or for a part of
+    // an expression, by rules that look at the text after it.
+    private void stopAfterSlicedIndex(in NodeIndex first) {
+        if (first == _possibleType._first && _nodes.isIndexOfSlice(first))
+            missing("a property after a slice and an index");
     }
 
     private void postfixStep(in NodeIndex first, in Operator operator) {

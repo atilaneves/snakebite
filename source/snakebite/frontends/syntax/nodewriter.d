@@ -85,6 +85,24 @@ package struct NodeWriter {
         endLate(startLate(first, parent));
     }
 
+    // Whether the nodes from `first` on, which an expression has, are an index
+    // of a slice, as `a[][b]`, or an index of such an index.
+    package bool isIndexOfSlice(in NodeIndex first) const @nogc {
+        const offset = first.value - _expressionStart.value;
+        if (offset >= _outermost.length)
+            return false;
+        // Not `auto`, which is `const` here: it goes to the base of each index.
+        LateIndex base = _outermost[offset];
+        bool isIndex;
+        while (!base.isNone
+                && _lateParents[base]._node.kind == Node.Kind.index) {
+            isIndex = true;
+            base = _lateParents[base]._inner;
+        }
+        return isIndex && !base.isNone
+            && _lateParents[base]._node.kind == Node.Kind.slice;
+    }
+
     // Takes back the nodes from `first` on, which are complete.
     package void takeBack(in NodeIndex first) @nogc {
         _syntax.takeBackNodes(first);
