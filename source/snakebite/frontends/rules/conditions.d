@@ -106,10 +106,7 @@ package Condition branchOn(Reading)(
     const condition = Condition.of(value);
     if (condition.truth == Truth.unknown) {
         const width = value.basic.factsOf.size;
-        reading.addPending(
-            jumps,
-            reading.branch(jumpWhen, value.place, width),
-        );
+        reading.addPending(jumps, reading.branch(jumpWhen, value.place, width));
     }
     return condition;
 }
@@ -440,18 +437,14 @@ package Value conditionalValue(Reading)(
     }
 
     if (!first.isInteger || !second.isInteger) {
-        if (first.type != second.type || first.type.isAny(BasicType.null_))
-            reading.notImplemented(
-                node,
-                "a `?:` with arms of two types that are not integers",
-            );
+        if (first.type.isAny(BasicType.null_))
+            reading.notImplemented(node, "a `?:` with `null` arms");
+        const arm = Value.ofPlace(place, first.type);
+        // `auto`: it gets what the rules know of the address.
+        auto value = asChoice(reading, arm, first, second, node);
+        value.isAddressUnknown = first.hasAddress && second.hasAddress;
         reading.store(second, place);
         reading.resolveHere(afterFirst);
-        // `auto`: it gets what the rules know of the address.
-        auto value = Value.ofPlace(place, first.type);
-        value.isAddressUnknown = first.hasAddress && second.hasAddress;
-        if (first.points != Owner.other || second.points != Owner.other)
-            value.points = Owner.unknown;
         return value;
     }
 
@@ -543,16 +536,10 @@ private Value chosenArm(Reading)(
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     if (!chosen.isInteger || !other.isInteger) {
-        if (chosen.type != other.type)
-            reading.notImplemented(
-                parts.first,
-                "a `?:` with arms of two types that are not integers",
-            );
+        const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
-        auto value = chosen.reinterpreted(chosen.type);
+        auto value = asChoice(reading, arm, chosen, other, parts.first);
         value.isAddressUnknown = chosen.hasAddress;
-        if (other.points != Owner.other || chosen.points != Owner.other)
-            value.points = Owner.unknown;
         return value;
     }
     const type = choiceType(reading, chosen, other, parts.first);
@@ -572,6 +559,28 @@ private Value chosenArm(Reading)(
     result.assignment = assignmentOfChosen(chosen, other, result.basic);
     result.conversions =
         Conversions(targets, targets, chosenConversions.folded);
+    return result;
+}
+
+
+// `value` as the one of a `?:` at `node` with the arms `first` and `second`, of
+// which at least one is not an integer.
+private Value asChoice(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Value first,
+    in Value second,
+    in NodeIndex node,
+) {
+    if (first.type != second.type)
+        reading.notImplemented(
+            node,
+            "a `?:` with arms of two types that are not integers",
+        );
+    // `auto`: it gets what the rules know of the elements.
+    auto result = value.reinterpreted(first.type);
+    if (first.points != Owner.other || second.points != Owner.other)
+        result.points = Owner.unknown;
     return result;
 }
 

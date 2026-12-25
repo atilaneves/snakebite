@@ -12,6 +12,7 @@ import snakebite.frontends.rules.overloads: Arguments;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: Node, Template;
+import std.typecons: Nullable;
 
 
 // What the template with arguments at `node` means. The search for an instance
@@ -73,8 +74,7 @@ package Meaning calledMeaning(Lookup)(
     const Arguments arguments = {
         first: first,
         numArguments: numExplicit,
-        isCall: true,
-        numCalled: numCalled,
+        numCalled: Nullable!uint(numCalled),
     };
     return requested(elaboration, scope_, node, symbol, arguments);
 }
@@ -318,9 +318,7 @@ private InstanceIndex sameInstance(Lookup)(
     const first = elaboration.numHeld;
     const released = elaboration.releasedAtEnd;
     foreach (slot; 0 .. template_.numParameters)
-        elaboration.holdEach(
-            elaboration.meaningIn(scope_, MemberSlot(slot)),
-        );
+        elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     // An `auto ref` parameter makes two functions of one template.
     if (refs != 0) {
         elaboration.hold(Meaning.open);

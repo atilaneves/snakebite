@@ -102,10 +102,7 @@ private Operands convertedTo(Reading)(
 
 
 // The value of the operator at `node`.
-package Value binaryValue(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
     // `auto`: each operator is the left operand of the next one.
@@ -466,10 +463,7 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 }
 
 
-package Value unaryValue(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;

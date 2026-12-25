@@ -156,9 +156,7 @@ package Meaning functionMeaning(Lookup)(
         if (!elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {
-            const facts = parameter.get.isRef
-                ? TypeFacts.pointer
-                : factsOf(elaboration.types, parameter.get.type);
+            const facts = factsOf(elaboration.types, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
         hasInoutParameter = hasInoutParameter
@@ -251,6 +249,21 @@ package void checkType(Lookup)(
 ) {
     if (!elaboration.isOfFunctions(type))
         scope_.notImplemented(node, "a value of this type in a function");
+}
+
+
+// Whether a parameter of the function says what `inout` stands for.
+package bool hasInoutParameter(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import std.algorithm.searching: any;
+    import std.range: iota;
+
+    const function_ = elaboration.functionAt(index);
+    const first = function_.firstParameter;
+    return iota(first, first + function_.numParameters)
+        .any!(i => elaboration.hasInout(elaboration.parameters[i].type));
 }
 
 
@@ -410,9 +423,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     foreach (i; 0 .. function_.numParameters) {
         const parameter =
             elaboration.parameters[function_.firstParameter + i];
-        const facts = parameter.isRef
-            ? TypeFacts.pointer
-            : factsOf(elaboration.types, parameter.type);
+        const facts = factsOf(elaboration.types, parameter);
         reading.addDeclared(parameter.offset, facts.size);
         bindParameter(*elaboration, reading.source, parameter);
     }

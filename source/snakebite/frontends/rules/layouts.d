@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -155,4 +156,19 @@ imported!"snakebite.native.value".TypeFacts factsOf(
             internalFailure("a function has no value of this type");
             return TypeFacts.init;
     }
+}
+
+
+// The layout of what a call gives the parameter: the address of the argument
+// for a `ref` one.
+package(snakebite.frontends)
+imported!"snakebite.native.value".TypeFacts factsOf(
+    ref TypeTable types,
+    in DeclaredFunction.Parameter parameter,
+) @safe nothrow pure {
+    import snakebite.native.value: TypeFacts;
+
+    return parameter.isRef
+        ? TypeFacts.pointer
+        : factsOf(types, parameter.type);
 }

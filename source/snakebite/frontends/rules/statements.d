@@ -214,12 +214,9 @@ private Flow staticIfStatement(Reading)(
 }
 
 
-private void declareVariable(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.functions: checkType;
+    import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
     const parts = reading.parts!VariableParts(node);
     // D takes the type of the value when the text has no type.
@@ -247,6 +244,14 @@ private void declareVariable(Reading)(
     if (reading.isInvalid)
         return;
     checkType(*reading.elaboration, reading.source, node, type);
+    if (reading.elaboration.hasInout(type)) {
+        if (reading.function_.isNone)
+            reading.notImplemented(node, "an `inout` variable");
+        if (!hasInoutParameter(*reading.elaboration, reading.function_)) {
+            reading.invalid;
+            return;
+        }
+    }
     if (isInitial)
         value = initialOf(reading, type);
 
@@ -292,10 +297,7 @@ private Nullable!Qualifiers qualifiersOfInferred(Reading)(
 }
 
 
-private Type typeOfVariable(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Type typeOfVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: typeAt;
 
     const type = typeAt(*reading.elaboration, reading.source, node);
@@ -318,10 +320,7 @@ private Value initialOf(Reading)(ref Reading reading, in Type type) {
 }
 
 
-private Flow assertStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: operand;
     import snakebite.frontends.rules.value: Assignment;
 
@@ -394,18 +393,12 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-private string stopAtMessage(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private string stopAtMessage(Reading)(ref Reading reading, in NodeIndex node) {
     reading.notImplemented(node, "this message of an `assert`");
 }
 
 
-private Flow ifStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!IfParts(node);
     const hasElse = !reading.isAbsent(parts.else_);
 
@@ -459,10 +452,7 @@ private Flow loopBody(Reading)(
 }
 
 
-private Flow whileStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow whileStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!WhileParts(node);
     return loopWithTest(
         reading,
@@ -473,10 +463,7 @@ private Flow whileStatement(Reading)(
 }
 
 
-private Flow forStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!ForParts(node);
     // `auto`: the loop comes after it.
     auto result = Flow.of(falling);
@@ -559,10 +546,7 @@ private Flow loopWithTest(Reading)(
 }
 
 
-private Flow doStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!DoParts(node);
 
     Loop loop;
@@ -625,10 +609,7 @@ private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
 }
 
 
-private void returnStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType;
 
@@ -680,11 +661,7 @@ private void returnStatement(Reading)(
     }
     if (reading.returnsPlace)
         return returnValue(reading, node, anyOperand(reading, operand));
-    returnValue(
-        reading,
-        node,
-        converted(reading, operand, returned.get),
-    );
+    returnValue(reading, node, converted(reading, operand, returned.get));
 }
 
 
@@ -711,10 +688,7 @@ private void returnValue(Reading)(
                 node,
                 "a function that returns a slice of its parameter",
             );
-        reading.returnValue(
-            reading.placeOf(value),
-            reading.factsOf(type).size,
-        );
+        reading.returnValue(reading.placeOf(value), reading.factsOf(type).size);
         return;
     }
     if (value.isAddressUnknown)

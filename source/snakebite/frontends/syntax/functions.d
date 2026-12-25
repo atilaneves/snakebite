@@ -28,6 +28,9 @@ package void functionDeclaration(ref Parser parser) @safe {
     const hasAttributes = readAttributes(parser, attributes, Place.before);
     if (hasAttributes && parser.token == Token.Kind.colon)
         parser.missing("an attribute for all declarations after it");
+    if (hasAttributes && parser.token.isName
+            && parser.peek == Token.Kind.assign)
+        parser.notImplementedAt(position, "a variable of a module");
     const typeStart = parser.token.start;
     const hasType =
         !parser.token.isName || parser.peek != Token.Kind.parenOpen;
@@ -54,10 +57,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         case parenOpen:
             break;
         case semicolon, assign, comma:
-            parser.notImplementedAt(
-                position,
-                "a variable of a module",
-            );
+            parser.notImplementedAt(position, "a variable of a module");
         case colon:
             parser.missing("a bit field");
         default:

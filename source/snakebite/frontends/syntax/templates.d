@@ -273,8 +273,7 @@ package TemplateIndex templateDeclaration(
     const template_ = addTemplate(parser, form, name);
     parser.add(Node.ofRecord(template_), parser.token.start);
     const outer = parser.enterTemplate(template_);
-    // `auto`: it gets what the text says. The names of the template go into
-    // it at the end.
+    // Not `auto`, which is `const` here: it gets what the text says.
     Template record = parser.template_(template_);
     templateParameters(parser, record);
 
@@ -309,12 +308,7 @@ package TemplateIndex templateDeclaration(
 
     parser.setTemplate(template_, record);
     if (!parser.isInvalid)
-        bindLaterNames(
-            parser,
-            record.parameters,
-            parser.nextNode,
-            /*depth*/ 0,
-        );
+        bindLaterNames(parser, record.parameters, parser.nextNode, /*depth*/ 0);
     finish(parser);
     parser.leaveTemplate(outer);
     return template_;

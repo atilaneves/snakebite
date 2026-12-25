@@ -378,7 +378,7 @@ package struct Lexer {
             ++_position;
         }
         if (isFloating(base))
-            return floatingLiteral(start);
+            return floatingLiteral(start, base);
 
         bool isUnsigned, isLong;
         while (true) {
@@ -435,8 +435,10 @@ package struct Lexer {
         const c = _text[_position];
         if (c == '.')
             // `1..2` is a range and `1.max` is a property.
-            return base != Base.binary && at(1) != '.'
-                && classes[at(1)] != Class.letter;
+            return base == Base.hexadecimal
+                ? digitOf(at(1)) < base
+                : base != Base.binary && at(1) != '.'
+                    && classes[at(1)] != Class.letter;
         if (c == 'p' || c == 'P')
             return base == Base.hexadecimal;
         if (c == 'L')
@@ -446,10 +448,17 @@ package struct Lexer {
     }
 
     // A floating literal, whose value nothing reads yet.
-    private Token floatingLiteral(in uint start) @safe @nogc nothrow pure {
+    private Token floatingLiteral(in uint start, in Base base)
+        @safe @nogc nothrow pure
+    {
+        // One with hexadecimal digits needs an exponent.
+        bool lacksExponent = base == Base.hexadecimal;
         while (true) {
             const c = _text[_position];
-            const isExponent = c == 'e' || c == 'E' || c == 'p' || c == 'P';
+            const isBinaryExponent = c == 'p' || c == 'P';
+            if (isBinaryExponent)
+                lacksExponent = false;
+            const isExponent = isBinaryExponent || c == 'e' || c == 'E';
             const isPart = c == '.' || classes[c] == Class.letter
                 || classes[c] == Class.digit;
             if (!isPart)
@@ -458,7 +467,9 @@ package struct Lexer {
             if (isExponent && (at(0) == '+' || at(0) == '-'))
                 ++_position;
         }
-        return Token(Token.Kind.floating, start, _position);
+        return lacksExponent
+            ? malformedToken(start)
+            : Token(Token.Kind.floating, start, _position);
     }
 
     // The token of a character that is no letter and no digit, and of the
@@ -494,7 +505,7 @@ package struct Lexer {
                     return malformedToken(start);
                 case '.':
                     if (classes[at(0)] == Class.digit)
-                        return floatingLiteral(start);
+                        return floatingLiteral(start, Base.decimal);
                     if (at(0) != '.')
                         return token(dot);
                     return at(1) == '.' ? token(ellipsis, 2) : token(range, 1);

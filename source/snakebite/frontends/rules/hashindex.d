@@ -34,10 +34,7 @@ package struct HashIndex(Index) {
     }
 
     // The item with the hash `hash` that `isWanted` says yes to, or none.
-    package Index find(IsWanted)(
-        in uint hash,
-        scope IsWanted isWanted,
-    ) const {
+    package Index find(IsWanted)(in uint hash, scope IsWanted isWanted) const {
         const mask = _slots.length - 1;
         // `auto`: it goes from slot to slot.
         auto place = hash & mask;

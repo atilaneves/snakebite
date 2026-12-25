@@ -22,10 +22,7 @@ import snakebite.frontends.syntax.representation:
 
 // The variable or the element that an assignment to the expression at `node`
 // changes, or no value when D refuses the assignment.
-private Value targetOf(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
@@ -103,10 +100,7 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 
 
 // As `targetOf`, for an operator on integers.
-private Value integerTargetOf(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Value integerTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     const target = targetOf(reading, node);
     if (!reading.isInvalid && !target.isInteger)
         reading.notImplemented(
@@ -125,10 +119,7 @@ private CodeWriter.Destination destinationOf(in Value target)
 }
 
 
-package Value assignment(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!AssignParts(node);
     const target = targetOf(reading, parts.target);
     if (reading.isInvalid)
@@ -186,9 +177,7 @@ package Value compoundAssignment(Reading)(
         );
     } else {
         Operands operands;
-        operands.left = reading.settled(
-            castTo(reading, target, operationType),
-        );
+        operands.left = reading.settled(castTo(reading, target, operationType));
         operands.right = reading.settled(castTo(reading, value, operationType));
         writeArithmetic(reading, operator, operands, destination);
     }

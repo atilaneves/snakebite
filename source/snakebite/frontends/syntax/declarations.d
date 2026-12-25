@@ -408,10 +408,15 @@ private bool startsEnumType(ref Parser parser) @safe {
 
 
 private void enumDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
     if (startsEnumType(parser))
         return enumType(parser);
     const enum_ = parser.open(Node.Kind.enumConstant);
     parser.advance;
+    // dmd permits some of them only, by rules for each combination.
+    if (hasBareQualifier(parser))
+        return missingInstead(parser, enum_, "an `enum` with a qualifier");
     const start = parser.token.start;
     const typeNode = parser.nextNode;
     const next = parser.peek;

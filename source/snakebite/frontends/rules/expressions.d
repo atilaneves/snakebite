@@ -23,10 +23,7 @@ import snakebite.frontends.syntax.representation:
 
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
-package Value expression(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
@@ -144,10 +141,7 @@ package Value operand(Reading)(ref Reading reading, in NodeIndex node) {
 
 // Reads the operand at `node`, whose value has a place that stays when more
 // code is written.
-package Value lastOperand(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value lastOperand(Reading)(ref Reading reading, in NodeIndex node) {
     return reading.settled(operand(reading, node));
 }
 
@@ -322,10 +316,7 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 }
 
 
-private Value explicitCast(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
 

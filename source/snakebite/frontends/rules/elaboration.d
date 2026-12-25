@@ -159,10 +159,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.newWriter;
     }
 
-    package void complete(Writer)(
-        in FunctionIndex index,
-        ref Writer writer,
-    ) {
+    package void complete(Writer)(in FunctionIndex index, ref Writer writer) {
         _lookup.complete(this, _functions[index], writer);
     }
 
@@ -530,10 +527,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _lookup.demandBody(module_, template_);
     }
 
-    package auto readBody(
-        in ModuleIndex module_,
-        in TemplateIndex template_,
-    ) {
+    package auto readBody(in ModuleIndex module_, in TemplateIndex template_) {
         return _lookup.readBody(module_, template_);
     }
 

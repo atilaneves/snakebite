@@ -147,9 +147,7 @@ private struct Compilation {
                 elaboration.parameters[
                     cast(uint) (function_.firstParameter + i)];
             const kind = elaboration.kindOf(parameter.type);
-            const facts = parameter.isRef
-                ? TypeFacts.pointer
-                : factsOf(elaboration.types, parameter.type);
+            const facts = factsOf(elaboration.types, parameter);
             argument =
                 HostCallLayout.Argument.of(parameter.offset, facts);
             // Nothing calls one from native code but `main`, which has none
@@ -212,7 +210,7 @@ private struct Compilation {
     package(snakebite.frontends) string fileNameOf(in ModuleIndex module_) {
         return module_ == Modules.root
             ? _fileName
-            : modules.syntaxOf(module_).source.fileName;
+            : modules.syntaxOf(module_).fileName;
     }
 
     // The address of the name of the source file, as a C string.
@@ -278,6 +276,6 @@ private struct Compilation {
             .join(".");
         return declared.length
             ? declared
-            : root.source.fileName.baseName.stripExtension;
+            : root.fileName.baseName.stripExtension;
     }
 }

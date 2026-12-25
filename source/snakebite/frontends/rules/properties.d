@@ -28,8 +28,6 @@ package Meaning memberMeaning(Lookup)(
 
     const parts = scope_.parts!DotParts(node);
     const name = scope_.identifierAt(parts.name);
-    const isOfType = name == WellKnown.sizeof_
-        || name == WellKnown.alignof_ || name == WellKnown.init_;
     final switch (base.kind) with (Meaning.Kind) {
         case none:
             return Meaning.invalid;
@@ -43,7 +41,7 @@ package Meaning memberMeaning(Lookup)(
                 return Meaning.invalid;
             scope_.notImplemented(node, "this property of a sequence");
         case value: {
-            if (!isOfType)
+            if (!isOfType(name))
                 scope_.notImplemented(
                     node,
                     "a member of a value at compile time",
@@ -57,6 +55,13 @@ package Meaning memberMeaning(Lookup)(
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
+}
+
+
+// Whether the property `name` of a value comes from the type of the value alone.
+package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
+    return name == WellKnown.sizeof_ || name == WellKnown.alignof_
+        || name == WellKnown.init_;
 }
 
 

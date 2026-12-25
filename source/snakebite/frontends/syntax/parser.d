@@ -34,7 +34,7 @@ private void checkEncoding(ref const Representation syntax) @safe {
     import std.uni: lineSep, paraSep;
     import std.utf: byCodeUnit, byDchar, replacementDchar;
 
-    const text = syntax.source.text;
+    const text = syntax.text;
     if (text.byCodeUnit.all!isASCII)
         return;
     // `byDchar` gives the replacement character for what is not UTF-8.
@@ -130,10 +130,7 @@ package(snakebite.frontends) struct Parser {
 
     // Goes out of each template, and into `template_` if it is not none, to
     // read its text from the byte `start` on.
-    package void moveIntoTemplate(
-        in TemplateIndex template_,
-        in uint start,
-    ) {
+    package void moveIntoTemplate(in TemplateIndex template_, in uint start) {
         _templates.moveInto(_syntax, template_, start);
     }
 
@@ -642,10 +639,7 @@ package(snakebite.frontends) struct Parser {
         if (isQualified)
             advance;
         do {
-            const variable = _nodes.add(
-                Node.ofKind(Node.Kind.variable),
-                start,
-            );
+            const variable = _nodes.add(Node.ofKind(Node.Kind.variable), start);
             if (isAuto)
                 absent;
             else if (isQualified) {
@@ -671,10 +665,7 @@ package(snakebite.frontends) struct Parser {
     }
 
     // The name and the value of the variable whose open node is `variable`.
-    private void variableAfterType(
-        in NodeIndex variable,
-        in bool needsValue,
-    ) {
+    private void variableAfterType(in NodeIndex variable, in bool needsValue) {
         import snakebite.frontends.syntax.templates: declaredSlot;
 
         const number = identifier;
@@ -1332,10 +1323,7 @@ package(snakebite.frontends) struct Parser {
     private void keywordExpression() {
         with (Keyword) switch (token.keyword) {
             case true_, false_:
-                _nodes.add(
-                    Node.ofBoolean(token == Keyword.true_),
-                    token.start,
-                );
+                _nodes.add(Node.ofBoolean(token == Keyword.true_), token.start);
                 advance;
                 return;
             // No expression starts with these.

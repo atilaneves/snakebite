@@ -512,12 +512,7 @@ package(snakebite) struct CodeWriter {
             emit(&opFrameAddress, destination, place, size_t.sizeof);
             return;
         }
-        emit(
-            &opCopy,
-            destination,
-            place.addressSlotOf,
-            size_t.sizeof,
-        );
+        emit(&opCopy, destination, place.addressSlotOf, size_t.sizeof);
         const displacement = cast(uint) place;
         if (displacement != 0) {
             const offset = reserveTemporary(pointerFacts);
@@ -563,12 +558,7 @@ package(snakebite) struct CodeWriter {
         in size_t line,
     ) {
         const fileOffset = reserveTemporary(pointerFacts);
-        emit(
-            &opConstant,
-            fileOffset,
-            addConstant(fileName),
-            size_t.sizeof,
-        );
+        emit(&opConstant, fileOffset, addConstant(fileName), size_t.sizeof);
         const lineOffset = reserveTemporary(pointerFacts);
         emit(
             &opConstant,
@@ -729,12 +719,7 @@ package(snakebite) struct CodeWriter {
             fileName,
             line,
         );
-        emit(
-            &opAssert,
-            zero,
-            code.assertSites.length - 1,
-            size_t.sizeof,
-        );
+        emit(&opAssert, zero, code.assertSites.length - 1, size_t.sizeof);
     }
 
     package size_t windowBaseSlot() {

@@ -110,7 +110,7 @@ package(snakebite.frontends) struct Modules {
         // `auto`: it gets the lines.
         auto loaded = _modules[module_];
         if (loaded.lineStarts.length == 0) {
-            const text = loaded.syntax.source.text;
+            const text = loaded.syntax.text;
             loaded.lineStarts = new uint[1 + text.byCodeUnit.count('\n')];
             // The first line starts at the byte 0.
             uint numDone = 1;
@@ -213,7 +213,7 @@ package(snakebite.frontends) struct Modules {
         const path = declaring.path;
         // The module in this file has the name of its package.
         const isPackage =
-            declaring.syntax.source.fileName.baseName(".d") == "package";
+            declaring.syntax.fileName.baseName(".d") == "package";
         const package_ = isPackage ? path : path[0 .. $ - 1];
         // A module with one part in its name is in no package.
         return package_.length != 0

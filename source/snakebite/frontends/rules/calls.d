@@ -104,7 +104,9 @@ private bool readArguments(Reading)(
                 if (before.value.isShared && before.kept.isNull)
                     before.kept = reading.owned(before.value);
             }
-        const value = reading.settled(anyOperand(reading, argument));
+        const value = reading.settled(
+            reading.readFolded(argument, () => anyOperand(reading, argument)),
+        );
         if (reading.isInvalid)
             return false;
         if (value.isAddressUnknown)

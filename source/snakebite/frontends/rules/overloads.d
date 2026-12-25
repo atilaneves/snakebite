@@ -23,10 +23,9 @@ package struct Arguments {
     // The first one of those that are held.
     package uint first;
     package uint numArguments;
-    // Whether a call follows them: then the elaboration holds one more item,
-    // and then the `numCalled` arguments of the call.
-    package bool isCall;
-    package uint numCalled;
+    // How many arguments the call has that follows them, or null when none
+    // does. The elaboration holds one more item before those arguments.
+    package Nullable!uint numCalled;
     // A bit for each argument: see `Argument.isAny`.
     private ulong any;
 
@@ -170,7 +169,7 @@ private Nullable!Match matched(Lookup)(
             continue;
         }
         // The arguments of the call can give the parameter its meaning.
-        if (place >= numArguments && arguments.isCall)
+        if (place >= numArguments && !arguments.numCalled.isNull)
             continue;
         const match = place < numArguments
             ? argumentMatch(
@@ -224,7 +223,8 @@ private Nullable!Match matchedCall(Lookup)(
     auto result = Match.exact;
     // Whether a parameter of the function gets its default argument.
     bool hasDefault;
-    if (arguments.isCall) {
+    if (!arguments.numCalled.isNull) {
+        const numCalled = arguments.numCalled.get;
         uint numDone;
         foreach (node; scope_.calledWith(index)) {
             const number = numDone++;
@@ -234,7 +234,7 @@ private Nullable!Match matchedCall(Lookup)(
             if (!parameters.areIn(parts.type)
                     && typeAt(elaboration, scope_, parts.type).isNull)
                 return Nullable!Match.init;
-            if (number >= arguments.numCalled) {
+            if (number >= numCalled) {
                 if (scope_.isAbsent(parts.default_))
                     return Match.none.nullable;
                 hasDefault = true;
@@ -270,7 +270,7 @@ private Nullable!Match matchedCall(Lookup)(
                 return Nullable!Match(match);
             result = min(result, match);
         }
-        if (arguments.numCalled > template_.numCalledWith)
+        if (numCalled > template_.numCalledWith)
             return Match.none.nullable;
     }
     uint place;
@@ -312,7 +312,7 @@ private Nullable!Match matchedCall(Lookup)(
             return Match.none.nullable;
         const number = numDone++;
         const passedAs = scope_.node(node).passedAs;
-        const isGiven = arguments.isCall && number < arguments.numCalled;
+        const isGiven = number < arguments.numCalled.get(0);
         const isRef = passedAs.isRef && (!passedAs.isAuto || (isGiven
             && arguments.calledAt(elaboration, number).hasAddress));
         // With one function, a conversion with no answer is an error of the
@@ -335,11 +335,7 @@ private Nullable!Match matchedCall(Lookup)(
         }
         const local =
             elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
-        elaboration.bind(
-            scope_,
-            scope_.node(node).memberSlot,
-            Meaning(local),
-        );
+        elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
     }
     return result.nullable;
 }
@@ -364,7 +360,7 @@ private Match matchedDefaults(Lookup)(
     auto result = Match.exact;
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
-        if (numDone++ < arguments.numCalled)
+        if (numDone++ < arguments.numCalled.get(0))
             continue;
         const parts = scope_.parts!ParameterParts(node);
         if (!parameters.areOpenIn(elaboration, parts.type))
@@ -410,15 +406,13 @@ package ulong refsOf(Lookup)(
     in InstanceIndex chosen,
     in Arguments arguments,
 ) {
-    if (!arguments.isCall)
-        return 0;
     const scope_ = elaboration.scopeOf(chosen);
     const index = elaboration.instance(chosen).template_;
     ulong refs;
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
         const number = numDone++;
-        if (number == arguments.numCalled)
+        if (number == arguments.numCalled.get(0))
             break;
         if (!scope_.node(node).passedAs.isAuto
                 || !arguments.calledAt(elaboration, number).hasAddress)

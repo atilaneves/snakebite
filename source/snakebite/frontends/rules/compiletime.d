@@ -9,8 +9,8 @@ import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, IndexParts, IsParts, Node, OperandParts, SliceParts,
-    Template;
+    BasicType, IndexParts, IsParts, isOfFunctions, Node, OperandParts,
+    SliceParts, Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -219,16 +219,43 @@ private Meaning logical(Lookup)(
     bool truth = first.get;
     foreach (each; chain) {
         const right = scope_.parts!OperandParts(each).right;
-        if (truth == deciding
-                && (reads == Reads.whatDecides || cannotFail(scope_, right)))
+        if (truth == deciding) {
+            const isValid = reads == Reads.whatDecides
+                || cannotFail(scope_, right)
+                || isDroppedValid(elaboration, scope_, right, reads);
+            if (!isValid)
+                return Meaning.invalid;
             continue;
+        }
         const rightTruth = truthOf(elaboration, scope_, right, reads);
         if (rightTruth.isNull)
             return Meaning.invalid;
-        if (truth != deciding)
-            truth = rightTruth.get;
+        truth = rightTruth.get;
     }
     return Meaning.ofBool(truth);
+}
+
+
+// Whether D accepts the operand at `node` of a `&&` or `||` that the operand
+// before it decides. D does not fold it, so it can be one with no value, such
+// as `1 >> 99`.
+private bool isDroppedValid(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Reads reads,
+) {
+    import snakebite.frontends.rules.checking: checkedType;
+
+    if (!scope_.node(node).isOperator)
+        return !truthOf(elaboration, scope_, node, reads).isNull;
+    const type = checkedType(elaboration, scope_, node);
+    if (type.isNull)
+        return false;
+    if (!type.get.isBasic || !type.get.basic.isOfFunctions
+            || type.get.basic == BasicType.void_)
+        scope_.notImplemented(node, "a condition that is not an integer");
+    return true;
 }
 
 

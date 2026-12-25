@@ -533,8 +533,9 @@ package(snakebite.frontends) struct Node {
 static assert(Node.sizeof == 8);
 
 
-// The children of the parents that have a fixed number of them, in the order
-// of the _nodes. A child that the source can leave out is then `absent`.
+// Each `Parts` structure below names the children of a parent that has a fixed
+// number of them, in the order that the nodes have. A child that the source
+// leaves out is a node of the kind `absent`.
 
 package(snakebite.frontends) struct ParameterParts {
     package(snakebite.frontends) NodeIndex type;
@@ -1027,6 +1028,18 @@ package(snakebite.frontends) struct Representation {
     {
         this.source = source;
         _versions = versions;
+    }
+
+    package(snakebite.frontends) const(char)[] text() const
+        @safe @nogc nothrow pure
+    {
+        return source.text;
+    }
+
+    package(snakebite.frontends) string fileName() const
+        @safe @nogc nothrow pure
+    {
+        return source.fileName;
     }
 
     // The source has `version = identifier;`.
