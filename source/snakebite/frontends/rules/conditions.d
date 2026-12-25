@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
+import snakebite.frontends.rules.checking: stopAtTemplateIn;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
 import snakebite.frontends.rules.commontypes: commonTypeOf, commonTypeOfNumbers;
@@ -106,8 +107,11 @@ package Condition branchOn(Reading)(
     if (reading.isInvalid)
         return Condition.init;
     const item = reading.node(node);
-    if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr)
-        return branchOnLogical(reading, node, jumpWhen, jumps);
+    if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr) {
+        const result = branchOnLogical(reading, node, jumpWhen, jumps);
+        stopAtTemplateIn(reading, node);
+        return result;
+    }
     if (item.kind == Node.Kind.not)
         return branchOnNegation(reading, node, jumpWhen, jumps);
     if (item.kind == Node.Kind.binary && item.operator.isComparison)

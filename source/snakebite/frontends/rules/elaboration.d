@@ -136,6 +136,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
     package Meaning indexedSequence;
+    // The last expression that is not valid because it is a template, a module
+    // or a package that stands alone: see `stopAtTemplate`.
+    package NodeIndex loneTemplate;
     // How many instances are being made.
     package uint numInProgress;
     // The address of the stack where the compile started.

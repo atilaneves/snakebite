@@ -28,6 +28,7 @@ import snakebite.frontends.syntax.representation:
 // value is.
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import std.conv: text;
 
     if (reading.isInvalid)
@@ -47,10 +48,13 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 ? elementsAssignment(reading, node)
                 : usedAssignment(reading, node);
         }
-        case conditional:
-            return conditionalValue(reading, node);
-        case andAnd, orOr:
-            return logical(reading, node);
+        case conditional, andAnd, orOr: {
+            const value = item.kind == conditional
+                ? conditionalValue(reading, node)
+                : logical(reading, node);
+            stopAtTemplateIn(reading, node);
+            return value;
+        }
         case binary:
             return binaryValue(reading, node);
         case unary:

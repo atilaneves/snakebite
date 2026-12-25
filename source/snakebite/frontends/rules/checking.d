@@ -240,11 +240,33 @@ package Meaning readMeaning(Lookup)(
 }
 
 
-// For D a template, a module or a package that stands alone is an expression of
-// the type `void`, which some places take: an arm of a `?:`, the right operand
-// of a `||`.
-package enum templateInExpression =
-    "a template or a module in the place of a value";
+// Stops when the expression at `node` is a template, a module or a package that
+// stands alone, after it made the program not valid. For D it is an expression
+// of the type `void`. The caller read it in one of the places that take one:
+// see also `stopAtTemplateIn`.
+package void stopAtTemplate(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid && reading.elaboration.loneTemplate == node)
+        reading.notImplemented(
+            node,
+            "a template or a module in the place of a value",
+        );
+}
+
+
+// As `stopAtTemplate`, for the operands of the `&&`, `||` or `?:` at `node`
+// that can have the type `void`.
+package void stopAtTemplateIn(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.syntax.representation:
+        ConditionalParts, OperandParts;
+
+    if (!reading.isInvalid)
+        return;
+    if (reading.node(node).kind != Node.Kind.conditional)
+        return stopAtTemplate(reading, reading.parts!OperandParts(node).right);
+    const parts = reading.parts!ConditionalParts(node);
+    stopAtTemplate(reading, parts.first);
+    stopAtTemplate(reading, parts.second);
+}
 
 
 // What the rules for expressions know of `meaning`, which is what `node`
@@ -265,7 +287,7 @@ package Value knownValue(Lookup)(
         scope_.notImplemented(node, fieldAlone);
     if (!meaning.isValue) {
         if (meaning.isValid && !meaning.isType)
-            scope_.notImplemented(node, templateInExpression);
+            elaboration.loneTemplate = node;
         return Value.init;
     }
     const value = elaboration.valueOf(meaning);

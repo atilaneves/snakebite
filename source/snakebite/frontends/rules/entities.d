@@ -177,8 +177,7 @@ package Value valueOf(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.calls: callWithoutParentheses;
-    import snakebite.frontends.rules.checking:
-        knownValue, templateInExpression;
+    import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.expressions: checkRunnable;
 
     if (entity.isValue)
@@ -190,7 +189,7 @@ package Value valueOf(Reading)(
     if (namesFunction(reading, meaning)) {
         const result = callWithoutParentheses(reading, node, meaning);
         if (reading.isInvalid && needsInstance(reading, meaning))
-            reading.notImplemented(node, templateInExpression);
+            reading.elaboration.loneTemplate = node;
         return result;
     }
     const value =

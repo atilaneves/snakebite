@@ -44,6 +44,7 @@ package struct Discarded {
 // Reads the expression at `node`, whose value nothing uses.
 package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import snakebite.frontends.rules.compiletime: typeAt;
     import std.conv: text;
 
@@ -88,10 +89,13 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             );
         case comma:
             return discardedComma(reading, node);
-        case andAnd, orOr:
-            return discardedLogical(reading, node);
-        case conditional:
-            return discardedConditional(reading, node);
+        case andAnd, orOr, conditional: {
+            const result = item.kind == conditional
+                ? discardedConditional(reading, node)
+                : discardedLogical(reading, node);
+            stopAtTemplateIn(reading, node);
+            return result;
+        }
         case cast_: {
             const parts = reading.parts!CastParts(node);
             const type =
