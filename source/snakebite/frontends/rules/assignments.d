@@ -175,8 +175,12 @@ private CodeWriter.Destination destinationOf(in Value target)
 
 package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!AssignParts(node);
+    // A function can take the value, so the target depends on it.
+    Value target(ref Reading reading, in NodeIndex targetNode) {
+        return targetOf(reading, targetNode, parts.value);
+    }
     // `auto`: it gets the target.
-    auto timed = startTarget!targetOf(reading, node);
+    auto timed = startTarget!target(reading, node);
     if (reading.isInvalid)
         return Value.init;
     const value = timed.finish(
@@ -185,12 +189,11 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     );
     if (reading.isInvalid)
         return Value.init;
-    const target = timed.target;
-    reading.store(value, target.place);
+    reading.store(value, timed.target.place);
     reading.addEffect;
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
-    Value result = target;
+    Value result = timed.target;
     result.range = value.range;
     result.assignment = Assignment.itself;
     return result;

@@ -327,6 +327,8 @@ private Nullable!Match matchedCall(Lookup)(
         foreach (node; scope_.calledWith(index)) {
             const number = numDone++;
             const parts = scope_.parts!ParameterParts(node);
+            if (template_.isVariadic)
+                checkOneParameter(elaboration, scope_, parts.type);
             // dmd reads a type that depends on no argument here. An error in
             // it is an error of the call, also when another function matches.
             if (!parameters.areIn(parts.type)
@@ -493,6 +495,24 @@ private Match matchedDefaults(Lookup)(
         ) == Meaning.open)
             return Match.none;
     return result;
+}
+
+
+// Stops when the type at `node` of a parameter of a function is a sequence: D
+// then has a parameter for each item.
+private void checkOneParameter(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.deduction: withoutQualifiers;
+
+    const type = withoutQualifiers(scope_, node).node;
+    const item = scope_.node(type);
+    const isSequence = item.kind == Node.Kind.slot && item.slotUse.depth == 0
+        && elaboration.meaningIn(scope_, item.slotUse.slot).isSequence;
+    if (isSequence)
+        scope_.notImplemented(type, "a sequence as the type of a parameter");
 }
 
 

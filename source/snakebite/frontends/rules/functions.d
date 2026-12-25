@@ -154,7 +154,7 @@ package Meaning functionMeaning(Lookup)(
         if (passedAs.isAuto && template_.form == Template.Form.function_) {
             // The default says then whether it is a `ref`.
             if (!scope_.isAbsent(parameter.get.default_))
-                scope_.notImplemented(node, "a default of an `auto ref`");
+                scope_.notImplemented(node, defaultOfAutoRef);
             return Meaning.invalid;
         }
         parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
@@ -204,6 +204,9 @@ package Meaning functionMeaning(Lookup)(
         );
     return Meaning(elaboration.addFunction(result));
 }
+
+
+package enum defaultOfAutoRef = "a default of an `auto ref`";
 
 
 // Whether a value of `type`, which the function of `scope_` returns, can have

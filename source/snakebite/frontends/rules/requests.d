@@ -383,7 +383,9 @@ private Meaning newMeaning(Lookup)(
     const chosen = choose(elaboration, symbol, arguments);
     if (!chosen.isNone)
         elaboration.checkDepth(scope_, node, symbol);
-    if (chosen.isNone) {
+    const isValid = !chosen.isNone
+        && (!arguments.numCalled.isNull || !needsCall(elaboration, chosen));
+    if (!isValid) {
         // The instance only keeps the answer.
         const failed = Instance(symbol: symbol, result: Meaning.invalid);
         const index = elaboration.addInstance(failed, /*numSlots*/ 0);
@@ -407,6 +409,43 @@ private Meaning newMeaning(Lookup)(
 }
 
 
+// Whether D refuses the function `chosen` with no call: only an argument says
+// what an `auto ref` parameter is.
+private bool needsCall(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex chosen,
+) {
+    import snakebite.frontends.rules.functions: defaultOfAutoRef;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    if (!hasAutoRef(elaboration, chosen))
+        return false;
+    const scope_ = elaboration.scopeOf(chosen);
+    // dmd then permits it in some places.
+    foreach (node; scope_.calledWith(elaboration.instance(chosen).template_))
+        if (!scope_.isAbsent(scope_.parts!ParameterParts(node).default_))
+            scope_.notImplemented(node, defaultOfAutoRef);
+    return true;
+}
+
+
+// Whether `chosen` is an instance of a function template with an `auto ref`
+// parameter.
+private bool hasAutoRef(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex chosen,
+) {
+    import std.algorithm.searching: any;
+
+    if (elaboration.templateOf(chosen).form != Template.Form.functionTemplate)
+        return false;
+    const scope_ = elaboration.scopeOf(chosen);
+    return scope_
+        .calledWith(elaboration.instance(chosen).template_)
+        .any!(node => scope_.node(node).passedAs.isAuto);
+}
+
+
 // The instance that `chosen` is the same as: a default argument, a conversion
 // or a deduced parameter can make one that another request made.
 private InstanceIndex sameInstance(Lookup)(
@@ -424,8 +463,9 @@ private InstanceIndex sameInstance(Lookup)(
     const first = held.first;
     foreach (slot; 0 .. template_.numParameters)
         elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
-    // An `auto ref` parameter makes two functions of one template.
-    if (refs != 0) {
+    // An `auto ref` parameter makes two functions of one template. Neither is
+    // what the arguments of the template mean with no call.
+    if (hasAutoRef(elaboration, chosen)) {
         elaboration.hold(Meaning.open);
         elaboration.hold(ofSize(elaboration, refs));
     }
