@@ -577,15 +577,29 @@ package(snakebite) struct CodeWriter {
         emit(&opConstant, destination, addConstant(value), size_t.sizeof);
     }
 
-    // Writes the address of the element `index` of the slice at `array`, whose
-    // elements have `stride` bytes, to the frame at `destination`.
+    // Writes the address of the element `index`, whose size is `stride`, to the
+    // frame at `destination`. `base` says what `array` is.
     package(snakebite) void loadElementAddress(
         in size_t destination,
+        in IndexBase base,
         in size_t array,
         in size_t stride,
         in size_t index,
     ) {
-        emit(&opIndexSlice, destination, array, stride, index);
+        final switch (base) with (IndexBase) {
+            case slice:
+                return emit(&opIndexSlice, destination, array, stride, index);
+            case staticArray:
+                return emit(&opIndexStatic, destination, array, stride, index);
+            case pointer:
+                return emit(
+                    &opIndexPointer,
+                    destination,
+                    array,
+                    stride,
+                    index,
+                );
+        }
     }
 
     // Ends the program with an `AssertError` unless one of the `width` bytes

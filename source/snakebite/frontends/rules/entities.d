@@ -13,6 +13,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, DotParts, IndexParts, Node, SliceParts;
+import snakebite.language.call.druntimehook: DruntimeHook;
 import std.typecons: nullable, Nullable;
 
 
@@ -519,32 +520,22 @@ private Value element(Reading)(
 
     const isSlice = reading.elaboration.kindOf(array.type)
         == TypeTable.Kind.dynamicArray;
+    if (!isSlice && !array.hasAddress && Reading.hasCode)
+        reading.notImplemented(
+            node,
+            "an element of a static array that is not a variable",
+        );
     // Compiled code reads the slice after the index.
-    const slice = isSlice
-        ? reading.settled(array)
-        : sliceOfArray(reading, array, node);
-    const length = lengthBefore(reading, array, slice, only(indexNode));
-    const index = boundAt(reading, length, indexNode);
+    const elements = isSlice ? reading.settled(array) : array;
+    const dollar = lengthBefore(reading, elements, only(indexNode));
+    const index = boundAt(reading, dollar, indexNode);
     if (reading.isInvalid)
         return Value.init;
-    // It is an error only where dmd folds the constants of the expression.
-    if (!isSlice && index.isConstant
-            && index.constant >= reading.elaboration.lengthOf(array.type))
-        reading.notImplemented(
-            indexNode,
-            "a constant index that a static array does not have",
-        );
-
-    const type = reading.elaboration.nextOf(array.type);
-    const place = elementPlace(
-        reading,
-        reading.placeOf(slice),
-        reading.placeOf(index),
-        reading.factsOf(type).size,
-        node,
-    );
     // `auto`: it is a variable only when the array is one.
-    auto result = Value.ofStorage(place, type);
+    auto result = Value.ofStorage(
+        elementPlace(reading, elements, index, node),
+        reading.elaboration.nextOf(array.type),
+    );
     result.addressable =
         isSlice || array.hasAddress ? Addressable.yes : Addressable.no;
     if (!isSlice)
@@ -554,17 +545,16 @@ private Value element(Reading)(
 
 
 // The value of `$` in the expressions at `bounds`: the number of elements of
-// `array`, whose elements `slice` has, before the code of them runs.
+// `array` before the code of them runs.
 private Value lengthBefore(Reading, Bounds)(
     ref Reading reading,
     in Value array,
-    in Value slice,
     Bounds bounds,
 ) {
     import snakebite.frontends.rules.order: canAssign, hasDollar;
     import std.algorithm.searching: any;
 
-    const length = lengthOf(reading, array, slice);
+    const length = lengthOf(reading, array);
     const isKept = length.isShared
         && bounds.save.any!(node => canAssign(reading, node))
         && bounds.any!(node => hasDollar(reading, node));
@@ -572,12 +562,8 @@ private Value lengthBefore(Reading, Bounds)(
 }
 
 
-// The number of elements of `array`, whose elements `slice` has.
-private Value lengthOf(Reading)(
-    ref Reading reading,
-    in Value array,
-    in Value slice,
-) {
+// The number of elements of `array`, a slice or a static array.
+private Value lengthOf(Reading)(ref Reading reading, in Value array) {
     import snakebite.native.value: arrayLengthOffset;
 
     const isSlice = reading.elaboration.kindOf(array.type)
@@ -588,10 +574,10 @@ private Value lengthOf(Reading)(
             BasicType.ulong_,
         );
     const length = Value.ofPlace(
-        CodeWriter.placeAfter(reading.placeOf(slice), arrayLengthOffset),
+        CodeWriter.placeAfter(reading.placeOf(array), arrayLengthOffset),
         BasicType.ulong_,
     );
-    return length.withStorageOf(slice);
+    return length.withStorageOf(array);
 }
 
 
@@ -610,38 +596,81 @@ private Value boundAt(Reading)(
 }
 
 
-// The place of the element `index` of the slice at `array`. The program ends
-// with an error when the slice does not have it.
+// The place of the element `index` of `array`, a slice or a static array. The
+// program ends with an error when the array does not have it.
 private size_t elementPlace(Reading)(
     ref Reading reading,
-    in size_t array,
-    in size_t index,
-    in size_t stride,
+    in Value array,
+    in Value index,
     in NodeIndex node,
 ) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isSlice =
+        elaboration.kindOf(array.type) == TypeTable.Kind.dynamicArray;
+    // It is an error only where dmd folds the constants of the expression.
+    if (!isSlice && index.isConstant
+            && index.constant >= elaboration.lengthOf(array.type))
+        reading.notImplemented(
+            node,
+            "a constant index that a static array does not have",
+        );
     static if (!Reading.hasCode)
         return 0;
     else {
-        import snakebite.backends.bytecode.vm: CompareKind, Comparison;
-        import snakebite.language.call.druntimehook: DruntimeHook;
-        import snakebite.native.value: arrayLengthOffset, TypeFacts;
+        import snakebite.backends.bytecode.vm: IndexBase;
+        import snakebite.native.value: TypeFacts;
 
-        const length = CodeWriter.placeAfter(array, arrayLengthOffset);
-        CodeWriter.PendingJumps inside;
-        reading.addPending(inside, reading.branchOnComparison(
+        const stride =
+            reading.factsOf(elaboration.nextOf(array.type)).size;
+        if (!isSlice && index.isConstant)
+            return CodeWriter
+                .placeAfter(array.place, stride * index.constant);
+        checkIndex(reading, index, lengthOf(reading, array), node);
+        const address = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadElementAddress(
+            address,
+            isSlice ? IndexBase.slice : IndexBase.staticArray,
+            reading.placeOf(array),
+            stride,
+            reading.placeOf(index),
+        );
+        return CodeWriter.placeBehind(address);
+    }
+}
+
+
+// Ends the program with an error unless `index` is less than `length`.
+private void checkIndex(Reading)(
+    ref Reading reading,
+    in Value index,
+    in Value length,
+    in NodeIndex node,
+) {
+    import snakebite.backends.bytecode.vm: CompareKind, Comparison;
+
+    size_t branchTo(Right)(in Right right) {
+        return reading.branchOnComparison(
             Comparison.lessThan,
             CompareKind.unsigned,
             /*jumpWhen*/ true,
-            index,
-            length,
+            reading.placeOf(index),
+            right,
             size_t.sizeof,
-        ));
-        failBounds(reading, DruntimeHook.indexBounds, [index, length], node);
-        reading.resolveHere(inside);
-        const address = reading.reserveTemporary(TypeFacts.pointer);
-        reading.loadElementAddress(address, array, stride, index);
-        return CodeWriter.placeBehind(address);
+        );
     }
+    CodeWriter.PendingJumps inside;
+    const branch = length.isConstant
+        ? branchTo(reading.constantOf(length))
+        : branchTo(length.place);
+    reading.addPending(inside, branch);
+    failBounds(
+        reading,
+        DruntimeHook.indexBounds,
+        [reading.placeOf(index), reading.placeOf(length)],
+        node,
+    );
+    reading.resolveHere(inside);
 }
 
 
@@ -649,7 +678,7 @@ private size_t elementPlace(Reading)(
 // have. The hook takes the numbers at `places`, and does not return.
 private void failBounds(Reading, size_t numPlaces)(
     ref Reading reading,
-    in imported!"snakebite.language.call.druntimehook".DruntimeHook hook,
+    in DruntimeHook hook,
     in size_t[numPlaces] places,
     in NodeIndex node,
 ) {
@@ -709,8 +738,7 @@ private Value slicedArray(Reading)(
     const slice = reading.settled(whole);
     const length = lengthBefore(
         reading,
-        array,
-        slice,
+        isSlice ? slice : array,
         only(parts.first, parts.end),
     );
     const first = boundAt(reading, length, parts.first);
@@ -737,10 +765,10 @@ private Value part(Reading)(
 ) {
     const result = reading.temporary(slice.type);
     static if (Reading.hasCode) {
-        import snakebite.backends.bytecode.vm: CompareKind, Comparison;
+        import snakebite.backends.bytecode.vm:
+            CompareKind, Comparison, IndexBase;
         import snakebite.backends.bytecode.writer:
             Arithmetic, arithmeticHandler, threeAddress;
-        import snakebite.language.call.druntimehook: DruntimeHook;
         import snakebite.native.value:
             arrayLengthOffset, arrayPointerOffset;
 
@@ -777,6 +805,7 @@ private Value part(Reading)(
         const element = reading.elaboration.nextOf(slice.type);
         reading.loadElementAddress(
             result + arrayPointerOffset,
+            IndexBase.slice,
             array,
             reading.factsOf(element).size,
             low,
