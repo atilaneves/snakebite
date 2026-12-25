@@ -229,6 +229,21 @@ package Value valueOf(Reading)(
     in Entity entity,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.expressions: checkConstant;
+
+    const value = baseValueOf(reading, entity, node);
+    if (!reading.isInvalid && !entity.isValue)
+        checkConstant(reading, value, node);
+    return value;
+}
+
+
+// As above, when the program can use only a part of the value.
+private Value baseValueOf(Reading)(
+    ref Reading reading,
+    in Entity entity,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.expressions: checkRunnable;
@@ -505,7 +520,9 @@ private Entity memberAt(Reading)(
     const name = named.name;
     if (!base.isValue && isTextOf(name))
         reading.notImplemented(node, "the text of what is not a value");
-    const own = valueOf(reading, base, named.base);
+    const own = named.name == Identifiers.WellKnown.length_
+        ? baseValueOf(reading, base, named.base)
+        : valueOf(reading, base, named.base);
     if (!own.isUsable)
         return Entity(reading.invalid);
     const value = holderOf(reading, own, name, node);
@@ -610,7 +627,8 @@ private Value partOfConstant(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: knownValue;
-    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.expressions:
+        checkConstant, checkRunnable;
     import snakebite.frontends.rules.images: partOf;
     import snakebite.frontends.rules.meanings: TypedValue;
 
@@ -626,6 +644,7 @@ private Value partOfConstant(Reading)(
     ));
     const value = knownValue(*elaboration, reading.source, part, node);
     checkRunnable(reading, value, node);
+    checkConstant(reading, value, node);
     return value;
 }
 
@@ -830,7 +849,7 @@ private Entity partOf(alias ofMeaning, Reading, OfBase)(
         return Entity(
             ofMeaning(*reading.elaboration, reading.source, node, base.meaning),
         );
-    return Entity(ofBase(valueOf(reading, base, baseNode), start));
+    return Entity(ofBase(baseValueOf(reading, base, baseNode), start));
 }
 
 
@@ -864,17 +883,25 @@ private Value element(Reading)(
     in NodeIndex indexNode,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.expressions:
+        checkConstant, checkRunnable;
     import snakebite.frontends.rules.order: placedBefore;
     import std.range: only;
 
     const isSlice = reading.elaboration.kindOf(array.type)
         == TypeTable.Kind.dynamicArray;
+    const isKnown = isSlice ? array.isText : array.isConstant;
+    if (isKnown && !array.hasAddress) {
+        const known = knownElement(reading, array, indexNode, node);
+        if (!known.isNull)
+            return known.get;
+    }
     if (!isSlice && !array.hasAddress && Reading.hasCode)
         reading.notImplemented(
             node,
             "an element of a static array that is not a variable",
         );
+    checkConstant(reading, array, node);
     const middle = touchAfter(reading, array);
     // Compiled code reads the slice after the index, but it has the address of
     // a static array before that.
@@ -886,26 +913,6 @@ private Value element(Reading)(
     if (reading.isInvalid)
         return Value.init;
     checkBase(reading, array, start, middle, only(indexNode), node);
-    if (array.isText && isSlice && index.isConstant) {
-        // dmd refuses the index when it folds the constants.
-        if (index.constant >= reading.lengthOfText(array)) {
-            if (reading.elaboration.isInTypeof)
-                reading.notImplemented(
-                    indexNode,
-                    "a constant index that a string does not have",
-                );
-            return reading.invalid;
-        }
-        const next = reading.elaboration.nextOf(array.type);
-        return partOfConstant(
-            reading,
-            array,
-            next,
-            cast(size_t) index.constant * reading.factsOf(next).size,
-            node,
-        );
-    }
-
     const type = reading.elaboration.nextOf(array.type);
     const place = elementPlace(reading, elements, index, node);
     // `auto`: it is a variable only when the array is one.
@@ -920,6 +927,42 @@ private Value element(Reading)(
     const isInArray = array.access == Access.direct || index.isConstant;
     result.access = isInArray ? elements.access : Access.behindPointer;
     return result;
+}
+
+
+// The element of the constant `array` with the index at `indexNode`, or null
+// when the index is known only when the program runs. No code is written then.
+private Nullable!Value knownElement(Reading)(
+    ref Reading reading,
+    in Value array,
+    in NodeIndex indexNode,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isSlice =
+        elaboration.kindOf(array.type) == TypeTable.Kind.dynamicArray;
+    const length = lengthOf(reading, array);
+    const start = reading.mark;
+    const index = boundAt(reading, length, indexNode);
+    if (reading.isInvalid)
+        return Value.init.nullable;
+    if (!index.isConstant) {
+        reading.discardSince(start);
+        return Nullable!Value.init;
+    }
+    // dmd refuses the index when it folds the constants.
+    if (index.constant >= length.constant) {
+        if (elaboration.isInTypeof || !isSlice)
+            reading.notImplemented(
+                indexNode,
+                "a constant index that a constant array does not have",
+            );
+        return reading.invalid.nullable;
+    }
+    const next = elaboration.nextOf(array.type);
+    const place = cast(size_t) index.constant * reading.factsOf(next).size;
+    return partOfConstant(reading, array, next, place, node).nullable;
 }
 
 
@@ -1143,11 +1186,13 @@ private Value slicedArray(Reading)(
     in SliceParts parts,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.expressions: checkConstant;
     import snakebite.frontends.rules.order: heldBefore;
     import std.range: only;
 
     if (!isArray(reading, array, node))
         return reading.invalid;
+    checkConstant(reading, array, node);
     const isSlice = reading.elaboration.kindOf(array.type)
         == TypeTable.Kind.dynamicArray;
     const type = reading.elaboration.arrayOf(

@@ -109,6 +109,7 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
     if (!value.isUsable)
         return reading.invalid;
     checkRunnable(reading, value, node);
+    checkConstant(reading, value, node);
     return value;
 }
 
@@ -122,6 +123,16 @@ package void checkRunnable(Reading)(
     if (Reading.hasCode && !value.type.isAny(BasicType.null_)
             && !reading.elaboration.isOfFunctions(value.type))
         reading.notImplemented(node, "a value of this type in a function");
+}
+
+
+// Stops when the constant `value` of the expression at `node` is one that a
+// program cannot use as a whole yet.
+package void checkConstant(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
     if (Reading.hasCode && value.isText && !isStatic(reading, value.type))
         reading.notImplemented(node, "an array constant that a program uses");
 }
