@@ -192,6 +192,10 @@ package(snakebite.frontends) struct Parser {
         return _templates.add(identifier, kind, token.start);
     }
 
+    package void setMixin(in MemberSlot slot, in TemplateName.Mixin mixin_) {
+        _templates.setMixin(slot, mixin_);
+    }
+
     // Lets the text from the position on use the name with `slot`, which was
     // hidden.
     package void showSlot(in MemberSlot slot) {
@@ -568,9 +572,11 @@ package(snakebite.frontends) struct Parser {
             case mixin_:
                 if (startsVariable)
                     return variablesIn(place);
-                return startsMixedText(this)
-                    ? mixinIn(place)
-                    : expressionOrMissingMixin;
+                if (startsMixedText(this))
+                    return mixinIn(place);
+                return peek == Token.Kind.parenOpen
+                    ? expressionStatement
+                    : declarationIn(place);
             // `typeof(a);` is an expression with no effect.
             case typeof_:
                 return startsVariable
@@ -638,13 +644,6 @@ package(snakebite.frontends) struct Parser {
         closeFor(node);
     }
 
-    private void expressionOrMissingMixin() {
-        if (peek == Token.Kind.parenOpen)
-            expressionStatement;
-        else
-            missingStatement;
-    }
-
     private void variablesIn(in Place place) {
         const node = openFor(place);
         variables;
@@ -664,9 +663,19 @@ package(snakebite.frontends) struct Parser {
             _nodes.close(compound);
     }
 
+    // Whether the declaration at the position, which is no function, is one of
+    // variables.
+    package bool startsVariables() {
+        with (Keyword)
+            if (token == auto_ || token == const_ || token == immutable_
+                    || token == inout_ || token == shared_)
+                return true;
+        const isBasic = startsType(token) && token != Keyword.typeof_;
+        return isBasic || startsVariable;
+    }
+
     // Whether the name, the `typeof` or the `mixin` at the position is the start
-    // of a type
-    // and the name of a variable follows that type.
+    // of a type, and the name of a variable follows that type.
     private bool startsVariable() {
         // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;
@@ -712,7 +721,7 @@ package(snakebite.frontends) struct Parser {
     }
 
     // `int a, b = 2;`
-    private void variables() {
+    package void variables() {
         const start = token.start;
         // How the type of the variables is known: from the text, or from the
         // values, which then get the qualifier.

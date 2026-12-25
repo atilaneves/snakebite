@@ -214,6 +214,8 @@ package(snakebite.frontends) struct Node {
         // `mixin(argument...);`: the statements or the declarations that the
         // text has. The slot is that of the instance with their names.
         mixinDeclaration, // expression...; `memberSlot`
+        // `mixin name!(argument...) name;`. The last child can be absent.
+        templateMixin,   // instance or name, plainName; `memberSlot`
     }
 
     package(snakebite.frontends) Kind kind;
@@ -399,7 +401,8 @@ package(snakebite.frontends) struct Node {
                     qualified, pointer, typeof_, vector, is_, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, mixin_, mixinDeclaration:
+                    staticForeach, staticAssert, mixin_, mixinDeclaration,
+                    templateMixin:
                 return true;
         }
     }
@@ -535,7 +538,8 @@ package(snakebite.frontends) struct Node {
                     vector, is_, traits, alias_, enumConstant, enumType,
                     enumMember, aggregate, field, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    lateName, mixin_, mixinDeclaration:
+                    lateName, mixin_, mixinDeclaration,
+                    templateMixin:
                 return false;
         }
     }
@@ -564,7 +568,8 @@ package(snakebite.frontends) struct Node {
                     arrayLiteral, is_, traits, alias_, enumConstant, enumType,
                     enumMember, aggregate, field, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert,
-                    assert_, mixinDeclaration:
+                    assert_, mixinDeclaration,
+                    templateMixin:
                 return false;
         }
     }
@@ -606,7 +611,8 @@ package(snakebite.frontends) struct Node {
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, lateName, mixin_,
-                    mixinDeclaration:
+                    mixinDeclaration,
+                    templateMixin:
                 return ConditionForm.other;
         }
     }
@@ -642,7 +648,7 @@ package(snakebite.frontends) struct Node {
         return declaresMember || kind == Kind.aliasAssign
             || kind == Kind.staticForeach || kind == Kind.parameter
             || kind == Kind.variable || kind == Kind.uninitialized
-            || kind == Kind.mixinDeclaration;
+            || kind == Kind.mixinDeclaration || kind == Kind.templateMixin;
     }
 
     // Whether the node declares a name of the template that it is in. An
@@ -672,7 +678,8 @@ package(snakebite.frontends) struct Node {
                     arrayLiteral, qualified, pointer, typeof_, vector, is_,
                     traits, enumMember, field, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    lateName, mixin_, mixinDeclaration:
+                    lateName, mixin_, mixinDeclaration,
+                    templateMixin:
                 return false;
         }
     }
@@ -1077,6 +1084,9 @@ package(snakebite.frontends) struct Template {
         // the declaration of the type, and the block has the fields.
         struct_,
         union_,
+        // `mixin template x(T) {}`: each mixin of it is an instance, in the
+        // scope where the mixin is.
+        mixin_,
         // The text of a `mixin(...);` in a function, or in a block of
         // declarations. It has no parameters, and each mixin of it is an
         // instance.
@@ -1162,17 +1172,24 @@ package(snakebite.frontends) struct TemplateName {
         // It is in a branch of a `static if`, so the other branch can declare
         // it too.
         conditional,
-        // It is no name: the slot is that of a mixin, which can declare names.
-        mixin_,
         other,
     }
 
-    // None for a parameter with no name, and for a mixin.
+    // Which mixin the slot is of. Such a mixin can declare names.
+    package(snakebite.frontends) enum Mixin : ubyte {
+        none,
+        text,
+        // Another declaration at the same level hides the names of it.
+        template_,
+    }
+
+    // None for a parameter with no name, and for a mixin with no name.
     package(snakebite.frontends) IdentifierNumber identifier;
     package(snakebite.frontends) MemberSlot slot;
     // The level of the template.
     package uint level;
     package(snakebite.frontends) Kind kind;
+    package(snakebite.frontends) Mixin mixin_;
     // The part of the text that can use the name: from the byte `start` up to
     // the byte `end`.
     package(snakebite.frontends) uint start;

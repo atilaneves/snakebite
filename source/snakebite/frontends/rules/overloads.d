@@ -686,7 +686,8 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, lateName, mixin_,
-                    mixinDeclaration:
+                    mixinDeclaration,
+                    templateMixin:
                 return false;
         }
     return true;

@@ -117,6 +117,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     alias meanings this;
     private Instances _instances;
     package MixedTexts mixedTexts;
+    private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
     private Column!Meaning _held;
@@ -407,10 +408,45 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _instances.addInstance(instance, numSlots);
     }
 
-    package void setDeclared(in InstanceIndex index)
+    package auto addMixin(
+        in imported!"snakebite.frontends.rules.instances".Mixin mixin_,
+    ) @safe nothrow pure {
+        return _instances.addMixin(mixin_);
+    }
+
+    // What the rules know of `index`, an instance that a mixin made.
+    package auto mixinOf(in InstanceIndex index) const
         @safe @nogc nothrow pure
     {
-        _instances.setDeclared(index);
+        return _instances.mixinOf(index);
+    }
+
+    // The mixins of templates at the level of the module.
+    package const(InstanceIndex)[] moduleMixins() const
+        @safe @nogc nothrow pure
+    {
+        return _moduleMixins.items;
+    }
+
+    // Adds `index`, a mixin of a template at the level of its module.
+    package void addModuleMixin(in InstanceIndex index) {
+        _moduleMixins.put(index);
+        --_lookup.syntaxOf(mixinOf(index).module_).numWaitingMixins;
+    }
+
+    // The name `identifier` in the module, which gets it when it is new.
+    package NameIndex nameIn(
+        in ModuleIndex module_,
+        in IdentifierNumber identifier,
+    ) {
+        return _lookup.syntaxOf(module_).nameOf(identifier);
+    }
+
+    // Whether the rules can read a function now that D reads later. D reads
+    // most bodies after the declarations. The rules do too, but not for a test
+    // whose answer is whether the body is valid.
+    package bool canReadEarly() const @safe @nogc nothrow pure {
+        return numTests != 0 && numBodiesInProgress != 0;
     }
 
     package bool isRequested(in Meaning symbol) const @safe nothrow pure {

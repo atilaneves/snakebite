@@ -109,31 +109,204 @@ package InstanceIndex mixedInstance(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.instances: Instance;
-
-    elaboration.checkStack(scope_, node);
     const slot = scope_.node(node).memberSlot;
     const known = elaboration.meaningIn(scope_, slot);
+    const previous =
+        known.isContainer ? known.instance : InstanceIndex.init;
     elaboration.bind(scope_, slot, Meaning.inProgress);
+    const instance = newInstance(elaboration, scope_, node, previous);
+    elaboration.bind(
+        scope_,
+        slot,
+        instance.isNone ? Meaning.invalid : Meaning(instance),
+    );
+    return instance;
+}
+
+
+// As `mixedInstance`, for a mixin in any scope, but no slot gets it.
+private InstanceIndex newInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex previous,
+) {
+    import snakebite.frontends.rules.instances: Instance, Mixin;
+
+    elaboration.checkStack(scope_, node);
+    if (scope_.node(node).kind == Node.Kind.templateMixin)
+        return templateInstance(elaboration, scope_, node, previous);
     const text = mixedAt(elaboration, scope_, node);
-    if (text.node.isNone) {
-        elaboration.bind(scope_, slot, Meaning.invalid);
+    if (text.node.isNone)
         return InstanceIndex.init;
-    }
+    const mixin_ = elaboration.addMixin(
+        Mixin(node: node, module_: scope_.module_, previous: previous),
+    );
     const made = Instance(
         module_: scope_.module_,
         template_: text.template_,
         outer: scope_.instance,
-        mixin_: node,
-        previous: known.isContainer ? known.instance : InstanceIndex.init,
+        mixin_: mixin_,
     );
     const instance = elaboration.addInstance(
         made,
         scope_.template_(text.template_).numSlots,
     );
     elaboration.finish(instance, Meaning(instance));
-    elaboration.bind(scope_, slot, Meaning(instance));
+    readForElement(elaboration, scope_, node, instance);
     return instance;
+}
+
+
+// As `newInstance`, for the mixin of a template at `node`.
+private InstanceIndex templateInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex previous,
+) {
+    import snakebite.frontends.rules.instances: Instance, Mixin;
+    import snakebite.frontends.rules.requests: mixinDefinition;
+
+    const definition =
+        mixinDefinition(elaboration, scope_, scope_.firstChild(node));
+    if (definition.isNone || isIn(elaboration, scope_, definition))
+        return InstanceIndex.init;
+    const mixin_ = elaboration.addMixin(
+        Mixin(
+            node: node,
+            module_: scope_.module_,
+            previous: previous,
+            definition: definition,
+        ),
+    );
+    const defined = elaboration.instance(definition);
+    const made = Instance(
+        module_: defined.module_,
+        template_: defined.template_,
+        outer: scope_.instance,
+        symbol: defined.symbol,
+        mixin_: mixin_,
+    );
+    const template_ = elaboration.templateOf(definition);
+    const instance = elaboration.addInstance(made, template_.numSlots);
+    const from = elaboration.scopeOf(definition);
+    const to = elaboration.scopeOf(instance);
+    foreach (value; 0 .. template_.numParameters) {
+        const slot = MemberSlot(value);
+        elaboration.bind(to, slot, elaboration.meaningIn(from, slot));
+    }
+    elaboration.finish(instance, Meaning(instance));
+    return instance;
+}
+
+
+// Whether `scope_` is in a mixin of `definition`, which then has no end.
+private bool isIn(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in InstanceIndex definition,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = scope_.instance;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const isMixin = !elaboration.instance(around).mixin_.isNone;
+        if (isMixin && elaboration.mixinOf(around).definition == definition)
+            return true;
+    }
+    return false;
+}
+
+
+// Reads the functions of `instance`, which the mixin of a text at `node` made,
+// when they use the variables of a `static foreach` around the mixin: these
+// mean something else for the next element.
+private void readForElement(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex instance,
+) {
+    const inner = elaboration.scopeOf(instance);
+    const template_ = elaboration.instance(instance).template_;
+    foreach (declaration; inner.children(inner.bodyOf(template_))) {
+        const kind = inner.node(declaration).kind;
+        const canWait = kind == Node.Kind.template_
+            || kind == Node.Kind.aggregate || kind == Node.Kind.enumType;
+        if (canWait && usesElement(elaboration, scope_, node, inner, declaration))
+            scope_.notImplemented(
+                node,
+                "a declaration in a mixin that uses the element of a loop",
+            );
+    }
+}
+
+
+// Whether the code at `used` in `user` has the name of a variable of a `static
+// foreach` around the mixin at `node`.
+private bool usesElement(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Scope user,
+    in NodeIndex used,
+) {
+    import std.algorithm.iteration: filter;
+    import std.algorithm.searching: any;
+
+    // Not `auto`, which is `const` here: they go out of each mixin.
+    Scope around = scope_;
+    NodeIndex mixin_ = node;
+    while (true) {
+        const instance = elaboration.instance(around.instance);
+        const body_ = around.bodyOf(instance.template_);
+        const names = around.namesOf(instance.template_);
+        foreach (value; body_.value .. mixin_.value) {
+            const loop = around.node(NodeIndex(value));
+            const isAround = loop.kind == Node.Kind.staticForeach
+                && value + around.tree(NodeIndex(value)).length > mixin_.value;
+            if (!isAround)
+                continue;
+            const first = loop.memberSlot.value;
+            // `auto`: a range.
+            auto elements = names
+                .filter!(name => name.slot.value == first
+                    || name.slot.value == first + 1);
+            if (elements.any!(name =>
+                    hasName(elaboration, user, used, name.identifier)))
+                return true;
+        }
+        if (!around.template_(instance.template_).isMixedText)
+            return false;
+        mixin_ = elaboration.mixinOf(around.instance).node;
+        around = elaboration.scopeOf(instance.outer);
+    }
+}
+
+
+// Whether the code at `node`, with the bodies of the functions and the
+// templates in it, uses the name `identifier`.
+private bool hasName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in IdentifierNumber identifier,
+) {
+    foreach (item; scope_.tree(node)) {
+        const isName = item.kind == Node.Kind.slot
+            || item.kind == Node.Kind.lateName || item.kind == Node.Kind.name;
+        if (isName && scope_.identifierOf(item.name) == identifier)
+            return true;
+        const isTemplate = item.kind == Node.Kind.templateRecord
+            || item.kind == Node.Kind.functionLiteral;
+        if (!isTemplate || scope_.template_(item.template_).block.isNone)
+            continue;
+        elaboration.demandBody(scope_.module_, item.template_);
+        const body_ = scope_.bodyOf(item.template_);
+        if (hasName(elaboration, scope_, body_, identifier))
+            return true;
+    }
+    return false;
 }
 
 
@@ -350,51 +523,161 @@ private string textOfBasic(
 }
 
 
-// Whether the mixins around a use of a name declared their names: D reads the
-// text of one when it comes to it, and most bodies of functions after that.
-package enum AreAllDeclared : bool {
-    no,
-    yes,
-}
-
-
 // What `identifier` means as a name that the mixins of the instance of
 // `scope_` declare and that the byte `position` of the text can use, or
-// `Meaning.unset`.
+// `Meaning.unset`. The innermost block with such a mixin has the name.
 package Meaning mixedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in IdentifierNumber identifier,
     in uint position,
-    in AreAllDeclared areAllDeclared,
 ) {
     const template_ = elaboration.instance(scope_.instance).template_;
     const isFunction = scope_.template_(template_).isFunction;
-    // `auto`: a mixin gives it a value.
-    auto result = Meaning.unset;
+    // `auto`: the mixins change it.
+    auto found = Found!Lookup(&elaboration, identifier);
     // Not a `foreach`: a mixin can add names to the representation.
     foreach (i; 0 .. scope_.namesOf(template_).length) {
         const name = scope_.namesOf(template_)[i];
-        const isUsable = name.kind == TemplateName.Kind.mixin_
+        const isUsable = name.mixin_ != TemplateName.Mixin.none
             && (isFunction ? name.isVisibleAt(position) : position < name.end);
         if (!isUsable)
             continue;
+        const known = elaboration.meaningIn(scope_, name.slot);
+        const isWaiting = known == Meaning.unset && !isFunction
+            && elaboration.instance(scope_.instance).result
+                == Meaning.inProgress;
+        // D does not find a name in a mixin that it did not come to.
+        if (isWaiting && elaboration.canReadEarly)
+            scope_.notImplemented(
+                scope_.bodyOf(template_),
+                "a test of a function in a block with a mixin",
+            );
+        if (known.isContainer)
+            found.search(known.instance, name.mixin_, name.end);
+    }
+    return found._meaning;
+}
+
+
+// The search for a name in the mixins that one scope has.
+private struct Found(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    private IdentifierNumber _identifier;
+    private Meaning _meaning = Meaning.unset;
+    // The end of the block of the mixin that has the name, and the kind of it.
+    private uint _end;
+    private TemplateName.Mixin _mixin;
+
+    // Searches `last`, a mixin whose block ends at the byte `end`, and what it
+    // made for the elements before.
+    private void search(
+        in InstanceIndex last,
+        in TemplateName.Mixin mixin_,
+        in uint end,
+    ) {
         // Not `auto`, which is `const` here: it goes to the elements before.
-        InstanceIndex mixin_ =
-            demandMixin(elaboration, scope_, name.slot, areAllDeclared);
-        while (!mixin_.isNone) {
-            const meaning = memberOf(elaboration, mixin_, identifier);
-            if (result != Meaning.unset && meaning != Meaning.unset)
-                scope_.notImplemented(
-                    elaboration.instance(mixin_).mixin_,
-                    "a name that two mixins declare",
-                );
-            if (meaning != Meaning.unset)
-                result = meaning;
-            mixin_ = elaboration.instance(mixin_).previous;
+        InstanceIndex instance = last;
+        for (; !instance.isNone;
+                instance = _elaboration.mixinOf(instance).previous) {
+            const meaning = memberOf(*_elaboration, instance, _identifier);
+            if (meaning == Meaning.unset)
+                continue;
+            const isFirst = _meaning == Meaning.unset || end < _end
+                || (end == _end && mixin_ < _mixin);
+            const isHidden = !isFirst
+                && (end > _end || mixin_ != _mixin);
+            if (isHidden)
+                continue;
+            _meaning = isFirst ? meaning : ofBoth(instance, meaning);
+            _end = end;
+            _mixin = mixin_;
         }
     }
-    return result;
+
+    // What the name means when `instance` gives it `meaning` and another mixin
+    // of the same scope has it too.
+    private Meaning ofBoth(in InstanceIndex instance, in Meaning meaning) {
+        const mixin_ = _elaboration.mixinOf(instance);
+        if (_meaning.isSymbol && meaning.isSymbol)
+            _elaboration.scopeOf(mixin_.module_).notImplemented(
+                mixin_.node,
+                "a function that two mixins declare",
+            );
+        return Meaning.invalid;
+    }
+}
+
+
+// What `identifier` means as a name that the mixins of texts in the block of
+// the instance of `scope_` declare, or `Meaning.unset`.
+package Meaning textMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+) {
+    const template_ = elaboration.instance(scope_.instance).template_;
+    // `auto`: the mixins change it.
+    auto found = Found!Lookup(&elaboration, identifier);
+    foreach (i; 0 .. scope_.namesOf(template_).length) {
+        const name = scope_.namesOf(template_)[i];
+        if (name.mixin_ != TemplateName.Mixin.text)
+            continue;
+        const known = elaboration.meaningIn(scope_, name.slot);
+        if (known.isContainer)
+            found.search(known.instance, name.mixin_, name.end);
+    }
+    return found._meaning;
+}
+
+
+// What `identifier` means as a name that the mixins of templates at the level
+// of the module of `scope_` declare, or `Meaning.unset`.
+package Meaning mixedInModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+    in uint position,
+) {
+    // `auto`: the mixins change it.
+    auto found = Found!Lookup(&elaboration, identifier);
+    foreach (i; 0 .. elaboration.moduleMixins.length) {
+        const index = elaboration.moduleMixins[i];
+        if (elaboration.mixinOf(index).module_ == scope_.module_)
+            found.search(index, TemplateName.Mixin.template_, uint.max);
+    }
+    return found._meaning;
+}
+
+
+// What the name of `own`, which the function of `scope_` declares, means at the
+// byte `position` when a mixin of a template in a block inside the block of
+// `own` declares it too. `Meaning.unset` when there is no such mixin.
+package Meaning hidingMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateName own,
+    in uint position,
+) {
+    const template_ = elaboration.instance(scope_.instance).template_;
+    const record = scope_.template_(template_);
+    // The body of a function is a block inside the one of its parameters.
+    const isParameter =
+        own.slot.value < record.numParameters + record.numCalledWith;
+    // `auto`: the mixins change it.
+    auto found = Found!Lookup(&elaboration, own.identifier);
+    foreach (i; 0 .. scope_.namesOf(template_).length) {
+        const name = scope_.namesOf(template_)[i];
+        const canHide = name.mixin_ == TemplateName.Mixin.template_
+            && name.isVisibleAt(position) && own.start < name.start
+            && (name.end < own.end || isParameter);
+        if (!canHide)
+            continue;
+        const known = elaboration.meaningIn(scope_, name.slot);
+        if (known.isContainer)
+            found.search(known.instance, name.mixin_, name.end);
+    }
+    return found._meaning;
 }
 
 
@@ -413,44 +696,23 @@ package Meaning memberOf(Lookup)(
     const scope_ = elaboration.scopeOf(instance);
     const own = ownMeaning(elaboration, scope_, identifier, afterText);
     return own == Meaning.unset
-        ? mixedMeaning(
-            elaboration,
-            scope_,
-            identifier,
-            afterText,
-            AreAllDeclared.no,
-        )
+        ? mixedMeaning(elaboration, scope_, identifier, afterText)
         : own;
 }
 
 
-// The instance with the declarations of the mixin with the slot `slot`, or
-// none when the instance of `scope_` does not have the mixin.
-private InstanceIndex demandMixin(Lookup)(
-    ref Elaboration!Lookup elaboration,
+// Whether the block of the instance of `scope_` has a mixin that the rules did
+// not come to.
+package bool hasWaitingMixin(Lookup)(
+    ref const Elaboration!Lookup elaboration,
     in Scope scope_,
-    in MemberSlot slot,
-    in AreAllDeclared areAllDeclared,
 ) {
-    const known = elaboration.meaningIn(scope_, slot);
-    if (known.isContainer)
-        return known.instance;
-    const instance = elaboration.instance(scope_.instance);
-    const isOutside = known != Meaning.unset
-        || areAllDeclared == AreAllDeclared.no
-        || instance.result != Meaning.inProgress
-        || scope_.template_(instance.template_).isFunction;
-    if (isOutside)
-        return InstanceIndex.init;
-    foreach (node; scope_.children(scope_.bodyOf(instance.template_))) {
-        const item = scope_.node(node);
-        if (item.kind == Node.Kind.mixinDeclaration && item.memberSlot == slot)
-            return mixedInstance(elaboration, scope_, node);
-    }
-    scope_.notImplemented(
-        scope_.bodyOf(instance.template_),
-        "a name in a block with a mixin in a `static if`",
-    );
+    import std.algorithm.searching: any;
+
+    return scope_
+        .namesOf(elaboration.instance(scope_.instance).template_)
+        .any!(name => name.mixin_ != TemplateName.Mixin.none
+            && elaboration.meaningIn(scope_, name.slot) == Meaning.unset);
 }
 
 
@@ -461,18 +723,18 @@ package bool declareMixed(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    const instance = mixedInstance(elaboration, scope_, node);
+    return !instance.isNone && hasOwnNames(elaboration, instance)
+        && declareIn(elaboration, instance);
+}
+
+
+private bool declareIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
     import snakebite.frontends.rules.declarations: declare;
 
-    const known = elaboration.meaningIn(scope_, scope_.node(node).memberSlot);
-    // A use before it can have asked for it.
-    const isKnown = known.isContainer
-        && !elaboration.instance(known.instance).isDeclared;
-    const instance = isKnown
-        ? known.instance
-        : mixedInstance(elaboration, scope_, node);
-    if (instance.isNone || !hasOwnNames(elaboration, instance))
-        return false;
-    elaboration.setDeclared(instance);
     const inner = elaboration.scopeOf(instance);
     return declare(
         elaboration,
@@ -482,9 +744,51 @@ package bool declareMixed(Lookup)(
 }
 
 
-// Whether D permits the names that `instance`, a mixin, declares: the function
-// or the block around it cannot declare the same ones, but it can have more
-// than one function with one name.
+// Reads the declarations of the mixin of a template at `node`, a node of the
+// module. The result says whether they are valid.
+package bool declareTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const instance =
+        newInstance(elaboration, scope_, node, /*previous*/ InstanceIndex.init);
+    if (instance.isNone)
+        return false;
+    checkUses(elaboration, scope_, node, instance);
+    elaboration.addModuleMixin(instance);
+    return declareIn(elaboration, instance);
+}
+
+
+// Stops when something before the mixin at `node` used a name that `instance`,
+// what the mixin made, declares: its meaning can be another one now.
+private void checkUses(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex instance,
+) {
+    const inner = elaboration.scopeOf(instance);
+    foreach (own; inner.namesOf(elaboration.instance(instance).template_)) {
+        if (own.identifier.isNone || own.isParameter || own.end != uint.max)
+            continue;
+        const name = elaboration.nameIn(scope_.module_, own.identifier);
+        const isUsed =
+            elaboration.meaningOfName(scope_.module_, name) != Meaning.unset
+            && scope_.declarationOf(name).isNone;
+        if (isUsed)
+            scope_.notImplemented(
+                node,
+                "a mixin that declares a name that something before it uses",
+            );
+    }
+}
+
+
+// Whether D permits the names that `instance`, a mixin, declares. For a mixin
+// of a text, the function or the block around it cannot declare the same ones,
+// but it can have more than one function with one name.
 package bool hasOwnNames(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
@@ -492,60 +796,73 @@ package bool hasOwnNames(Lookup)(
     // Not `auto`, which is `const` here: it goes out of each mixin.
     InstanceIndex inner = instance;
     while (true) {
-        const mixin_ = elaboration.instance(inner);
-        const outer = elaboration.scopeOf(mixin_.outer);
-        const template_ = elaboration.instance(mixin_.outer).template_;
-        if (!isAlone(elaboration, instance, mixin_, outer))
-            return false;
-        if (!outer.template_(template_).isMixedText)
+        const made = elaboration.instance(inner);
+        if (!elaboration.templateOf(inner).isMixedText)
             return true;
-        inner = mixin_.outer;
+        if (!isAlone(elaboration, instance, inner))
+            return false;
+        inner = made.outer;
     }
 }
 
 
-// Whether D permits the names of `instance` with those of the text of `outer`
-// around the mixin `around`, which is `instance` or has it.
+// Whether D permits the names of `instance` with those of the scope that the
+// mixin `around` is in. `around` is `instance` or has it.
 private bool isAlone(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
-    in imported!"snakebite.frontends.rules.instances".Instance around,
-    in Scope outer,
+    in InstanceIndex around,
 ) {
     import std.algorithm.searching: find;
 
-    const names = outer.namesOf(elaboration.instance(outer.instance).template_);
-    const position = outer.positionOf(around.mixin_);
-    const slot = outer.node(around.mixin_).memberSlot;
+    const mixin_ = elaboration.mixinOf(around).node;
+    const outer = elaboration.scopeOf(elaboration.instance(around).outer);
+    const template_ = elaboration.instance(outer.instance).template_;
+    const isFunction = outer.template_(template_).isFunction;
+    const names = outer.namesOf(template_);
+    const position = outer.positionOf(mixin_);
+    const slot = outer.node(mixin_).memberSlot;
     const own = names.find!(name => name.slot == slot)[0];
-    const isFunction = outer
-        .template_(elaboration.instance(outer.instance).template_)
-        .isFunction;
     foreach (other; names) {
         const isTogether = !isFunction || other.isVisibleAt(position)
             || own.isVisibleAt(other.start);
         if (!isTogether || other.isParameter)
             continue;
-        if (other.kind != TemplateName.Kind.mixin_) {
-            if (!isPermitted(elaboration, instance, outer, other))
-                return false;
-            continue;
-        }
+        if (!isPermitted(elaboration, instance, outer, other))
+            return false;
         const known = elaboration.meaningIn(outer, other.slot);
+        if (other.mixin_ != TemplateName.Mixin.text || !known.isContainer)
+            continue;
         // Not `auto`, which is `const` here: it goes to the elements before.
-        InstanceIndex mixin_ =
-            known.isContainer ? known.instance : InstanceIndex.init;
-        for (; !mixin_.isNone; mixin_ = elaboration.instance(mixin_).previous) {
-            if (elaboration.instance(mixin_).mixin_ == around.mixin_
-                    && mixin_.value >= instance.value)
-                continue;
-            const scope_ = elaboration.scopeOf(mixin_);
-            const template_ = elaboration.instance(mixin_).template_;
-            foreach (name; scope_.namesOf(template_))
-                if (name.isVisibleAs(name.identifier)
-                        && !isPermitted(elaboration, instance, scope_, name))
-                    return false;
-        }
+        InstanceIndex each = known.instance;
+        if (each == around)
+            each = elaboration.mixinOf(each).previous;
+        for (; !each.isNone; each = elaboration.mixinOf(each).previous)
+            if (!isPermittedWith(elaboration, instance, each))
+                return false;
+    }
+    return true;
+}
+
+
+// Whether D permits the names of `instance` with those of `other`, a mixin of a
+// text at the same level.
+private bool isPermittedWith(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+    in InstanceIndex other,
+) {
+    const scope_ = elaboration.scopeOf(other);
+    foreach (name; scope_.namesOf(elaboration.instance(other).template_)) {
+        if (name.end != uint.max)
+            continue;
+        if (!isPermitted(elaboration, instance, scope_, name))
+            return false;
+        const known = elaboration.meaningIn(scope_, name.slot);
+        const isText =
+            name.mixin_ == TemplateName.Mixin.text && known.isContainer;
+        if (isText && !isPermittedWith(elaboration, instance, known.instance))
+            return false;
     }
     return true;
 }
@@ -579,7 +896,7 @@ private bool isPermitted(Lookup)(
         if (isInvalid)
             return false;
         inner.notImplemented(
-            elaboration.instance(instance).mixin_,
+            elaboration.mixinOf(instance).node,
             "a mixin that declares a name that is there already",
         );
     }

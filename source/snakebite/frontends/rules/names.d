@@ -7,14 +7,13 @@ private:
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
-import snakebite.frontends.rules.mixins: AreAllDeclared;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Declaration, Node, SlotUse, Visibility;
+    BasicType, Declaration, Node, SlotUse, Template, TemplateName, Visibility;
 
 
 // What the slot that the node `node` uses means.
@@ -79,9 +78,9 @@ private Meaning meaningOutside(Lookup)(
     InstanceIndex around = innermost;
     // `auto`: as `around`, for a text that is in another one.
     auto position = scope_.positionOf(node);
-    // D reads the body of a function after the declarations around it.
-    // `auto`: an instance around the node can be one of a function.
-    auto areAllDeclared = AreAllDeclared.no;
+    // Not `auto`, which is `const` here: a mixin can be in another module than
+    // its template.
+    ModuleIndex module_ = scope_.module_;
     while (!around.isNone) {
         const instance = elaboration.instance(around);
         const outer = elaboration.scopeOf(around);
@@ -91,15 +90,51 @@ private Meaning meaningOutside(Lookup)(
             outer,
             identifier,
             position,
-            areAllDeclared,
         );
         if (meaning != Meaning.unset)
             return meaning;
-        if (outer.template_(instance.template_).isFunction)
-            areAllDeclared = AreAllDeclared.yes;
         around = instance.outer;
+        if (instance.mixin_.isNone)
+            continue;
+        const mixin_ = elaboration.mixinOf(outer.instance);
+        if (mixin_.definition.isNone)
+            continue;
+        const parameter =
+            parameterAround(elaboration, mixin_.definition, identifier);
+        if (parameter != Meaning.unset)
+            return parameter;
+        module_ = mixin_.module_;
+        position = elaboration.scopeOf(module_).positionOf(mixin_.node);
     }
-    return moduleMeaning(elaboration, scope_, name, node);
+    if (module_ == scope_.module_)
+        return moduleMeaning(elaboration, scope_, name, node);
+    return moduleMeaningAt(
+        elaboration,
+        elaboration.scopeOf(module_),
+        elaboration.nameIn(module_, identifier),
+        position,
+    );
+}
+
+
+// What `identifier` means as a parameter of the template that has the
+// declaration of `definition`, an instance of a `mixin template`. D knows no
+// other name of the declaration's place in the mixin.
+private Meaning parameterAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex definition,
+    in IdentifierNumber identifier,
+) {
+    const around = elaboration.instance(definition).outer;
+    if (around.isNone || elaboration.templateOf(around).isFunction)
+        return Meaning.unset;
+    return namedMeaning(
+        elaboration,
+        elaboration.scopeOf(around),
+        identifier,
+        /*position*/ 0,
+        AreParameters.yes,
+    );
 }
 
 
@@ -111,20 +146,13 @@ private Meaning meaningAround(Lookup)(
     in Scope scope_,
     in IdentifierNumber identifier,
     in uint position,
-    in AreAllDeclared areAllDeclared,
 ) {
     import snakebite.frontends.rules.mixins: mixedMeaning;
 
     const own = ownMeaning(elaboration, scope_, identifier, position);
     if (own != Meaning.unset)
         return own;
-    const mixed = mixedMeaning(
-        elaboration,
-        scope_,
-        identifier,
-        position,
-        areAllDeclared,
-    );
+    const mixed = mixedMeaning(elaboration, scope_, identifier, position);
     return mixed == Meaning.unset
         ? namedMeaning(
             elaboration,
@@ -172,6 +200,7 @@ private Meaning namedMeaning(Lookup)(
     in AreParameters areParameters,
 ) {
     import snakebite.frontends.rules.declarations: demandMember;
+    import snakebite.frontends.rules.mixins: hidingMeaning;
     import std.algorithm.iteration: filter;
     import std.range: retro;
 
@@ -183,12 +212,26 @@ private Meaning namedMeaning(Lookup)(
         a.identifier == identifier && a.isParameter == areParameters
             && (isFunction ? a.isVisibleAt(position) : position < a.end)
     )) {
+        const hiding = isFunction
+            ? hidingMeaning(elaboration, scope_, name, position)
+            : Meaning.unset;
+        if (hiding != Meaning.unset)
+            return hiding;
         const known = elaboration.meaningIn(scope_, name.slot);
         const meaning = known == Meaning.unset
             ? demandMember(elaboration, scope_, name.slot)
             : known;
         if (meaning != Meaning.unset)
             return meaning;
+        // In a function, the declarations of a mixin are in the order of the
+        // text for the rules, but not for D.
+        const isLater = name.kind == TemplateName.Kind.other
+            && scope_.template_(template_).form == Template.Form.mixin_;
+        if (isLater)
+            scope_.notImplemented(
+                scope_.bodyOf(template_),
+                "a mixin that uses a variable before its declaration",
+            );
     }
     return Meaning.unset;
 }
@@ -275,12 +318,23 @@ private Meaning found(Lookup)(
     in NameIndex name,
     in uint position,
 ) {
+    import snakebite.frontends.rules.mixins: mixedInModule;
     import snakebite.frontends.rules.modulenames: startOfImport;
 
     const outermost = elaboration.scopeOf(scope_.module_);
     const own = declaredMeaning(elaboration, outermost, name);
     if (own != Meaning.unset)
         return own;
+    if (elaboration.moduleMixins.length != 0) {
+        const mixed = mixedInModule(
+            elaboration,
+            outermost,
+            scope_.identifierOf(name),
+            position,
+        );
+        if (mixed != Meaning.unset)
+            return mixed;
+    }
     if (scope_.hasHiddenNames)
         scope_.notImplementedAt(position, hiddenName);
 
@@ -311,8 +365,7 @@ private Meaning found(Lookup)(
             position,
             "a name that the compiler can declare",
         );
-    // D reads most bodies after all the mixins, but not each one.
-    if (outermost.numWaitingMixins != 0 && elaboration.numBodiesInProgress != 0)
+    if (outermost.numWaitingMixins != 0 && elaboration.canReadEarly)
         scope_.notImplementedAt(
             position,
             "a name that only a later mixin can declare",

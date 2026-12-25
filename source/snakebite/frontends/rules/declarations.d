@@ -30,6 +30,8 @@ package Meaning moduleDeclaration(Lookup)(
     final switch (kind) with (Node.Kind) {
         case alias_, enumConstant, template_, aggregate, enumType:
             return declared(elaboration, scope_, node);
+        case templateMixin:
+            return namedMixin(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -45,6 +47,23 @@ package Meaning moduleDeclaration(Lookup)(
                 staticAssert, assert_, lateName, mixin_, mixinDeclaration:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
+}
+
+
+// The names of the mixin at `node`, a mixin of the module that has a name.
+private Meaning namedMixin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
+
+    foreach (index; elaboration.moduleMixins) {
+        const mixin_ = elaboration.mixinOf(index);
+        if (mixin_.module_ == scope_.module_ && mixin_.node == node)
+            return Meaning(index);
+    }
+    scope_.notImplemented(node, orderOfAnalysis);
 }
 
 
@@ -97,7 +116,8 @@ private Meaning declared(Lookup)(
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
                 field, templateParameter, aliasAssign, staticIf,
                 staticForeach, staticAssert, assert_, lateName, mixin_,
-                mixinDeclaration:
+                mixinDeclaration,
+                templateMixin:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -232,7 +252,7 @@ package bool declareOne(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.enums: hasValidMembers;
-    import snakebite.frontends.rules.mixins: declareMixed;
+    import snakebite.frontends.rules.mixins: declareMixed, hasWaitingMixin;
     import std.conv: text;
 
     const item = scope_.node(node);
@@ -279,16 +299,25 @@ package bool declareOne(Lookup)(
         case staticAssert: {
             const condition = scope_.firstChild(node);
             const truth = staticCondition(elaboration, scope_, condition);
-            return !truth.isNull && truth.get;
+            const isTrue = !truth.isNull && truth.get;
+            // D reads it after all the declarations.
+            if (!isTrue && hasWaitingMixin(elaboration, scope_))
+                scope_.notImplemented(
+                    node,
+                    "a `static assert` that a later mixin can change",
+                );
+            return isTrue;
         }
-        case mixinDeclaration:
+        case mixinDeclaration, templateMixin:
             return declareMixed(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
+        case variable, uninitialized:
+            scope_.notImplemented(node, "a variable in a mixin of this scope");
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, variable, uninitialized, compound,
+                functionLiteral, foreachForm, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,

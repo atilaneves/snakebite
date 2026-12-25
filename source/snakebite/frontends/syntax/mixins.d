@@ -9,18 +9,14 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Block, Node, Template, TemplateName;
+import snakebite.frontends.syntax.templates: newSlot;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
 // The `mixin(...)` at the position, which is a part of an expression or of a
 // type.
 package void mixedPart(ref Parser parser, in bool canBeType) @safe {
-    readMixin(parser, parser.open(Node.ofMixin(canBeType)));
-}
-
-
-// The rest of a mixin of a text, whose open node is `mixin_`: its arguments.
-private void readMixin(ref Parser parser, in NodeIndex mixin_) @safe {
+    const mixin_ = parser.open(Node.ofMixin(canBeType));
     parser.advance;
     if (parser.token != Token.Kind.parenOpen)
         return parser.fail;
@@ -45,13 +41,11 @@ package bool startsMixedText(ref Parser parser) @safe {
 // The `mixin(...);` at the position. The text after it can use the names that
 // it declares.
 package void mixinDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.templates: newSlot;
-
     const mixin_ = moduleMixin(parser);
     if (parser.isInvalid)
         return;
-    const slot =
-        newSlot(parser, IdentifierNumber.init, TemplateName.Kind.mixin_);
+    const slot = newSlot(parser, IdentifierNumber.init);
+    parser.setMixin(slot, TemplateName.Mixin.text);
     parser.setMemberSlot(mixin_, slot);
 }
 
@@ -60,11 +54,63 @@ package void mixinDeclaration(ref Parser parser) @safe {
 // Returns its node.
 package NodeIndex moduleMixin(ref Parser parser) @safe {
     const mixin_ = parser.open(Node.Kind.mixinDeclaration);
-    readMixin(parser, mixin_);
+    parser.advance;
+    parser.expect(Token.Kind.parenOpen);
+    while (!parser.isInvalid && parser.token != Token.Kind.parenClose) {
+        parser.wholeAssignment;
+        if (parser.token != Token.Kind.parenClose)
+            parser.expect(Token.Kind.comma);
+    }
+    parser.expect(Token.Kind.parenClose);
     parser.expect(Token.Kind.semicolon);
-    if (parser.templatePosition.template_.isNone)
+    parser.close(mixin_);
+    if (!parser.isInTemplate)
         parser.addWaitingMixin;
     return mixin_;
+}
+
+
+// The mixin of a template at the position, as `mixin a!int;` or
+// `mixin a!int name;`. Returns the name, or none.
+package NameIndex templateMixin(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.templates: declaredSlot;
+
+    const mixin_ = parser.open(Node.Kind.templateMixin);
+    parser.advance;
+    if (parser.token.isName && parser.peek == Token.Kind.assign)
+        parser.missing("a mixin with `=` after its name");
+    const template_ = parser.nextNode;
+    parser.wholeType;
+    if (parser.isInvalid)
+        return NameIndex.init;
+    const kind = parser.node(template_).kind;
+    const canBeTemplate = kind == Node.Kind.name || kind == Node.Kind.slot
+        || kind == Node.Kind.lateName || kind == Node.Kind.dot
+        || kind == Node.Kind.instance || kind == Node.Kind.moduleScope;
+    if (!canBeTemplate) {
+        parser.fail;
+        return NameIndex.init;
+    }
+    // Not `auto`, which is `const` here: the text can have one.
+    NameIndex name;
+    if (parser.token.isName)
+        name = parser.plainName;
+    else
+        parser.absent;
+    parser.expect(Token.Kind.semicolon);
+    parser.close(mixin_);
+    if (parser.isInvalid)
+        return name;
+    if (!parser.isInTemplate) {
+        parser.addWaitingMixin;
+        return name;
+    }
+    const slot = name.isNone
+        ? newSlot(parser, IdentifierNumber.init)
+        : declaredSlot(parser, parser.identifierOf(name));
+    parser.setMixin(slot, TemplateName.Mixin.template_);
+    parser.setMemberSlot(mixin_, slot);
+    return name;
 }
 
 

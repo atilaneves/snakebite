@@ -117,7 +117,8 @@ private bool canStop(Reading)(ref Reading reading, in NodeIndex written) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration:
+                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration,
+                templateMixin:
         case Node.Kind.expression:
             return true;
     }

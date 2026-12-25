@@ -150,11 +150,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case staticForeach:
             return foreachStatement(reading, node);
         case alias_, enumConstant, importedName, template_, aggregate,
-                staticAssert:
+                staticAssert, enumType, aliasAssign:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
-        case mixinDeclaration:
+        case mixinDeclaration, templateMixin:
             return mixedStatements(reading, node);
         case missing:
             reading.elaboration.stopAt(reading.source, node);
@@ -194,14 +194,13 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumType, enumMember, field, templateParameter, aliasAssign,
-                lateName, mixin_:
+                enumMember, field, templateParameter, lateName, mixin_:
             internalFailure(text(kind, " is not a statement"));
     }
 }
 
 
-// The statements of the text of the mixin at `node`. They are in the block that
+// The statements of the mixin at `node`. They are in the block that
 // the mixin is in.
 private Flow mixedStatements(Reading)(
     ref Reading reading,
@@ -213,9 +212,7 @@ private Flow mixedStatements(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const instance = mixedInstance(*elaboration, reading.source, node);
-    const isValid = !instance.isNone
-        && hasOwnNames(*elaboration, instance);
-    if (!isValid) {
+    if (instance.isNone || !hasOwnNames(*elaboration, instance)) {
         reading.invalid;
         return Flow.init;
     }
@@ -355,7 +352,8 @@ private bool isMixinOf(
 
     return source.children(body_).any!((child) {
         const item = source.node(child);
-        if (item.kind == Node.Kind.mixinDeclaration)
+        if (item.kind == Node.Kind.mixinDeclaration
+                || item.kind == Node.Kind.templateMixin)
             return item.memberSlot == slot;
         if (item.kind == Node.Kind.staticForeach)
             return isMixinOf(
@@ -459,8 +457,8 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
         case template_:
             return Visible.unknown;
         // The next element checks the names that its text declares.
-        case mixinDeclaration, compound, expression, if_, while_, do_, for_, return_, break_,
-                continue_, assert_, staticAssert, importedName, missing:
+        case mixinDeclaration, templateMixin, compound, expression, if_, while_,
+                do_, for_, return_, break_, continue_, assert_, staticAssert, importedName, missing:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,

@@ -15,6 +15,24 @@ import snakebite.frontends.syntax.numbers:
 package alias RequestIndex = Number!"request";
 
 
+// The place of a mixin in `Instances`.
+package alias MixinIndex = Number!"mixin";
+
+
+// What the rules know of an instance that a mixin made.
+package struct Mixin {
+    // The node of the mixin, and the module of it.
+    package NodeIndex node;
+    package ModuleIndex module_;
+    // Of a mixin in a `static foreach`: what the same mixin made for an
+    // element before, or none. The names of both are there.
+    package InstanceIndex previous;
+    // Of a mixin of a template: the instance of this for the arguments, which
+    // is where its declaration is. None for a mixin of a text.
+    package InstanceIndex definition;
+}
+
+
 // A template with arguments, or one use of a function literal. It has no copy
 // of the nodes of the template: a slot for each name that the template
 // declares says what the name means here.
@@ -27,13 +45,8 @@ package struct Instance {
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
-    // Of a mixin: the node of it, in the template of `outer`.
-    package NodeIndex mixin_;
-    // Of a mixin in a `static foreach`: what the same mixin made for an
-    // element before, or none. The names of both are there.
-    package InstanceIndex previous;
-    // Of a mixin in a block: whether the rules read all of its declarations.
-    package bool isDeclared;
+    // Of a mixin, or none.
+    package MixinIndex mixin_;
     // The first request that it is for, or none.
     private RequestIndex _request;
     // The first of its slots in `Instances`, and how many it has.
@@ -59,6 +72,7 @@ package struct Instances {
 
     private Column!(Instance, InstanceIndex) _items;
     private Column!Meaning _slots;
+    private Column!(Mixin, MixinIndex) _mixins;
     private Column!(Request, RequestIndex) _requests;
     // The arguments of the requests.
     private Column!Meaning _arguments;
@@ -107,9 +121,12 @@ package struct Instances {
             _slots.put(Meaning.unset);
     }
 
-    // The rules read all the declarations of the mixin `index`.
-    package void setDeclared(in InstanceIndex index) @nogc {
-        _items[index].isDeclared = true;
+    package MixinIndex addMixin(in Mixin mixin_) {
+        return _mixins.put(mixin_);
+    }
+
+    package Mixin mixinOf(in InstanceIndex index) const @nogc {
+        return _mixins[_items[index].mixin_];
     }
 
     // Whether a request asked for `symbol` with arguments.

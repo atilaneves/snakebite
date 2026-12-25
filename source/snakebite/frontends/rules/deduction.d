@@ -351,7 +351,8 @@ private Match deduced(Lookup)(
                 addressOf, dereference, arrayLiteral, is_, traits, alias_,
                 enumConstant, enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixin_, mixinDeclaration:
+                staticAssert, assert_, lateName, mixin_, mixinDeclaration,
+                templateMixin:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");

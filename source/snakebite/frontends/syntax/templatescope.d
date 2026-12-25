@@ -8,7 +8,7 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, Number, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Representation, TemplateName;
+    Representation, Template, TemplateName;
 import std.typecons: Nullable;
 
 
@@ -27,6 +27,9 @@ package struct TemplateScope {
         // Whether the template is a function: a name of a function is known
         // only after its declaration.
         package bool isFunction;
+        // The level of the innermost `mixin template` that the text is in, or
+        // 0. A name from outside it has the meaning of the place of the mixin.
+        package uint mixinLevel;
         // The place of the first name of the innermost block.
         private Place blockStart = Place(0);
     }
@@ -97,6 +100,9 @@ package struct TemplateScope {
             record.level,
             record.numSlots,
             record.isFunction,
+            record.form == Template.Form.mixin_
+                ? record.level
+                : _position.mixinLevel,
             _names.next,
         );
     }
@@ -113,7 +119,7 @@ package struct TemplateScope {
         }
         _names.put(name);
         _hidden.put(before);
-        _numMixins += name.kind == TemplateName.Kind.mixin_;
+        _numMixins += name.mixin_ != TemplateName.Mixin.none;
     }
 
     // Takes out the names from `first` on.
@@ -121,7 +127,7 @@ package struct TemplateScope {
         while (_names.length != first.value) {
             const last = Place(_names.length - 1);
             const identifier = _names[last].identifier;
-            _numMixins -= _names[last].kind == TemplateName.Kind.mixin_;
+            _numMixins -= _names[last].mixin_ != TemplateName.Mixin.none;
             if (!identifier.isNone && _latest[identifier] == last)
                 _latest[identifier] = _hidden[last];
             _names.truncate(last.value);
@@ -140,6 +146,7 @@ package struct TemplateScope {
             outer.level + 1,
             /*numSlots*/ 0,
             isFunction,
+            outer.mixinLevel,
             _names.next,
         );
         return outer;
@@ -190,20 +197,29 @@ package struct TemplateScope {
         return _names[place].end == uint.max;
     }
 
-    // Whether a mixin that the text can use can declare a name that hides
-    // `name`, which is null when the text finds none. D does not permit that for
-    // a name of the function or of the block that the mixin is in, but for a
-    // parameter of a template.
+    // Whether only the rules can know what `name` means, which is null when the
+    // text finds none: a mixin can hide it, or a mixin has the text.
+    //
+    // A mixin of a text can hide only a parameter among the names of the same
+    // template. The one of a template can also hide a name of a block around it.
     package bool isLate(in Nullable!TemplateName name) const @nogc {
+        const isOutside = _position.mixinLevel != 0
+            && (name.isNull || name.get.level < _position.mixinLevel);
+        if (isOutside)
+            return true;
         if (_numMixins == 0)
             return false;
         foreach_reverse (index; 0 .. _names.length) {
             const mixin_ = _names.items[index];
-            if (mixin_.kind != TemplateName.Kind.mixin_
+            if (mixin_.mixin_ == TemplateName.Mixin.none
                     || !isVisible(Place(index)))
                 continue;
-            return name.isNull || mixin_.level > name.get.level
-                || (mixin_.level == name.get.level && name.get.isParameter);
+            const canHideOwn = !name.isNull && (name.get.isParameter
+                || (mixin_.mixin_ == TemplateName.Mixin.template_
+                    && name.get.start < mixin_.start));
+            if (name.isNull || mixin_.level > name.get.level
+                    || (mixin_.level == name.get.level && canHideOwn))
+                return true;
         }
         return false;
     }
@@ -213,7 +229,8 @@ package struct TemplateScope {
         import std.algorithm.searching: any;
 
         return _numMixins != 0
-            && ownNames.any!(name => name.kind == TemplateName.Kind.mixin_);
+            && ownNames
+                .any!(name => name.mixin_ != TemplateName.Mixin.none);
     }
 
     // The slot that `identifier` has in the template that the text is in, or
@@ -241,8 +258,27 @@ package struct TemplateScope {
         in uint start,
     ) {
         const slot = MemberSlot(_position.numSlots++);
-        put(TemplateName(identifier, slot, _position.level, kind, start));
+        const name = TemplateName(
+            identifier: identifier,
+            slot: slot,
+            level: _position.level,
+            kind: kind,
+            start: start,
+        );
+        put(name);
         return slot;
+    }
+
+    // The slot is the one of a mixin.
+    package void setMixin(in MemberSlot slot, in TemplateName.Mixin mixin_)
+        @nogc
+    {
+        foreach_reverse (ref name; _names.items)
+            if (name.level == _position.level && name.slot == slot) {
+                name.mixin_ = mixin_;
+                ++_numMixins;
+                return;
+            }
     }
 
     // The text from the byte `end` on cannot use the name with `slot`.

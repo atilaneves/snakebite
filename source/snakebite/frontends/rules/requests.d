@@ -39,10 +39,47 @@ package Meaning instanceMeaning(Lookup)(
         symbol,
         Arguments(first, elaboration.numHeld - first),
     );
+    const isMixin = result.isContainer
+        && elaboration.templateOf(result.instance).form == Template.Form.mixin_;
+    if (isMixin)
+        return Meaning.invalid;
     // D reads the body of each function that a program names with arguments.
     return result.isFunction && !demandBody(elaboration, result.function_)
         ? Meaning.invalid
         : result;
+}
+
+
+// The instance of the `mixin template` with arguments at `node`, or none when it
+// is not valid. It has the arguments, but not the meaning of the other names:
+// these depend on the place of the mixin.
+package InstanceIndex mixinDefinition(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    scope held = elaboration.startHolding;
+    const first = held.first;
+    const symbol = scope_.node(node).kind == Node.Kind.instance
+        ? holdRequest(elaboration, scope_, node)
+        : templateAt(elaboration, scope_, node);
+    if (!symbol.isSymbol)
+        return InstanceIndex.init;
+    const set = elaboration.symbolOf(symbol);
+    const form = elaboration.scopeOf(set.module_).template_(set.template_).form;
+    if (form != Template.Form.mixin_)
+        scope_.notImplemented(
+            node,
+            "a mixin of a template that is no `mixin template`",
+        );
+    const result = requested(
+        elaboration,
+        scope_,
+        node,
+        symbol,
+        Arguments(first, elaboration.numHeld - first),
+    );
+    return result.isContainer ? result.instance : InstanceIndex.init;
 }
 
 
@@ -528,6 +565,9 @@ private Meaning resultOf(Lookup)(
             return aliasedMeaning(elaboration, scope_, template_.value);
         case block, struct_, union_:
             return memberOfBlock(elaboration, scope_);
+        case mixin_:
+            readBlock(elaboration, scope_);
+            return Meaning(instance);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
         case literal, mixedStatements, mixedDeclarations:
@@ -544,7 +584,7 @@ private Meaning memberOfBlock(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.mixins: AreAllDeclared, mixedMeaning;
+    import snakebite.frontends.rules.mixins: textMeaning;
 
     readBlock(elaboration, scope_);
     const index = elaboration.instance(scope_.instance).template_;
@@ -560,12 +600,10 @@ private Meaning memberOfBlock(Lookup)(
         ? Meaning.unset
         : elaboration.meaningIn(scope_, slot);
     const member = own == Meaning.unset
-        ? mixedMeaning(
+        ? textMeaning(
             elaboration,
             scope_,
             scope_.identifierOf(template_.name),
-            scope_.bodyStart(index),
-            AreAllDeclared.yes,
         )
         : own;
     // An instance can be without the member, as when it is in a `static if`.

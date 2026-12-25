@@ -99,7 +99,8 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex written) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration:
+                staticForeach, staticAssert, assert_, mixin_, mixinDeclaration,
+                templateMixin:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);

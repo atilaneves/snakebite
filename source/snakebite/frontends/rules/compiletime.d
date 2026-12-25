@@ -141,7 +141,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                 return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_, mixin_,
-                mixinDeclaration:
+                mixinDeclaration,
+                templateMixin:
             internalFailure("this node is not a type or an expression");
     }
 }

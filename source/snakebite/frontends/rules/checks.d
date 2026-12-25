@@ -18,6 +18,8 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex module_,
 ) {
+    import snakebite.frontends.rules.compiletime: staticCondition;
+
     const scope_ = elaboration.scopeOf(module_);
     const start = Extent.init;
     if (!isReadable(elaboration, scope_, start) || hasConflict(scope_))
@@ -25,6 +27,15 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     const end = scope_.end;
     if (!areValid(elaboration, scope_, start))
         return Validity.invalid;
+    // D reads these after the declarations.
+    foreach (node; scope_.topLevelNodes(start, scope_.end)) {
+        if (scope_.node(node).kind != Node.Kind.staticAssert)
+            continue;
+        const condition = scope_.firstChild(node);
+        const truth = staticCondition(elaboration, scope_, condition);
+        if (truth.isNull || !truth.get)
+            return Validity.invalid;
+    }
     // A mixin can declare the name of an import.
     const isValid = (scope_.end == end || !hasConflict(scope_))
         && checkFunctions(elaboration, scope_);
@@ -70,14 +81,11 @@ private bool areValid(Lookup)(
     in Scope scope_,
     in Extent start,
 ) {
-    import snakebite.frontends.rules.compiletime: staticCondition;
+    import snakebite.frontends.rules.mixins: declareTemplate;
 
     const end = scope_.end;
-    // `auto`: these go to the end.
+    // `auto`: it goes to the end.
     auto declarations = start.declarationsTo(end);
-    auto asserts = scope_.topLevelNodes(start, end);
-
-    // Checks what is before the byte `position`.
     bool areValidBefore(in uint position) {
         for (; !declarations.empty; declarations.popFront) {
             const declaration = scope_.declaration(declarations.front);
@@ -88,25 +96,20 @@ private bool areValid(Lookup)(
                     && !isValid(elaboration, scope_, declaration))
                 return false;
         }
-        for (; !asserts.empty; asserts.popFront) {
-            const node = asserts.front;
-            if (scope_.positionOf(node) >= position)
-                break;
-            if (scope_.node(node).kind != Node.Kind.staticAssert)
-                continue;
-            const condition = scope_.firstChild(node);
-            const truth = staticCondition(elaboration, scope_, condition);
-            if (truth.isNull || !truth.get)
-                return false;
-        }
         return true;
     }
 
     foreach (node; scope_.topLevelNodes(start, end)) {
-        if (scope_.node(node).kind != Node.Kind.mixinDeclaration)
+        const kind = scope_.node(node).kind;
+        const isTemplate = kind == Node.Kind.templateMixin;
+        if (!isTemplate && kind != Node.Kind.mixinDeclaration)
             continue;
-        if (!areValidBefore(scope_.positionOf(node))
-                || !isValidMixin(elaboration, scope_, node))
+        if (!areValidBefore(scope_.positionOf(node)))
+            return false;
+        const isValid = isTemplate
+            ? declareTemplate(elaboration, scope_, node)
+            : isValidMixin(elaboration, scope_, node);
+        if (!isValid)
             return false;
     }
     return areValidBefore(uint.max);
@@ -337,7 +340,7 @@ private bool isValidNow(Lookup)(
             return hasValidMembers(elaboration, meaning.type);
         case aggregate:
             return isValidAggregate(elaboration, meaning.type);
-        case alias_, enumConstant, importedName:
+        case alias_, enumConstant, importedName, templateMixin:
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,

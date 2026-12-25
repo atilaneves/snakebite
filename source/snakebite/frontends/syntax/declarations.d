@@ -54,7 +54,8 @@ package void conditionInParentheses(ref Parser parser) @safe {
 
 // Reads a declaration of the module of the program.
 package void moduleDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.mixins: moduleMixin, startsMixedText;
+    import snakebite.frontends.syntax.mixins:
+        moduleMixin, startsMixedText, templateMixin;
     import snakebite.frontends.syntax.skimmer: readImport;
 
     if (parser.token == Keyword.import_) {
@@ -71,6 +72,12 @@ package void moduleDeclaration(ref Parser parser) @safe {
     }
     const start = parser.token.start;
     const node = parser.nextNode;
+    if (startsTemplateMixin(parser)) {
+        const name = templateMixin(parser);
+        if (!parser.isInvalid && !name.isNone)
+            parser.declare(Declaration(name: name, start: start, node: node));
+        return;
+    }
     moduleMember(parser);
     if (parser.isInvalid)
         return;
@@ -90,12 +97,17 @@ private void moduleMember(ref Parser parser) @safe {
     const isKnown = knownDeclaration(parser);
     if (isKnown)
         return;
-    const isTemplateMixin =
-        parser.token == Keyword.mixin_ && parser.peek != Token.Kind.parenOpen;
-    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
-            || isTemplateMixin)
+    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_)
         parser.missingAtToken("this declaration");
     functionDeclaration(parser);
+}
+
+
+// Whether a mixin of a template is at the position, and not a declaration of a
+// template or a mixin of a text.
+private bool startsTemplateMixin(ref Parser parser) @safe {
+    return parser.token == Keyword.mixin_ && parser.peek != Keyword.template_
+        && parser.peek != Token.Kind.parenOpen;
 }
 
 
@@ -117,7 +129,9 @@ private bool knownDeclaration(ref Parser parser) @safe {
         aliasDeclaration(parser);
     else if (parser.token == Keyword.enum_)
         enumDeclaration(parser);
-    else if (parser.token == Keyword.template_)
+    else if (parser.token == Keyword.template_
+            || (parser.token == Keyword.mixin_
+                && parser.peek == Keyword.template_))
         blockTemplate(parser);
     else if (parser.token == Keyword.struct_ || parser.token == Keyword.union_)
         aggregate(parser);
@@ -150,7 +164,7 @@ package void declarationsUntilEnd(ref Parser parser) @safe {
 package void declaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: startsFunction;
     import snakebite.frontends.syntax.mixins:
-        mixinDeclaration, startsMixedText;
+        mixinDeclaration, startsMixedText, templateMixin;
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     const isPrivate = parser.token == Keyword.private_;
@@ -184,8 +198,16 @@ package void declaration(ref Parser parser) @safe {
         return;
     if (!isInFunction && startsMixedText(parser))
         return mixinDeclaration(parser);
+    if (startsTemplateMixin(parser)) {
+        templateMixin(parser);
+        return;
+    }
     if (!isInFunction && startsFunction(parser))
         return memberFunction(parser);
+    // The mixin can be in a function.
+    if (parser.templatePosition.mixinLevel != 0 && !isInFunction
+            && parser.startsVariables)
+        return parser.variables;
 
     parser.addMissing(
         "this declaration in a template or a function",
@@ -479,7 +501,7 @@ private void templateAfterName(
     in NameIndex name,
     in Nullable!uint typeStart = Nullable!uint.init,
 ) @safe {
-    if (parser.templatePosition.isFunction)
+    if (parser.templatePosition.isFunction && form != Template.Form.mixin_)
         parser.missing("a template in a function");
     const template_ = templateDeclaration(parser, form, name, typeStart);
     // `auto`: it changes.
@@ -498,9 +520,11 @@ private void templateAfterName(
 
 private void blockTemplate(ref Parser parser) @safe {
     const template_ = parser.open(Node.Kind.template_);
+    const isMixin = parser.accept(Keyword.mixin_);
     parser.advance;
     const name = parser.plainName;
-    templateAfterName(parser, Template.Form.block, template_, name);
+    const form = isMixin ? Template.Form.mixin_ : Template.Form.block;
+    templateAfterName(parser, form, template_, name);
 }
 
 

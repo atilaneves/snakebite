@@ -326,7 +326,8 @@ package TemplateIndex templateDeclaration(
     templateParameters(parser, record);
 
     // The short forms of `alias` and `enum` have no constraint.
-    const hasBlock = form == Template.Form.block || record.isAggregate;
+    const hasBlock = form == Template.Form.block
+        || form == Template.Form.mixin_ || record.isAggregate;
     if (hasBlock)
         constraint(parser, record);
     else {
