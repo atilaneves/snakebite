@@ -768,7 +768,7 @@ private Value invoked(Reading)(
         elaboration.addCallArgument(default_);
     }
 
-    const owner = passArguments(reading, function_, actual, firstCalled);
+    const owners = passArguments(reading, function_, actual, firstCalled);
     if (reading.isInvalid)
         return Value.init;
     const canBePure = isInferred(*elaboration, index)
@@ -786,13 +786,17 @@ private Value invoked(Reading)(
     if (type.isAny(BasicType.void_))
         return Value.init;
     if (function_.returnsPlace)
-        return ofPlaceReturned(place, type, owner);
+        return ofPlaceReturned(place, type, owners.ofAll);
     // `auto`: it gets the owner of what it refers to.
     auto result = reading.lastResult(type);
+    // Outside a `@safe` function, D lets a function return what a parameter that
+    // takes a value refers to.
+    const isInSafe = reading.promises.safety == Safety.safe;
+    const owner = isInSafe ? owners.ofAll : owners.ofPlaces;
     if (owner != Owner.other && canReturnAddress(*elaboration, index, type)) {
         // What the caller has can go back to it, but not from a `@safe`
         // function.
-        if (owner == Owner.caller && reading.promises.safety != Safety.safe)
+        if (owner == Owner.caller && !isInSafe)
             reading.findings.givesAddress = true;
         else
             result.points = Owner.unknown;
@@ -870,7 +874,8 @@ private void dropReceiver(Reading)(
 }
 
 
-// What a function that returns `ref` gives. `owner` is as from `passArguments`.
+// What a function that returns `ref` gives. `owner` is that
+// of the storage that the function can get the address of.
 private Value ofPlaceReturned(
     in size_t place,
     in Type type,
@@ -920,9 +925,17 @@ private Type withActual(Lookup)(
 }
 
 
+// Whose storage a function can get the address of from its arguments.
+private struct ArgumentOwners {
+    private Owner ofAll;
+    // Only from the `ref` parameters and `this`.
+    private Owner ofPlaces;
+}
+
+
 // Makes each argument of the call the value that the parameter of `function_`
-// gets. The result says whose storage the function can get the address of.
-private Owner passArguments(Reading)(
+// gets.
+private ArgumentOwners passArguments(Reading)(
     ref Reading reading,
     ref const(DeclaredFunction) function_,
     in Nullable!Qualifiers actual,
@@ -930,8 +943,7 @@ private Owner passArguments(Reading)(
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    // `auto`: each argument can change it.
-    auto owner = Owner.other;
+    ArgumentOwners owners;
     foreach (i, ref parameter; elaboration.parametersOf(function_)) {
         const type = withActual(*elaboration, parameter.type, actual);
         const place = firstCalled + cast(uint) i;
@@ -942,16 +954,18 @@ private Owner passArguments(Reading)(
         if (parameter.isRef || isSliced) {
             const isNew = !argument.value.hasAddress;
             const ofPlace = isNew ? Owner.function_ : argument.value.owner;
-            owner = owner.joined(ofPlace);
+            owners.ofAll = owners.ofAll.joined(ofPlace);
+            if (parameter.isRef)
+                owners.ofPlaces = owners.ofPlaces.joined(ofPlace);
         }
-        owner = owner.joined(argument.value.points);
+        owners.ofAll = owners.ofAll.joined(argument.value.points);
         const isThis = function_.hasThis && i == 0;
         const value = passed(reading, *argument, type, parameter.isRef, isThis);
         if (reading.isInvalid)
-            return Owner.unknown;
+            return ArgumentOwners.init;
         elaboration.callArguments[place].value = value;
     }
-    return owner;
+    return owners;
 }
 
 

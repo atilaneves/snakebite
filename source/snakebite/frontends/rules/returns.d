@@ -278,7 +278,7 @@ private void returnValue(Reading)(
     if (value.points != Owner.other && !isOfCaller)
         reading.notImplemented(
             node,
-            "a function that returns a slice of its parameter",
+            "a result with the address of a parameter or a variable",
         );
     if (isReturnedInMemory(reading, value.type))
         return returnInMemory(reading, node, value);
