@@ -46,6 +46,43 @@ package struct Parameters {
         return false;
     }
 
+    // Whether the source at `node` has the name of a parameter whose slot is
+    // `first` or one after it.
+    package bool areInFrom(in MemberSlot first, in NodeIndex node) const
+        @safe @nogc nothrow pure
+    {
+        foreach (item; scope_.tree(node))
+            if (has(item) && item.slotUse.slot.value >= first.value)
+                return true;
+        return false;
+    }
+
+    // Whether the source at `node` has the name of a parameter that has a
+    // meaning.
+    package bool areKnownIn(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+        in NodeIndex node,
+    ) const {
+        foreach (item; scope_.tree(node))
+            if (has(item) && elaboration
+                    .meaningIn(scope_, item.slotUse.slot) != Meaning.open)
+                return true;
+        return false;
+    }
+
+    // Whether the source at `node` has the name of a parameter that has no
+    // meaning yet.
+    package bool areOpenIn(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+        in NodeIndex node,
+    ) const {
+        foreach (item; scope_.tree(node))
+            if (has(item) && elaboration
+                    .meaningIn(scope_, item.slotUse.slot) == Meaning.open)
+                return true;
+        return false;
+    }
+
     // Whether the source at `node` has the parameter with `slot`.
     package bool isIn(in MemberSlot slot, in NodeIndex node) const
         @safe @nogc nothrow pure
@@ -86,8 +123,187 @@ package Match deduced(Lookup)(
 }
 
 
-// As `deduced` with no qualifiers, for a pattern in a type that has the
-// qualifiers `outer`.
+// As `deduced`, for the type at `node` of a parameter of a function whose
+// argument has the type `type`. `isRef` says that the parameter is the argument
+// itself. An `inout` in the pattern stands for each qualifier.
+package Match deducedArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Type type,
+    in bool isRef,
+) {
+    import std.algorithm.comparison: min;
+
+    const scope_ = parameters.scope_;
+    const item = scope_.node(node);
+    const unqualified = withoutQualifiers(scope_, node);
+    const isWhole = parameters.has(scope_.node(unqualified.node));
+    const own = isRef
+        ? type
+        : ofCopy(elaboration, type, isWhole ? item.kind : Node.Kind.absent);
+    if (item.isInout && hasInnerInout(scope_, node))
+        scope_.notImplemented(node, "an `inout` inside another one");
+    if (item.isInout) {
+        const isOwnInout = (own.qualifiers & Qualifiers.inout_) != 0;
+        const replaced = isOwnInout
+            ? Qualifiers.inout_
+            : own.qualifiers & (Qualifiers.const_ | Qualifiers.immutable_);
+        return deduced(
+            elaboration,
+            parameters,
+            scope_.firstChild(node),
+            elaboration.without(own, cast(Qualifiers) replaced),
+        );
+    }
+    if (own.isAny(BasicType.null_)
+            && scope_.node(unqualified.node).kind == Node.Kind.slice)
+        scope_.notImplemented(node, "`null` for a parameter that is a slice");
+    if (!isRef && isWhole)
+        return ofCopied(elaboration, parameters, node, unqualified.node, own);
+    const kind = elaboration.kindOf(own);
+    const isOfNext = (item.kind == Node.Kind.pointer
+            && kind == TypeTable.Kind.pointer)
+        || (item.kind == Node.Kind.slice
+            && (kind == TypeTable.Kind.dynamicArray
+                || kind == TypeTable.Kind.staticArray));
+    if (!isOfNext || !scope_.node(scope_.firstChild(node)).isInout)
+        return deduced(elaboration, parameters, node, own);
+    const match = deducedArgument(
+        elaboration,
+        parameters,
+        scope_.firstChild(node),
+        elaboration.nextOf(own),
+        /*isRef*/ true,
+    );
+    return kind == TypeTable.Kind.staticArray
+        ? min(match, Match.converts)
+        : match;
+}
+
+
+// The part of a type in the source that has no qualifiers of its own, and the
+// qualifiers around it.
+package struct Unqualified {
+    package NodeIndex node;
+    private Qualifiers qualifiers;
+}
+
+
+package Unqualified withoutQualifiers(in Scope scope_, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    // `auto`: the loop goes to the inner types.
+    auto result = Unqualified(node);
+    while (scope_.node(result.node).kind == Node.Kind.qualified) {
+        const item = scope_.node(result.node);
+        result = Unqualified(
+            scope_.firstChild(result.node),
+            combined(result.qualifiers, item.qualifiers),
+        );
+    }
+    return result;
+}
+
+
+// The type of a copy of an argument of the type `type`. A copy of a pointer or
+// of a slice has none of its qualifiers. When a parameter is only a parameter
+// of the template with qualifiers, `kind` is `qualified`, and the copy has the
+// qualifiers of what it refers to.
+private Type ofCopy(ref TypeTable types, in Type type, in Node.Kind kind)
+    @safe nothrow pure
+{
+    const typeKind = types.kindOf(type);
+    const isReference = typeKind == TypeTable.Kind.pointer
+        || typeKind == TypeTable.Kind.dynamicArray;
+    if (!isReference)
+        return type;
+    return kind == Node.Kind.qualified
+        ? types.qualified(type.unqualified, types.nextOf(type).qualifiers)
+        : type.unqualified;
+}
+
+
+// How well a copy of an argument, of the type `own`, matches the type at `node`
+// of a parameter, which is only the parameter of the template at
+// `parameterNode` with qualifiers.
+private Match ofCopied(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in NodeIndex parameterNode,
+    in Type own,
+) {
+    const scope_ = parameters.scope_;
+    const slot = scope_.node(parameterNode).slotUse.slot;
+    const wasOpen = elaboration.meaningIn(scope_, slot) == Meaning.open;
+    const match = deduced(elaboration, parameters, node, own);
+    if (match != Match.none || !wasOpen
+            || !isType(parameters, slot)
+            || !canLoseQualifiers(elaboration, scope_, node, own))
+        return match;
+    // The value itself can get other qualifiers: `int` goes to `immutable T`.
+    const rest = cast(Qualifiers) (own.qualifiers & Qualifiers.shared_);
+    const found = elaboration.qualified(own.unqualified, rest);
+    elaboration.bind(scope_, slot, Meaning(found));
+    return Match.converts;
+}
+
+
+// Whether the parameter with `slot` takes a type.
+private bool isType(in Parameters parameters, in MemberSlot slot)
+    @safe @nogc nothrow pure
+{
+    const parameter = parameters.at(slot);
+    return parameter.isNone || parameters.scope_.node(parameter)
+        .parameterUse.kind == ParameterUse.Kind.type;
+}
+
+
+// Whether D gives a copy of a value of `type` other qualifiers when it deduces
+// the type at `node`: not when the value has references in it. It does so for
+// a pointer and a slice, and refuses the call later.
+private bool canLoseQualifiers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, pointer, dynamicArray, enum_:
+            return true;
+        case staticArray: {
+            const element = elaboration.nextOf(type);
+            return canLoseQualifiers(elaboration, scope_, node, element);
+        }
+        case associativeArray:
+            return false;
+        case struct_, union_, functionLiteral, placeholder:
+            scope_.notImplemented(node, "a copy of this argument");
+    }
+}
+
+
+// Whether a part of the `inout` type at `node` is also `inout`.
+private bool hasInnerInout(in Scope scope_, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    foreach (item; scope_.tree(node)[/*the outer one*/ 1 .. $])
+        if (item.isInout)
+            return true;
+    return false;
+}
+
+
+private bool isInout(in Node item) @safe @nogc nothrow pure {
+    return item.kind == Node.Kind.qualified
+        && item.qualifiers == Qualifiers.inout_;
+}
+
+
+// How well `type` matches the pattern at `node`, which is in a type that has
+// the qualifiers `outer`. The parameters of the template in the pattern get
+// their meaning.
 private Match deduced(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
@@ -122,16 +338,16 @@ private Match deduced(Lookup)(
             return ofType(elaboration, scope_, node, outer, type);
         case pointer, Node.Kind.slice, index, instance, vector:
             return ofParts(elaboration, parameters, node, outer, type);
-        case parameter, block, integer, boolean, local, absent, break_,
-                continue_, plainName, null_, otherLiteral, dollar, obsoleteType,
-                typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, missing, function_, variable, uninitialized,
-                compound, expression, if_, while_, do_, for_, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                arrayLiteral, is_, traits, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert:
+        case parameter, integer, boolean, absent, break_, continue_, plainName,
+                null_, otherLiteral, dollar, obsoleteType, typeKeyword,
+                templateRecord, importedName, functionLiteral, foreachForm,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, return_, comma, assign, conditional, andAnd,
+                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
+                addressOf, dereference, arrayLiteral, is_, traits, alias_,
+                enumConstant, enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -349,16 +565,16 @@ private bool isTable(in Scope scope_, in NodeIndex node)
                 qualified, pointer, typeof_, slice, vector:
         case Node.Kind.index:
             return true;
-        case parameter, block, integer, boolean, local, absent, break_,
-                continue_, plainName, null_, otherLiteral, dollar, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, function_, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, arrayLiteral,
-                is_, traits, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert:
+        case parameter, integer, boolean, absent, break_, continue_, plainName,
+                null_, otherLiteral, dollar, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                return_, comma, assign, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, arrayLiteral, is_, traits, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             return false;
     }
 }

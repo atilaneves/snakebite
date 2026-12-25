@@ -15,27 +15,19 @@ import snakebite.frontends.syntax.representation: BasicType;
 private alias WellKnown = Identifiers.WellKnown;
 
 
-// What `a.b` at `node` means.
+// What `a.b` at `node` means, where `base` is what `a` means.
 package Meaning memberMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Meaning base,
 ) {
-    import snakebite.frontends.rules.checking: checkedType;
-    import snakebite.frontends.rules.compiletime: meaningOf, ofSize;
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.syntax.representation: DotParts;
 
     const parts = scope_.parts!DotParts(node);
     const name = scope_.identifierAt(parts.name);
-    const isOfType = name == WellKnown.sizeof_
-        || name == WellKnown.alignof_ || name == WellKnown.init_;
-    if (isOfType && scope_.node(parts.base).isOperator) {
-        const type = checkedType(elaboration, scope_, parts.base);
-        return type.isNull
-            ? Meaning.invalid
-            : ofType(elaboration, scope_, node, type.get, name);
-    }
-    const base = meaningOf(elaboration, scope_, parts.base);
     final switch (base.kind) with (Meaning.Kind) {
         case none:
             return Meaning.invalid;
@@ -49,7 +41,7 @@ package Meaning memberMeaning(Lookup)(
                 return Meaning.invalid;
             scope_.notImplemented(node, "this property of a sequence");
         case value: {
-            if (!isOfType)
+            if (!isOfType(name))
                 scope_.notImplemented(
                     node,
                     "a member of a value at compile time",
@@ -59,7 +51,18 @@ package Meaning memberMeaning(Lookup)(
         }
         case symbol:
             scope_.notImplemented(node, "a member of a template");
+        case function_, local, runtime:
+            internalFailure("a value has no member at compile time");
+            return Meaning.invalid;
     }
+}
+
+
+// Whether the property `name` of a value comes from the type of the value
+// alone.
+package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
+    return name == WellKnown.sizeof_ || name == WellKnown.alignof_
+        || name == WellKnown.init_;
 }
 
 
@@ -82,7 +85,7 @@ package bool isEnumMember(Lookup)(
 }
 
 
-private Meaning ofType(Lookup)(
+package Meaning ofType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -220,7 +223,7 @@ package Meaning initialValue(Lookup)(
 
 // The bits of the initial value of `type`. Those of a type that is not an
 // integer are never read.
-private ulong initialBits(in Type type) @safe @nogc nothrow pure {
+package ulong initialBits(in Type type) @safe @nogc nothrow pure {
     if (type.isAny(BasicType.char_))
         return char.init;
     if (type.isAny(BasicType.wchar_))

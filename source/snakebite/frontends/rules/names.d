@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
     TemplateIndex;
@@ -50,23 +50,41 @@ private Meaning laterMeaning(Lookup)(
 
     const name = scope_.node(node).name;
     const identifier = scope_.identifierOf(name);
-    // `auto`: it goes out.
-    auto outer = elaboration.instance(owner).outer;
-    while (!outer.isNone) {
-        const instance = elaboration.instance(outer);
-        const around = elaboration.scopeOf(outer);
-        const slot = around.slotOf(instance.template_, identifier);
-        if (!slot.isNone) {
-            const known = elaboration.meaningIn(around, slot);
-            const meaning = known == Meaning.unset
-                ? demandMember(elaboration, around, slot)
-                : known;
-            if (meaning != Meaning.unset)
-                return meaning;
-        }
-        outer = instance.outer;
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = owner;
+    while (!around.isNone) {
+        const meaning = meaningAround(elaboration, around, identifier);
+        if (meaning != Meaning.unset)
+            return meaning;
+        around = elaboration.instance(around).outer;
     }
     return moduleMeaning(elaboration, scope_, name, node);
+}
+
+
+// What the last declaration of `identifier` that the instance has means, or
+// `Meaning.unset` when it has none. An `is()` can declare the name of a
+// parameter again: an instance for which it does not match has the parameter.
+private Meaning meaningAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex index,
+    in IdentifierNumber identifier,
+) {
+    import snakebite.frontends.rules.declarations: demandMember;
+    import std.algorithm.iteration: filter;
+    import std.range: retro;
+
+    const scope_ = elaboration.scopeOf(index);
+    const names = scope_.namesOf(elaboration.instance(index).template_);
+    foreach (name; names.retro.filter!(a => a.isVisibleAs(identifier))) {
+        const known = elaboration.meaningIn(scope_, name.slot);
+        const meaning = known == Meaning.unset
+            ? demandMember(elaboration, scope_, name.slot)
+            : known;
+        if (meaning != Meaning.unset)
+            return meaning;
+    }
+    return Meaning.unset;
 }
 
 
@@ -350,7 +368,7 @@ private bool isVisible(Lookup)(
         case private_:
             return false;
         case package_:
-            return elaboration.areInOnePackage(user, from.module_);
+            return elaboration.isInPackageOf(user, from.module_);
         case namedPackage:
             from.notImplementedAt(
                 declaration.start,

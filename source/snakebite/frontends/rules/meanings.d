@@ -16,16 +16,32 @@ import snakebite.frontends.syntax.representation: BasicType;
 package(snakebite.frontends) alias InstanceIndex = Number!"instance";
 
 
-// What a name or an expression stands for at compile time: a type, a value, a
-// symbol, or a sequence of them. Two meanings are the same if they are equal.
+// The place of a function in `Elaboration`.
+package(snakebite.frontends) alias FunctionIndex = Number!"function";
+
+
+// The place in `Elaboration` of a parameter or a variable of a function.
+package alias LocalIndex = Number!"local";
+
+
+// What a name or an expression stands for: see `Kind`. Two meanings are the
+// same if they are equal.
 package(snakebite.frontends) struct Meaning {
     package enum Kind : ubyte {
         // There is no meaning: `Absence` says why.
         none,
         type,
         value,
+        // Templates and functions that one name declares.
         symbol,
         sequence,
+        // One function, with its arguments for the template that it is.
+        function_,
+        // A parameter or a variable of a function that is being read.
+        local,
+        // An expression whose value is known only when the program runs. All
+        // that is known of it is its type and whether it has an address.
+        runtime,
     }
 
     private enum Absence : uint {
@@ -85,6 +101,56 @@ package(snakebite.frontends) struct Meaning {
         return kind == Kind.sequence;
     }
 
+    package this(in FunctionIndex function_) @safe @nogc nothrow pure {
+        this(Kind.function_, function_.value);
+    }
+
+    package this(in LocalIndex local) @safe @nogc nothrow pure {
+        this(Kind.local, local.value);
+    }
+
+    package static Meaning ofRuntime(in Type type, in bool hasAddress)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.runtime, type.number << 1 | hasAddress);
+    }
+
+    package bool isFunction() const @safe @nogc nothrow pure {
+        return kind == Kind.function_;
+    }
+
+    package bool isLocal() const @safe @nogc nothrow pure {
+        return kind == Kind.local;
+    }
+
+    package bool isRuntime() const @safe @nogc nothrow pure {
+        return kind == Kind.runtime;
+    }
+
+    package FunctionIndex function_() const @safe @nogc nothrow pure
+    in (isFunction)
+    {
+        return FunctionIndex(index);
+    }
+
+    package LocalIndex local() const @safe @nogc nothrow pure
+    in (isLocal)
+    {
+        return LocalIndex(index);
+    }
+
+    package Type runtimeType() const @safe @nogc nothrow pure
+    in (isRuntime)
+    {
+        return Type.ofNumber(index >> 1);
+    }
+
+    package bool hasAddress() const @safe @nogc nothrow pure
+    in (isRuntime)
+    {
+        return (index & 1) != 0;
+    }
+
     package bool isValid() const @safe @nogc nothrow pure {
         return kind != Kind.none;
     }
@@ -128,7 +194,7 @@ package struct Symbol {
 package struct Meanings {
     @safe nothrow pure:
 
-    package TypeTable types;
+    package(snakebite.frontends) TypeTable types;
     alias types this;
     private Table!TypedValue _values;
     private Table!Symbol _symbols;

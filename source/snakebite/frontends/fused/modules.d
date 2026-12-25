@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
+    ConditionIndex, DeclarationIndex, IdentifierNumber,
     ImportIndex, ModuleIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.parser: Parser, Validity;
@@ -18,7 +18,7 @@ import snakebite.frontends.syntax.versions: Versions;
 // in it asked for. It is the `Lookup` of the rules for declarations: see
 // `Elaboration`. It reads a module when a name is looked up in it, and a
 // declaration of it when the rules demand that declaration.
-package struct Modules {
+package(snakebite.frontends) struct Modules {
     import snakebite.frontends.syntax.column: Column;
 
     // The module of the program.
@@ -34,13 +34,11 @@ package struct Modules {
         private const(IdentifierNumber)[] _path;
         // The module of each import that something asked for.
         private NumberTable!(ImportIndex, ModuleIndex) _imported;
+        // Where each line starts. It is empty until something asks for a line.
+        private uint[] _lineStarts;
 
         private Validity parseModule() {
             return _parser.parseModule;
-        }
-
-        private Validity parseBody(in BlockIndex block) {
-            return _parser.parseBody(block);
         }
     }
 
@@ -105,17 +103,38 @@ package struct Modules {
         return validity;
     }
 
-    // Reads the function body `block` of the program.
-    package Validity parseBody(in BlockIndex block) {
-        return _modules[root].parseBody(block);
-    }
-
     // What the rules ask: see `Elaboration`.
 
     package(snakebite.frontends) Representation* syntaxOf(
         in ModuleIndex module_,
     ) @safe @nogc nothrow pure {
         return _modules[module_]._syntax;
+    }
+
+    // The line of the byte at `position`. A function can have many checks that
+    // fail with their line, so the lines are found one time for a module.
+    package(snakebite.frontends) size_t lineOf(
+        in ModuleIndex module_,
+        in uint position,
+    ) {
+        import std.algorithm.searching: count;
+        import std.range: assumeSorted;
+        import std.utf: byCodeUnit;
+
+        // `auto`: it gets the lines.
+        auto loaded = _modules[module_];
+        if (loaded._lineStarts.length == 0) {
+            const text = loaded.text;
+            loaded._lineStarts = new uint[1 + text.byCodeUnit.count('\n')];
+            // The first line starts at the byte 0.
+            uint numDone = 1;
+            foreach (place, c; text)
+                if (c == '\n')
+                    loaded._lineStarts[numDone++] = cast(uint) (place + 1);
+        }
+        const starts = loaded._lineStarts;
+        return starts.length
+            - starts.assumeSorted.upperBound(position).length;
     }
 
     package(snakebite.frontends) void chainOverload(
@@ -217,14 +236,21 @@ package struct Modules {
         return null;
     }
 
-    package(snakebite.frontends) bool areInOnePackage(
-        in ModuleIndex first,
-        in ModuleIndex second,
-    ) const @safe @nogc nothrow pure {
-        const a = _modules[first]._path;
-        const b = _modules[second]._path;
+    package(snakebite.frontends) bool isInPackageOf(
+        in ModuleIndex user,
+        in ModuleIndex module_,
+    ) const @safe nothrow pure {
+        import std.algorithm.searching: startsWith;
+        import std.path: baseName;
+
+        const declaring = _modules[module_];
+        const path = declaring._path;
+        // The module in this file has the name of its package.
+        const isPackage = declaring.fileName.baseName(".d") == "package";
+        const package_ = isPackage ? path : path[0 .. $ - 1];
         // A module with one part in its name is in no package.
-        return a.length > 1 && b.length > 1 && a[0 .. $ - 1] == b[0 .. $ - 1];
+        return package_.length != 0
+            && _modules[user]._path.startsWith(package_);
     }
 
     package(snakebite.frontends) const(char)[] spellingOf(
@@ -331,6 +357,7 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
     in string fileName,
 ) {
     import snakebite.frontends.syntax.source: notImplemented, Source;
+    import std.exception: assumeUnique;
     import std.stdio: File;
 
     // `auto`: a read changes it.
@@ -342,5 +369,5 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
     auto text = new char[cast(size_t) file.size + 1];
     const read = file.rawRead(text[0 .. $ - 1]);
     text[read.length .. $] = Source.end;
-    return Source(fileName, text);
+    return Source(fileName, text.assumeUnique);
 }

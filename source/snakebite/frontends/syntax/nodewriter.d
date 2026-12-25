@@ -43,7 +43,8 @@ package struct NodeWriter {
     // For each node of the expression that has moved, its new place.
     private Column!NodeIndex _places;
 
-    // The end of the last node that assigns to something.
+    // The end of the last node that can assign to something. A call can, and
+    // so can a member that is a function.
     private NodeIndex _lastAssignmentEnd = NodeIndex(0);
 
     package this(Representation* syntax) @nogc {
@@ -84,6 +85,24 @@ package struct NodeWriter {
         endLate(startLate(first, parent));
     }
 
+    // Whether the nodes from `first` on, which an expression has, are an index
+    // of a slice, as `a[][b]`, or an index of such an index.
+    package bool isIndexOfSlice(in NodeIndex first) const @nogc {
+        const offset = first.value - _expressionStart.value;
+        if (offset >= _outermost.length)
+            return false;
+        // Not `auto`, which is `const` here: it goes to the base of each index.
+        LateIndex base = _outermost[offset];
+        bool isIndex;
+        while (!base.isNone
+                && _lateParents[base]._node.kind == Node.Kind.index) {
+            isIndex = true;
+            base = _lateParents[base]._inner;
+        }
+        return isIndex && !base.isNone
+            && _lateParents[base]._node.kind == Node.Kind.slice;
+    }
+
     // Takes back the nodes from `first` on, which are complete.
     package void takeBack(in NodeIndex first) @nogc {
         _syntax.takeBackNodes(first);
@@ -107,7 +126,8 @@ package struct NodeWriter {
     // Ends `node`, whose nodes start at `first`.
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
-        if (node.isAssignment)
+        if (node.isAssignment || node.kind == Node.Kind.call
+                || node.kind == Node.Kind.dot)
             _lastAssignmentEnd = next;
         node.assigns = _lastAssignmentEnd.value > first.value;
     }

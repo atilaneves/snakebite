@@ -10,10 +10,10 @@ package(snakebite) struct Source {
     package(snakebite.frontends) enum char end = '\0';
 
     package(snakebite) string fileName;
-    private const(char)[] _text;
+    private string _text;
 
     // `text` ends with the character `end`.
-    package(snakebite) this(string fileName, const(char)[] text)
+    package(snakebite) this(string fileName, string text)
         @safe @nogc nothrow pure
     in (text.length != 0 && text[$ - 1] == end)
     {
@@ -21,7 +21,7 @@ package(snakebite) struct Source {
         _text = text;
     }
 
-    package(snakebite.frontends) const(char)[] text() const
+    package(snakebite.frontends) string text() const
         @safe @nogc nothrow pure
     {
         return _text;

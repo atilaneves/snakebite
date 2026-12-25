@@ -89,7 +89,7 @@ package void type(ref Parser parser) @safe {
         parser.missingAtToken("a type");
     else
         parser.fail;
-    suffixes(parser, first, isName, isName || isTypeof);
+    suffixes(parser, first, isName || isTypeof);
 }
 
 
@@ -118,12 +118,23 @@ package bool basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
 }
 
 
-// `isAfterName` says whether the type before them ends with a name: only then
-// can a `!` follow. `hasMembers` says whether a `.` can follow.
+// Stops at a declaration that starts with two qualifiers, as `const shared int
+// a`: D does not permit all of these.
+package void stopAtTwoQualifiers(ref Parser parser) @safe {
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    const hasTwo = qualifierOf(parser.token) != Qualifiers.none
+        && qualifierOf(lexer.next) != Qualifiers.none
+        && lexer.next != Token.Kind.parenOpen;
+    if (hasTwo)
+        parser.missing("a declaration with two qualifiers");
+}
+
+
+// `hasMembers` says whether a `.` can follow the type before them.
 private void suffixes(
     ref Parser parser,
     in NodeIndex first,
-    bool isAfterName,
     bool hasMembers,
 ) @safe {
     while (true) {
@@ -142,11 +153,8 @@ private void suffixes(
                 if (!hasMembers)
                     return parser.fail;
                 dotSuffix(parser, first);
-                isAfterName = true;
-                continue;
+                break;
             case bang:
-                if (!isAfterName)
-                    return parser.fail;
                 instanceSuffix(parser, first);
                 break;
             default:
@@ -155,7 +163,6 @@ private void suffixes(
                     parser.missing("the type of a function");
                 return;
         }
-        isAfterName = false;
     }
 }
 
@@ -212,37 +219,20 @@ package void pointerSuffix(ref Parser parser, in NodeIndex first) @safe {
 
 
 // What an `alias` declaration gives a name to: a type, or something that dmd
-// parses as one. An expression is possible only as a function.
+// parses as one. The only other expressions there are `__traits` and a function
+// literal.
 package void aliased(ref Parser parser) @safe {
-    if (parser.token == Token.Kind.braceOpen)
-        return parser.typeOrAssignment;
-    if (parser.token == Token.Kind.parenOpen || parser.peek == Token.Kind.arrow)
-        return functionLiteralWithParameters(parser);
+    import snakebite.frontends.syntax.functions: startsLiteral;
+
+    if (parser.token == Keyword.__traits_ || startsLiteral(parser))
+        return parser.wholeAssignment;
+    if (parser.token == Token.Kind.at_)
+        parser.missing("an attribute of an `alias`");
+    if (parser.peek == Token.Kind.arrow)
+        parser.missing("a function literal with a parameter with no type");
     parser.wholeType;
     if (parser.token == Token.Kind.parenOpen)
         parser.missing("the type of a function");
-}
-
-
-// A function literal starts with the token at the position, or the text is not
-// valid.
-private void functionLiteralWithParameters(ref Parser parser) @safe {
-    // `auto`: the loop moves it.
-    auto lexer = parser.lexerAfterToken;
-    // Not `auto`, which is `const` here: it goes to each token.
-    Token next = parser.token;
-    uint numOpen;
-    do {
-        numOpen += next == Token.Kind.parenOpen;
-        numOpen -= next == Token.Kind.parenClose;
-        next = lexer.next;
-    } while (numOpen != 0 && next != Token.Kind.end);
-    const isFunction = next == Token.Kind.arrow
-        || next == Token.Kind.braceOpen || next == Token.Kind.at_
-        || next.isKeyword;
-    if (isFunction)
-        parser.missing("a function literal with parameters");
-    parser.fail;
 }
 
 
@@ -261,6 +251,7 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
         parser.absent;
         parser.absent;
     } else {
+        const outer = parser.enterBrackets;
         __traits(child, parser, readFirst);
         if (parser.accept(Token.Kind.range)) {
             kind = Node.Kind.slice;
@@ -287,8 +278,35 @@ package void dotSuffix(ref Parser parser, in NodeIndex first) @safe {
 }
 
 
+// Whether `token` is all of an argument of a template that has no parentheses
+// around it. `__vector(T)` is one too.
+private bool canBeSingleArgument(in Token token) @safe @nogc nothrow pure {
+    if (!basicTypeOf(token).isNull || token.isObsolete)
+        return true;
+    if (!token.isKeyword)
+        with (Token.Kind) switch (token.kind) {
+            case identifier, foreignIdentifier, integer, floating, character,
+                    string_:
+                return true;
+            default:
+                return false;
+        }
+    with (Keyword) switch (token.keyword) {
+        case __vector_, null_, true_, false_, this_, __FILE___,
+                __FILE_FULL_PATH___, __FUNCTION___, __LINE___, __MODULE___,
+                __PRETTY_FUNCTION___, __DATE___, __TIME___, __TIMESTAMP___,
+                __VENDOR___, __VERSION___:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
 // `!argument` or `!(argument, ...)`.
 package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
+    if (!parser.isAfterBareName)
+        return parser.fail;
     parser.advance;
     if (parser.accept(Token.Kind.parenOpen)) {
         while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
@@ -297,8 +315,11 @@ package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
                 parser.expect(Token.Kind.comma);
         }
         parser.expect(Token.Kind.parenClose);
-    } else
+    } else if (canBeSingleArgument(parser.token))
         parser.singleArgument;
+    else
+        parser.fail;
+    parser.endArguments;
     parser.wrap(first, Node.Kind.instance);
     // `a!b!c` is an error, but `a!b !is c` is not.
     if (parser.token == Token.Kind.bang) {

@@ -20,6 +20,7 @@ package struct TokenReader {
     private Lexer _lexer;
     private Token _token;
     private uint _previousEnd;
+    private bool _isAfterBareName;
     private Validity _validity = Validity.valid;
 
     // Reads from the start of the text.
@@ -47,6 +48,17 @@ package struct TokenReader {
         return _previousEnd;
     }
 
+    // Whether the token before this one is a name that is no argument of a
+    // template: only such a name takes arguments.
+    package bool isAfterBareName() const {
+        return _isAfterBareName;
+    }
+
+    // The arguments of a template end before the token.
+    package void endArguments() {
+        _isAfterBareName = false;
+    }
+
     package bool isInvalid() const {
         return _validity == Validity.invalid;
     }
@@ -59,6 +71,7 @@ package struct TokenReader {
         _previousEnd = _token.end;
         if (isInvalid)
             return;
+        _isAfterBareName = _token.isName;
         _token = _lexer.next;
         if (_token == Token.Kind.malformed)
             failInLexer;
@@ -96,6 +109,51 @@ package struct TokenReader {
             return failInLexer;
         _token.end = _lexer.position;
         advance;
+    }
+
+    // Moves after the group that the token, a `(` or a `[`, opens.
+    package void skipGroup() {
+        if (!_lexer.skipGroup)
+            return failInLexer;
+        advance;
+    }
+
+    // Moves after an expression that no other one follows but with a comma.
+    package void skipExpression() {
+        // How many `?` have no `:` yet.
+        size_t numOpen;
+        while (true) {
+            with (Token.Kind) switch (_token.kind) {
+                case parenOpen, bracketOpen:
+                    skipGroup;
+                    continue;
+                case braceOpen:
+                    skipBlock;
+                    continue;
+                case question:
+                    ++numOpen;
+                    break;
+                case colon:
+                    if (numOpen-- == 0)
+                        return;
+                    break;
+                default:
+                    if (isAfterExpression)
+                        return;
+            }
+            advance;
+        }
+    }
+
+    // Whether the token is one that `skipExpression` can stop at.
+    package bool isAfterExpression() const {
+        with (Token.Kind) switch (_token.kind) {
+            case colon, comma, semicolon, parenClose, bracketClose,
+                    braceClose, range, end:
+                return true;
+            default:
+                return false;
+        }
     }
 
     // Goes to `position`, and reads the token there.

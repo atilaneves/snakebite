@@ -54,6 +54,9 @@ package void isExpression(ref Parser parser) @safe {
     if (parser.token.isName) {
         const position = parser.token.start;
         stopInTrial(parser);
+        // D refuses most of them, and permits some for an `enum`.
+        if (!parser.isInCondition)
+            parser.missing("an `is()` with a name that is not in a condition");
         const identifier = parser.identifier;
         const use = SlotUse(/*depth*/ 0, matchedSlot(parser, identifier));
         const name = parser.nameOf(identifier);

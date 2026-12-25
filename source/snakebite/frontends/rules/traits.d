@@ -11,6 +11,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Children;
+import std.typecons: nullable, Nullable;
 
 
 // The answer of the `__traits` at `node`.
@@ -75,7 +76,9 @@ private Meaning compiles(Lookup)(
     in Children arguments,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
+    const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
     const inside = scope_.reading(Reads.all);
     foreach (argument; arguments.save)
         if (!meaningOf(elaboration, inside, argument).isValid)
@@ -187,15 +190,34 @@ private Meaning each(alias isOne, Lookup)(
     const numArguments = elaboration.heldFrom(first).length;
     foreach (i; 0 .. numArguments) {
         const meaning = elaboration.heldFrom(first)[i];
-        if (!meaning.isType && !meaning.isValue)
+        const own = typeOfArgument(elaboration, meaning);
+        if (own.isNull)
             return Meaning.ofBool(false);
-        const type = meaning.isType
-            ? meaning.type
-            : elaboration.valueOf(meaning).type;
-        if (!isOne(elaboration, elaboration.valuesOf(type)))
+        if (!isOne(elaboration, elaboration.valuesOf(own.get)))
             return Meaning.ofBool(false);
     }
     return Meaning.ofBool(numArguments != 0);
+}
+
+
+// The type that a trait of a type asks about: `meaning` itself or the type of
+// the value that it is. Null when it is neither.
+private Nullable!Type typeOfArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    final switch (meaning.kind) with (Meaning.Kind) {
+        case type:
+            return meaning.type.nullable;
+        case value:
+            return elaboration.valueOf(meaning).type.nullable;
+        case local:
+            return elaboration.locals[meaning.local].type.nullable;
+        case runtime:
+            return meaning.runtimeType.nullable;
+        case none, symbol, sequence, function_:
+            return Nullable!Type.init;
+    }
 }
 
 

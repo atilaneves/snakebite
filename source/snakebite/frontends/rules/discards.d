@@ -10,18 +10,20 @@ import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
 import snakebite.frontends.rules.expressions: castTo, expression;
-import snakebite.frontends.rules.reading: Reading;
 import snakebite.frontends.rules.types: commonType, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, ConditionalParts, Node, OperandParts, Operator;
+    BasicType, CastParts, ConditionalParts, isOfFunctions, Node,
+    OperandParts, Operator;
 
 
 // What D says of an expression whose value nothing uses.
 package enum Use {
     // It changes something itself: an assignment or a call.
     effect,
+    // It is a call that dmd can take for one that changes nothing.
+    call,
     // It is permitted.
     accepted,
     // It does nothing, which is an error.
@@ -38,11 +40,9 @@ package struct Discarded {
 
 
 // Reads the expression at `node`, whose value nothing uses.
-package Discarded discarded(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
-    in NodeIndex node,
-) {
+package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.compiletime: typeAt;
     import std.conv: text;
 
     // Reads the expression as one whose value something uses.
@@ -56,8 +56,24 @@ package Discarded discarded(Lookup, Writer)(
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, call, prefixStep:
+        case assign, prefixStep:
             return dropped(Use.effect);
+        case call: {
+            const result = dropped(Use.effect);
+            return reading.isPureCall(node)
+                ? Discarded(result.value, Use.call)
+                : result;
+        }
+        case name, slot, dot, moduleScope, instance: {
+            // It can call a function with no parentheses.
+            const start = reading.mark;
+            const result = dropped(Use.useless);
+            if (reading.isPureCall(node))
+                return Discarded(result.value, Use.call);
+            return reading.hasEffectSince(start)
+                ? Discarded(result.value, Use.effect)
+                : result;
+        }
         case postfixStep:
             // Nothing uses the old value.
             return Discarded(
@@ -72,47 +88,68 @@ package Discarded discarded(Lookup, Writer)(
             return discardedConditional(reading, node);
         case cast_: {
             const parts = reading.parts!CastParts(node);
-            const type = reading.node(parts.type).type;
+            const type =
+                typeAt(*reading.elaboration, reading.source, parts.type);
+            if (type.isNull) {
+                reading.invalid;
+                return Discarded.init;
+            }
             const operand = discarded(reading, parts.operand);
-            return type == BasicType.void_
-                ? Discarded(Value.init, Use.accepted)
-                : discardedCast(reading, operand, type);
+            if (type.get.isAny(BasicType.void_))
+                return Discarded(Value.init, Use.accepted);
+            if (!isIntegerOrVoid(operand.value)
+                    || !type.get.isBasic || !type.get.basic.isOfFunctions)
+                reading.notImplemented(
+                    node,
+                    "a cast that is not one of integers",
+                );
+            return discardedCast(reading, operand, type.get.basic);
         }
         case unary: {
             if (item.operator != Operator.plus)
                 return dropped(Use.useless);
             const operand = discarded(reading, reading.firstChild(node));
-            const type = operand.value.type.promoted;
+            if (!isIntegerOrVoid(operand.value))
+                reading.notImplemented(
+                    node,
+                    "an operator on a value that is not an integer",
+                );
+            const type = operand.value.basic.promoted;
             return discardedCast(reading, operand, type);
         }
-        case integer, boolean, local, name, binary, not:
-        case slot, null_, otherLiteral, dollar, functionLiteral, missing,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
+        case integer, boolean, binary, not:
+        case null_, otherLiteral, dollar, functionLiteral, missing, addressOf,
+                dereference, index, slice,
+                arrayLiteral, is_, traits, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector:
             return dropped(Use.useless);
-        case parameter, block, absent, break_, continue_, function_,
-                variable, uninitialized, compound, if_, while_, do_, for_,
-                return_, plainName, typeKeyword, templateRecord,
-                importedName, foreachForm, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert:
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, return_, plainName,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
 }
 
 
+private bool isIntegerOrVoid(in Value value) @safe @nogc nothrow pure {
+    return value.type.isBasic && value.basic.isOfFunctions;
+}
+
+
 // The result of `operand` after a cast to `type`, which is not `void`.
-private Discarded discardedCast(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Discarded discardedCast(Reading)(
+    ref Reading reading,
     in Discarded operand,
     in BasicType type,
 ) {
-    if (operand.value.type == BasicType.void_)
+    if (operand.value.basic == BasicType.void_)
         reading.invalid;
     // A cast to the type that the value has is no operation.
-    if (operand.value.type == type)
+    if (operand.value.basic == type)
         return operand;
     const value = operand.value.isConstant
         ? castTo(reading, operand.value, type)
@@ -121,8 +158,8 @@ private Discarded discardedCast(Lookup, Writer)(
 }
 
 
-private Discarded discardedComma(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Discarded discardedComma(Reading)(
+    ref Reading reading,
     in NodeIndex node,
 ) {
     const start = reading.mark;
@@ -150,8 +187,8 @@ private Discarded discardedComma(Lookup, Writer)(
 }
 
 
-private Discarded discardedLogical(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Discarded discardedLogical(Reading)(
+    ref Reading reading,
     in NodeIndex node,
 ) {
     const deciding = decidingValueOf(reading.node(node).kind);
@@ -168,8 +205,8 @@ private Discarded discardedLogical(Lookup, Writer)(
     checkCondition(reading, right.value);
     if (reading.isInvalid)
         return Discarded.init;
-    const use = right.use == Use.effect ? Use.accepted : right.use;
-    if (right.value.type == BasicType.void_) {
+    const use = right.use == Use.useless ? Use.useless : Use.accepted;
+    if (right.value.basic == BasicType.void_) {
         reading.resolveHere(end);
         return Discarded(Value.init, use);
     }
@@ -190,8 +227,8 @@ private Discarded discardedLogical(Lookup, Writer)(
 }
 
 
-private Discarded discardedConditional(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Discarded discardedConditional(Reading)(
+    ref Reading reading,
     in NodeIndex node,
 ) {
     const parts = reading.parts!ConditionalParts(node);
@@ -226,8 +263,13 @@ private Discarded discardedConditional(Lookup, Writer)(
     const second = readArm(parts.second, Truth.alwaysFalse);
     reading.resolveHere(end);
 
-    const firstType = first.value.type;
-    const secondType = second.value.type;
+    if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))
+        reading.notImplemented(
+            node,
+            "a `?:` with an arm that is not an integer",
+        );
+    const firstType = first.value.basic;
+    const secondType = second.value.basic;
     // D casts both arms to `void` when one of them is.
     if (firstType == BasicType.void_ || secondType == BasicType.void_)
         return Discarded(Value.init, Use.accepted);
@@ -238,8 +280,14 @@ private Discarded discardedConditional(Lookup, Writer)(
     const secondArm = discardedCast(reading, second, type);
     // One arm with an effect is enough, unless a cast to the common type
     // hides the effect.
-    const isUseful = firstArm.use == Use.effect || secondArm.use == Use.effect
-        || (firstArm.use == Use.accepted && secondArm.use == Use.accepted);
+    const isUseful = firstArm.use == Use.effect
+        || secondArm.use == Use.effect
+        || (firstArm.use != Use.useless && secondArm.use != Use.useless);
+    if (!isUseful && (firstArm.use == Use.call || secondArm.use == Use.call))
+        reading.notImplemented(
+            node,
+            "a call that can have no side effect in this expression",
+        );
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {
         // `auto`: it gets what D knows of the arms.

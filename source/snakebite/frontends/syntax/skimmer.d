@@ -128,6 +128,8 @@ private struct Skimmer {
 
     // One declaration. An attribute with `:` after it changes `context`.
     private void declaration(ref Context context) {
+        // A function starts with its attributes.
+        const functionStart = token.start;
         // `auto`: the attributes of the declaration change it.
         auto own = context;
         while (true) {
@@ -156,7 +158,7 @@ private struct Skimmer {
         if (token == Token.Kind.braceOpen)
             return block(own);
         if (!token.isKeyword)
-            return functionOrVariables(own, token.start);
+            return functionOrVariables(own, functionStart);
 
         const start = token.start;
         with (Keyword) switch (token.keyword) {
@@ -186,7 +188,7 @@ private struct Skimmer {
                 advance;
                 return token == Token.Kind.braceOpen ? skipBlock : fail;
             default:
-                return functionOrVariables(own, start);
+                return functionOrVariables(own, functionStart);
         }
     }
 
@@ -327,6 +329,8 @@ private struct Skimmer {
         do {
             advance;
             const import_ = importedModule(context);
+            if (isInvalid)
+                return;
             const index = _isDiscarded ? ImportIndex.init : addImport(import_);
             if (token == Token.Kind.colon)
                 return bindings(context, index, import_.isPublic);
@@ -345,26 +349,41 @@ private struct Skimmer {
             condition: context._condition,
         );
         void addPart(in IdentifierNumber part) {
+            if (isInvalid)
+                return;
             const numBefore = addPathPart(part);
             if (import_.numParts++ == 0)
                 import_.firstPart = numBefore;
         }
         do {
             const part = token;
-            advance;
+            expectName;
             if (accept(Token.Kind.assign)) {
                 // The name before it is one for the module.
-                if (!_isLocal)
+                if (!_isLocal && !isInvalid)
                     declareName(context, part.identifier, import_.start);
                 import_.isOpen = false;
                 import_.isRenamed = true;
-                addPart(token.identifier);
-                advance;
+                const first = token;
+                expectName;
+                addPart(first.identifier);
             } else
                 addPart(part.identifier);
         } while (accept(Token.Kind.dot));
         import_.isOpen = import_.isOpen && token != Token.Kind.colon;
         return import_;
+    }
+
+    // Goes past a name of a module or of a declaration.
+    private void expectName() {
+        if (token == Token.Kind.foreignIdentifier)
+            notImplementedAt(
+                token.start,
+                "an identifier with a character that is not ASCII",
+            );
+        if (!token.isName)
+            return fail;
+        advance;
     }
 
     private void bindings(
@@ -375,11 +394,11 @@ private struct Skimmer {
         do {
             advance;
             const name = token;
-            advance;
+            expectName;
             const isRenamed = accept(Token.Kind.assign);
-            const importedName = isRenamed ? token.identifier : name.identifier;
+            const imported = isRenamed ? token : name;
             if (isRenamed)
-                advance;
+                expectName;
             if (_isDiscarded || isInvalid)
                 continue;
             const declaration = Declaration(
@@ -388,7 +407,8 @@ private struct Skimmer {
                 start: name.start,
                 condition: context._condition,
                 import_: import_,
-                importedName: nameOf(importedName),
+                importedName: nameOf(imported.identifier),
+                isLocal: _isLocal,
             );
             if (_isLocal)
                 addDeclaration(declaration);
@@ -534,21 +554,22 @@ private struct Skimmer {
         bool isValue;
         bool isFunction;
         Token previous;
+        // Whether `previous` is a part of another name, as `B` in `A!B`.
+        bool isJoined;
         while (true) {
             const isOutside = numOpen == 0;
             const isPart = isValue || isFunction || !isOutside;
-            if (previous.isName && !isPart && (token == Token.Kind.parenOpen
-                    || token == Token.Kind.assign
-                    || token == Token.Kind.semicolon
-                    || token == Token.Kind.comma)) {
+            const endsName = token == Token.Kind.parenOpen
+                || token == Token.Kind.assign
+                || token == Token.Kind.semicolon
+                || token == Token.Kind.comma;
+            if (previous.isName && !isJoined && !isPart && endsName) {
                 declareName(context, previous.identifier, start);
                 isFunction = token == Token.Kind.parenOpen;
             }
-            const beforeName = previous.kind;
+            isJoined = previous == Token.Kind.bang
+                || previous == Token.Kind.dot;
             previous = token;
-            if (beforeName == Token.Kind.bang || beforeName == Token.Kind.dot)
-                // The name is a part of another one.
-                previous.kind = Token.Kind.dot;
             with (Token.Kind) switch (token.kind) {
                 case end, braceClose:
                     return fail;

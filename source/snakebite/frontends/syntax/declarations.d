@@ -25,8 +25,7 @@ package(snakebite.frontends) Validity parseDeclaration(
     const start = parser.declaration(index).start;
     parser.moveTo(start);
     const node = parser.nextNode;
-    if (!knownDeclaration(parser))
-        parser.addMissing("this declaration", start);
+    moduleMember(parser);
     parser.setNode(index, node);
     return parser.validity;
 }
@@ -47,37 +46,48 @@ package(snakebite.frontends) Validity parseCondition(
 
 package void conditionInParentheses(ref Parser parser) @safe {
     parser.expect(Token.Kind.parenOpen);
-    parser.wholeExpression;
+    parser.conditionWith!(Parser.wholeExpression);
     parser.expect(Token.Kind.parenClose);
 }
 
 
-// Reads a declaration of the module of the program, unless it is a function
-// or a variable. Returns whether it did.
-package bool moduleDeclaration(ref Parser parser) @safe {
+// Reads a declaration of the module of the program.
+package void moduleDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.skimmer: readImport;
 
     if (parser.token == Keyword.import_) {
         parser.readWith!readImport;
-        return true;
+        return;
     }
     if (parser.token == Keyword.static_ && parser.peek == Keyword.assert_) {
         staticAssert(parser);
-        return true;
+        return;
     }
     const start = parser.token.start;
     const node = parser.nextNode;
-    if (!knownDeclaration(parser))
-        return false;
+    moduleMember(parser);
     if (parser.isInvalid)
-        return true;
+        return;
     const declaration = Declaration(
         name: nameAt(parser, node),
         start: start,
         node: node,
     );
     parser.declare(declaration);
-    return true;
+}
+
+
+// A declaration that gives a name to the module, as one node.
+private void moduleMember(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: functionDeclaration;
+
+    const isKnown = knownDeclaration(parser);
+    if (isKnown)
+        return;
+    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
+            || parser.token == Keyword.mixin_)
+        parser.missingAtToken("this declaration");
+    functionDeclaration(parser);
 }
 
 
@@ -109,7 +119,7 @@ private bool knownDeclaration(ref Parser parser) @safe {
 }
 
 
-// The declarations in the block of a template or of a function literal.
+// The declarations in the block of a template.
 package void declarationsUntilClose(ref Parser parser) @safe {
     while (parser.token != Token.Kind.braceClose
             && parser.token != Token.Kind.end)
@@ -118,7 +128,8 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 }
 
 
-private void declaration(ref Parser parser) @safe {
+// One declaration of a template or of a function.
+package void declaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     // Only a use from another scope reads the visibility of a member, and
@@ -146,13 +157,19 @@ private void declaration(ref Parser parser) @safe {
     if (!isLocalType && knownDeclaration(parser))
         return;
 
-    parser.addMissing("this declaration in a template", parser.token.start);
+    parser.addMissing(
+        "this declaration in a template or a function",
+        parser.token.start,
+    );
     parser.readWith!skipDeclaration;
 }
 
 
-// `{ ... }` or one declaration, as one node.
+// `{ ... }` or one declaration, as one node. In a function, it can have each
+// statement.
 private void blockOrDeclaration(ref Parser parser) @safe {
+    if (parser.templatePosition.isFunction)
+        return parser.branchOfStaticIf;
     const block = parser.open(Node.Kind.compound);
     if (parser.accept(Token.Kind.braceOpen))
         declarationsUntilClose(parser);
@@ -188,6 +205,8 @@ private void staticIf(ref Parser parser) @safe {
 
 
 private void staticForeach(ref Parser parser) @safe {
+    if (parser.templatePosition.isFunction)
+        parser.missing("a `static foreach` in a function");
     const isReverse = parser.peek == Keyword.foreach_reverse_;
     const staticForeach = openAfterTwoKeywords(parser, Node.Kind.staticForeach);
     parser.expect(Token.Kind.parenOpen);
@@ -231,9 +250,12 @@ private IdentifierNumber loopName(ref Parser parser) @safe {
 
 
 private void staticAssert(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.templates: hideFrom;
+
     const staticAssert = openAfterTwoKeywords(parser, Node.Kind.staticAssert);
+    const firstSlot = parser.templatePosition.numSlots;
     parser.expect(Token.Kind.parenOpen);
-    parser.wholeAssignment;
+    parser.conditionWith!(Parser.wholeAssignment);
     parser.close(staticAssert);
     // The message has no meaning: dmd makes it, for a program with an error.
     const messageStart = parser.nextNode;
@@ -241,6 +263,7 @@ private void staticAssert(ref Parser parser) @safe {
             && parser.token != Token.Kind.parenClose)
         parser.wholeAssignment;
     parser.takeBack(messageStart);
+    hideFrom(parser, firstSlot);
     parser.expect(Token.Kind.parenClose);
     parser.expect(Token.Kind.semicolon);
 }
@@ -284,8 +307,8 @@ private void aliasAssign(ref Parser parser) @safe {
     // For dmd such a text is an expression, and not a type.
     if (parser.token == Token.Kind.parenOpen)
         parser.missing("an assignment that starts with a parenthesis");
-    parser.typeOrAssignment;
-    parser.expect(Token.Kind.semicolon);
+    parser.aliased;
+    endOfDeclaration(parser);
     parser.close(aliasAssign);
 }
 
@@ -353,6 +376,8 @@ private void templateAfterName(
     in NameIndex name,
     in Nullable!uint typeStart = Nullable!uint.init,
 ) @safe {
+    if (parser.templatePosition.isFunction)
+        parser.missing("a template in a function");
     const template_ = templateDeclaration(parser, form, name, typeStart);
     // `auto`: it changes.
     auto declaration = parser.node(node);
@@ -390,10 +415,15 @@ private bool startsEnumType(ref Parser parser) @safe {
 
 
 private void enumDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
     if (startsEnumType(parser))
         return enumType(parser);
     const enum_ = parser.open(Node.Kind.enumConstant);
     parser.advance;
+    // dmd permits some of them only, by rules for each combination.
+    if (hasBareQualifier(parser) || parser.token == Token.Kind.at_)
+        return missingInstead(parser, enum_, "an `enum` with an attribute");
     const start = parser.token.start;
     const typeNode = parser.nextNode;
     const next = parser.peek;

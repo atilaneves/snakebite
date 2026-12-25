@@ -84,17 +84,16 @@ private Nullable!Named namedAt(Lookup)(
             return namedBySlot(elaboration, scope_, item.slotUse);
         case instance:
             return namedByInstance(elaboration, scope_, node);
-        case basicType, parameter, block, local, absent, break_, continue_,
-                plainName, otherLiteral, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, function_, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, dot, index,
-                slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert:
+        case basicType, parameter, absent, break_, continue_, plainName,
+                otherLiteral, dollar, obsoleteType, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                return_, comma, assign, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, dot, index, slice, arrayLiteral, qualified,
+                pointer, typeof_, vector, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
             return Nullable!Named.init;
     }
 }
@@ -181,6 +180,8 @@ private Nullable!Named namedByInstance(Lookup)(
             return Named(instance.module_, index).nullable;
         case alias_:
             return namedAt(elaboration, instance, template_.value);
+        case functionTemplate, function_, literal:
+            return Nullable!Named.init;
         case block:
             return template_.eponymousSlot.isNone
                 ? Nullable!Named.init

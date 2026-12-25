@@ -19,16 +19,17 @@ package alias RequestIndex = Number!"request";
 // of the nodes of the template: a slot for each name that the template
 // declares says what the name means here.
 package struct Instance {
-    package ModuleIndex module_;
-    package TemplateIndex template_;
+    package(snakebite.frontends) ModuleIndex module_;
+    package(snakebite.frontends) TemplateIndex template_;
     // The instance around it, or none.
     package InstanceIndex outer;
     // What the name of the template means in it.
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
-    // The first of its slots in `Instances`.
+    // The first of its slots in `Instances`, and how many it has.
     private uint _firstSlot;
+    private uint _numSlots;
 }
 
 
@@ -86,6 +87,7 @@ package struct Instances {
     // Adds `instance` with `numSlots` slots, which have no meaning.
     package InstanceIndex addInstance(Instance instance, in uint numSlots) {
         instance._firstSlot = _slots.length;
+        instance._numSlots = numSlots;
         const index = _items.put(instance);
         addSlots(numSlots);
         return index;
@@ -96,21 +98,21 @@ package struct Instances {
             _slots.put(Meaning.unset);
     }
 
-    // Gives `index`, which has `numOld` slots, `numSlots` of them.
-    package void extend(
-        in InstanceIndex index,
-        in uint numOld,
-        in uint numSlots,
-    ) {
+    // Gives `index` `numSlots` slots, which are not less than it has.
+    package void extend(in InstanceIndex index, in uint numSlots) {
+        // `auto`: it gets the slots.
+        auto instance = &_items[index];
+        const numOld = instance._numSlots;
         if (numOld == numSlots)
             return;
-        const first = _items[index]._firstSlot;
+        const first = instance._firstSlot;
         if (first + numOld != _slots.length) {
             // Another instance has the storage after the slots.
-            _items[index]._firstSlot = _slots.length;
+            instance._firstSlot = _slots.length;
             foreach (offset; 0 .. numOld)
                 _slots.put(_slots[first + offset]);
         }
+        instance._numSlots = numSlots;
         addSlots(numSlots - numOld);
     }
 

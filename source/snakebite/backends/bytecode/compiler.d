@@ -9603,24 +9603,15 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         Arg[] extraArgs,
         in Loc loc,
     ) {
-        auto plan = planOf(_bytecode._staticWorld.plans, hook);
-
-        const fileOffset = reserveTemp(pointerFacts);
-        emit(&opConstant, fileOffset,
-            addConstant(_bytecode.adoptedString(loc.filename)),
-            size_t.sizeof);
-
-        const lineOffset = reserveTemp(pointerFacts);
-        emit(&opConstant, lineOffset, addConstant(cast(long) loc.linnum),
-            uint.sizeof);
-
-        Arg[] args = [
-            Arg(fileOffset, 0, size_t.sizeof),
-            Arg(lineOffset, 0, uint.sizeof),
-        ] ~ extraArgs;
-        _code.callSites ~= CallSite.native(plan, args, 0);
-        ++_code.hookSites;
-        emit(&opCall, discardResult, _code.callSites.length - 1, 0);
+        // `auto`: the call site keeps a mutable copy.
+        auto fileAndLine = _code.fileAndLine(
+            _bytecode.adoptedString(loc.filename),
+            loc.linnum,
+        );
+        _code.callHook(
+            planOf(_bytecode._staticWorld.plans, hook),
+            fileAndLine[] ~ extraArgs,
+        );
     }
 
     // Fails through the druntime hook unless `smaller <= larger`, unsigned.

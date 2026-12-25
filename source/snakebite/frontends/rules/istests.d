@@ -26,7 +26,7 @@ package Meaning isMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const parts = scope_.parts!IsParts(node);
-    const meaning = meaningOf(elaboration, scope_, parts.type);
+    const meaning = testedMeaning(elaboration, scope_, parts.type);
     if (meaning.isSequence)
         return ofSequence(elaboration, scope_, node, meaning);
     if (!meaning.isType)
@@ -70,6 +70,21 @@ package Meaning isMeaning(Lookup)(
             ? type == target.type
             : conversionOf(elaboration, type, target.type) != Match.none,
     );
+}
+
+
+// What the type at `node` that an `is()` tests means. An error in it is an
+// answer.
+private Meaning testedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
+    return meaningOf(elaboration, scope_, node);
 }
 
 

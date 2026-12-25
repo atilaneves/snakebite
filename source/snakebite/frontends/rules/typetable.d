@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.syntax.numbers: Number;
+static import snakebite.frontends.syntax.representation;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
@@ -62,7 +63,9 @@ package struct Type {
     }
 
     // Whether this is `type` with any qualifiers.
-    package bool isAny(in BasicType type) const @safe @nogc nothrow pure {
+    package(snakebite.frontends) bool isAny(in BasicType type) const
+        @safe @nogc nothrow pure
+    {
         return index.value == type;
     }
 
@@ -102,13 +105,13 @@ package bool isDeclaredByName(in TypeTable.Kind kind)
 
 
 // Each type of a compile, one time.
-package struct TypeTable {
+package(snakebite.frontends) struct TypeTable {
     @safe nothrow pure:
 
     import snakebite.frontends.rules.hashindex: HashIndex;
     import snakebite.frontends.syntax.column: Column;
 
-    package enum Kind : ubyte {
+    package(snakebite.frontends) enum Kind : ubyte {
         basic,
         pointer,
         dynamicArray,
@@ -159,7 +162,7 @@ package struct TypeTable {
             _entries.put(Entry(Kind.basic));
     }
 
-    package Kind kindOf(in Type type) const @nogc {
+    package(snakebite.frontends) Kind kindOf(in Type type) const @nogc {
         return type.isBasic ? Kind.basic : _entries[type.index]._kind;
     }
 
@@ -314,6 +317,86 @@ package struct TypeTable {
                 return false;
             case pointer, dynamicArray, staticArray, associativeArray:
                 return hasInout(nextOf(type));
+        }
+    }
+
+    // `type` with `actual` in the place of each `inout` in it.
+    package Type withoutInout(in Type type, in Qualifiers actual) {
+        if (!hasInout(type))
+            return type;
+        const own = type.qualifiers & Qualifiers.inout_
+            ? combined(
+                cast(Qualifiers) (type.qualifiers & ~Qualifiers.inout_),
+                actual,
+            )
+            : type.qualifiers;
+        final switch (kindOf(type)) with (Kind) {
+            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+                return Type(type.index, own);
+            case pointer:
+                return qualified(
+                    pointerTo(withoutInout(nextOf(type), actual)),
+                    own,
+                );
+            case dynamicArray:
+                return qualified(
+                    arrayOf(withoutInout(nextOf(type), actual)),
+                    own,
+                );
+            case staticArray:
+                return staticArrayOf(
+                    withoutInout(nextOf(type), actual),
+                    lengthOf(type),
+                );
+            case associativeArray:
+                return qualified(
+                    associativeArrayOf(
+                        withoutInout(nextOf(type), actual),
+                        withoutInout(keyOf(type), actual),
+                    ),
+                    own,
+                );
+        }
+    }
+
+    // `type` without the qualifiers `removed`, also in what it is made of with
+    // `[]` or `*`.
+    package Type without(in Type type, in Qualifiers removed) {
+        if (removed == Qualifiers.none)
+            return type;
+        const own = cast(Qualifiers) (type.qualifiers & ~removed);
+        final switch (kindOf(type)) with (Kind) {
+            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+                return Type(type.index, own);
+            case pointer:
+                const next = without(nextOf(type), removed);
+                return qualified(pointerTo(next), own);
+            case dynamicArray:
+                return qualified(arrayOf(without(nextOf(type), removed)), own);
+            case staticArray:
+                const next = without(nextOf(type), removed);
+                return staticArrayOf(next, lengthOf(type));
+            case associativeArray:
+                const value = without(nextOf(type), removed);
+                return qualified(associativeArrayOf(value, keyOf(type)), own);
+        }
+    }
+
+    // Whether the rules for functions have values of `type`.
+    package bool isOfFunctions(in Type type) {
+        final switch (kindOf(type)) with (Kind) {
+            case basic:
+                return snakebite.frontends.syntax.representation
+                    .isOfFunctions(type.basic) && !type.isAny(BasicType.void_);
+            case pointer:
+                return true;
+            case dynamicArray:
+                return isOfFunctions(nextOf(type));
+            case staticArray:
+                return lengthOf(type) != 0 && isOfFunctions(nextOf(type));
+            case associativeArray, enum_, struct_, union_, functionLiteral,
+                    placeholder:
+                return false;
         }
     }
 

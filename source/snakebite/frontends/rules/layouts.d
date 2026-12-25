@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -115,4 +116,76 @@ private Layout ofAggregate(Lookup)(
         alignment = max(alignment, field.alignment);
     }
     return Layout(offsetAfter(max(end, 1), alignment), alignment);
+}
+
+
+// The layout of a value of `type` in the function of `scope_`.
+package(snakebite.frontends)
+imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+) {
+    import snakebite.frontends.rules.types: factsOf;
+    import snakebite.native.value: arrayValueSize, TypeFacts;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return type.basic.factsOf;
+        case pointer:
+            return TypeFacts.pointer;
+        case dynamicArray: {
+            const element =
+                .factsOf(elaboration, scope_, elaboration.nextOf(type));
+            const TypeFacts facts = {
+                size: arrayValueSize,
+                alignment: size_t.alignof,
+                isDynamicArray: true,
+                elementSize: element.size,
+            };
+            return facts;
+        }
+        case staticArray: {
+            const element =
+                .factsOf(elaboration, scope_, elaboration.nextOf(type));
+            const TypeFacts facts = {
+                size: element.size * cast(size_t) elaboration.lengthOf(type),
+                alignment: element.alignment,
+                canHoldAddress: element.canHoldAddress,
+            };
+            return facts;
+        }
+        case associativeArray, enum_, struct_, union_, functionLiteral,
+                placeholder:
+            stopAtValue(elaboration, scope_);
+    }
+}
+
+
+// Stops at the function of `scope_`, which has a value of a type that the code
+// of the functions does not have yet.
+package noreturn stopAtValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    scope_.notImplemented(
+        elaboration.templateOf(scope_.instance).calledWith,
+        "a value of this type in a function",
+    );
+}
+
+
+// The layout of what a call gives the parameter of the function of `scope_`:
+// the address of the argument for a `ref` one.
+package(snakebite.frontends)
+imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in DeclaredFunction.Parameter parameter,
+) {
+    import snakebite.native.value: TypeFacts;
+
+    return parameter.isRef
+        ? TypeFacts.pointer
+        : factsOf(elaboration, scope_, parameter.type);
 }

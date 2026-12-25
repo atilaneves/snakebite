@@ -35,9 +35,12 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
             return Validity.invalid;
     if (hasConflict(scope_))
         return Validity.invalid;
-    foreach (index; scope_.declarationIndices)
-        if (!isValid(elaboration, scope_, scope_.declaration(index)))
+    foreach (index; scope_.declarationIndices) {
+        const declaration = scope_.declaration(index);
+        // D checks a local one with the template or the function.
+        if (!declaration.isLocal && !isValid(elaboration, scope_, declaration))
             return Validity.invalid;
+    }
     foreach (node; scope_.topLevelNodes) {
         if (scope_.node(node).kind != Node.Kind.staticAssert)
             continue;
@@ -46,7 +49,49 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
         if (truth.isNull || !truth.get)
             return Validity.invalid;
     }
-    return Validity.valid;
+    return checkFunctions(elaboration, scope_)
+        ? Validity.valid
+        : Validity.invalid;
+}
+
+
+// Checks the body of each function of the module that is no template, and then
+// each body that something asked for. The result says whether all are valid.
+private bool checkFunctions(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.functions: demandBody, readNow;
+    import snakebite.frontends.rules.meanings: Symbol;
+    import snakebite.frontends.rules.plainfunctions: isRepeated;
+    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.syntax.representation: Template;
+
+    foreach (i; 0 .. scope_.numTemplates) {
+        const template_ = TemplateIndex(i);
+        const record = scope_.template_(template_);
+        if (record.form != Template.Form.function_ || !record.outer.isNone)
+            continue;
+        const set = Symbol(scope_.module_, template_, scope_.instance);
+        const meaning = plainFunction(
+            elaboration,
+            scope_,
+            record.calledWith,
+            set,
+            template_,
+        );
+        if (!meaning.isValid || !demandBody(elaboration, meaning.function_))
+            return false;
+        if (isRepeated(elaboration, scope_, set, meaning.function_))
+            return false;
+    }
+    while (true) {
+        const next = elaboration.dequeue;
+        if (next.isNone)
+            return true;
+        if (!readNow(elaboration, next))
+            return false;
+    }
 }
 
 
@@ -144,17 +189,6 @@ private bool isValidNow(Lookup)(
     const kind = declaration.import_.isNone
         ? scope_.node(declaration.node).kind
         : Node.Kind.importedName;
-    // The reading of its body checks a function. The rules for functions
-    // cannot say yet if two with one name have the same parameters, which is an
-    // error.
-    if (kind == Node.Kind.function_) {
-        if (!declaration.next.isNone)
-            scope_.notImplementedAt(
-                declaration.start,
-                "two functions with one name",
-            );
-        return true;
-    }
     const meaning = moduleMeaningAt(
         elaboration,
         scope_,
@@ -176,17 +210,62 @@ private bool isValidNow(Lookup)(
                 && !isInItself(elaboration, meaning.type);
         case alias_, enumConstant, importedName:
             return true;
-        case basicType, name, parameter, block, integer, boolean, local,
-                absent, break_, continue_, slot, plainName, null_,
-                otherLiteral, dollar, obsoleteType, typeKeyword,
-                templateRecord, functionLiteral, foreachForm, missing,
-                function_, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, qualified, pointer, typeof_, vector, is_,
-                traits, enumMember, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert:
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, slot, plainName, null_, otherLiteral, dollar,
+                obsoleteType, typeKeyword, templateRecord, functionLiteral,
+                foreachForm, missing, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                typeof_, vector, is_, traits, enumMember, field,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
+}
+
+
+// The function `main` of the module, or none.
+package(snakebite.frontends)
+imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex module_,
+) {
+    import snakebite.frontends.rules.meanings: FunctionIndex;
+    import snakebite.frontends.rules.names: moduleMeaningAt;
+    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.syntax.representation: Template;
+
+    const scope_ = elaboration.scopeOf(module_);
+    const index = scope_.declarationOf(Identifiers.WellKnown.main_);
+    if (index.isNone)
+        return FunctionIndex.init;
+    const declaration = scope_.declaration(index);
+    const symbol = moduleMeaningAt(
+        elaboration,
+        scope_,
+        declaration.name,
+        declaration.start,
+    );
+    if (!symbol.isSymbol)
+        return FunctionIndex.init;
+    // `int main()() {}` is a template and no entry point.
+    const set = elaboration.symbolOf(symbol);
+    const template_ = scope_.template_(set.template_);
+    if (template_.form != Template.Form.function_)
+        return FunctionIndex.init;
+    if (!template_.nextOverload.isNone)
+        scope_.notImplemented(
+            declaration.node,
+            "two functions with the name `main`",
+        );
+    const meaning = plainFunction(
+        elaboration,
+        scope_,
+        declaration.node,
+        set,
+        set.template_,
+    );
+    return meaning.isFunction ? meaning.function_ : FunctionIndex.init;
 }

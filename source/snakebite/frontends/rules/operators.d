@@ -7,11 +7,12 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    castRange, castTo, keptBefore, lastOperand, operand;
+    castRange, castTo, lastOperand, operand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
-import snakebite.frontends.rules.reading: Reading, unplaced;
+import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
     commonType, factsOf, normalised, promoted;
+import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -25,9 +26,9 @@ package struct Operands {
 
     // The type of both, after the conversion to one type.
     package BasicType type() const @safe @nogc nothrow pure
-    in (left.type == right.type)
+    in (left.basic == right.basic)
     {
-        return left.type;
+        return left.basic;
     }
 
     package bool areConstant() const @safe @nogc nothrow pure {
@@ -45,8 +46,8 @@ package enum BoolOperands {
 
 
 // Reads the operands of the operator at `node` and converts them to one type.
-package Operands operandsOf(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+package Operands operandsOf(Reading)(
+    ref Reading reading,
     in NodeIndex node,
     in BoolOperands bools,
 ) {
@@ -57,39 +58,41 @@ package Operands operandsOf(Lookup, Writer)(
 
 
 // Reads the right operand, at `right`, after the left one, which is `left`.
-private Operands operandsAfter(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Operands operandsAfter(Reading)(
+    ref Reading reading,
     in Value left,
     in NodeIndex right,
 ) {
+    import snakebite.frontends.rules.order: heldBefore;
+
     Operands operands;
-    operands.left = keptBefore(reading, left, right);
+    operands.left = heldBefore(reading, left, right);
     operands.right = lastOperand(reading, right);
     return operands;
 }
 
 
-private Operands unified(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Operands unified(Reading)(
+    ref Reading reading,
     in Operands operands,
     in BoolOperands bools,
 ) {
     if (reading.isInvalid)
         return Operands.init;
-    const areBool = operands.left.type == BasicType.bool_
-        && operands.right.type == BasicType.bool_;
+    const areBool = operands.left.basic == BasicType.bool_
+        && operands.right.basic == BasicType.bool_;
     return areBool && bools == BoolOperands.kept
         ? operands
         : convertedTo(
             reading,
             operands,
-            commonType(operands.left.type, operands.right.type),
+            commonType(operands.left.basic, operands.right.basic),
         );
 }
 
 
-private Operands convertedTo(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Operands convertedTo(Reading)(
+    ref Reading reading,
     in Operands operands,
     in BasicType type,
 ) {
@@ -101,10 +104,7 @@ private Operands convertedTo(Lookup, Writer)(
 
 
 // The value of the operator at `node`.
-package Value binaryValue(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
-    in NodeIndex node,
-) {
+package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
     // `auto`: each operator is the left operand of the next one.
@@ -115,14 +115,34 @@ package Value binaryValue(Lookup, Writer)(
         if (reading.isInvalid)
             return Value.init;
         value = resultOf(reading, reading.node(each).operator, operands);
+        value = value.withQualifiersOf(reading.node(each).operator, operands);
     }
     return value;
 }
 
 
+// `value`, the result of `operator` on `operands`, with the type that D gives
+// it: a result has the qualifiers of its operands when both have one type and
+// D promotes neither.
+private Value withQualifiersOf(
+    in Value value,
+    in Operator operator,
+    in Operands operands,
+) @safe @nogc nothrow pure {
+    // Not `auto`, which is `const` here: it gets the type.
+    Value result = value;
+    const left = operands.left.type;
+    if (operator.isComparison || value.basic != operands.left.basic)
+        return result;
+    if (operator.isShift || operands.right.type == left)
+        result.type = left;
+    return result;
+}
+
+
 // Writes the code of `operator` on `operands`, which are not converted yet.
-private Value resultOf(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Value resultOf(Reading)(
+    ref Reading reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -158,8 +178,8 @@ private Value resultOf(Lookup, Writer)(
 }
 
 
-private Value arithmetic(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Value arithmetic(Reading)(
+    ref Reading reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -167,15 +187,15 @@ private Value arithmetic(Lookup, Writer)(
         return foldedOperands(reading, operator, operands);
     writeArithmetic(reading, operator, operands, unplaced);
     const type = operands.type;
-    return Value.ofResult(
+    return reading.lastResult(
         type,
         rangeOf(operator, operands.left.range, operands.right.range, type),
     );
 }
 
 
-private Value bitwise(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Value bitwise(Reading)(
+    ref Reading reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -192,8 +212,8 @@ private Value bitwise(Lookup, Writer)(
 }
 
 
-package Value foldedOperands(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+package Value foldedOperands(Reading)(
+    ref Reading reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -207,8 +227,8 @@ package Value foldedOperands(Lookup, Writer)(
 }
 
 
-package void writeArithmetic(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+package void writeArithmetic(Reading)(
+    ref Reading reading,
     in Operator operator,
     in Operands operands,
     in CodeWriter.Destination destination,
@@ -224,8 +244,8 @@ package void writeArithmetic(Lookup, Writer)(
 
 // Writes the instruction of the two-address handler `handler` in its form with
 // a destination of its own.
-package void writeCombination(Lookup, Writer, Handler)(
-    ref Reading!(Lookup, Writer) reading,
+package void writeCombination(Reading, Handler)(
+    ref Reading reading,
     Handler handler,
     Operands operands,
     in CodeWriter.Destination destination,
@@ -331,8 +351,8 @@ package bool isComparison(in Operator operator) @safe @nogc nothrow pure {
 }
 
 
-private Value shift(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Value shift(Reading)(
+    ref Reading reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -340,7 +360,7 @@ private Value shift(Lookup, Writer)(
     import snakebite.language.operators.integral: ShiftPlan;
 
     // The type of the result is the one of the left operand alone.
-    const type = operands.left.type.promoted;
+    const type = operands.left.basic.promoted;
     if (!isCount(operands.right, type))
         return reading.unfoldable(type);
     Operands converted;
@@ -353,7 +373,7 @@ private Value shift(Lookup, Writer)(
     writeCombination(reading, shiftHandler(plan), converted, unplaced);
     // dmd converts each count to `int`.
     const countRange = castRange(operands.right, BasicType.int_);
-    return Value.ofResult(
+    return reading.lastResult(
         type,
         rangeOf(operator, converted.left.range, countRange, type),
     );
@@ -363,8 +383,8 @@ private Value shift(Lookup, Writer)(
 // The count `count` of a shift as a value of `type`, the type of the operation.
 // dmd converts each count to `int` first. A shift reads only the low bits of
 // its count, so that matters for a constant alone.
-package Value countAs(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+package Value countAs(Reading)(
+    ref Reading reading,
     in Value count,
     in BasicType type,
 ) {
@@ -408,8 +428,8 @@ shiftOf(in Operator operator) @safe @nogc nothrow pure {
 }
 
 
-private Value comparison(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
+private Value comparison(Reading)(
+    ref Reading reading,
     in Operator operator,
     in Operands operands,
 ) {
@@ -421,7 +441,7 @@ private Value comparison(Lookup, Writer)(
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = comparisonHandler(comparisonOf(operator), isUnsigned);
     writeCombination(reading, handler, operands, unplaced);
-    return Value.ofResult(BasicType.bool_, Range.of(BasicType.bool_));
+    return reading.lastResult(BasicType.bool_, Range.of(BasicType.bool_));
 }
 
 
@@ -446,23 +466,33 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 }
 
 
-package Value unaryValue(Lookup, Writer)(
-    ref Reading!(Lookup, Writer) reading,
-    in NodeIndex node,
-) {
+package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
     const operand = lastOperand(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
-    const type = operand.type.promoted;
+    const type = operand.basic.promoted;
+    // D puts the operand in the place of `+a`, after it converts it.
+    if (operator == Operator.plus && operand.basic == type
+            && !operand.isConstant)
+        return operand;
     // `auto`: the operator changes it.
     auto value = castTo(reading, operand, type);
-    if (value.isConstant)
-        return folded(operator, value);
-    if (operator == Operator.plus)
+    // As for an operator with two operands.
+    const resultType = operand.basic == type ? operand.type : Type(type);
+    if (value.isConstant) {
+        // `auto`: it gets the type.
+        auto constant = folded(operator, value);
+        constant.type = resultType;
+        return constant;
+    }
+    if (operator == Operator.plus) {
+        value.type = resultType;
+        value.dropAddress;
         return value;
+    }
 
     const range = rangeOf(operator, value.range, type);
     const place = reading.owned(value).place;
@@ -474,5 +504,6 @@ package Value unaryValue(Lookup, Writer)(
     // `auto`: it gets the range.
     auto result = Value.ofPlace(place, type);
     result.range = range;
+    result.type = resultType;
     return result;
 }

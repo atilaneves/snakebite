@@ -281,10 +281,12 @@ private Range quotient(in Range dividend, Range divisor)
 
     // A bound of the divisor that is zero moves by one, away from zero for the
     // lower one. dmd changes the low bits alone.
-    if (divisor.greatest.low == 0)
-        --divisor.greatest.low;
-    else if (divisor.least.low == 0)
-        ++divisor.least.low;
+    const least = divisor.least;
+    const greatest = divisor.greatest;
+    if (greatest.low == 0)
+        divisor = Range(least, Bound(greatest.low - 1, greatest.isNegative));
+    else if (least.low == 0)
+        divisor = Range(Bound(least.low + 1, least.isNegative), greatest);
 
     if (divisor.isSplit)
         // The divisors nearest to zero give the greatest quotients.

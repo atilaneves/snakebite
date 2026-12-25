@@ -17,8 +17,8 @@ package Value folded(in Operator operator, in Value operand)
 
     const value = operand.constant;
     final switch (operator) with (Operator) {
-        case negate: return Value.ofConstant(-value, operand.type);
-        case complement: return Value.ofConstant(~value, operand.type);
+        case negate: return Value.ofConstant(-value, operand.basic);
+        case complement: return Value.ofConstant(~value, operand.basic);
         case plus: return operand;
         case none, add, subtract, multiply, divide, modulo, bitAnd, bitOr,
                 bitXor, shiftLeft, shiftRight, unsignedShiftRight, lessThan,
@@ -37,12 +37,12 @@ package imported!"std.typecons".Nullable!ulong folded(
     in Value left,
     in Value right,
 ) @safe @nogc nothrow pure
-in (left.type == right.type)
+in (left.basic == right.basic)
 {
     import snakebite.failure.report: internalFailure;
     import std.typecons: Nullable;
 
-    const type = left.type;
+    const type = left.basic;
     const isUnsigned = type.factsOf.isUnsigned;
     const a = left.constant;
     const b = right.constant;
