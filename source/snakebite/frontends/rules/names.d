@@ -202,16 +202,14 @@ private Meaning namedMeaning(Lookup)(
     import snakebite.frontends.rules.declarations: demandMember;
     import snakebite.frontends.rules.mixins: hidingMeaning;
     import std.algorithm.iteration: filter;
-    import std.range: retro;
 
     const template_ = elaboration.instance(scope_.instance).template_;
-    const names = scope_.namesOf(template_);
     // A name of a function is not known before its declaration.
     const isFunction = scope_.template_(template_).isFunction;
-    foreach (name; names.retro.filter!(a =>
-        a.identifier == identifier && a.isParameter == areParameters
-            && (isFunction ? a.isVisibleAt(position) : position < a.end)
-    )) {
+    // `auto`: a range.
+    auto names = elaboration.namesWith(scope_, identifier);
+    foreach (name; names.filter!(a => a.isParameter == areParameters
+            && (isFunction ? a.isVisibleAt(position) : position < a.end))) {
         const hiding = isFunction
             ? hidingMeaning(elaboration, scope_, name, position)
             : Meaning.unset;
@@ -325,16 +323,10 @@ private Meaning found(Lookup)(
     const own = declaredMeaning(elaboration, outermost, name);
     if (own != Meaning.unset)
         return own;
-    if (elaboration.moduleMixins.length != 0) {
-        const mixed = mixedInModule(
-            elaboration,
-            outermost,
-            scope_.identifierOf(name),
-            position,
-        );
-        if (mixed != Meaning.unset)
-            return mixed;
-    }
+    const mixed =
+        mixedInModule(elaboration, outermost, scope_.identifierOf(name));
+    if (mixed != Meaning.unset)
+        return mixed;
     if (scope_.hasHiddenNames)
         scope_.notImplementedAt(position, hiddenName);
 

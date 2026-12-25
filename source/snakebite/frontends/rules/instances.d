@@ -24,9 +24,9 @@ package struct Mixin {
     // The node of the mixin, and the module of it.
     package NodeIndex node;
     package ModuleIndex module_;
-    // Of a mixin in a `static foreach`: what the same mixin made for an
-    // element before, or none. The names of both are there.
-    package InstanceIndex previous;
+    // Of a mixin in a `static foreach`: what the same mixin made for the first
+    // element, or none when this is it. The names of all of them are there.
+    package InstanceIndex first;
     // Of a mixin of a template: the instance of this for the arguments, which
     // is where its declaration is. None for a mixin of a text.
     package InstanceIndex definition;

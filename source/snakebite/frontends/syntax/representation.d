@@ -1619,6 +1619,14 @@ package(snakebite.frontends) struct Representation {
             .items[item._firstName .. item._firstName + item._numNames];
     }
 
+    // The name that has `slot` in the template.
+    package(snakebite.frontends) TemplateName nameAt(
+        in TemplateIndex index,
+        in MemberSlot slot,
+    ) const @safe @nogc nothrow pure {
+        return namesOf(index)[slot.value];
+    }
+
     // Records the names that the template declares, which have `numSlots`
     // slots.
     package void setNames(

@@ -11,6 +11,7 @@ import snakebite.frontends.rules.instances:
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings, Symbol;
 import snakebite.frontends.rules.mixins: MixedTexts;
+import snakebite.frontends.rules.namelists: MixedNames, OwnNames;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -117,6 +118,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     alias meanings this;
     private Instances _instances;
     package MixedTexts mixedTexts;
+    // The names that the mixins declare.
+    package MixedNames mixedNames;
+    private OwnNames _ownNames;
     private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
@@ -200,6 +204,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         meanings = Meanings(numExpectedTypes);
         _instances = Instances(numExpectedInstances);
         mixedTexts = MixedTexts(numExpectedMixins);
+        mixedNames = MixedNames(numExpectedMixins);
+        _ownNames = OwnNames(numExpectedMixins);
     }
 
     // What the code of the functions needs.
@@ -421,6 +427,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         @safe @nogc nothrow pure
     {
         return _instances.mixinOf(index);
+    }
+
+    // The names of the instance of `scope_` that are `identifier`, the last one
+    // first.
+    package auto namesWith(in Scope scope_, in IdentifierNumber identifier)
+        return
+    {
+        const template_ = instance(scope_.instance).template_;
+        return _ownNames.of(
+            scope_.module_,
+            template_,
+            scope_.namesOf(template_),
+            identifier,
+        );
     }
 
     // The mixins of templates at the level of the module.
