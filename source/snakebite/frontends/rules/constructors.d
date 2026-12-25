@@ -53,8 +53,12 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "a constructor of so many fields");
         return false;
     }
-    if (reading.fieldsSet.hasAll(number))
+    // D refuses a second value for a constant field.
+    if (reading.fieldsSet.hasAll(number)) {
+        if (type.qualifiers & constant)
+            reading.invalid;
         return false;
+    }
     // The rules of dmd for a place that has more than one path to it.
     if (!isPlain && (reading.fieldsSet.hasSome(number)
             || !reading.loop.isNull || reading.isConditional))

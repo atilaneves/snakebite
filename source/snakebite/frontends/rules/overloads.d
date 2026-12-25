@@ -77,6 +77,10 @@ package InstanceIndex choose(Lookup)(
     auto bestMatch = Match.none;
     // Whether another template is as good as the best one.
     bool isAmbiguous;
+    // A template that can match, or none.
+    TemplateIndex possible;
+    const hasOthers = !set.isAlone
+        && !module_.template_(set.template_).nextOverload.isNone;
     // Not `auto`, which is `const` here: it goes over the overloads.
     TemplateIndex template_ = set.template_;
     for (; !template_.isNone;
@@ -86,20 +90,28 @@ package InstanceIndex choose(Lookup)(
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
         const match =
-            matched(elaboration, instance, arguments, WithConstraint.yes);
+            matched(
+                elaboration,
+                instance,
+                arguments,
+                WithConstraint.yes,
+                hasOthers ? HasOthers.yes : HasOthers.no,
+            );
         // An error in the constraint of one template is an error of the
         // program, also when another template matches.
         if (match.isNull)
             return InstanceIndex.init;
         if (match.get == Match.none)
             continue;
+        if (match.get == Match.possible) {
+            possible = template_;
+            continue;
+        }
         const isFunction = module_.template_(template_).isFunction;
         if (!best.isNone && isFunction) {
-            // The worst of the arguments decides, also between a function for
-            // a `const` value and one that can change it.
             const old = elaboration.instance(best).template_;
-            const isKnown = match.get != bestMatch
-                && isPlain(module_, template_) && isPlain(module_, old);
+            const isKnown = isPlain(module_, template_)
+                && isPlain(module_, old);
             if (!isKnown)
                 module_.notImplementedAt(
                     module_.positionOf(
@@ -109,25 +121,36 @@ package InstanceIndex choose(Lookup)(
         }
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
-            const isNew =
-                asSpecial(elaboration, symbol, module_, template_, old);
-            const isOld =
-                asSpecial(elaboration, symbol, module_, old, template_);
+            const isNew = isFunction
+                ? functionAsSpecial(elaboration, instance, best)
+                : asSpecial(elaboration, symbol, module_, template_, old);
+            const isOld = isFunction
+                ? functionAsSpecial(elaboration, best, instance)
+                : asSpecial(elaboration, symbol, module_, old, template_);
             if (isNew == isOld) {
                 isAmbiguous = true;
                 continue;
             }
             if (isOld > isNew) {
-                isAmbiguous = false;
+                // dmd keeps the ambiguity of two functions before this one.
+                isAmbiguous = isFunction && isAmbiguous;
                 continue;
             }
         }
-        isAmbiguous = false;
-        if (match.get < bestMatch)
+        if (match.get < bestMatch) {
+            isAmbiguous = isFunction && isAmbiguous;
             continue;
+        }
+        isAmbiguous = false;
         best = instance;
         bestMatch = match.get;
     }
+    // It is a worse match than an exact one.
+    if (!possible.isNone && bestMatch != Match.exact)
+        module_.notImplementedAt(
+            module_.positionOf(module_.template_(possible).calledWith),
+            "the choice of a function that depends on a conversion",
+        );
     return isAmbiguous ? InstanceIndex.init : best;
 }
 
@@ -139,6 +162,142 @@ private bool isPlain(in Scope scope_, in TemplateIndex template_)
     import snakebite.frontends.syntax.representation: Template;
 
     return scope_.template_(template_).form == Template.Form.function_;
+}
+
+
+// How well the parameters of the function `own` go where `other` takes its
+// arguments: of two functions that match a call in the same way, D prefers the
+// one whose parameters the other one takes better.
+private Match functionAsSpecial(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex own,
+    in InstanceIndex other,
+) {
+    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.functions: typeOfThis;
+    import snakebite.frontends.rules.typeconversions: conversionOf;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const from = elaboration.scopeOf(own);
+    const to = elaboration.scopeOf(other);
+    const ownTemplate = elaboration.templateOf(own);
+    const otherTemplate = elaboration.templateOf(other);
+    if (!ownTemplate.thisSlot.isNone && !otherTemplate.thisSlot.isNone) {
+        const isConstructor = from.identifierOf(ownTemplate.name)
+            == Identifiers.WellKnown.__ctor_;
+        // A constructor gives its `this`, and another function takes it.
+        const match = matchOf(
+            elaboration,
+            typeOfThis(elaboration, isConstructor ? other : own),
+            typeOfThis(elaboration, isConstructor ? own : other),
+            /*isRef*/ true,
+        );
+        if (match.get(Match.none) == Match.none)
+            return Match.none;
+    }
+    // `auto`: each parameter can make it worse.
+    auto result = Match.exact;
+    // `auto`: the loop takes the parameters from it.
+    auto given = from.calledWith(elaboration.instance(own).template_);
+    foreach (node; to.calledWith(elaboration.instance(other).template_)) {
+        const parts = to.parts!ParameterParts(node);
+        if (given.empty) {
+            if (to.isAbsent(parts.default_))
+                return Match.none;
+            continue;
+        }
+        const ownType = from.parts!ParameterParts(given.front).type;
+        const type = typeAt(elaboration, to, parts.type).get;
+        const givenType = typeAt(elaboration, from, ownType).get;
+        const isRef = to.node(node).passedAs.isRef;
+        // The argument of a parameter that takes a value has no address.
+        if (isRef && !from.node(given.front).passedAs.isRef)
+            return Match.none;
+        // D has no value here, so only the types count.
+        const isOfType = !isRef && !elaboration.hasInout(type);
+        const match = isOfType
+            ? Nullable!Match(conversionOf(elaboration, givenType, type))
+            : matchOf(elaboration, givenType, type, isRef);
+        given.popFront;
+        if (match.isNull)
+            to.notImplemented(
+                node,
+                "the order of two functions that depends on a conversion",
+            );
+        if (match.get == Match.none)
+            return Match.none;
+        result = min(result, match.get);
+    }
+    return given.empty ? result : Match.none;
+}
+
+
+// Whether `template_`, one of the functions that `symbol` stands for, has other
+// parameters than each function before it.
+package bool isNewOverload(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning symbol,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.requests: functionAlone;
+
+    if (!symbol.isSymbol)
+        return true;
+    // Not `auto`, which is `const` here: it goes over the functions.
+    TemplateIndex index = elaboration.symbolOf(symbol).template_;
+    if (index == template_)
+        return true;
+    const own = functionAlone(elaboration, scope_, symbol, template_);
+    for (; !index.isNone && index != template_;
+            index = scope_.template_(index).nextOverload) {
+        if (!isPlain(scope_, index))
+            continue;
+        const other = functionAlone(elaboration, scope_, symbol, index);
+        if (!own.isFunction || !other.isFunction)
+            return false;
+        if (!haveSameParameters(
+            elaboration,
+            elaboration.functionAt(own.function_),
+            elaboration.functionAt(other.function_),
+        ))
+            continue;
+        if (scope_.template_(index).attributes
+                != scope_.template_(template_).attributes)
+            scope_.notImplementedAt(
+                scope_.positionOf(scope_.template_(template_).calledWith),
+                "two functions with the same parameters",
+            );
+        return false;
+    }
+    return true;
+}
+
+
+private bool haveSameParameters(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.functions".DeclaredFunction one,
+    in imported!"snakebite.frontends.rules.functions".DeclaredFunction other,
+) {
+    if (one.numParameters != other.numParameters
+            || one.hasThis != other.hasThis)
+        return false;
+    foreach (i; 0 .. one.numParameters) {
+        const own = elaboration.parameters[one.firstParameter + i];
+        const second = elaboration.parameters[other.firstParameter + i];
+        if (own.type != second.type || own.isRef != second.isRef)
+            return false;
+    }
+    return true;
+}
+
+
+// Whether the source gives a choice between more than one template.
+private enum HasOthers : bool {
+    no,
+    yes,
 }
 
 
@@ -173,6 +332,7 @@ private Nullable!Match matched(Lookup)(
     in InstanceIndex instance,
     in Arguments arguments,
     in WithConstraint withConstraint,
+    in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
     import snakebite.frontends.rules.compiletime: truthOf;
@@ -221,7 +381,13 @@ private Nullable!Match matched(Lookup)(
     const numOuter = elaboration.locals.length;
     scope(exit) elaboration.locals.truncate(numOuter);
     if (template_.isFunction) {
-        const match = matchedCall(elaboration, parameters, index, arguments);
+        const match = matchedCall(
+            elaboration,
+            parameters,
+            index,
+            arguments,
+            hasOthers,
+        );
         if (match.isNull || match.get == Match.none)
             return match;
         result = min(result, match.get);
@@ -243,12 +409,14 @@ private Nullable!Match matchedCall(Lookup)(
     in Parameters parameters,
     in TemplateIndex index,
     in Arguments arguments,
+    in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: defaultMatch;
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
     import snakebite.frontends.rules.functions: typeOfThis;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
     import snakebite.frontends.syntax.representation:
         ParameterParts, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
@@ -262,13 +430,26 @@ private Nullable!Match matchedCall(Lookup)(
         const local = elaboration.locals
             .put(Local(type, /*place*/ 0, /*isRef*/ true));
         elaboration.bind(scope_, template_.thisSlot, Meaning(local));
-        if (arguments.hasReceiver)
+        if (arguments.hasReceiver) {
+            const receiver = arguments.receiver(elaboration).runtimeType;
+            const isConstructor = scope_.identifierOf(template_.name)
+                == Identifiers.WellKnown.__ctor_;
+            // A constructor gives the value its type, and another function
+            // takes a value.
             result = matchOf(
                 elaboration,
-                arguments.receiver(elaboration).runtimeType,
-                type,
+                isConstructor ? type : receiver,
+                isConstructor ? receiver : type,
                 /*isRef*/ true,
-            ).get;
+            ).get(Match.possible);
+            if (isConstructor && result > Match.possible)
+                result = Match.exact;
+        }
+        if (result == Match.possible)
+            scope_.notImplementedAt(
+                scope_.positionOf(template_.calledWith),
+                "this qualifier of a member function",
+            );
         if (result == Match.none)
             return result.nullable;
     }
@@ -353,21 +534,22 @@ private Nullable!Match matchedCall(Lookup)(
             && arguments.calledAt(elaboration, number).hasAddress));
         // With one function, a conversion with no answer is an error of the
         // call and not of the choice.
-        if (isGiven && !template_.nextOverload.isNone) {
+        if (isGiven && hasOthers) {
             const match = matchOf(
                 elaboration,
                 arguments.calledAt(elaboration, number).runtimeType,
                 type.get,
                 isRef,
             );
-            if (match.isNull)
+            if (match.isNull && isRef)
                 scope_.notImplemented(
                     node,
                     "the choice of a function that depends on a conversion",
                 );
-            if (match.get == Match.none)
+            const known = match.get(Match.possible);
+            if (known == Match.none)
                 return match;
-            result = min(result, match.get);
+            result = min(result, known);
         }
         const local =
             elaboration.locals.put(Local(type.get, /*place*/ 0, isRef));
@@ -431,7 +613,13 @@ private Match asSpecial(Lookup)(
 
     checkDefaults(scope_, other, arguments.numArguments);
     const taker = newInstance(elaboration, symbol, set, scope_, other);
-    const match = matched(elaboration, taker, arguments, WithConstraint.no);
+    const match = matched(
+        elaboration,
+        taker,
+        arguments,
+        WithConstraint.no,
+        HasOthers.yes,
+    );
     if (match.isNull)
         scope_.notImplementedAt(
             scope_.positionOf(scope_.template_(other).parameters),

@@ -701,12 +701,9 @@ package(snakebite.frontends) struct Parser {
         // The initializer does not see the variable.
         if (!hasInitializer || isUninitialized)
             absent;
-        else if (startsStructInitializer) {
-            const literal = open(Node.Kind.call);
-            absent;
-            arguments(Token.Kind.braceClose);
-            close(literal);
-        } else
+        else if (startsStructInitializer)
+            fullExpression!structInitializer;
+        else
             fullExpression!assignment;
         // An error in the text can leave the variable with no name.
         if (isInvalid)
@@ -766,6 +763,13 @@ package(snakebite.frontends) struct Parser {
             default:
                 return false;
         }
+    }
+
+    private void structInitializer() {
+        const literal = open(Node.Kind.call);
+        absent;
+        arguments(Token.Kind.braceClose);
+        close(literal);
     }
 
     package void absent() {

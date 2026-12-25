@@ -13,6 +13,9 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 // the worst to the best.
 package enum Match : ubyte {
     none,
+    // An implicit conversion or none: the value of the argument decides, and
+    // not only its type.
+    possible,
     // An implicit conversion.
     converts,
     // The same type but for its qualifiers.

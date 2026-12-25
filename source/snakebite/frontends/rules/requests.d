@@ -107,7 +107,23 @@ package bool demandPlain(Lookup)(
     in TemplateIndex template_,
 ) {
     import snakebite.frontends.rules.functions: demandBody;
+    import snakebite.frontends.rules.overloads: isNewOverload;
 
+    const meaning = functionAlone(elaboration, scope_, symbol, template_);
+    return meaning.isValid
+        && isNewOverload(elaboration, scope_, symbol, template_)
+        && demandBody(elaboration, meaning.function_);
+}
+
+
+// The function that `template_`, which is no template and one of those that
+// `symbol` stands for, is.
+package Meaning functionAlone(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning symbol,
+    in TemplateIndex template_,
+) {
     const set = elaboration.symbolOf(symbol);
     const isOnly = set.template_ == template_
         && scope_.template_(template_).nextOverload.isNone;
@@ -117,8 +133,7 @@ package bool demandPlain(Lookup)(
             Symbol(set.module_, template_, set.instance, /*isAlone*/ true),
         );
     const start = scope_.template_(template_).calledWith;
-    const meaning = plainMeaning(elaboration, scope_, start, alone);
-    return meaning.isValid && demandBody(elaboration, meaning.function_);
+    return plainMeaning(elaboration, scope_, start, alone);
 }
 
 

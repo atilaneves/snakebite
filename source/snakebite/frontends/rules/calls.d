@@ -15,7 +15,7 @@ import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
 
@@ -166,8 +166,8 @@ private Value constructedWith(Reading, PutArguments)(
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
-    if (type.qualifiers != Qualifiers.none)
-        reading.notImplemented(node, "a constructor of a qualified struct");
+    const receiverType =
+        typeOfConstructed(reading, node, type, constructor);
     const place = wanted.isNull
         ? reading.reserveVariable(reading.factsOf(type))
         : wanted.get;
@@ -175,7 +175,7 @@ private Value constructedWith(Reading, PutArguments)(
     const firstCalled = elaboration.callArguments.length;
     const called = Callee(constructor, HasReceiver.yes);
     elaboration.callArguments
-        .put(CallArgument(Value.ofStorage(place, type), node));
+        .put(CallArgument(Value.ofStorage(place, receiverType), node));
     scope(exit) elaboration.callArguments.truncate(firstCalled);
     if (!putArguments(firstCalled, called))
         return Value.init;
@@ -197,6 +197,33 @@ private Value constructedWith(Reading, PutArguments)(
     auto result = Value.ofNew(place, type);
     result.points = points;
     return made(reading, result);
+}
+
+
+// The type of `this` in the call of `constructor` that makes a value of the
+// struct `type`. A constructor with no qualifier can make a `const` value.
+private Type typeOfConstructed(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    in Meaning constructor,
+) {
+    if (type.qualifiers == Qualifiers.none)
+        return type;
+    // An `immutable` value needs a constructor that keeps no other pointer to
+    // what the value has.
+    const symbol = reading.elaboration.symbolOf(constructor);
+    const module_ = reading.elaboration.scopeOf(symbol.module_);
+    // `auto`: each constructor can make it false.
+    auto isKnown = type.qualifiers == Qualifiers.const_;
+    // Not `auto`, which is `const` here: it goes over the constructors.
+    TemplateIndex index = symbol.template_;
+    for (; !index.isNone; index = module_.template_(index).nextOverload)
+        isKnown = isKnown && module_.template_(index).attributes.qualifiers
+            == Qualifiers.none;
+    if (!isKnown)
+        reading.notImplemented(node, "a constructor of a qualified struct");
+    return type.unqualified;
 }
 
 
@@ -381,11 +408,15 @@ private bool readArguments(Reading)(
                 auto before = &elaboration.callArguments[i];
                 if (before.value.isShared && before.kept.isNull) {
                     if (hasLifetime(reading, before.value.type)) {
-                        const passing = passingOf(
-                            *elaboration,
-                            callee.meaning,
-                            i - firstCalled - callee.hasReceiver,
-                        );
+                        const isReceiver =
+                            callee.hasReceiver && i == firstCalled;
+                        const passing = isReceiver
+                            ? Passing.byRef
+                            : passingOf(
+                                *elaboration,
+                                callee.meaning,
+                                i - firstCalled - callee.hasReceiver,
+                            );
                         if (passing == Passing.unknown)
                             reading.notImplemented(
                                 argument,
@@ -439,16 +470,27 @@ private Passing passingOf(Lookup)(
         return Passing.unknown;
     const symbol = elaboration.symbolOf(callee);
     const module_ = elaboration.scopeOf(symbol.module_);
-    const template_ = module_.template_(symbol.template_);
-    if (!template_.isFunction || !template_.nextOverload.isNone
-            || number >= template_.numCalledWith)
-        return Passing.unknown;
-    const parameter =
-        module_.calledWith(symbol.template_).drop(number).front;
-    const passedAs = module_.node(parameter).passedAs;
-    if (passedAs.isAuto)
-        return Passing.unknown;
-    return passedAs.isRef ? Passing.byRef : Passing.byValue;
+    // `auto`: the first overload gives it a value.
+    auto result = Passing.unknown;
+    // Not `auto`, which is `const` here: it goes over the overloads.
+    TemplateIndex index = symbol.template_;
+    for (; !index.isNone; index = module_.template_(index).nextOverload) {
+        const template_ = module_.template_(index);
+        if (!template_.isFunction)
+            return Passing.unknown;
+        // The call has more arguments than this one takes.
+        if (number >= template_.numCalledWith)
+            continue;
+        const parameter = module_.calledWith(index).drop(number).front;
+        const passedAs = module_.node(parameter).passedAs;
+        if (passedAs.isAuto)
+            return Passing.unknown;
+        const passing = passedAs.isRef ? Passing.byRef : Passing.byValue;
+        if (result != Passing.unknown && result != passing)
+            return Passing.unknown;
+        result = passing;
+    }
+    return result;
 }
 
 
@@ -490,7 +532,6 @@ private bool canTakeMore(Lookup)(
     in Meaning callee,
     in uint numArguments,
 ) {
-    import snakebite.frontends.syntax.numbers: TemplateIndex;
 
     if (callee.isFunction) {
         const function_ = elaboration.functionAt(callee.function_);
