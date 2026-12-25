@@ -219,9 +219,8 @@ package struct OwnNames {
             return const(TemplateName)[] names,
             in IdentifierNumber identifier,
         ) {
-            _names = names;
+            _names = upToLast(names, identifier);
             _identifier = identifier;
-            skipOthers;
         }
 
         private this(
@@ -236,29 +235,32 @@ package struct OwnNames {
             _place = place;
         }
 
-        private void skipOthers() {
-            while (_names.length != 0
-                    && _names[$ - 1].identifier != _identifier)
-                _names = _names[0 .. $ - 1];
+        // `names` up to the last one that is `identifier`.
+        private static const(TemplateName)[] upToLast(
+            return scope const(TemplateName)[] names,
+            in IdentifierNumber identifier,
+        ) {
+            while (names.length != 0 && names[$ - 1].identifier != identifier)
+                names = names[0 .. $ - 1];
+            return names;
         }
 
-        public bool empty() const {
+        public bool empty() const scope {
             return _lists is null ? _names.length == 0 : _place.isNone;
         }
 
-        public TemplateName front() const {
+        public TemplateName front() const scope {
             return _lists is null
                 ? _names[$ - 1]
                 : _names[_lists._entries[_place]._item];
         }
 
-        public void popFront() {
+        public void popFront() scope {
             if (_lists !is null) {
                 _place = _lists._entries[_place]._before;
                 return;
             }
-            _names = _names[0 .. $ - 1];
-            skipOthers;
+            _names = upToLast(_names[0 .. $ - 1], _identifier);
         }
     }
 }

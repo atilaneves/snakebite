@@ -1365,7 +1365,8 @@ package(snakebite.frontends) struct Representation {
     // Whether the module has a mixin, or a declaration that is repeated: it
     // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
-    // The mixins of the module whose texts nothing read.
+    // How many mixins, `static if` and `static foreach` the module has whose
+    // declarations it does not have yet.
     package(snakebite.frontends) uint numWaitingMixins;
 
     // The representation of `source`, with nothing read. `versions` are the

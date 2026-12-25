@@ -426,7 +426,7 @@ package(snakebite.frontends) struct Parser {
                 declaration;
     }
 
-    // The module has a mixin whose text nothing read.
+    // See `Representation.numWaitingMixins`.
     package void addWaitingMixin() @nogc {
         ++_syntax.numWaitingMixins;
     }
