@@ -301,7 +301,9 @@ private bool isInout(in Node item) @safe @nogc nothrow pure {
 }
 
 
-// As above, for a pattern in a type that has the qualifiers `outer`.
+// How well `type` matches the pattern at `node`, which is in a type that has
+// the qualifiers `outer`. The parameters of the template in the pattern get
+// their meaning.
 private Match deduced(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,

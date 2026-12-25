@@ -409,7 +409,7 @@ private Meaning typeOf(Lookup)(
         case value:
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
-            if (isFunction(elaboration, meaning))
+            if (isPlainFunction(elaboration, meaning))
                 scope_.notImplemented(node, "the type of a function");
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
@@ -425,7 +425,8 @@ private Meaning typeOf(Lookup)(
 }
 
 
-private bool isFunction(Lookup)(
+// Whether `meaning` is a function that is no template.
+private bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {

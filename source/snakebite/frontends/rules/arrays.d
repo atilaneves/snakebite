@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Access, Value;
+import snakebite.frontends.rules.value: Access, Addressable, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, Qualifiers;
@@ -250,7 +250,7 @@ private Value literalAsElements(Reading)(
     auto literal = literalOf(reading, node, type).get;
     if (reading.isInvalid)
         return Value.init;
-    literal.hasAddress = true;
+    literal.addressable = Addressable.yes;
     return innerSlice(reading, literal, node);
 }
 
@@ -364,7 +364,7 @@ private Value wholeSlice(Reading)(
 ) {
     // `auto`: it gets an address.
     auto target = array.reinterpreted(type);
-    target.hasAddress = true;
+    target.addressable = Addressable.yes;
     return innerSlice(reading, target, node);
 }
 

@@ -57,22 +57,23 @@ package void noteAddress(Reading)(ref Reading reading, in Value value) {
 }
 
 
-// The address that the frame has for `place` is one of a part of the variable
-// `array`.
+// The storage at `place` is a part of the variable `array`. When the code
+// computed its address, the frame has it.
 package void notePart(Reading)(
     ref Reading reading,
     in Value array,
     in size_t place,
 ) {
-    static if (Reading.hasCode)
-        if (CodeWriter.isInFrame(array.place)) {
-            const size = reading.factsOf(array.type).size;
-            const slot = CodeWriter.slotOfAddress(place).get;
-            const isBehind = false;
-            reading.elaboration.touches.put(
-                Touch(Touch.Kind.part, isBehind, array.place, size, slot),
-            );
-        }
+    static if (Reading.hasCode) {
+        const slot = CodeWriter.slotOfAddress(place);
+        if (!CodeWriter.isInFrame(array.place) || slot.isNull)
+            return;
+        const size = reading.factsOf(array.type).size;
+        const isBehind = false;
+        reading.elaboration.touches.put(
+            Touch(Touch.Kind.part, isBehind, array.place, size, slot.get),
+        );
+    }
 }
 
 

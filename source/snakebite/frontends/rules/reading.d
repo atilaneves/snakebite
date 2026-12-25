@@ -6,8 +6,9 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.functions: Findings;
-import snakebite.frontends.rules.meanings: FunctionIndex;
+import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
+import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
+import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -62,6 +63,9 @@ package struct Reading(Lookup, Writer) {
     // The function whose body this reads, or none for an expression or a
     // function literal.
     package FunctionIndex function_;
+    // The first of the locals that belong to the function or to the function
+    // literal. Those before it belong to the functions around it.
+    package LocalIndex firstOwn;
     // Whether the function returns the place of a value.
     package bool returnsPlace;
     // The expression that an assignment changes, or none. When it is a call
@@ -105,6 +109,10 @@ package struct Reading(Lookup, Writer) {
 
     package Elaboration!Lookup* elaboration() {
         return _elaboration;
+    }
+
+    package bool isOwn(in LocalIndex local) const @safe @nogc nothrow pure {
+        return local.value >= firstOwn.value;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -173,10 +181,7 @@ package struct Reading(Lookup, Writer) {
     }
 
     // The layout of what a call gives `parameter`.
-    package TypeFacts factsOf(
-        in imported!"snakebite.frontends.rules.functions"
-            .DeclaredFunction.Parameter parameter,
-    ) {
+    package TypeFacts factsOf(in DeclaredFunction.Parameter parameter) {
         import snakebite.frontends.rules.layouts: factsOf;
 
         return factsOf(*elaboration, parameter);
@@ -365,10 +370,7 @@ package struct Reading(Lookup, Writer) {
     }
 
     // As above, when D knows the range of the value.
-    package Value lastResult(
-        in BasicType type,
-        in imported!"snakebite.frontends.rules.ranges".Range range,
-    ) const {
+    package Value lastResult(in BasicType type, in Range range) const {
         // `auto`: it gets the range.
         auto value = lastResult(Type(type));
         value.range = range;

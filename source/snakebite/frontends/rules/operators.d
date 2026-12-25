@@ -643,7 +643,7 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (operator == Operator.plus) {
         value.type = resultType;
-        value.hasAddress = false;
+        value.dropAddress;
         return value;
     }
 

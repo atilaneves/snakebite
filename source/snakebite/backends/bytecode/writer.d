@@ -16,6 +16,7 @@ import snakebite.backends.bytecode.relocation: Place, Reloc;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
+import snakebite.ffi.callplan: CallPlan;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.language.operators.integral: ShiftPlan;
@@ -23,6 +24,7 @@ import snakebite.memory.arrays: Arrays;
 import snakebite.native.address: Address, Target;
 import snakebite.native.signature: Signature;
 import snakebite.native.value: CastKind, TypeFacts;
+import snakebite.stack.frames: ReturnPlace;
 import snakebite.stack.hostcall: HostCallLayout;
 import std.typecons: Nullable;
 
@@ -678,15 +680,29 @@ package(snakebite) struct CodeWriter {
         emit(&opConstant, destination, addConstant(address), size_t.sizeof);
     }
 
-    // Writes the address of the element `index` of the slice at `array`, whose
-    // elements have `stride` bytes, to the frame at `destination`.
+    // Writes the address of the element `index`, whose size is `stride`, to the
+    // frame at `destination`. `base` says what `array` is.
     package(snakebite) void loadElementAddress(
         in size_t destination,
+        in IndexBase base,
         in size_t array,
         in size_t stride,
         in size_t index,
     ) {
-        emit(&opIndexSlice, destination, array, stride, index);
+        final switch (base) with (IndexBase) {
+            case slice:
+                return emit(&opIndexSlice, destination, array, stride, index);
+            case staticArray:
+                return emit(&opIndexStatic, destination, array, stride, index);
+            case pointer:
+                return emit(
+                    &opIndexPointer,
+                    destination,
+                    array,
+                    stride,
+                    index,
+                );
+        }
     }
 
     // Ends the program with an `AssertError` unless one of the `width` bytes
@@ -702,18 +718,10 @@ package(snakebite) struct CodeWriter {
         emit(&opAssert, place, code.assertSites.length - 1, width);
     }
 
-    // How many arguments the call of a hook has for the file and the line.
-    package(snakebite) enum numFileLineArguments = 2;
-
-    // Calls a druntime hook, which has the call plan `plan`. The hook takes the
-    // file and the line of a check that failed, and then other arguments.
-    // `arguments` has them all; this sets the first `numFileLineArguments`.
-    package(snakebite) void callFileLineHook(
-        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
-        Arg[] arguments,
-        in Address fileName,
-        in size_t line,
-    ) {
+    // The first arguments of a druntime hook that takes the file and the line
+    // of a check that failed.
+    package(snakebite) Arg[2] fileAndLine(in Address fileName, in size_t line)
+    {
         const fileOffset = reserveTemporary(pointerFacts);
         emit(&opConstant, fileOffset, addConstant(fileName), size_t.sizeof);
         const lineOffset = reserveTemporary(pointerFacts);
@@ -723,9 +731,19 @@ package(snakebite) struct CodeWriter {
             addConstant(cast(long) line),
             uint.sizeof,
         );
-        arguments[0] = Arg(fileOffset, 0, size_t.sizeof);
-        arguments[1] = Arg(lineOffset, 0, uint.sizeof);
-        code.callSites ~= CallSite.native(plan, arguments, 0);
+        return [
+            Arg(fileOffset, /*calleeOffset*/ 0, size_t.sizeof),
+            Arg(lineOffset, /*calleeOffset*/ 0, uint.sizeof),
+        ];
+    }
+
+    // Calls a druntime hook, which has the call plan `plan`.
+    package(snakebite) void callHook(
+        const(CallPlan)* plan,
+        Arg[] arguments,
+    ) {
+        code.callSites ~=
+            CallSite.native(plan, arguments, /*returnWidth*/ 0);
         ++code.hookSites;
         emit(&opCall, discardResult, code.callSites.length - 1, 0);
     }
@@ -1140,7 +1158,7 @@ package(snakebite) struct CodeWriter {
     // `resultPlace` is where it writes its result for the caller.
     private Function withFacts(
         Shape shape,
-        in imported!"snakebite.stack.frames".ReturnPlace resultPlace,
+        in ReturnPlace resultPlace,
     ) {
         // `auto`: it gets the parts that the code itself does not give.
         auto result = Function(
@@ -1185,7 +1203,6 @@ package(snakebite) struct CodeWriter {
         ref FunctionArrays arrays,
     ) {
         import snakebite.backends.bytecode.emitted: chooseHandlers;
-        import snakebite.stack.frames: ReturnPlace;
 
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
