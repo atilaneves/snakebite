@@ -19,7 +19,7 @@ package Meaning arrayMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: knownValue;
-    import snakebite.frontends.rules.commontypes: commonTypeOf;
+    import snakebite.frontends.rules.commontypes: Arm, armOf, commonTypeOf;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import std.typecons: Nullable;
 
@@ -40,8 +40,8 @@ package Meaning arrayMeaning(Lookup)(
             elaboration,
             scope_,
             node,
-            valueOfType(common.get),
-            value,
+            Arm(common.get),
+            armOf(elaboration, value),
         );
         if (common.isNull)
             return Meaning.invalid;
@@ -51,14 +51,6 @@ package Meaning arrayMeaning(Lookup)(
         scope_.notImplemented(node, "an array literal of `const` elements");
     const type = elaboration.arrayOf(common.get);
     return arrayMeaningAs(elaboration, scope_, node, type);
-}
-
-
-// A value of `type` that is not a literal.
-private auto valueOfType(in Type type) @safe @nogc nothrow pure {
-    import snakebite.frontends.rules.value: Value;
-
-    return Value.ofPlace(/*place*/ 0, type);
 }
 
 

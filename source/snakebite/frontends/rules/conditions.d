@@ -9,7 +9,8 @@ import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.checking: stopAtTemplateIn;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
-import snakebite.frontends.rules.commontypes: commonTypeOf, commonTypeOfNumbers;
+import snakebite.frontends.rules.commontypes:
+    armOf, commonTypeOf, commonTypeOfNumbers;
 import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
@@ -701,8 +702,8 @@ private Value choiceOfTwoTypes(Reading)(
         *reading.elaboration,
         reading.source,
         node,
-        first,
-        second,
+        armOf(*reading.elaboration, first),
+        armOf(*reading.elaboration, second),
     );
     if (type.isNull)
         return reading.invalid;
