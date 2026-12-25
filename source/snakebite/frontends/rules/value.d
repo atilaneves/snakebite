@@ -107,7 +107,7 @@ package struct Conversions {
 
 // Whether a value is true whatever the program does. The expression that gives
 // it can still have effects.
-package enum Truth {
+package enum Truth : ubyte {
     unknown,
     alwaysFalse,
     alwaysTrue,
@@ -121,7 +121,7 @@ package Truth truthOf(in bool value) @safe @nogc nothrow pure {
 
 // Whether D sees an expression as `a = b`, which it refuses as a condition: it
 // is usually a `==` with a fault.
-package enum Assignment {
+package enum Assignment : ubyte {
     none,
     // It is the arm of a `?:` that D does not choose. D refuses this too, but
     // for the condition of a loop.
@@ -132,7 +132,7 @@ package enum Assignment {
 
 // Whose storage a value with an address is in: a `ref` to some of it cannot
 // leave the function.
-package enum Owner {
+package enum Owner : ubyte {
     other,
     // It can be each of the others.
     unknown,
