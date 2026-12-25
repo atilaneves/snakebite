@@ -55,6 +55,13 @@ package(snakebite) struct Identifiers {
             numberOf(name, hashOf(name));
     }
 
+    // How many identifiers the table has room for.
+    package(snakebite.frontends) size_t capacity() const
+        @safe @nogc nothrow pure
+    {
+        return _slots.length / minSlotsPerEntry;
+    }
+
     // The hash that `numberOf` takes, one character at a time.
     package(snakebite.frontends) struct Hash {
         // The start and the multiplier of the 32-bit FNV-1a hash.

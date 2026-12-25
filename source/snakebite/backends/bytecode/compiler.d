@@ -1219,7 +1219,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         _isVoidReturn = isVoidReturn;
         _isRefReturn = isRefReturn;
         _code = CodeWriter(&bytecode.compiledProgram);
-        _code.beginFrame(layout.size, layout.alignment);
+        _code.beginFrame(layout.slots);
         foreach (slot; layout.allocatedSlots)
             _code.addDeclared(slot.offset, slot.facts.size);
 
@@ -8623,15 +8623,18 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     private CallSite.Window windowOf(
         in FrameLayout layout, in CallAdapter returnShape,
     ) {
-        const scratchBytes = returnShape.isVoid ? 0 :
-            (returnShape.returnFacts.size > layout.returnPlace.size
-                ? returnShape.returnFacts.size : layout.returnPlace.size);
-        const scratchAlignment = returnShape.isVoid ? 1 :
-            (returnShape.returnFacts.alignment > layout.returnPlace.alignment
-                ? returnShape.returnFacts.alignment
-                : layout.returnPlace.alignment);
-        return _code.windowOf(layout.alignment, parametersEnd(layout),
-            scratchBytes, scratchAlignment);
+        import snakebite.language.layout.slots: SlotLayout;
+        import std.algorithm.comparison: max;
+
+        const facts = returnShape.returnFacts;
+        const place = layout.returnPlace;
+        TypeFacts result = { size: 0, alignment: 1 };
+        if (!returnShape.isVoid) {
+            result.size = max(facts.size, place.size);
+            result.alignment = max(facts.alignment, place.alignment);
+        }
+        const parameters = SlotLayout(parametersEnd(layout), layout.alignment);
+        return _code.windowOf(parameters, result);
     }
 
     // The slot of the `this` parameter of `callee` in the window of a call

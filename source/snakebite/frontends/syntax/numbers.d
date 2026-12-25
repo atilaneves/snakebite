@@ -30,4 +30,4 @@ package(snakebite.frontends) alias BlockIndex = Number!"block";
 package(snakebite.frontends) alias LiteralIndex = Number!"literal";
 // The place of a parameter or a variable among those of its function, in the
 // order of their declarations.
-package(snakebite.frontends) alias Slot = Number!"local";
+package(snakebite.frontends) alias LocalIndex = Number!"local";

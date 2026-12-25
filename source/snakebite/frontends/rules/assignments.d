@@ -6,28 +6,31 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.expressions:
-    castTo, converted, implicitlyConverted, lastOperand, variableValue;
+    castTo, converted, lastOperand, variableValue;
 import snakebite.frontends.rules.operators:
-    isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
+    countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: Local, placeAt, Reading, unplaced;
 import snakebite.frontends.rules.types: commonType, factsOf;
-import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: NodeIndex, Slot;
+import snakebite.frontends.rules.value: Assignment, Value;
+import snakebite.frontends.syntax.numbers: LocalIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator;
 
 
 // The variable that an assignment to the expression at `node` changes, or none
 // when D refuses the assignment.
-private Slot targetOf(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
+private LocalIndex targetOf(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
     import snakebite.failure.report: internalFailure;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case local:
-            return item.slot;
+            return item.local;
         case name:
             if (reading.functionOf(item.name, node) !is null)
                 reading.notImplemented(
@@ -57,7 +60,7 @@ private Slot targetOf(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
             internalFailure("this node is not an expression");
     }
     reading.invalid;
-    return Slot.init;
+    return LocalIndex.init;
 }
 
 
@@ -66,17 +69,19 @@ package Value assignment(Lookup)(
     in NodeIndex node,
 ) {
     const parts = reading.parts!AssignParts(node);
-    const slot = targetOf(reading, parts.target);
+    const variable = targetOf(reading, parts.target);
     if (reading.isInvalid)
         return Value.init;
-    const target = reading.locals[slot];
+    const target = reading.locals[variable];
     const value = converted(reading, parts.value, target.type);
     if (reading.isInvalid)
         return Value.init;
     reading.store(value, target.offset);
-    // `auto`: it gets the range.
-    auto result = variableValue(reading, slot);
+    reading.addEffect;
+    // `auto`: it gets what D knows of the assignment.
+    auto result = variableValue(reading, variable);
     result.range = value.range;
+    result.assignment = Assignment.itself;
     return result;
 }
 
@@ -87,23 +92,17 @@ package Value compoundAssignment(Lookup)(
 ) {
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const slot = targetOf(reading, parts.target);
+    const variable = targetOf(reading, parts.target);
     if (reading.isInvalid)
         return Value.init;
-    const target = reading.locals[slot];
+    const target = reading.locals[variable];
     if (target.type == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
     // The right operand comes first: its effects can change the target.
-    // `auto`: the conversion can put it in another place.
-    auto value = lastOperand(reading, parts.value);
-    if (target.type == BasicType.bool_)
-        value = reading.settled(implicitlyConverted(
-            reading,
-            value,
-            target.type,
-            parts.value,
-        ));
+    const value = target.type == BasicType.bool_
+        ? reading.settled(converted(reading, parts.value, target.type))
+        : lastOperand(reading, parts.value);
     if (reading.isInvalid)
         return Value.init;
 
@@ -114,11 +113,13 @@ package Value compoundAssignment(Lookup)(
     const destination = isSameSize ? placeAt(target.offset) : unplaced;
     if (operator.isShift) {
         if (!isCount(value, operationType))
-            return reading.invalid;
+            reading.unfoldable(operationType);
+        if (reading.isInvalid)
+            return Value.init;
         writeCompoundShift(
             reading,
             operator,
-            slot,
+            variable,
             value,
             operationType,
             destination,
@@ -126,7 +127,7 @@ package Value compoundAssignment(Lookup)(
     } else {
         Operands operands;
         operands.left = reading.settled(
-            castTo(reading, variableValue(reading, slot), operationType),
+            castTo(reading, variableValue(reading, variable), operationType),
         );
         operands.right =
             reading.settled(castTo(reading, value, operationType));
@@ -134,7 +135,8 @@ package Value compoundAssignment(Lookup)(
     }
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
-    return variableValue(reading, slot);
+    reading.addEffect;
+    return variableValue(reading, variable);
 }
 
 
@@ -158,11 +160,11 @@ private void writeNarrowed(Lookup)(
 }
 
 
-// Writes a shift of the variable `slot` by `count`, at the size of `type`.
+// Writes a shift of `variable` by `count`, at the size of `type`.
 private void writeCompoundShift(Lookup)(
     ref Reading!Lookup reading,
     in Operator operator,
-    in Slot slot,
+    in LocalIndex variable,
     in Value count,
     in BasicType type,
     in CodeWriter.Destination destination,
@@ -171,17 +173,15 @@ private void writeCompoundShift(Lookup)(
     import snakebite.language.operators.integral: ShiftPlan;
     import snakebite.native.value: CastKind;
 
-    // `auto`: it gets the type of the operation.
-    auto target = variableValue(reading, slot);
+    const target = variableValue(reading, variable);
     const facts = target.type.factsOf;
     const width = type.factsOf.size;
     const plan = ShiftPlan.compound(shiftOf(operator), facts, facts, width);
     Operands operands;
-    operands.right = reading.settled(castTo(reading, count, type));
-    if (facts.size == width) {
-        target.type = type;
-        operands.left = target;
-    } else {
+    operands.right = reading.settled(countAs(reading, count, type));
+    if (facts.size == width)
+        operands.left = Value.ofVariable(variable, target.place, type);
+    else {
         // The plan says how the target widens, and not its type.
         const kind =
             plan.signExtend ? CastKind.widenSigned : CastKind.widenUnsigned;
@@ -205,23 +205,22 @@ package Value step(Lookup)(
     in NodeIndex node,
     in Kept kept,
 ) {
-    const slot = targetOf(reading, reading.firstChild(node));
+    const variable = targetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
-    const target = reading.locals[slot];
+    const target = reading.locals[variable];
     if (target.type == BasicType.bool_)
         return reading.invalid;
 
-    const variable = variableValue(reading, slot);
-    const result = kept == Kept.oldValue
-        ? reading.owned(variable)
-        : variable;
+    const value = variableValue(reading, variable);
+    const result = kept == Kept.oldValue ? reading.owned(value) : value;
     const one = Value.ofConstant(/*constant*/ 1, target.type);
     writeArithmetic(
         reading,
         reading.node(node).operator,
-        Operands(variable, one),
+        Operands(value, one),
         placeAt(target.offset),
     );
+    reading.addEffect;
     return result;
 }

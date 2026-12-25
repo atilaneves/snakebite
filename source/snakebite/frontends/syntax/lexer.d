@@ -8,6 +8,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.source: Source;
 import snakebite.frontends.syntax.token: Token;
+import std.typecons: Nullable;
 
 
 // Gives the tokens of a source file, one for each call of `next`, and skips a
@@ -37,11 +38,6 @@ package struct Lexer {
     private void skipScriptLine() @safe @nogc nothrow pure {
         if (_text[0] == '#' && at(1) == '!')
             skipLine;
-    }
-
-    // The byte after the last token, or after the last block that was skipped.
-    package uint position() const @safe @nogc nothrow pure {
-        return _position;
     }
 
     package void moveTo(in uint position) @safe @nogc nothrow pure {
@@ -82,8 +78,9 @@ package struct Lexer {
     }
 
     // Moves to the byte after the `}` of the block whose `{` is the byte
-    // before `start`. False if the text has no such `}`.
-    package bool skipBlock(in uint start) @safe @nogc nothrow pure {
+    // before `start`. Returns the place of that `}`, or null if the text does
+    // not have it.
+    package Nullable!uint skipBlock(in uint start) @safe @nogc nothrow pure {
         _position = start;
         size_t depth = 1;
         while (true) {
@@ -96,20 +93,20 @@ package struct Lexer {
                     ++_position;
                     continue;
                 case end:
-                    return false;
+                    return Nullable!uint.init;
                 case quote:
                     if (!skipQuoted)
-                        return false;
+                        return Nullable!uint.init;
                     continue;
                 case slash:
                     if (!skipComment)
-                        return false;
+                        return Nullable!uint.init;
                     continue;
                 case brace:
-                    ++_position;
+                    const bracePosition = _position++;
                     depth += c == '{' ? 1 : -1;
                     if (depth == 0)
-                        return true;
+                        return Nullable!uint(bracePosition);
                     continue;
             }
         }
@@ -145,7 +142,7 @@ package struct Lexer {
             return malformedToken(start);
         }
         if (spelling == "q" && next == '{') {
-            if (!skipBlock(_position + 1))
+            if (skipBlock(_position + 1).isNull)
                 return malformedToken(start);
             return Token(Token.Kind.string_, start, _position);
         }

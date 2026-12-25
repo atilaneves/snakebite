@@ -9,7 +9,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.lexer: Lexer;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, IdentifierNumber, NameIndex, NodeIndex, Slot;
+    BlockIndex, IdentifierNumber, LocalIndex, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Block, Node, Operator, Representation;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -101,14 +101,14 @@ package(snakebite.frontends) void skim(
                     ++numOpenBlocks;
                     break;
                 }
-                if (!lexer.skipBlock(token.end))
+                const blockEnd = lexer.skipBlock(token.end);
+                if (blockEnd.isNull)
                     stop;
-                const blockEnd = lexer.position - 1; // the `}`
                 syntax.blocks.put(Block(
                     Block.Kind.unread,
                     module_,
                     token.end,
-                    blockEnd,
+                    blockEnd.get,
                 ));
                 // A block in parentheses is part of an expression.
                 hasScope = numOpenParens != 0;
@@ -145,14 +145,13 @@ package(snakebite.frontends) struct Parser {
     private Token _token;
     private Validity _validity = Validity.valid;
 
-    // The parameters and variables that the statement can use, the innermost
-    // last.
-    private static struct Variable {
-        IdentifierNumber identifier;
-        Slot slot;
-    }
-    private Column!Variable _variables;
-    private uint _numSlots;
+    // The names of the parameters and variables that the statement can use,
+    // the innermost last.
+    private Column!IdentifierNumber _visible;
+    // For each identifier, the variable of that name that the statement can
+    // use, or none. An identifier with no item has none.
+    private Column!(LocalIndex, IdentifierNumber) _localOf;
+    private uint _numLocals;
 
     // Whether the statement is the first part of an `if` whose `else` could
     // come next, with no `{` between them.
@@ -170,6 +169,7 @@ package(snakebite.frontends) struct Parser {
         _syntax = syntax;
         _identifiers = identifiers;
         _nodes = NodeWriter(syntax);
+        _localOf = typeof(_localOf)(identifiers.capacity);
         _lexer = Lexer(syntax.source, identifiers);
     }
 
@@ -184,8 +184,8 @@ package(snakebite.frontends) struct Parser {
 
     // Reads the function body `block` of the module.
     package(snakebite.frontends) Validity parseBody(in BlockIndex block) {
-        _variables.truncate(0);
-        _numSlots = 0;
+        hideVariablesAfter(0);
+        _numLocals = 0;
         functionBody(block);
         return _validity;
     }
@@ -356,11 +356,11 @@ package(snakebite.frontends) struct Parser {
         }
 
         const start = _token.end;
-        if (!_lexer.skipBlock(start))
+        const end = _lexer.skipBlock(start);
+        if (end.isNull)
             return failInLexer;
-        const end = _lexer.position - 1; // the `}`
         const body_ = _syntax.blocks.put(
-            Block(Block.Kind.functionBody, block, start, end, function_),
+            Block(Block.Kind.functionBody, block, start, end.get, function_),
         );
         _nodes.add(Node.ofBlock(body_), start);
         advance;
@@ -429,10 +429,10 @@ package(snakebite.frontends) struct Parser {
 
     private void functionBody(in BlockIndex index) {
         const block = _syntax.blocks[index];
-        // The parameters have the first slots.
+        // The parameters are the first variables.
         foreach (parameter; _syntax.parameters(block.declaration))
             if (parameter.name.isNone)
-                ++_numSlots;
+                ++_numLocals;
             else
                 declareVariable(_syntax.identifierOf(parameter.name));
         _lexer.moveTo(block.textStart);
@@ -443,20 +443,32 @@ package(snakebite.frontends) struct Parser {
         _nodes.close(body_);
     }
 
-    // Gives the variable `identifier` a slot. D does not permit a variable
-    // with the name of another one that is visible in the function.
+    // Makes `identifier` the name of the next variable. D does not permit a
+    // variable with the name of another one that is visible in the function.
     private void declareVariable(in IdentifierNumber identifier) {
-        if (!slotOf(identifier).isNone)
+        if (!localOf(identifier).isNone)
             fail;
-        _variables.put(Variable(identifier, Slot(_numSlots++)));
+        // An error in the text can leave the variable with no name.
+        if (_validity == Validity.invalid)
+            return;
+        if (identifier.value >= _localOf.length)
+            _localOf.extend(identifier.value + 1 - _localOf.length);
+        _localOf[identifier] = LocalIndex(_numLocals++);
+        _visible.put(identifier);
     }
 
-    // The slot of the visible variable `identifier`, or none.
-    private Slot slotOf(in IdentifierNumber identifier) const {
-        foreach_reverse (variable; _variables.items)
-            if (variable.identifier == identifier)
-                return variable.slot;
-        return Slot.init;
+    // The visible variable `identifier`, or none.
+    private LocalIndex localOf(in IdentifierNumber identifier) const {
+        return identifier.value < _localOf.length
+            ? _localOf[identifier]
+            : LocalIndex.init;
+    }
+
+    // Ends the scope of each visible variable but the first `numKept`.
+    private void hideVariablesAfter(in size_t numKept) {
+        foreach (identifier; _visible.items[numKept .. $])
+            _localOf[identifier] = LocalIndex.init;
+        _visible.truncate(numKept);
     }
 
     // Where one can use the variables that a statement in `{}` declares.
@@ -468,7 +480,7 @@ package(snakebite.frontends) struct Parser {
 
     // The statements up to the `}` and that `}`.
     private void statementsUntilClose(in Visibility visibility) {
-        const outer = _variables.length;
+        const numOuter = _visible.length;
         const isElseAwaited = _isElseAwaited;
         _isElseAwaited = false;
         while (_token != Token.Kind.braceClose && _token != Token.Kind.end)
@@ -476,7 +488,7 @@ package(snakebite.frontends) struct Parser {
         _isElseAwaited = isElseAwaited;
         expect(Token.Kind.braceClose);
         if (visibility == Visibility.inBlock)
-            _variables.truncate(outer);
+            hideVariablesAfter(numOuter);
     }
 
     // Where a statement is.
@@ -489,9 +501,9 @@ package(snakebite.frontends) struct Parser {
 
     // The body of an `if` or of a loop: its variables end with it.
     private void scopedStatement() {
-        const outer = _variables.length;
+        const numOuter = _visible.length;
         nested!statement(Place.inStatement);
-        _variables.truncate(outer);
+        hideVariablesAfter(numOuter);
     }
 
     // Reads one statement. It adds one node, or more for `int a, b;` in a
@@ -630,7 +642,7 @@ package(snakebite.frontends) struct Parser {
 
     private void forStatement() {
         const for_ = open(Node.Kind.for_);
-        const outer = _variables.length;
+        const numOuter = _visible.length;
         advance;
         expect(Token.Kind.parenOpen);
         initializer;
@@ -645,7 +657,7 @@ package(snakebite.frontends) struct Parser {
             fullExpression!expression;
         expect(Token.Kind.parenClose);
         scopedStatement;
-        _variables.truncate(outer);
+        hideVariablesAfter(numOuter);
         _nodes.close(for_);
     }
 
@@ -944,12 +956,12 @@ package(snakebite.frontends) struct Parser {
                     keywordExpression;
                     return Primary.other;
                 }
-                const slot = slotOf(_token.identifier);
-                if (slot.isNone) {
+                const local = localOf(_token.identifier);
+                if (local.isNone) {
                     declaredName;
                     return Primary.freeName;
                 }
-                _nodes.add(Node.ofLocal(slot), position);
+                _nodes.add(Node.ofLocal(local), position);
                 advance;
                 return Primary.other;
 

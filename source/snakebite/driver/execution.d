@@ -351,6 +351,7 @@ public FusedPreparation prepareFused(
     in imported!"core.time".Duration discovery,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
+    import snakebite.failure.report: SnakebiteException;
     import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
     import snakebite.frontends.fused.compile: compile;
     import snakebite.frontends.syntax.parser: Validity;
@@ -376,7 +377,9 @@ public FusedPreparation prepareFused(
         .map!(path => path.buildPath("object.d"))
         .find!exists;
     if (objectFiles.empty)
-        throw new Exception("the import paths have no `object.d`");
+        throw new SnakebiteException(
+            "the import paths have no `object.d`",
+        );
     // `auto`: the compile and the run change the program.
     auto made = newProgram(/*image*/ null, jit);
     const validity = compile(

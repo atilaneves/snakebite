@@ -29,12 +29,7 @@ package Value callValue(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
         return reading.invalid;
 
     const returnFacts = type.returnType.factsOf;
-    const window = reading.windowOf(
-        type.frame.alignment,
-        type.parametersEnd,
-        returnFacts.size,
-        returnFacts.alignment,
-    );
+    const window = reading.windowOf(type.frame, returnFacts);
     // `auto`: the loop sets them.
     auto arguments = reading.arguments(type.parameters.length);
     {
@@ -52,6 +47,7 @@ package Value callValue(Lookup)(ref Reading!Lookup reading, in NodeIndex node) {
     }
     if (!children.empty)
         return reading.invalid;
+    reading.addEffect;
 
     // `auto`: the code that is written keeps it.
     auto site = CallSite.guest(type.code, arguments, returnFacts.size);

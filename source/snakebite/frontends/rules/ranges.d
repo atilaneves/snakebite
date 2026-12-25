@@ -23,9 +23,9 @@ package struct Range {
     package static Range of(in BasicType type) @safe @nogc nothrow pure {
         const mask = maskOf(type);
         if (isUnsigned(type))
-            return Range(Bound.zero, Bound(mask, false));
+            return Range(Bound.zero, Bound.notNegative(mask));
         const greatest = mask >> 1;
-        return Range(Bound(~greatest, true), Bound(greatest, false));
+        return Range(Bound.negative(~greatest), Bound.notNegative(greatest));
     }
 
     package static Range ofConstant(in ulong value, in BasicType type)
@@ -60,17 +60,17 @@ package struct Range {
             && least.isNegative == greatest.isNegative;
         return isOneChunk
             ? Range(
-                Bound(least.low & mask, false),
-                Bound(greatest.low & mask, false),
+                Bound.notNegative(least.low & mask),
+                Bound.notNegative(greatest.low & mask),
             )
-            : Range(Bound.zero, Bound(mask, false));
+            : Range(Bound.zero, Bound.notNegative(mask));
     }
 
     // As above. For a signed type, the values from one minimum to the next one
     // belong together.
     private Range castToSigned(in ulong mask) const @safe @nogc nothrow pure {
         const halfMask = mask >> 1;
-        const half = Bound(halfMask + 1, false);
+        const half = Bound.notNegative(halfMask + 1);
 
         // The number of the group that `bound` is in.
         Bound chunkOf(in Bound bound) {
@@ -92,7 +92,7 @@ package struct Range {
             && (isLeastPast || chunkOf(least) == chunkOf(greatest));
         return isOneChunk
             ? Range(valueOf(least), valueOf(greatest))
-            : Range(Bound(~halfMask, true), Bound(halfMask, false));
+            : Range(Bound.negative(~halfMask), Bound.notNegative(halfMask));
     }
 
     private Range opUnary(string op : "~")() const @safe @nogc nothrow pure {
@@ -300,7 +300,7 @@ private Range remainder(
 
     // A remainder has the sign of the dividend, and is nearer to zero than
     // the divisor and not farther than the dividend.
-    const least = farthest + Bound(1, false);
+    const least = farthest + Bound.notNegative(1);
     const greatest = -least;
     return Range(
         dividend.least.isNegative ? max(dividend.least, least) : Bound.zero,
@@ -338,7 +338,9 @@ private Range shiftedRight(in Range value, in Range count)
 // The counts of a shift: each one when `count` can be negative.
 private Range countsOf(in Range count) @safe @nogc nothrow pure {
     enum numBits = 8 * ulong.sizeof;
-    return count.hasNegative ? Range(Bound.zero, Bound(numBits, false)) : count;
+    return count.hasNegative
+        ? Range(Bound.zero, Bound.notNegative(numBits))
+        : count;
 }
 
 

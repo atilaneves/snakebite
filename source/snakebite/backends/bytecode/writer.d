@@ -15,6 +15,7 @@ import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
+import snakebite.language.layout.slots: SlotLayout;
 import snakebite.native.address: Address, Target;
 import snakebite.native.value: CastKind, TypeFacts;
 import std.typecons: Nullable;
@@ -225,14 +226,12 @@ package(snakebite) struct CodeWriter {
         _program = program;
     }
 
-    // Starts the frame with the storage that the layout of the function
-    // declares.
-    package(snakebite) void beginFrame(
-        in size_t size,
-        in uint alignment,
-    ) @safe @nogc nothrow pure {
-        code.frameSize = size;
-        code.frameAlignment = alignment;
+    // Starts the frame with the storage that the function declares.
+    package(snakebite) void beginFrame(in SlotLayout declared)
+        @safe @nogc nothrow pure
+    {
+        code.frameSize = declared.size;
+        code.frameAlignment = declared.alignment;
     }
 
     // Records that the declared storage at `offset` holds a value of `size`
@@ -349,7 +348,11 @@ package(snakebite) struct CodeWriter {
             ));
         if (!address.isNull)
             code.relocs ~= Reloc(
-                Place(Place.Section.instruction, field, code.instructions.length),
+                Place(
+                    Place.Section.instruction,
+                    field,
+                    code.instructions.length,
+                ),
                 address.target,
             );
     }
@@ -558,9 +561,12 @@ package(snakebite) struct CodeWriter {
     private enum size_t unused = 0;
 
     private size_t* targetOf(in size_t instructionIndex) {
+        // `auto`: the caller writes the target.
         auto field = branchTargetField(code.instructions[instructionIndex]);
         if (field is null)
-            internalFailure("patchTarget met an instruction without a branch target");
+            internalFailure(
+                "patchTarget met an instruction without a branch target",
+            );
         return field;
     }
 
@@ -590,6 +596,7 @@ package(snakebite) struct CodeWriter {
         in size_t target,
     ) {
         while (!pending.isEmpty) {
+            // `auto`: it gets the target.
             auto field = targetOf(pending._last);
             pending._last = *field;
             *field = target;
@@ -624,29 +631,26 @@ package(snakebite) struct CodeWriter {
         return _windowSlot;
     }
 
-    // The window of a call to a callee whose frame has the alignment
-    // `calleeAlignment` and parameters up to `parametersEnd`, from the windows
-    // that are open now. `scratchBytes` and `scratchAlignment` are of a result
-    // that nothing reads. It takes the frame slot that holds where the windows
-    // start.
+    // The window of a call from the windows that are open now. `parameters` is
+    // the part of the callee's frame that holds its parameters, with the
+    // alignment of that frame. `result` is of a result that nothing reads. It
+    // takes the frame slot that holds where the windows start.
     package(snakebite) CallSite.Window windowOf(
-        in uint calleeAlignment,
-        in size_t parametersEnd,
-        in size_t scratchBytes,
-        in uint scratchAlignment,
+        in SlotLayout parameters,
+        in TypeFacts result,
     ) {
         const window = CallSite.Window.of(
             windowBaseSlot,
             _windowDepth,
-            calleeAlignment,
-            parametersEnd,
-            scratchBytes,
-            scratchAlignment,
+            parameters.alignment,
+            parameters.size,
+            result.size,
+            result.alignment,
         );
         if (window.alignment > code.frameAlignment)
             code.frameAlignment = window.alignment;
-        if (scratchAlignment > code.frameAlignment)
-            code.frameAlignment = scratchAlignment;
+        if (result.alignment > code.frameAlignment)
+            code.frameAlignment = result.alignment;
         if (window.end > code.windowReach)
             code.windowReach = window.end;
         return window;
@@ -715,6 +719,7 @@ package(snakebite) struct CodeWriter {
         if (!_hasUnplacedResult && !_isAbandoned)
             internalFailure("no result waits for a place");
         _hasUnplacedResult = false;
+        // `auto`: it gets its destination.
         auto last = &code.instructions.data[$ - 1];
         if (last.handler is &opCallWindowDiscard)
             last.handler = windowCallHandler(destination);
@@ -749,7 +754,9 @@ package(snakebite) struct CodeWriter {
 
     // Takes back the instructions since `mark`: the code of a part that no
     // path reaches. Nothing before the mark refers to them.
-    package(snakebite) void discardSince(in Mark mark) @safe @nogc nothrow pure {
+    package(snakebite) void discardSince(in Mark mark)
+        @safe @nogc nothrow pure
+    {
         _hasUnplacedResult = false;
         code.instructions.truncate(mark._numInstructions);
         code.callSites.truncate(mark._numCallSites);
@@ -773,6 +780,7 @@ package(snakebite) struct CodeWriter {
 
     // The function that the code is, after `finish` gave `finished`.
     package Function functionOf(Shape shape, in FinishedCode finished) {
+        // `auto`: it gets the parts that the code itself does not give.
         auto result = Function(
             code.instructions,
             code.constants,

@@ -19,19 +19,13 @@ package(snakebite.frontends) struct FunctionType {
 
     package(snakebite.frontends) BasicType returnType;
     package(snakebite.frontends) Parameter[] parameters;
-    // The part of the frame that holds the parameters.
+    // The part of the frame that holds the parameters, with the alignment of
+    // the frame.
     package(snakebite.frontends)
         imported!"snakebite.language.layout.slots".SlotLayout frame;
     // The compiled function. It is empty until its body is compiled.
     package(snakebite.frontends)
         imported!"snakebite.backends.bytecode.vm".Function* code;
-
-    // The first byte after the last parameter.
-    package(snakebite.frontends) size_t parametersEnd() const
-        @safe @nogc nothrow pure
-    {
-        return frame.size;
-    }
 }
 
 
@@ -83,7 +77,7 @@ package(snakebite.frontends)
     import snakebite.frontends.syntax.parser: Validity;
 
     reading.restart(writer, type.returnType);
-    reading.beginFrame(type.frame.size, type.frame.alignment);
+    reading.beginFrame(type.frame);
     foreach (parameter; type.parameters) {
         reading.addDeclared(parameter.offset, parameter.type.factsOf.size);
         reading.locals.put(Local(parameter.type, parameter.offset));
