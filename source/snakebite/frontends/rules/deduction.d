@@ -343,15 +343,14 @@ private Match deduced(Lookup)(
         case parameter, integer, boolean, absent, break_, continue_, plainName,
                 null_, otherLiteral, string_, dollar, obsoleteType, typeKeyword,
                 templateRecord, importedName, functionLiteral, foreachForm,
-                missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                with_,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                namedArgument,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                variableRecord, missing, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, with_, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -698,15 +697,14 @@ private bool isTable(in Scope scope_, in NodeIndex node)
         case parameter, integer, boolean, absent, break_, continue_, plainName,
                 null_, otherLiteral, string_, dollar, typeKeyword,
                 templateRecord, importedName, functionLiteral, foreachForm,
-                missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                with_,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                namedArgument,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                variableRecord, missing, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, return_, comma, assign,
+                conditional, andAnd, with_, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             return false;
     }
 }

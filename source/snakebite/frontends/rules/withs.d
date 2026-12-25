@@ -144,8 +144,9 @@ package Meaning memberOfWith(Lookup)(
             );
         if (isOfFunction) {
             // D refuses a member that has the name of a variable.
-            if (elaboration.meaningOfUse(scope_, scope_.node(node).slotUse)
-                    .isLocal)
+            const around =
+                elaboration.meaningOfUse(scope_, scope_.node(node).slotUse);
+            if (around.isLocal || around.isVariable)
                 return Meaning.invalid;
             scope_.notImplemented(
                 node,

@@ -141,10 +141,14 @@ private Nullable!Type partType(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const kind = reading.node(node).kind;
-    if (kind == Node.Kind.slot) {
+    if (isName(kind)) {
         const meaning = meaningOf(*elaboration, reading.source, node);
         if (meaning.isField)
             return Nullable!Type(elaboration.field(meaning.field).type);
+        if (meaning.isVariable)
+            return Nullable!Type(
+                elaboration.variableAt(meaning.variable).type,
+            );
         return meaning.isLocal
             ? Nullable!Type(elaboration.locals[meaning.local].type)
             : Nullable!Type.init;

@@ -470,16 +470,11 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
-        import snakebite.frontends.rules.initials: storeFieldTexts;
-
         const width = factsOf(value.type).size;
         if (value.isText && isSlice(value.type))
             storeText(value, place);
-        else if (value.isConstant) {
+        else if (value.isConstant)
             writer.loadConstant(place, constantOf(value), width);
-            if (!value.type.isBasic && !value.isText)
-                storeFieldTexts(this, value.type, place);
-        }
         else if (value.isResult)
             writer.placeResult(value.instruction, place, factsOf(value.type));
         else if (value.isUsable)
@@ -508,7 +503,7 @@ package struct Reading(Lookup, Writer) {
             );
             writer.loadFixedAddress(
                 CodeWriter.placeAfter(place, arrayPointerOffset),
-                elaboration.addressOfText(value),
+                elaboration.addressOfText(value.text),
             );
         }
     }

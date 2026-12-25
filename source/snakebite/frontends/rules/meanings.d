@@ -20,6 +20,11 @@ package(snakebite.frontends) alias InstanceIndex = Number!"instance";
 package(snakebite.frontends) alias FunctionIndex = Number!"function";
 
 
+// The place in `Elaboration` of a variable that is not in the frame of a
+// function.
+package(snakebite.frontends) alias VariableIndex = Number!"variable";
+
+
 // The place of a field in `Elaboration.fields`. The fields of an aggregate
 // follow each other there.
 package alias FieldIndex = Number!"field";
@@ -49,6 +54,8 @@ package(snakebite.frontends) struct Meaning {
         runtime,
         // A field of a struct or a union.
         field,
+        // A variable that is not in the frame of a function.
+        variable,
     }
 
     private enum Absence : uint {
@@ -128,6 +135,20 @@ package(snakebite.frontends) struct Meaning {
     in (isField)
     {
         return FieldIndex(index);
+    }
+
+    package this(in VariableIndex variable) @safe @nogc nothrow pure {
+        this(Kind.variable, variable.value);
+    }
+
+    package bool isVariable() const @safe @nogc nothrow pure {
+        return kind == Kind.variable;
+    }
+
+    package VariableIndex variable() const @safe @nogc nothrow pure
+    in (isVariable)
+    {
+        return VariableIndex(index);
     }
 
     package static Meaning ofRuntime(in Type type, in bool hasAddress)

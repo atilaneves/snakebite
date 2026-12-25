@@ -532,7 +532,8 @@ package(snakebite.frontends) struct Parser {
                 if (peek == Token.Kind.parenOpen)
                     missing("an `import` expression");
                 return declarationIn(place);
-            case alias_, enum_, template_, static_, struct_, union_:
+            case alias_, enum_, template_, static_, struct_, union_,
+                    __gshared_:
                 return declarationIn(place);
             case auto_, const_, immutable_, inout_, shared_:
                 return variablesIn(place);
@@ -583,7 +584,7 @@ package(snakebite.frontends) struct Parser {
             missingAtToken("a statement");
     }
 
-    // A declaration that is not one of variables.
+    // A declaration that is not one of variables in the frame.
     private void declarationIn(in Place place) {
         import snakebite.frontends.syntax.declarations: declaration;
 
@@ -706,17 +707,8 @@ package(snakebite.frontends) struct Parser {
         const number = identifier;
         if (token == Token.Kind.parenOpen)
             missing("a function in a function");
-        const hasInitializer = accept(Token.Kind.assign);
-        const isUninitialized = hasInitializer && accept(Keyword.void_);
-        if (needsValue && (!hasInitializer || isUninitialized))
-            return fail;
         // The initializer does not see the variable.
-        if (!hasInitializer || isUninitialized)
-            absent;
-        else if (startsStructInitializer)
-            fullExpression!structInitializer;
-        else
-            fullExpression!assignment;
+        const isUninitialized = variableInitializer(needsValue);
         // An error in the text can leave the variable with no name.
         if (isInvalid)
             return;
@@ -730,6 +722,22 @@ package(snakebite.frontends) struct Parser {
             node.becomeUninitialized;
         _syntax.setNode(variable, node);
         _nodes.close(variable);
+    }
+
+    // The `= value` after the name of a variable, if any, which has to be there
+    // when `needsValue`. Returns whether it is `= void`.
+    package bool variableInitializer(in bool needsValue) {
+        const hasInitializer = accept(Token.Kind.assign);
+        const isUninitialized = hasInitializer && accept(Keyword.void_);
+        if (needsValue && (!hasInitializer || isUninitialized))
+            fail;
+        else if (!hasInitializer || isUninitialized)
+            absent;
+        else if (startsStructInitializer)
+            fullExpression!structInitializer;
+        else
+            fullExpression!assignment;
+        return isUninitialized;
     }
 
     // Whether the text is as `{ a: b }`, which gives a struct its fields.
@@ -1241,15 +1249,47 @@ package(snakebite.frontends) struct Parser {
         const cast_ = open(Node.Kind.cast_);
         advance;
         expect(Token.Kind.parenOpen);
-        if (token == Token.Kind.parenClose
-                || (qualifierOf(token) != Qualifiers.none
-                    && peek == Token.Kind.parenClose))
-            missing("a cast that only changes the qualifiers");
-        wholeType;
+        if (hasOnlyQualifiers)
+            onlyQualifiers;
+        else
+            wholeType;
         expect(Token.Kind.parenClose);
         nested!unary;
         _nodes.close(cast_);
         noteExpression(cast_);
+    }
+
+    // Whether nothing but qualifiers is before the next `)`, which is near.
+    private bool hasOnlyQualifiers() {
+        // `auto`: `next` moves it.
+        auto lexer = lexerAfterToken;
+        // Not `auto`, which is `const` here: it goes to the next token.
+        Token each = token;
+        while (qualifierOf(each) != Qualifiers.none)
+            each = lexer.next;
+        return each == Token.Kind.parenClose;
+    }
+
+    // The qualifiers up to the `)`, as a type with nothing in it.
+    private void onlyQualifiers() {
+        // `auto`: each token adds one.
+        auto all = Qualifiers.none;
+        const start = token.start;
+        while (token != Token.Kind.parenClose) {
+            const qualifier = qualifierOf(token);
+            const isWrong = (all & qualifier) != 0
+                || (all != Qualifiers.none
+                    && (all | qualifier) & Qualifiers.immutable_);
+            if (isWrong)
+                return fail;
+            all = cast(Qualifiers) (all | qualifier);
+            advance;
+        }
+        if (all == Qualifiers.none)
+            return absent;
+        const qualified = add(Node.ofQualified(all), start);
+        absent;
+        _nodes.close(qualified);
     }
 
     private void prefix(in Node.Kind kind, in Operator operator) {

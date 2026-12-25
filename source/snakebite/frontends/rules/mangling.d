@@ -9,6 +9,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -18,7 +19,7 @@ import snakebite.frontends.syntax.representation:
 // The linker symbol of `function_`, as dmd makes it. The body of a function
 // whose attributes D infers was read. The text is there only until the rules
 // write another symbol.
-package const(char)[] symbolOf(Lookup)(
+package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredFunction function_,
 ) {
@@ -44,6 +45,29 @@ package const(char)[] symbolOf(Lookup)(
     writer.put("_D");
     writer.functionName(function_.instance);
     writer.functionType(function_, WithResult.yes);
+    return writer.text;
+}
+
+
+// The linker symbol of `variable`, as dmd makes it. The text is there only
+// until the rules write another symbol.
+package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+) {
+    const scope_ = elaboration.scopeOf(variable);
+    const record = variable.record;
+    if (!record.symbolName.isNone)
+        return elaboration.spellingOf(scope_.identifierOf(record.symbolName));
+    const name = variable.name;
+    if (variable.instance.isNone && hasPlainSymbol(record.linkage))
+        return elaboration.spellingOf(name);
+    // `auto`: it writes the symbol.
+    auto writer = start(elaboration);
+    writer.put("_D");
+    writer.around(variable.instance, scope_);
+    writer.identifier(name);
+    writer.type(variable.type, Qualifiers.none);
     return writer.text;
 }
 

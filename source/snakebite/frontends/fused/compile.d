@@ -10,6 +10,7 @@ import snakebite.frontends.fused.modules: Modules;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.native.address: Address;
+import snakebite.native.staticstore: Placed;
 import snakebite.native.value: TypeFacts;
 
 
@@ -51,6 +52,7 @@ private struct Compilation {
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
     import snakebite.frontends.rules.elaboration: Elaboration;
     import snakebite.frontends.rules.functions: DeclaredFunction;
+    import snakebite.frontends.rules.variables: DeclaredVariable;
     import snakebite.frontends.syntax.column: Column;
     import snakebite.frontends.syntax.numbers: ModuleIndex, TextIndex;
     import snakebite.memory.arrays: Arrays;
@@ -228,6 +230,60 @@ private struct Compilation {
         auto placed = _module.reserveConstant(facts);
         write(cast(ubyte[]) placed.bytes);
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
+    }
+
+    // Storage of the program for a variable with the layout `facts`. Its bytes
+    // are zero.
+    package(snakebite.frontends) auto staticData(in TypeFacts facts) {
+        return _module.reserveData(facts);
+    }
+
+    // What an instruction finds the storage of `variable` with: its address,
+    // or that of a `TlsDescriptor` for a thread-local one. `own` is the storage
+    // that the program has for it, or none when only another object has it.
+    package(snakebite.frontends) Address addressOfStorage(
+        ref Elaboration!Compilation elaboration,
+        in DeclaredVariable variable,
+        in Placed own,
+    ) {
+        import snakebite.frontends.rules.layouts: factsOf;
+        import snakebite.frontends.rules.mangling: symbolOf;
+        import snakebite.native.address: Target;
+        import snakebite.stack.tls: TlsDescriptor;
+
+        const symbol =
+            variable.hasSymbol ? symbolOf(elaboration, variable).idup : null;
+        const declaredBy = variable.hasSymbol
+            ? modules.spellingOf(variable.name).idup
+            : null;
+        if (variable.isThreadLocal) {
+            const facts = factsOf(elaboration, variable.type);
+            // `auto`: it gets the descriptor.
+            auto placed = _module.reserveData(
+                TypeFacts(TlsDescriptor.sizeof, TlsDescriptor.alignof),
+            );
+            // The reserved bytes are untyped; this is their one view as the
+            // descriptor.
+            *cast(TlsDescriptor*) placed.ptr = TlsDescriptor(
+                own.ptr,
+                facts.size,
+                facts.alignment,
+                symbol,
+                declaredBy,
+            );
+            return Address(Target.Kind.staticData, placed.ptr, placed.where);
+        }
+        if (!variable.hasSymbol)
+            return Address(Target.Kind.staticData, own.ptr, own.where);
+        // Each name is of the start of its symbol.
+        enum distance = 0;
+        // `auto`: a new name goes into them.
+        auto names = &_plans.store.names;
+        // `auto`: the store changes the name.
+        auto name = own.ptr is null
+            ? names.named(symbol, distance, declaredBy)
+            : names.namedWithOwn(symbol, distance, declaredBy, own.ptr);
+        return Address(Target.Kind.hostSymbol, name);
     }
 
     // The name of the source file of `module_` as the program sees it.

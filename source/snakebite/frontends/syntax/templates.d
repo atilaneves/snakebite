@@ -9,7 +9,8 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    FunctionAttributes, Node, ParameterUse, SlotUse, Template, TemplateName;
+    FunctionAttributes, Node, ParameterUse, Qualifiers, SlotUse, Template,
+    TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased;
 
@@ -322,6 +323,8 @@ package TemplateIndex templateDeclaration(
 
     // The short forms of `alias` and `enum` have no constraint.
     const hasBlock = form == Template.Form.block || record.isAggregate;
+    if (hasBlock && record.attributes.qualifiers != Qualifiers.none)
+        parser.missing("a qualifier of a template");
     if (hasBlock)
         constraint(parser, record);
     else {

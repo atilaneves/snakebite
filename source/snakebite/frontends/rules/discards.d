@@ -10,6 +10,7 @@ import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
 import snakebite.frontends.rules.expressions: castTo, expression;
+import snakebite.frontends.rules.statements: qualifiersOfInferred;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -84,6 +85,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             return discardedConditional(reading, node);
         case cast_: {
             const parts = reading.parts!CastParts(node);
+            if (!qualifiersOfInferred(reading.source, parts.type).isNull)
+                reading.notImplemented(node, "a cast whose value is not used");
             const type =
                 typeAt(*reading.elaboration, reading.source, parts.type);
             if (type.isNull) {
@@ -120,12 +123,11 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 basicType, obsoleteType, qualified, pointer, typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
-                with_,
+                compound, if_, while_, do_, for_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

@@ -861,17 +861,17 @@ private Meaning special(Lookup)(
                 case parameter, boolean, break_, continue_, plainName, null_,
                         otherLiteral, string_, dollar, obsoleteType,
                         typeKeyword, templateRecord, importedName,
-                        functionLiteral, foreachForm, missing, variable,
-                        uninitialized, compound, expression, if_, while_, do_,
-                        with_,
-                        for_, return_, comma, assign, conditional, andAnd, orOr,
-                        binary, unary, not, prefixStep, postfixStep, cast_,
-                        call, addressOf, dereference, dot, instance,
-                        arrayLiteral, typeof_, vector, is_, traits, alias_,
-                        namedArgument,
+                        functionLiteral, foreachForm, variableRecord, missing,
+                        variable, uninitialized, compound, expression, if_,
+                        while_, do_, with_, for_, return_, comma, assign,
+                        conditional, andAnd, orOr, binary, unary, not,
+                        prefixStep, postfixStep, cast_, call, addressOf,
+                        dereference, dot, instance, arrayLiteral, typeof_,
+                        vector, is_, traits, alias_, namedArgument,
                         enumConstant, enumType, enumMember, aggregate, field,
-                        template_, templateParameter, aliasAssign, staticIf,
-                        staticForeach, staticAssert, assert_:
+                        template_, templateParameter, aliasAssign,
+                        staticVariable, staticIf, staticForeach, staticAssert,
+                        assert_:
                     scope_.notImplemented(
                         node,
                         "the order of two templates with such a"

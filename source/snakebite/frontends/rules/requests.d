@@ -323,7 +323,7 @@ private Meaning templateAt(Lookup)(
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
         const base = meaningOf(elaboration, scope_, scope_.firstChild(node));
-        if (base.isValue || base.isLocal || base.isRuntime
+        if (base.isValue || base.isLocal || base.isRuntime || base.isVariable
                 || base.isFunction)
             scope_.notImplemented(
                 node,

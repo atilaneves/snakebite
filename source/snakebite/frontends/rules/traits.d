@@ -217,6 +217,10 @@ private Nullable!Type typeOfArgument(Lookup)(
             return meaning.runtimeType.nullable;
         case field:
             return Nullable!Type(elaboration.field(meaning.field).type);
+        case variable:
+            return Nullable!Type(
+                elaboration.variableAt(meaning.variable).type,
+            );
         case none, symbol, sequence, function_:
             return Nullable!Type.init;
     }

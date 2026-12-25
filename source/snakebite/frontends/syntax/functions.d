@@ -48,26 +48,36 @@ package enum Read {
 }
 
 
-// Reads a function of a module, with its attributes, up to the end of its
-// body, which is only passed over. `node` is the node that the declaration is
-// to get, and it is the next one.
+// Reads a function, with its attributes, up to the end of its body, which is
+// only passed over, or the variables of one declaration.
 //
 // The text can instead be attributes with a `:` or a `{}` after them, for each
 // declaration that follows or is in it. Then nothing is added, and the token is
 // the `:` or the `{`: `outerAttributes` gets the attributes.
-package Read functionDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.types: hasBareQualifier;
+//
+// Of these, a template or a function has only the variables here.
+package Read functionOrVariables(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: startsType;
+    import snakebite.frontends.syntax.variables: variables;
 
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionHead head;
-    const hasAttributes =
-        readAttributes(parser, head.attributes, Place.before);
+    const hasAttributes = readAttributesBefore(parser, head.attributes);
+    const isGroup = parser.token == Token.Kind.colon
+        || parser.token == Token.Kind.braceOpen;
+    const canStart = parser.token.isName || startsType(parser.token);
+    if (parser.isInTemplate && (isGroup || !canStart)) {
+        missingInTemplate(parser, node);
+        return Read.declaration;
+    }
     if (hasAttributes && startsGroup(parser, node, head.attributes))
         return Read.attributes;
     if (hasAttributes && parser.token.isName
-            && parser.peek == Token.Kind.assign)
-        parser.notImplementedAt(position, "a variable of a module");
+            && parser.peek == Token.Kind.assign) {
+        variables(parser, node, head.attributes, position);
+        return Read.declaration;
+    }
     head.typeStart = parser.token.start;
     const hasType =
         !parser.token.isName || parser.peek != Token.Kind.parenOpen;
@@ -76,11 +86,6 @@ package Read functionDeclaration(ref Parser parser) @safe {
             parser.fail;
             return Read.declaration;
         }
-        // It qualifies the function and not its type, and only a member can
-        // have one. dmd refuses a template with it only when something
-        // uses it.
-        if (hasBareQualifier(parser))
-            parser.missing("a qualifier of a function");
         // The parameters are after the type, and it can use them.
         const type = parser.nextNode;
         parser.wholeType;
@@ -92,6 +97,7 @@ package Read functionDeclaration(ref Parser parser) @safe {
     }
 
     head.nameNode = parser.nextNode;
+    const name = parser.token;
     parser.plainName;
     if (parser.isInvalid)
         return Read.declaration;
@@ -99,16 +105,57 @@ package Read functionDeclaration(ref Parser parser) @safe {
         case parenOpen:
             break;
         case semicolon, assign, comma:
-            parser.notImplementedAt(position, "a variable of a module");
+            parser.backTo(name);
+            const typeStart = Nullable!uint(head.typeStart);
+            variables(parser, node, head.attributes, position, typeStart);
+            return Read.declaration;
         case colon:
             parser.missing("a bit field");
         default:
             parser.fail;
             return Read.declaration;
     }
+    if (parser.isInTemplate) {
+        missingInTemplate(parser, node);
+        return Read.declaration;
+    }
+    // Only a member can have one. dmd refuses a template with it only when
+    // something uses it.
+    if (head.attributes.qualifiers != Qualifiers.none)
+        parser.missing("a qualifier of a function");
     functionAfterName(parser, head);
     parser.close(node);
     return Read.declaration;
+}
+
+
+// The declaration whose nodes start at `node` is one that a template or a
+// function cannot have in this frontend.
+private void missingInTemplate(ref Parser parser, in NodeIndex node) @safe {
+    import snakebite.frontends.syntax.declarations: missingInstead;
+
+    missingInstead(
+        parser,
+        node,
+        "this declaration in a template or a function",
+    );
+}
+
+
+// The attributes and the qualifiers at the position. Returns whether there is
+// one.
+private bool readAttributesBefore(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    SeenKeywords seen;
+    for (bool isAny; ; isAny = true)
+        if (hasBareQualifier(parser))
+            readQualifier(parser, attributes, seen);
+        else if (!readAttribute(parser, attributes, seen, Place.before))
+            return isAny;
 }
 
 
@@ -125,7 +172,6 @@ package bool startsGroup(
         return false;
     parser.takeBack(node);
     if (attributes.isRef || attributes.isAuto
-            || attributes.qualifiers != Qualifiers.none
             || !attributes.symbolName.isNone)
         parser.missing("this attribute for more than one declaration");
     parser.outerAttributes = attributes.within(parser.outerAttributes);
@@ -205,6 +251,8 @@ package TemplateIndex functionAfterName(
         calledWith(parser, record);
     const place = isMember ? Place.afterMember : Place.after;
     readAttributes(parser, record.attributes, place);
+    if (parser.outerAttributes.qualifiers != Qualifiers.none)
+        parser.missing("a qualifier for more than one function");
     record.attributes = record.attributes.within(parser.outerAttributes);
     if (isTemplate)
         constraint(parser, record);
@@ -321,11 +369,13 @@ private void readQualifier(
 
     const qualifier = qualifierOf(parser.token);
     const both = cast(Qualifiers) (attributes.qualifiers | qualifier);
+    seen.add(parser);
+    if (seen.has(Keyword.const_) && seen.has(Keyword.immutable_))
+        parser.fail;
     // Nothing can change an `immutable` value, so it is also `const`.
     attributes.qualifiers = (both & Qualifiers.immutable_)
         ? Qualifiers.immutable_
         : both;
-    seen.add(parser);
     parser.advance;
 }
 
@@ -367,6 +417,10 @@ private struct SeenKeywords {
         if (*isSeen)
             parser.fail;
         *isSeen = true;
+    }
+
+    private bool has(in Keyword keyword) const @safe @nogc nothrow pure {
+        return _isSeen[keyword];
     }
 }
 
@@ -418,6 +472,9 @@ private bool readAttribute(
             break;
         case static_:
             attributes.isStatic = true;
+            break;
+        case __gshared_:
+            attributes.isGshared = true;
             break;
         case scope_:
             attributes.isScope = true;
@@ -550,7 +607,8 @@ private NameIndex symbolName(ref Parser parser) @safe {
 
 private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
     with (Keyword) switch (token.keyword) {
-        case ref_, auto_, private_, public_, protected_, export_, static_:
+        case ref_, auto_, private_, public_, protected_, export_, static_,
+                __gshared_:
             return true;
         default:
             return false;
@@ -629,8 +687,7 @@ package FunctionAttributes attributesOfGroup(ref Parser parser) @safe {
             && parser.peek == Keyword.if_;
         // They have no effect on a function.
         const isIgnored = parser.token == Keyword.final_
-            || parser.token == Keyword.abstract_
-            || parser.token == Keyword.__gshared_;
+            || parser.token == Keyword.abstract_;
         if (isIgnored)
             parser.advance;
         else if (isCondition

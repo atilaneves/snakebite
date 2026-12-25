@@ -33,7 +33,7 @@ public struct NativeData {
         StructLiteralExp, Type, VarDeclaration;
 
     import snakebite.ffi: PlanCache;
-    import snakebite.language.definition: Definition;
+    import snakebite.language.definition: Definition, storageFor;
     import snakebite.ffi.callplanstore: CallPlanStore;
     import snakebite.host.sharedtable: SharedTable;
     import snakebite.stack.tls: TlsDescriptor, TlsSlots;
@@ -693,20 +693,17 @@ public struct NativeData {
 
         import snakebite.frontend.dmd.mangle: nativeSymbolName;
 
-        final switch (_whereDefined(variable)) with (Definition) {
-            case rootOwned:
-                return *_storageNames.insert(variable, null);
-            // Native code reads and writes the variable there, so one storage
-            // serves both sides. A missing symbol is an error, as at the link
-            // of a native build, never a reason to use the program's copy.
-            case definedElsewhere:
-                return *_storageNames.insert(variable,
-                    named(nativeSymbolName(variable), variable.toString));
-            // A native build keeps one copy, so the native copy is used when
-            // the process has one.
-            case rootOrElsewhere:
-                return storageNameWithProgramCopy(variable);
-        }
+        const storage = storageFor(_whereDefined(variable));
+        if (!storage.isOfSymbol)
+            return *_storageNames.insert(variable, null);
+        if (storage.isOwn)
+            return storageNameWithProgramCopy(variable);
+        // Native code reads and writes the variable there, so one storage
+        // serves both sides.
+        return *_storageNames.insert(
+            variable,
+            named(nativeSymbolName(variable), variable.toString),
+        );
     }
 
     // The name of the storage of `variable`, which is not thread-local and
@@ -764,33 +761,17 @@ public struct NativeData {
             const facts = storageFacts(variable);
             string nativeName;
             const(char)[] declaredBy;
-            // Another object defines a native variable, and can define one
-            // of a template instance: its symbol is found on each thread
-            // (`TlsSlots.slotFor`). The program has its own copy of each
-            // other variable.
-            bool named;
-            bool ownCopy;
             const where = _whereDefined(variable);
-            final switch (where) with (Definition) {
-                case rootOwned:
-                    ownCopy = true;
-                    break;
-                case rootOrElsewhere:
-                    named = true;
-                    ownCopy = true;
-                    break;
-                case definedElsewhere:
-                    named = true;
-                    break;
-            }
-            if (named) {
+            // The symbol is found on each thread (`TlsSlots.slotFor`).
+            const storage = storageFor(where);
+            if (storage.isOfSymbol) {
                 import snakebite.frontend.dmd.mangle: nativeSymbolName;
 
                 nativeName = nativeSymbolName(variable);
                 declaredBy = variable.toString;
             }
             Placed template_;
-            if (ownCopy)
+            if (storage.isOwn)
                 template_ = buildInitialBytes(variable, facts);
 
             TypeFacts descriptorFacts;
@@ -808,7 +789,7 @@ public struct NativeData {
                 storeString(descriptor.ptr + TlsDescriptor.declaredBy.offsetof,
                     declaredBy);
             }
-            if (ownCopy)
+            if (storage.isOwn)
                 storeAddress(
                     &this,
                     descriptor.ptr + TlsDescriptor.templateBytes.offsetof,
@@ -821,7 +802,7 @@ public struct NativeData {
             // In a compile to an SBC file, the descriptor of a variable that
             // has a symbol name is the definition of the symbol, as
             // `defineSymbol` decides for any datum.
-            if (named && compilesToFile)
+            if (storage.isOfSymbol && compilesToFile)
                 defineSymbol(nativeName, descriptor.ptr, where);
             _tlsDescriptors.insert(variable, descriptor);
         });

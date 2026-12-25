@@ -7,7 +7,24 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: TextIndex;
+
+
+// Writes the constant `value`, of a type that the rules for functions have, to
+// `bytes`. They are zero.
+package void writeConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Value value,
+    scope ubyte[] bytes,
+) {
+    if (value.isInteger)
+        writeWord(value.constant, bytes);
+    else if (value.isText)
+        writeText(elaboration, value.text, value.type, bytes);
+    else
+        writeInitial(elaboration, value.type, bytes);
+}
 
 
 // Writes the initial value of `type`, a type that the rules for functions
@@ -55,79 +72,17 @@ private void writeFields(Lookup)(
         const initial = initialOf(elaboration, type, index);
         const offset = cast(size_t) field.offset;
         const end = offset + factsOf(elaboration, field.type).size;
+        const text = initialText(elaboration, field.type, initial);
         if (field.type.isBasic && initial.isValue)
             writeWord(elaboration.valueOf(initial).bits, bytes[offset .. end]);
+        else if (!text.isNone)
+            writeText(elaboration, text, field.type, bytes[offset .. end]);
         else
             writeInitial(elaboration, field.type, bytes[offset .. end]);
         // The first field gives a union its value.
         if (elaboration.kindOf(type) == TypeTable.Kind.union_)
             break;
     }
-}
-
-
-// Writes the strings that the fields of the initial value of `type` have to
-// that value at `place`. A constant has no address of another one in it.
-package void storeFieldTexts(Reading)(
-    ref Reading reading,
-    in Type type,
-    in size_t place,
-) {
-    import snakebite.backends.bytecode.writer: CodeWriter;
-    import snakebite.frontends.rules.aggregates: initialOf;
-    import snakebite.frontends.rules.typetable: isAggregate;
-    import snakebite.frontends.rules.value: Value;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const kind = elaboration.kindOf(type);
-    if (kind == TypeTable.Kind.staticArray) {
-        const element = elaboration.nextOf(type);
-        const size = reading.factsOf(element).size;
-        if (hasFieldText(*elaboration, element))
-            foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
-                storeFieldTexts(
-                    reading,
-                    element,
-                    CodeWriter.placeAfter(place, i * size),
-                );
-    }
-    if (!kind.isAggregate)
-        return;
-    foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.field(index);
-        const initial = initialOf(*elaboration, type, index);
-        const target = CodeWriter.placeAfter(place, cast(size_t) field.offset);
-        const text = initialText(*elaboration, field.type, initial);
-        if (!text.isNone)
-            reading.store(Value.ofText(text, field.type), target);
-        else
-            storeFieldTexts(reading, field.type, target);
-        // The first field gives a union its value.
-        if (kind == TypeTable.Kind.union_)
-            break;
-    }
-}
-
-
-// Whether a field of the initial value of `type` has a string.
-private bool hasFieldText(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    import snakebite.frontends.rules.aggregates: initialOf;
-    import snakebite.frontends.rules.layouts: innermost;
-    import snakebite.frontends.rules.typetable: isAggregate;
-    import std.algorithm.searching: any;
-
-    const inner = innermost(elaboration.types, type);
-    return elaboration.kindOf(inner).isAggregate
-        && elaboration.aggregateOf(inner).indices.any!((index) {
-            const field = elaboration.field(index).type;
-            const initial = initialOf(elaboration, inner, index);
-            return !initialText(elaboration, field, initial).isNone
-                || hasFieldText(elaboration, field);
-        });
 }
 
 
@@ -146,13 +101,34 @@ private TextIndex initialText(Lookup)(
 }
 
 
-// Writes `text` to the start of `bytes`, which are zero.
-package void writeText(in char[] text, scope ubyte[] bytes)
-    @safe @nogc nothrow pure
-{
+// Writes the string constant of `type`, a slice or a static array, with the
+// text at `index` to `bytes`, which are zero.
+private void writeText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in TextIndex index,
+    in Type type,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
     import std.string: representation;
 
-    bytes[0 .. text.length] = text.representation;
+    const text = elaboration.textAt(index);
+    if (elaboration.kindOf(type) == TypeTable.Kind.staticArray) {
+        bytes[0 .. text.length] = text.representation;
+        return;
+    }
+    const size = factsOf(elaboration, elaboration.nextOf(type)).size;
+    writeWord(text.length / size, wordAt(bytes, arrayLengthOffset));
+    const address = elaboration.addressOfText(index);
+    writeWord(address.word, wordAt(bytes, arrayPointerOffset));
+}
+
+
+package ubyte[] wordAt(return scope ubyte[] bytes, in size_t offset)
+    @safe @nogc nothrow pure
+{
+    return bytes[offset .. offset + size_t.sizeof];
 }
 
 

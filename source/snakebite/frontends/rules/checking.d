@@ -85,12 +85,21 @@ package Meaning convertedMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.variables: ofVariable;
 
     if (meaning.isLocal)
         return convertedMeaning(
             elaboration,
             scope_,
             ofLocal(elaboration, scope_, meaning, node),
+            type,
+            node,
+        );
+    if (meaning.isVariable)
+        return convertedMeaning(
+            elaboration,
+            scope_,
+            ofVariable(elaboration, scope_, meaning.variable, node),
             type,
             node,
         );
@@ -170,7 +179,7 @@ package Meaning ofLocal(Lookup)(
 }
 
 
-private noreturn stopAtRuntime(in Scope scope_, in NodeIndex node) @safe {
+package noreturn stopAtRuntime(in Scope scope_, in NodeIndex node) @safe {
     scope_.notImplemented(
         node,
         "a value that is known only when the program runs",
@@ -226,11 +235,11 @@ package Meaning readMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: entityOf;
+    import snakebite.frontends.rules.entities: namedEntity;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    const entity = entityOf(reading, node);
+    const entity = namedEntity(reading, node);
     checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
@@ -248,16 +257,21 @@ package Value knownValue(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.meanings: textOfBits;
-
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
-            || meaning.isField)
+            || meaning.isField || meaning.isVariable)
         stopAtRuntime(scope_, node);
     if (!meaning.isValue)
         return Value.init;
-    const value = elaboration.valueOf(meaning);
+    return valueOfTyped(elaboration.valueOf(meaning));
+}
+
+
+// What the rules for expressions know of the constant `value`.
+package Value valueOfTyped(in TypedValue value) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.meanings: textOfBits;
+
     if (value.type.isBasic && value.type.basic.isOfFunctions) {
         // `auto`: it gets the qualifiers.
         auto result = Value.ofConstant(value.bits, value.type.basic);

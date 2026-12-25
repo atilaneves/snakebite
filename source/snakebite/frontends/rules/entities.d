@@ -41,8 +41,20 @@ package struct Entity {
 }
 
 
-// What the expression at `node` is.
+// What the expression at `node` is. A variable is its value.
 package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.variables: variableValue;
+
+    const entity = namedEntity(reading, node);
+    if (entity.isValue || !entity.meaning.isVariable)
+        return entity;
+    const variable = entity.meaning.variable;
+    return Entity(variableValue(reading, variable, node));
+}
+
+
+// As above, but a variable that is not in the frame is the variable itself.
+package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.calls: calledInstance;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.expressions: valueAt = expression;
@@ -78,9 +90,9 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, with_, plainName,
                 typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -343,10 +355,21 @@ package Value behind(Reading)(
 
 // `&a`.
 private Value address(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.variables: storedVariable;
+
     const operandNode = reading.firstChild(node);
-    const operand = entityOf(reading, operandNode);
+    const operand = namedEntity(reading, operandNode);
     if (reading.isInvalid)
         return Value.init;
+    if (!operand.isValue && operand.meaning.isVariable) {
+        const variable =
+            storedVariable(reading, operand.meaning.variable, operandNode);
+        return addressAs(
+            reading,
+            variable,
+            reading.elaboration.pointerTo(variable.type),
+        );
+    }
     if (!operand.isValue) {
         if (isFunction(reading, operand.meaning))
             reading.notImplemented(node, "the address of a function");

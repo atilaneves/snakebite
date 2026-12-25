@@ -11,8 +11,10 @@ import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
-    FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings;
+    FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
+    VariableIndex;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
+import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
@@ -90,6 +92,9 @@ package(snakebite.frontends) struct Scope {
 //   `complete(elaboration, function_, writer)`: gives a function its code;
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
+//   `staticData(facts)`: storage for a variable, with its address;
+//   `addressOfStorage(variable, own)`: the address of the storage of a
+//     variable, for which the program has the storage `own` or none;
 //   `arguments(numArguments)`: storage for the arguments of a call;
 //   `planOf(hook)`: how to call a hook of druntime;
 //   `planOf(signature, symbol, declaredBy)`: how to call the compiled function
@@ -117,6 +122,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     package(snakebite.frontends)
     Column!(DeclaredFunction.Parameter) parameters;
+    private Column!(DeclaredVariable, VariableIndex) _variables;
     // The functions whose body D checks after what asked for them.
     private Column!FunctionIndex _queue;
     private uint _numDone;
@@ -239,28 +245,54 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package auto constantOf(
         in imported!"snakebite.frontends.rules.value".Value value,
     ) {
-        import snakebite.frontends.rules.initials:
-            writeInitial, writeText, writeWord;
+        import snakebite.frontends.rules.initials: writeConstant;
         import snakebite.frontends.rules.layouts: factsOf;
 
         return _lookup.constant(
             factsOf(this, value.type),
-            (scope ubyte[] bytes) {
-                if (value.isInteger)
-                    writeWord(value.constant, bytes);
-                else if (value.isText)
-                    writeText(textAt(value.text), bytes);
-                else
-                    writeInitial(this, value.type, bytes);
-            },
+            (scope ubyte[] bytes) => writeConstant(this, value, bytes),
         );
     }
 
-    // The address of the text of the string constant `value`.
+    // The address of the text at `text`.
     package auto addressOfText(
-        in imported!"snakebite.frontends.rules.value".Value value,
+        in imported!"snakebite.frontends.syntax.numbers".TextIndex text,
     ) {
-        return _lookup.textAddress(value.text, textAt(value.text));
+        return _lookup.textAddress(text, textAt(text));
+    }
+
+    // Variables that are not in the frame of a function: see
+    // `DeclaredVariable`.
+
+    package VariableIndex addVariable(DeclaredVariable variable)
+        @safe nothrow pure
+    {
+        return _variables.put(variable);
+    }
+
+    package(snakebite.frontends) ref DeclaredVariable variableAt(
+        in VariableIndex index,
+    ) return @safe @nogc nothrow pure {
+        return _variables[index];
+    }
+
+    package auto variableIndices() const @safe @nogc nothrow pure {
+        return _variables.indices;
+    }
+
+    package auto staticData(
+        in imported!"snakebite.native.value".TypeFacts facts,
+    ) {
+        return _lookup.staticData(facts);
+    }
+
+    // What an instruction finds the storage of the variable at `index` with,
+    // for which the program has the storage `own` or none.
+    package auto addressOfStorage(
+        in VariableIndex index,
+        in imported!"snakebite.native.staticstore".Placed own,
+    ) {
+        return _lookup.addressOfStorage(this, _variables[index], own);
     }
 
     // Functions: see `DeclaredFunction`.
@@ -296,6 +328,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
+    }
+
+    // Where the names in the declaration of `variable` mean what they mean.
+    package Scope scopeOf(in DeclaredVariable variable) {
+        const syntax = _lookup.syntaxOf(variable.module_);
+        return Scope(syntax, variable.module_, variable.instance);
     }
 
     package(snakebite.frontends) Instance instance(in InstanceIndex index) const

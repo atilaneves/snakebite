@@ -9,7 +9,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, Template, Visibility;
+    Block, FunctionAttributes, Node, Qualifiers, Template, Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import std.typecons: Nullable;
 
@@ -37,6 +37,8 @@ package void members(ref Parser parser, in IsStatic isStatic) @safe {
     // Not `auto`, which is `const` here: it gets what is known.
     Template record = parser.template_(template_);
     const outerAttributes = parser.outerAttributes;
+    if (outerAttributes.qualifiers != Qualifiers.none)
+        parser.missing("a qualifier of a struct");
     parser.outerAttributes = outerAttributes.ofMembers;
     record.attributes.isStatic = isStatic;
     record.block = parser.addBlock(Block(start));
@@ -108,6 +110,7 @@ private void functionOrFields(
     import snakebite.frontends.syntax.functions:
         readAttributesOfMember, startsGroup;
     import snakebite.frontends.syntax.types: startsType;
+    import snakebite.frontends.syntax.variables: variables;
 
     const start = parser.token.start;
     // Not `auto`, which is `const` here: it can move.
@@ -136,6 +139,10 @@ private void functionOrFields(
     }
 
     head.typeStart = parser.token.start;
+    const isStatic = head.attributes.isStatic || head.attributes.isGshared
+        || parser.outerAttributes.isStatic || parser.outerAttributes.isGshared;
+    if (isStatic && parser.token.isName && parser.peek == Token.Kind.assign)
+        return variables(parser, node, head.attributes, start);
     const hasNoType =
         parser.token.isName && parser.peek == Token.Kind.parenOpen;
     if (!hasNoType) {
@@ -149,13 +156,18 @@ private void functionOrFields(
             parser.wholeType;
         const isFunction =
             parser.token.isName && parser.peek == Token.Kind.parenOpen;
+        if (!isFunction && isStatic && parser.token.isName) {
+            const typeStart = Nullable!uint(head.typeStart);
+            return variables(parser, node, head.attributes, start, typeStart);
+        }
         if (!isFunction) {
             const FunctionAttributes onlyQualified = {
                 qualifiers: head.attributes.qualifiers,
             };
-            // A field with `static` is a variable of the module.
+            const isInGroup =
+                parser.outerAttributes.qualifiers != Qualifiers.none;
             if (head.attributes != onlyQualified || declarationStart != start
-                    || parser.outerAttributes.isStatic)
+                    || isInGroup)
                 return missingInstead(parser, node, missingMember);
             if (head.typeStart == start)
                 return fieldsAfterType(parser, node, start);

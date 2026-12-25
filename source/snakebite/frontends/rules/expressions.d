@@ -20,6 +20,7 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, CastParts, isOfFunctions, Node, Operator;
+import std.typecons: nullable, Nullable;
 
 
 // Reads the expression at `node` and writes its code. The result is where the
@@ -81,12 +82,11 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
-                with_,
+                compound, if_, while_, do_, for_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -327,22 +327,40 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
+    import snakebite.frontends.rules.statements: qualifiersOfInferred;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     const parts = reading.parts!CastParts(node);
-    const type = typeAt(*reading.elaboration, reading.source, parts.type);
-    if (type.isNull)
+    const qualifiers = qualifiersOfInferred(reading.source, parts.type);
+    // `auto`: with no type in the text, the value gives it.
+    auto type = qualifiers.isNull
+        ? typeAt(*reading.elaboration, reading.source, parts.type)
+        : Nullable!Type.init;
+    if (type.isNull && qualifiers.isNull)
         return reading.invalid;
-    if (type.get.isAny(BasicType.void_)) {
+    if (!type.isNull && type.get.isAny(BasicType.void_)) {
         discarded(reading, parts.operand);
         return Value.init;
     }
     const value = anyOperand(reading, parts.operand);
     if (reading.isInvalid)
         return Value.init;
-    if (value.type == type.get) {
-        // `auto`: it gets what the rules know of the address.
-        auto same = value.reinterpreted(type.get);
-        same.isAddressUnknown = value.hasAddress;
+    // `cast()` takes each qualifier of the value itself away.
+    if (!qualifiers.isNull)
+        type = reading.elaboration
+            .qualified(value.type.unqualified, qualifiers.get).nullable;
+    // It is the same variable, if it is one: see `castExpIsLvalue` of dmd.
+    if (value.type.unqualified == type.get.unqualified) {
+        const converts = conversionOf(
+            *reading.elaboration,
+            value.type,
+            type.get,
+        ) != Match.none;
+        if (!converts)
+            reading.findings.isSafe = false;
+        // Not `auto`, which is `const` here: it gets the type.
+        Value same = value;
+        same.type = type.get;
         return same;
     }
     if (type.get.isAny(BasicType.bool_) && isPointerOrNull(reading, value))
@@ -360,7 +378,6 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, type.get.basic);
     result.type = type.get;
-    result.isAddressUnknown = value.hasAddress;
     result.hasAddress = false;
     return result;
 }

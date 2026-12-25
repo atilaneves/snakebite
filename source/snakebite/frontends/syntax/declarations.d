@@ -13,7 +13,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
-    Template, TypeKeyword;
+    StaticVariableParts, Template, TypeKeyword;
 import snakebite.frontends.syntax.templates:
     declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -31,9 +31,21 @@ package(snakebite.frontends) Validity parseDeclaration(
     parser.outerAttributes =
         attributesOf(parser, parser.declaration(index).group);
     parser.moveTo(start);
-    const node = parser.nextNode;
+    const first = parser.nextNode;
     moduleMember(parser);
-    parser.setNode(index, node);
+    if (parser.isInvalid)
+        return parser.validity;
+    // `int a, b;` is one text that gives a node to each of two declarations.
+    foreach (node; parser.nodesFrom(first)) {
+        // Not `auto`, which is `const` here: it goes over the declarations.
+        DeclarationIndex each = parser.declarationOf(nameAt(parser, node));
+        while (!each.isNone && parser.declaration(each).start != start)
+            each = parser.declaration(each).next;
+        // An attribute can be a name for the skimmer only.
+        if (each.isNone)
+            parser.missingAt(node);
+        parser.setNode(each, node);
+    }
     return parser.validity;
 }
 
@@ -108,18 +120,21 @@ package void moduleDeclaration(ref Parser parser) @safe {
     }
     if (parser.isInvalid)
         return;
-    const declaration = Declaration(
-        name: nameAt(parser, node),
-        start: start,
-        node: node,
-    );
-    parser.declare(declaration);
+    foreach (declared; parser.nodesFrom(node)) {
+        const declaration = Declaration(
+            name: nameAt(parser, declared),
+            start: start,
+            node: declared,
+        );
+        parser.declare(declaration);
+    }
 }
 
 
-// A declaration that gives a name to the module, as one node.
+// A declaration that gives a name to the module, as one node, or more for
+// `int a, b;`.
 private Read moduleMember(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.functions: functionDeclaration;
+    import snakebite.frontends.syntax.functions: functionOrVariables;
 
     const isKnown = knownDeclaration(parser);
     if (isKnown)
@@ -127,7 +142,7 @@ private Read moduleMember(ref Parser parser) @safe {
     if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
             || parser.token == Keyword.mixin_)
         parser.missingAtToken("this declaration");
-    return functionDeclaration(parser);
+    return functionOrVariables(parser);
 }
 
 
@@ -135,10 +150,17 @@ private Read moduleMember(ref Parser parser) @safe {
 private NameIndex nameAt(ref Parser parser, in NodeIndex node) @safe {
     if (parser.node(node).kind == Node.Kind.missing)
         parser.missingAt(node);
-    const nameNode = parser.node(node).kind == Node.Kind.enumConstant
-        ? parser.parts!EnumConstantParts(node).name
+    return parser.node(nameNodeOf(parser, node)).name;
+}
+
+
+private NodeIndex nameNodeOf(ref Parser parser, in NodeIndex node) @safe {
+    const kind = parser.node(node).kind;
+    if (kind == Node.Kind.enumConstant)
+        return parser.parts!EnumConstantParts(node).name;
+    return kind == Node.Kind.staticVariable
+        ? parser.parts!StaticVariableParts(node).name
         : parser.firstChild(node);
-    return parser.node(nameNode).name;
 }
 
 
@@ -175,8 +197,8 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 
 // One declaration of a template, of a function or of a struct.
 package void declaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: functionOrVariables;
     import snakebite.frontends.syntax.members: memberDeclaration;
-    import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     if (parser.isInMembers)
         return memberDeclaration(parser);
@@ -187,11 +209,7 @@ package void declaration(ref Parser parser) @safe {
     if (parser.accept(Token.Kind.semicolon) || commonDeclaration(parser))
         return;
 
-    parser.addMissing(
-        "this declaration in a template or a function",
-        parser.token.start,
-    );
-    parser.readWith!skipDeclaration;
+    functionOrVariables(parser);
 }
 
 

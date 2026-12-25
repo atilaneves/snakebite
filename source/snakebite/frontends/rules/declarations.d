@@ -29,7 +29,7 @@ package Meaning moduleDeclaration(Lookup)(
     const node = scope_.declaration(index).node;
     const kind = scope_.node(node).kind;
     final switch (kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, aggregate:
+        case alias_, enumConstant, template_, aggregate, staticVariable:
             return declared(elaboration, scope_, node);
         case enumType:
             return declaredEnum(elaboration, scope_, node);
@@ -38,16 +38,14 @@ package Meaning moduleDeclaration(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                with_,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                namedArgument,
-                typeof_, vector, is_, traits, enumMember, field,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                functionLiteral, foreachForm, variableRecord, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                return_, comma, assign, with_, conditional, andAnd, orOr,
+                binary, unary, not, prefixStep, postfixStep, cast_, call,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, qualified, pointer, namedArgument, typeof_,
+                vector, is_, traits, enumMember, field, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -63,6 +61,7 @@ private Meaning declared(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: aggregateType;
     import snakebite.frontends.rules.enums: declaredEnum = enumType;
+    import snakebite.frontends.rules.variables: declaredVariable;
     import std.conv: text;
 
     const kind = scope_.node(node).kind;
@@ -86,6 +85,8 @@ private Meaning declared(Lookup)(
             return declaredEnum(elaboration, scope_, node);
         case aggregate:
             return aggregateType(elaboration, scope_, node);
+        case staticVariable:
+            return declaredVariable(elaboration, scope_, node);
         case enumConstant: {
             const parts = scope_.parts!EnumConstantParts(node);
             return constantMeaning(
@@ -98,14 +99,14 @@ private Meaning declared(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, namedArgument, with_, missing,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, return_, comma, assign, conditional, andAnd, orOr, binary,
-                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                functionLiteral, foreachForm, variableRecord, namedArgument,
+                with_, missing, variable, uninitialized, compound, expression,
+                if_, while_, do_, for_, return_, comma, assign, conditional,
+                andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
+                cast_, call, addressOf, dereference, moduleScope, dot, instance,
+                index, slice, arrayLiteral, qualified, pointer, typeof_, vector,
+                is_, traits, enumMember, field, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -221,6 +222,7 @@ package bool declareOne(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.variables: isValidVariable;
     import std.conv: text;
 
     const item = scope_.node(node);
@@ -238,6 +240,12 @@ package bool declareOne(Lookup)(
                 && isValidAggregate(
                     elaboration,
                     elaboration.meaningIn(scope_, item.memberSlot).type,
+                );
+        case staticVariable:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && isValidVariable(
+                    elaboration,
+                    elaboration.meaningIn(scope_, item.memberSlot).variable,
                 );
         // The rules read the fields before.
         case field:
@@ -269,15 +277,13 @@ package bool declareOne(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                with_,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                namedArgument,
-                typeof_, vector, is_, traits, enumMember,
-                templateParameter, assert_:
+                functionLiteral, foreachForm, variableRecord, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                return_, comma, assign, with_, conditional, andAnd, orOr,
+                binary, unary, not, prefixStep, postfixStep, cast_, call,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, qualified, pointer, namedArgument, typeof_,
+                vector, is_, traits, enumMember, templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

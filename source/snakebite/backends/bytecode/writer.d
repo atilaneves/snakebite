@@ -660,6 +660,16 @@ package(snakebite) struct CodeWriter {
         emit(&opConstant, destination, addConstant(address), size_t.sizeof);
     }
 
+    // Writes the address of the storage that the present thread has of a
+    // thread-local variable to the frame at `destination`. `descriptor` is the
+    // address of the `TlsDescriptor` of the variable.
+    package(snakebite) void loadThreadAddress(
+        in size_t destination,
+        in Address descriptor,
+    ) {
+        emit(&opTlsAddress, destination, descriptor, size_t.sizeof);
+    }
+
     // Writes the address of the element `index` of the slice at `array`, whose
     // elements have `stride` bytes, to the frame at `destination`.
     package(snakebite) void loadElementAddress(

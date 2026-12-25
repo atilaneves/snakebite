@@ -7,8 +7,8 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
+import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.expressions: converted, expression;
-import snakebite.frontends.rules.elaboration: Local;
 import snakebite.frontends.rules.lifetimes: begin, construct, endExpression,
     endScope, hasLifetime, isReturnedVariable, leave;
 import snakebite.frontends.rules.meanings: Meaning;
@@ -133,7 +133,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case staticIf:
             return staticIfStatement(reading, node);
         case alias_, enumConstant, enumType, importedName, template_, aggregate,
-                staticAssert:
+                staticVariable, staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
@@ -175,12 +175,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
                 otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, functionLiteral, foreachForm, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                namedArgument,
-                enumMember, field, templateParameter, aliasAssign,
-                staticForeach:
+                templateRecord, functionLiteral, foreachForm, variableRecord,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, qualified, pointer, typeof_, vector, is_,
+                traits, namedArgument, enumMember, field, templateParameter,
+                aliasAssign, staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
 }
@@ -267,7 +266,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
 
     const parts = reading.parts!VariableParts(node);
     // D takes the type of the value when the text has no type.
-    const qualifiers = qualifiersOfInferred(reading, parts.type);
+    const qualifiers = qualifiersOfInferred(reading.source, parts.type);
     const isInferred = !qualifiers.isNull;
     // `auto`: a value gives it a type.
     auto type = isInferred
@@ -309,7 +308,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(node);
     if (isInitial) {
         if (item.kind != Node.Kind.uninitialized
-                && !hasInitial(reading, type)) {
+                && !hasInitial(*reading.elaboration, type)) {
             reading.invalid;
             return;
         }
@@ -376,23 +375,23 @@ private Value bracedValue(Reading)(
 
 // The qualifiers at `node` of a variable that has no type in the text, or null
 // when it has one.
-private Nullable!Qualifiers qualifiersOfInferred(Reading)(
-    ref Reading reading,
+package Nullable!Qualifiers qualifiersOfInferred(
+    in Scope scope_,
     in NodeIndex node,
-) {
+) @safe {
     import std.typecons: nullable;
 
-    const item = reading.node(node);
+    const item = scope_.node(node);
     if (item.kind == Node.Kind.absent)
         return Qualifiers.none.nullable;
     if (item.kind != Node.Kind.qualified)
         return Nullable!Qualifiers.init;
     const inner =
-        qualifiersOfInferred(reading, reading.firstChild(node));
+        qualifiersOfInferred(scope_, scope_.firstChild(node));
     if (inner.isNull)
         return inner;
     if (inner.get != Qualifiers.none)
-        reading.notImplemented(node, "a variable with two qualifiers");
+        scope_.notImplemented(node, "a variable with two qualifiers");
     return item.qualifiers.nullable;
 }
 
@@ -410,14 +409,17 @@ private Type typeOfVariable(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // Whether a variable of `type` can have no value in the text.
-private bool hasInitial(Reading)(ref Reading reading, in Type type) {
+package bool hasInitial(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
     import snakebite.frontends.rules.aggregates: hasDefault;
     import snakebite.frontends.rules.layouts: innermost;
     import snakebite.frontends.rules.typetable: isAggregate;
 
-    const inner = innermost(reading.elaboration.types, type);
-    return !reading.elaboration.kindOf(inner).isAggregate
-        || hasDefault(*reading.elaboration, inner);
+    const inner = innermost(elaboration.types, type);
+    return !elaboration.kindOf(inner).isAggregate
+        || hasDefault(elaboration, inner);
 }
 
 

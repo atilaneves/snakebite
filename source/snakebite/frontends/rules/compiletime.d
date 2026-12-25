@@ -134,12 +134,12 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             elaboration.stopAt(scope_, node);
 
         case parameter, plainName, absent, break_, continue_, typeKeyword,
-                templateRecord, importedName, foreachForm, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                with_,
-                return_, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                templateRecord, importedName, foreachForm, variableRecord,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, with_, return_, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -179,6 +179,7 @@ package Meaning oneMeaningOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: ofLocal;
+    import snakebite.frontends.rules.variables: ofVariable;
 
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
@@ -188,6 +189,8 @@ package Meaning oneMeaningOf(Lookup)(
             node,
             "a value at compile time that a function gives",
         );
+    if (meaning.isVariable)
+        return ofVariable(elaboration, scope_, meaning.variable, node);
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
         : meaning;
@@ -430,6 +433,8 @@ private Meaning typeOf(Lookup)(
             return Meaning(functionType(elaboration, scope_, node));
         case local:
             return Meaning(elaboration.locals[meaning.local].type);
+        case variable:
+            return Meaning(elaboration.variableAt(meaning.variable).type);
         case runtime:
             return Meaning(meaning.runtimeType);
         case field: {
