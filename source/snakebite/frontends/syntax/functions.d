@@ -9,7 +9,7 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, PassedAs, Qualifiers, Template;
+    Block, FunctionAttributes, Node, PassedAs, Template;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
@@ -20,6 +20,8 @@ import snakebite.frontends.syntax.token: Keyword, Token;
 // body, which is only passed over. `node` is the node that the declaration is
 // to get, and it is the next one.
 package void functionDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionAttributes attributes;
@@ -30,7 +32,10 @@ package void functionDeclaration(ref Parser parser) @safe {
     if (hasType) {
         if (!startsDeclaration(parser))
             return parser.fail;
-        stopAtLoneQualifier(parser);
+        // It qualifies the function and not its type, and only a member can have
+        // one. dmd refuses a template with it only when something uses it.
+        if (hasBareQualifier(parser))
+            parser.missing("a qualifier of a function");
         // The parameters are after the type, and it can use them.
         const type = parser.nextNode;
         parser.wholeType;
@@ -57,19 +62,6 @@ package void functionDeclaration(ref Parser parser) @safe {
     }
     functionAfterName(parser, nameNode, attributes, hasType, typeStart);
     parser.close(node);
-}
-
-
-// Stops at a function whose type is only a qualifier, as `const f() {}`.
-private void stopAtLoneQualifier(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.types: qualifierOf;
-
-    // `auto`: `next` moves it.
-    auto lexer = parser.lexerAfterToken;
-    const isLone = qualifierOf(parser.token) != Qualifiers.none
-        && lexer.next.isName && lexer.next == Token.Kind.parenOpen;
-    if (isLone)
-        parser.missing("a function whose type is only a qualifier");
 }
 
 
@@ -227,7 +219,10 @@ private bool readAttribute(
         return readNamedAttribute(parser, attributes);
     if (!parser.token.isKeyword)
         return false;
-    if (place == Place.after && isOnlyBefore(parser.token))
+    const isElsewhere = place == Place.after
+        ? isOnlyBefore(parser.token)
+        : parser.token == Keyword.return_;
+    if (isElsewhere)
         return false;
     with (Keyword) switch (parser.token.keyword) {
         case pure_:

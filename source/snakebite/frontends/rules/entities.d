@@ -495,7 +495,7 @@ private Value element(Reading)(
     auto slice = isSlice
         ? keptBefore(reading, array, indexNode)
         : sliceOfArray(reading, array, node);
-    const index = boundAt(reading, slice, indexNode);
+    const index = boundAt(reading, lengthOf(reading, array, slice), indexNode);
     if (reading.isInvalid)
         return Value.init;
     // It is an error only where dmd folds the constants of the expression.
@@ -523,22 +523,40 @@ private Value element(Reading)(
 }
 
 
-// The value at `node` as an index of `slice` or as a bound of a part of it.
-private Value boundAt(Reading)(
+// The number of elements of `array`, whose elements `slice` has.
+private Value lengthOf(Reading)(
     ref Reading reading,
+    in Value array,
     in Value slice,
-    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.expressions: converted;
     import snakebite.native.value: arrayLengthOffset;
 
-    const outer = reading.dollar;
-    // `auto`: `$` cannot be assigned to.
-    auto length = Value.ofPlace(
+    const isSlice = reading.elaboration.kindOf(array.type)
+        == TypeTable.Kind.dynamicArray;
+    if (!isSlice)
+        return Value.ofConstant(
+            reading.elaboration.lengthOf(array.type),
+            BasicType.ulong_,
+        );
+    const length = Value.ofPlace(
         CodeWriter.placeAfter(reading.placeOf(slice), arrayLengthOffset),
         BasicType.ulong_,
     );
-    reading.dollar = length.withStorageOf(slice);
+    return length.withStorageOf(slice);
+}
+
+
+// The value at `node` as an index of an array with `length` elements or as a
+// bound of a part of it.
+private Value boundAt(Reading)(
+    ref Reading reading,
+    in Value length,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.expressions: converted;
+
+    const outer = reading.dollar;
+    reading.dollar = length;
     const bound = reading.settled(
         converted(reading, node, Type(BasicType.ulong_)),
     );
@@ -624,11 +642,12 @@ private Entity sliced(Reading)(ref Reading reading, in NodeIndex node) {
         return Entity(whole);
 
     const slice = keptBefore(reading, whole, parts);
-    const first = boundAt(reading, slice, parts.first);
+    const length = lengthOf(reading, array, slice);
+    const first = boundAt(reading, length, parts.first);
     const kept = reading.node(parts.end).assigns
         ? reading.owned(first)
         : first;
-    const end = boundAt(reading, slice, parts.end);
+    const end = boundAt(reading, length, parts.end);
     if (reading.isInvalid)
         return Entity(Value.init);
     return Entity(part(reading, slice, kept, end, node));

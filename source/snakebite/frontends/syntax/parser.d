@@ -499,10 +499,19 @@ package(snakebite.frontends) struct Parser {
             case assert_: return assertStatement;
             case true_, false_, cast_, is_, null_, __traits_, ref_:
                 return expressionStatement;
-            case alias_, enum_, import_, template_, static_, struct_, union_:
+            case import_:
+                if (peek == Token.Kind.parenOpen)
+                    missing("an `import` expression");
                 return declarationIn(place);
-            case auto_, const_, immutable_, inout_, shared_, typeof_:
+            case alias_, enum_, template_, static_, struct_, union_:
+                return declarationIn(place);
+            case auto_, const_, immutable_, inout_, shared_:
                 return variablesIn(place);
+            // `typeof(a);` is an expression with no effect.
+            case typeof_:
+                return startsVariable
+                    ? variablesIn(place)
+                    : expressionStatement;
             // No statement starts with these.
             case else_, in_: return fail;
             default:
@@ -573,14 +582,16 @@ package(snakebite.frontends) struct Parser {
             _nodes.close(compound);
     }
 
-    // Whether the name at the position is the start of a type and the name of
-    // a variable follows that type.
+    // Whether the name or the `typeof` at the position is the start of a type
+    // and the name of a variable follows that type.
     private bool startsVariable() {
         // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;
+        const isTypeof = token == Keyword.typeof_
+            && lexer.next == Token.Kind.parenOpen && lexer.skipGroup;
         const isName = token.isName
             || (token == Token.Kind.dot && lexer.next.isName);
-        if (!isName)
+        if (!isName && !isTypeof)
             return false;
         // `auto`: as `lexer`.
         auto next = lexer.next;
@@ -1032,6 +1043,12 @@ package(snakebite.frontends) struct Parser {
             fail;
     }
 
+    // The nodes from `first` on are an expression, not a type.
+    private void noteExpression(in NodeIndex first) {
+        if (first == _typeStart)
+            _typeStart = NodeIndex.init;
+    }
+
     // The nodes from `first` on are a type, not an expression.
     private void noteType(in NodeIndex first) {
         if (first != _typeStart)
@@ -1123,6 +1140,7 @@ package(snakebite.frontends) struct Parser {
                         _nodes.startLate(first, Node.ofKind(Node.Kind.call));
                     arguments;
                     _nodes.endLate(call);
+                    noteExpression(first);
                     break;
                 case dot:
                     dotSuffix(this, first);
@@ -1156,6 +1174,7 @@ package(snakebite.frontends) struct Parser {
         );
         advance;
         _nodes.endLate(step);
+        noteExpression(first);
     }
 
     private void arguments() {
@@ -1288,6 +1307,10 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.parenClose);
         if (_isType && token == Token.Kind.parenOpen)
             missing("a call of a type in parentheses");
+        const isStep = token == Token.Kind.increment
+            || token == Token.Kind.decrement;
+        if (_isType && isStep)
+            missing("a `++` or a `--` after a type");
         if (_isType && token != Token.Kind.dot)
             return fail;
         if (isInvalid)

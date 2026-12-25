@@ -137,6 +137,7 @@ package Meaning functionMeaning(Lookup)(
     const numOuter = elaboration.locals.length;
     scope(exit) elaboration.locals.truncate(numOuter);
     const first = elaboration.parameters.length;
+    bool hasInoutParameter;
     foreach (node; scope_.calledWith(
         elaboration.instance(instance).template_,
     )) {
@@ -158,6 +159,8 @@ package Meaning functionMeaning(Lookup)(
                 : factsOf(elaboration.types, parameter.get.type);
             parameter.get.offset = result.frame.reserve(facts);
         }
+        hasInoutParameter = hasInoutParameter
+            || elaboration.hasInout(parameter.get.type);
         elaboration.parameters.put(parameter.get);
         bindParameter(elaboration, scope_, parameter.get);
     }
@@ -171,6 +174,9 @@ package Meaning functionMeaning(Lookup)(
                 && !elaboration.isOfFunctions(type.get))
             result.notRunnable = template_.type;
         result.findings.returnType = type;
+        // Nothing says what the `inout` stands for then.
+        if (elaboration.hasInout(type.get) && !hasInoutParameter)
+            return Meaning.invalid;
     } else if (attributes.isRef)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
