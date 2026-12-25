@@ -18,9 +18,27 @@ import std.typecons: nullable, Nullable;
 // An argument of a template.
 package struct Argument {
     package Meaning meaning;
-    // Whether it stands for each argument that a parameter with no
-    // specialisation can have. D compares two templates with such arguments.
-    package bool isAny;
+    package Kind kind;
+
+    // D compares two templates with arguments that stand for all those that a
+    // parameter can have.
+    package enum Kind : ubyte {
+        // An argument in the source, or one that `meaning` stands for.
+        one,
+        // Each argument that a parameter with no specialisation can have.
+        any,
+        // Each argument that a parameter with a specialisation can have.
+        // `meaning` does not say which.
+        special,
+    }
+
+    private bool isAny() const @safe @nogc nothrow pure {
+        return kind == Kind.any;
+    }
+
+    private bool isSpecial() const @safe @nogc nothrow pure {
+        return kind == Kind.special;
+    }
 }
 
 
@@ -134,6 +152,8 @@ private Match typeMatch(Lookup)(
     }
     if (argument.isAny)
         return Match.none;
+    if (argument.isSpecial)
+        stopAtOrder(scope_, special);
     if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
         scope_.notImplemented(special, "a test of the type of a function");
     const match = specialised(elaboration, parameters, special, type);
@@ -147,6 +167,15 @@ private Match typeMatch(Lookup)(
     else if (known != argument.meaning && isDependent(parameters, slot))
         return Match.none;
     return match;
+}
+
+
+// Stops where D compares the specialisation at `node` with another one.
+private noreturn stopAtOrder(in Scope scope_, in NodeIndex node) @safe {
+    scope_.notImplemented(
+        node,
+        "the order of two templates with such a specialisation",
+    );
 }
 
 
@@ -336,7 +365,7 @@ private Match aliasMatchOf(Lookup)(
     in Argument argument,
 ) {
     // An enum is a symbol for D, and it takes a struct as a type.
-    if (!argument.meaning.isType || argument.isAny)
+    if (!argument.meaning.isType || argument.kind != Argument.Kind.one)
         return Match.exact;
     final switch (elaboration.kindOf(argument.meaning.type))
             with (TypeTable.Kind) {

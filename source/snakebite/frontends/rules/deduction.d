@@ -601,8 +601,10 @@ package bool matchesInstance(Lookup)(
                 elaboration.bind(scope_, slot, items);
             return known == Meaning.open || known == items;
         }
+        // dmd takes a pattern with more arguments than the template has
+        // parameters, but an empty sequence is no argument.
         if (i >= numArguments)
-            return true;
+            return i >= elaboration.templateOf(index).numParameters;
         const argument = elaboration.heldFrom(first)[i];
         if (!matchesArgument(elaboration, parameters, pattern, argument))
             return false;

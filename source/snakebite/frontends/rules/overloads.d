@@ -27,8 +27,9 @@ package struct Arguments {
     // How many arguments the call has that follows them, or null when none
     // does. The elaboration holds one more item before those arguments.
     package Nullable!uint numCalled;
-    // A bit for each argument: see `Argument.isAny`.
+    // A bit for each argument: see `Argument.Kind`.
     private ulong _any;
+    private ulong _special;
 
     // The argument `index` of the call.
     private Meaning calledAt(Lookup)(
@@ -45,7 +46,12 @@ package struct Arguments {
         in uint index,
     ) const {
         const isAny = index < maxNumAny && (_any >> index & 1) != 0;
-        return Argument(elaboration.heldFrom(first)[index], isAny);
+        const isSpecial = index < maxNumAny && (_special >> index & 1) != 0;
+        const kind = isAny ? Argument.Kind.any : Argument.Kind.one;
+        return Argument(
+            elaboration.heldFrom(first)[index],
+            isSpecial ? Argument.Kind.special : kind,
+        );
     }
 }
 
@@ -540,12 +546,8 @@ private Match asSpecial(Lookup)(
     scope held = elaboration.startHolding;
     const first = held.first;
     const own = newInstance(elaboration, symbol, set, scope_, template_);
-    const any = holdAny(elaboration, elaboration.scopeOf(own), template_);
-    const Arguments arguments = {
-        first: first,
-        numArguments: elaboration.numHeld - first,
-        _any: any,
-    };
+    const arguments =
+        holdAny(elaboration, elaboration.scopeOf(own), template_);
 
     checkDefaults(scope_, other, arguments.numArguments);
     const taker = newInstance(elaboration, symbol, set, scope_, other);
@@ -599,8 +601,8 @@ private void checkDefaults(
 
 // Holds the arguments that stand for all those that the template `template_`,
 // whose instance `scope_` is in, can have: the specialisation of a parameter,
-// or one that stands for any. Returns the bits for `Arguments.any`.
-private ulong holdAny(Lookup)(
+// or one that stands for any.
+private Arguments holdAny(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in TemplateIndex template_,
@@ -619,7 +621,8 @@ private ulong holdAny(Lookup)(
         elaboration.bind(scope_, slot, own);
     }
 
-    ulong any;
+    // `auto`: it gets a bit for each parameter.
+    auto result = Arguments(elaboration.numHeld);
     uint numDone;
     foreach (node; parameters.nodes.save) {
         const use = scope_.node(node).parameterUse;
@@ -628,17 +631,22 @@ private ulong holdAny(Lookup)(
             break;
         const parts = scope_.parts!TemplateParameterParts(node);
         if (scope_.isAbsent(parts.specialisation)) {
-            any |= 1UL << numDone;
+            result._any |= 1UL << numDone;
             elaboration.hold(
                 anyFor(elaboration, parameters, node, use.kind, plain),
             );
-        } else
+        } else if (isReadable(parameters, parts.specialisation))
             elaboration.hold(
-                special(elaboration, parameters, parts.specialisation),
+                special(elaboration, scope_, parts.specialisation),
             );
+        else {
+            result._special |= 1UL << numDone;
+            elaboration.hold(plain);
+        }
         ++numDone;
     }
-    return any;
+    result.numArguments = numDone;
+    return result;
 }
 
 
@@ -673,40 +681,45 @@ private Meaning anyFor(Lookup)(
 }
 
 
+// Whether the rules can read the specialisation at `node` of a parameter as a
+// type when the parameters in it stand for any type.
+private bool isReadable(in Parameters parameters, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    if (!parameters.areIn(node))
+        return true;
+    foreach (item; parameters.scope_.tree(node))
+        final switch (item.kind) with (Node.Kind) {
+            case basicType, qualified, pointer, slice, index, slot, name,
+                    moduleScope, integer, absent:
+                break;
+            case parameter, boolean, break_, continue_, plainName, null_,
+                    otherLiteral, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName,
+                    functionLiteral, foreachForm, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_,
+                    for_, return_, comma, assign, conditional, andAnd, orOr,
+                    binary, unary, not, prefixStep, postfixStep, cast_,
+                    call, addressOf, dereference, dot, instance,
+                    arrayLiteral, typeof_, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
+                return false;
+        }
+    return true;
+}
+
+
 // What the specialisation at `node` of a parameter means, where the parameters
 // in it stand for any type.
 private Meaning special(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Parameters parameters,
+    in Scope scope_,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: oneMeaningOf;
 
-    const scope_ = parameters.scope_;
-    if (parameters.areIn(node))
-        foreach (item; scope_.tree(node))
-            final switch (item.kind) with (Node.Kind) {
-                case basicType, qualified, pointer, slice, index, slot, name,
-                        moduleScope, integer, absent:
-                    break;
-                case parameter, boolean, break_, continue_, plainName, null_,
-                        otherLiteral, string_, dollar, obsoleteType,
-                        typeKeyword, templateRecord, importedName,
-                        functionLiteral, foreachForm, missing, variable,
-                        uninitialized, compound, expression, if_, while_, do_,
-                        for_, return_, comma, assign, conditional, andAnd, orOr,
-                        binary, unary, not, prefixStep, postfixStep, cast_,
-                        call, addressOf, dereference, dot, instance,
-                        arrayLiteral, typeof_, vector, is_, traits, alias_,
-                        enumConstant, enumType, enumMember, aggregate, field,
-                        template_, templateParameter, aliasAssign, staticIf,
-                        staticForeach, staticAssert, assert_:
-                    scope_.notImplemented(
-                        node,
-                        "the order of two templates with such a"
-                            ~ " specialisation",
-                    );
-            }
     const meaning = oneMeaningOf(elaboration, scope_, node);
     if (!meaning.isValid)
         scope_.notImplemented(node, "a specialisation that is not valid");
