@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.aggregates:
-    Aggregate, declares, demandFields, hasCopyConstructor, hasFixedField, readFields;
+    Aggregate, declares, demandFields, hasCopyConstructor, hasFixedField,
+    readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;

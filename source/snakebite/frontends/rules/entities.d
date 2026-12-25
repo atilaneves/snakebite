@@ -72,8 +72,9 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
             goto case;
         }
         case name, slot, moduleScope, null_, otherLiteral, string_,
-                functionLiteral, missing, arrayLiteral, is_, traits,
-                basicType, obsoleteType, qualified, pointer, typeof_, vector, namedArgument:
+                functionLiteral, missing, arrayLiteral, is_, traits, basicType,
+                obsoleteType, qualified, pointer, typeof_, vector,
+                namedArgument:
         // The meaning at compile time stops at each of these.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, with_, plainName,

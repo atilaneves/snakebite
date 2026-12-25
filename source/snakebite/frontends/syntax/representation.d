@@ -487,16 +487,17 @@ package(snakebite.frontends) struct Node {
             case binary, unary, conditional, cast_, andAnd, orOr, not:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_, otherLiteral, string_, dollar,
-                    obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, foreachForm, namedArgument, with_, missing, variable,
-                    uninitialized, compound, expression, if_, while_, do_, for_,
-                    return_, comma, assign, prefixStep, postfixStep, call,
-                    addressOf, dereference, moduleScope, dot, instance, index,
-                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                    is_, traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    continue_, slot, plainName, null_, otherLiteral, string_,
+                    dollar, obsoleteType, typeKeyword, templateRecord,
+                    importedName, functionLiteral, foreachForm, namedArgument,
+                    with_, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, return_, comma, assign,
+                    prefixStep, postfixStep, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, typeof_, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -527,16 +528,17 @@ package(snakebite.frontends) struct Node {
             case is_:
                 return ConditionForm.is_;
             case basicType, name, parameter, integer, absent, break_, continue_,
-                    slot, plainName, null_, otherLiteral, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, namedArgument, with_, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, return_, comma, assign,
-                    binary, unary, prefixStep, postfixStep, cast_, call,
-                    addressOf, dereference, moduleScope, dot, instance, index,
-                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
-                    traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    slot, plainName, null_, otherLiteral, string_, dollar,
+                    obsoleteType, typeKeyword, templateRecord, importedName,
+                    functionLiteral, foreachForm, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, return_, comma, assign, binary, unary,
+                    prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, index, slice,
+                    arrayLiteral, qualified, pointer, typeof_, vector, traits,
+                    alias_, enumConstant, enumType, enumMember, aggregate,
+                    field, template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -592,15 +594,15 @@ package(snakebite.frontends) struct Node {
                     field, enumType:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_, otherLiteral, string_, dollar,
-                    obsoleteType, typeKeyword, templateRecord, functionLiteral,
-                    foreachForm, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, return_, comma, assign,
-                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                    postfixStep, cast_, call, addressOf, dereference,
-                    moduleScope, dot, instance, index, slice, arrayLiteral,
-                    qualified, pointer, typeof_, vector, is_, traits,
-                    enumMember, namedArgument, with_, templateParameter,
+                    continue_, slot, plainName, null_, otherLiteral, string_,
+                    dollar, obsoleteType, typeKeyword, templateRecord,
+                    functionLiteral, foreachForm, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    return_, comma, assign, conditional, andAnd, orOr, binary,
+                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, index, slice,
+                    arrayLiteral, qualified, pointer, typeof_, vector, is_,
+                    traits, enumMember, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }

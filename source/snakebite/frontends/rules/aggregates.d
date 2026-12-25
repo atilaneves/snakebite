@@ -601,7 +601,10 @@ private bool hasValidFields(Lookup)(
         }
         // Such as `__ctor`.
         if (elaboration.isReserved(name))
-            scope_.notImplemented(field.node, "a field with a name that D reserves");
+            scope_.notImplemented(
+                field.node,
+                "a field with a name that D reserves",
+            );
         // Nothing else that the aggregate declares can have the name.
         const slot = scope_.node(field.node).memberSlot;
         const meaning = elaboration.meaningIn(scope_, slot);
