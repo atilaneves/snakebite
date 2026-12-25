@@ -256,16 +256,16 @@ private Meaning memberOfBlock(Lookup)(
     in uint numSlots,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.declarations: argumentAliasOf;
 
     readBlock(elaboration, scope_, numSlots);
     const index = elaboration.instance(scope_.instance).template_;
-    const argumentAlias = argumentAliasOf(scope_, index);
-    if (!argumentAlias.isNone)
-        return meaningOf(elaboration, scope_, argumentAlias);
+    const template_ = scope_.template_(index);
+    // dmd makes no instance then: it reads no other declaration in the block,
+    // so an error in one is no error of the program.
+    if (!template_.argumentAlias.isNone)
+        return meaningOf(elaboration, scope_, template_.argumentAlias);
     if (!declaresBlock(elaboration, scope_))
         return Meaning.invalid;
-    const template_ = scope_.template_(index);
     const slot = template_.eponymousSlot;
     const member = slot.isNone
         ? Meaning.unset

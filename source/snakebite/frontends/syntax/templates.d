@@ -19,6 +19,7 @@ package(snakebite.frontends) Validity parseTemplateBody(
     ref Parser parser,
     in TemplateIndex template_,
 ) @safe {
+    import snakebite.frontends.syntax.argumentalias: argumentAliasOf;
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
 
     parser.moveIntoTemplate(template_);
@@ -29,6 +30,11 @@ package(snakebite.frontends) Validity parseTemplateBody(
     parser.close(body_);
 
     finish(parser, body_);
+    if (!parser.isInvalid)
+        parser.setArgumentAlias(
+            template_,
+            argumentAliasOf(parser.syntax, template_),
+        );
     parser.moveIntoTemplate(TemplateIndex.init);
     return parser.validity;
 }

@@ -800,6 +800,10 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) uint numSlots;
     // The slot of the member that has the name of the template, or none.
     package(snakebite.frontends) MemberSlot eponymousSlot;
+    // The value of the member that has the name of the template, when it is
+    // only another name of the one parameter, as in
+    // `template A(T) { alias A = T; }`, or none.
+    package(snakebite.frontends) NodeIndex argumentAlias;
     // Its names in `Representation`.
     private uint _firstName;
     private uint _numNames;
@@ -1097,6 +1101,12 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         _templates[index] = template_;
+    }
+
+    package void setArgumentAlias(in TemplateIndex index, in NodeIndex value)
+        @safe @nogc nothrow pure
+    {
+        _templates[index].argumentAlias = value;
     }
 
     package(snakebite.frontends) uint numTemplates() const
