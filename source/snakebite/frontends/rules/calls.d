@@ -38,6 +38,8 @@ private struct Callee {
 
 // The value of a pointer to a function.
 private struct FunctionPointer {
+    // `functionOfType` of `type`.
+    private FunctionIndex function_;
     // The type of the function.
     private Type type;
     // Where the frame has the pointer.
@@ -331,10 +333,12 @@ private Callee calledValue(Reading)(
         reading.notImplemented(node, "a call of a value");
     const type = elaboration.nextOf(value.type);
     checkParts(reading, node, type);
+    const function_ = functionOfType(*elaboration, reading.source, type);
+    // The arguments cannot change it.
+    const place = reading.owned(value).place;
     Callee result = {
-        meaning: Meaning(functionOfType(*elaboration, reading.source, type)),
-        // The arguments cannot change it.
-        pointer: FunctionPointer(type, reading.owned(value).place).nullable,
+        meaning: Meaning(function_),
+        pointer: FunctionPointer(function_, type, place).nullable,
     };
     return result;
 }
@@ -771,7 +775,6 @@ private Value callOf(Reading)(
             reading,
             node,
             callee.pointer.get,
-            meaning.function_,
             firstCalled,
         );
     if (meaning.isType || meaning.isSequence || meaning.isValue)
@@ -909,18 +912,16 @@ private Value invoked(Reading)(
 }
 
 
-// The value of a call through `pointer`.
-// `index` is `functionOfType`. The arguments are as for `callOf`.
+// The value of a call through `pointer`. The arguments are as for `callOf`.
 private Value invokedThrough(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in FunctionPointer pointer,
-    in FunctionIndex index,
     in uint firstCalled,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const function_ = elaboration.functionAt(index);
+    const function_ = elaboration.functionAt(pointer.function_);
     const numGiven = elaboration.callArguments.length - firstCalled;
     if (numGiven != function_.numParameters)
         return reading.invalid;
@@ -932,28 +933,13 @@ private Value invokedThrough(Reading)(
     if (!function_.findings.isNothrow)
         reading.addThrow;
     const type = function_.returnType;
-    const place = writeCall(
-        reading,
-        function_,
-        type,
-        firstCalled,
-        PointerCall(index, pointer.type, pointer.place).nullable,
-    );
+    const through = Nullable!FunctionPointer(pointer);
+    const place = writeCall(reading, function_, type, firstCalled, through);
     if (type.isAny(BasicType.void_))
         return Value.init;
     const result = Value.ofNew(place, type);
     addUnowned(reading, result, node);
     return result;
-}
-
-
-// A call through a pointer to a function.
-private struct PointerCall {
-    // `functionOfType` of the type of the function.
-    private FunctionIndex function_;
-    private Type type;
-    // Where the frame has the pointer.
-    private size_t pointer;
 }
 
 
@@ -1075,7 +1061,7 @@ private size_t writeCall(Reading)(
     ref const(DeclaredFunction) function_,
     in Type type,
     in uint firstCalled,
-    in Nullable!PointerCall through = Nullable!PointerCall.init,
+    in Nullable!FunctionPointer through = Nullable!FunctionPointer.init,
 ) {
     static if (!Reading.hasCode)
         return 0;
@@ -1110,7 +1096,7 @@ private size_t writeCall(Reading)(
         if (!through.isNull) {
             // `auto`: the code that is written keeps it.
             auto site = CallSite.indirect(
-                through.get.pointer,
+                through.get.place,
                 arguments,
                 arguments,
                 facts.size,
