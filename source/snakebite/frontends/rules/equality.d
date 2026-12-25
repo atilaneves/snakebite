@@ -26,8 +26,15 @@ package Value comparisonOfOthers(Reading)(
     const operator = reading.node(node).operator;
     const isIdentity =
         operator == Operator.identical || operator == Operator.notIdentical;
-    if (!isIdentity && operator != Operator.equal
-            && operator != Operator.notEqual)
+    const isOrder = !isIdentity && operator != Operator.equal
+        && operator != Operator.notEqual;
+    static if (!Reading.hasCode) {
+        import snakebite.frontends.rules.operators: typedOnly;
+
+        if (canCompare(reading, operands, isOrder))
+            return typedOnly(reading, Type(BasicType.bool_));
+    }
+    if (isOrder)
         reading.notImplemented(node, "an order of values that are no numbers");
     if (!isIdentity && operands.left.isText && operands.right.isText
             && operands.left.type == operands.right.type) {
@@ -47,6 +54,48 @@ package Value comparisonOfOthers(Reading)(
     if (operator == Operator.notEqual || operator == Operator.notIdentical)
         reading.reduceToNot(place, bool.sizeof);
     return Value.ofPlace(place, BasicType.bool_);
+}
+
+
+// Whether D compares the operands with no code of the program: both are arrays
+// of numbers or characters, or enums of such arrays or of floating point
+// numbers. False when the rules do not know it.
+private bool canCompare(Reading)(
+    ref Reading reading,
+    in Operands operands,
+    in bool isOrder,
+) {
+    import snakebite.frontends.rules.typeconversions: isArithmetic;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const left = withNoQualifiers(
+        *elaboration,
+        elaboration.valuesOf(operands.left.type),
+    );
+    const right = withNoQualifiers(
+        *elaboration,
+        elaboration.valuesOf(operands.right.type),
+    );
+    if (left != right)
+        return false;
+
+    bool isNumber(in Type type) {
+        return type.isBasic && type.basic.isArithmetic;
+    }
+
+    final switch (elaboration.kindOf(left)) with (TypeTable.Kind) {
+        case basic:
+            return isNumber(left);
+        case dynamicArray:
+            return isNumber(elaboration.nextOf(left));
+        case associativeArray:
+            return !isOrder && isNumber(elaboration.nextOf(left))
+                && isNumber(elaboration.keyOf(left));
+        case pointer, staticArray, enum_, struct_, union_, functionLiteral,
+                placeholder:
+            return false;
+    }
 }
 
 
@@ -79,12 +128,11 @@ private Operands sameTypes(Reading)(
         const slices = sliced(reading, node, operands);
         return sameTypes(reading, node, slices, isIdentity);
     }
-    // `is` compares where two static arrays are.
-    if (isIdentity && leftKind == TypeTable.Kind.staticArray
-            && rightKind == TypeTable.Kind.staticArray)
-        return sliced(reading, node, operands);
     const isSame = withNoQualifiers(*elaboration, left.type)
         == withNoQualifiers(*elaboration, right.type);
+    // `is` compares where two static arrays are.
+    if (isSame && isIdentity && leftKind == TypeTable.Kind.staticArray)
+        return sliced(reading, node, operands);
     const isKnown = leftKind == TypeTable.Kind.dynamicArray
         || leftKind == TypeTable.Kind.staticArray || leftKind.isAggregate;
     if (!isSame || !isKnown)

@@ -55,6 +55,8 @@ package Value pointerArithmetic(Reading)(
             || (isRight && operands.left.isInteger)
         : operator == Operator.subtract && isLeft
             && operands.right.isInteger;
+    if (!isMove && !canBeOperand(reading, operands))
+        return reading.invalid;
     if (!isMove)
         reading.notImplemented(
             node,
@@ -63,6 +65,35 @@ package Value pointerArithmetic(Reading)(
     return isLeft
         ? moved(reading, node, operator, operands.left, operands.right)
         : moved(reading, node, operator, operands.right, operands.left);
+}
+
+
+// Whether D can have an arithmetic operator for the operands. It has none for
+// arrays with an address and no `[]`, and a struct has one only when it declares
+// it.
+private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
+    import snakebite.frontends.rules.aggregates: demandFields;
+
+    bool isOperand(in Value value) {
+        const type = value.type;
+        final switch (reading.elaboration.kindOf(type)) with (TypeTable.Kind) {
+            case dynamicArray, staticArray:
+                return !value.hasAddress;
+            case associativeArray:
+                return false;
+            case struct_, union_:
+                // It stops at a member that is not a field.
+                demandFields(*reading.elaboration, type);
+                return false;
+            case basic, pointer, enum_, functionLiteral, placeholder:
+                return true;
+        }
+    }
+
+    // The other operand can be a struct that declares the operator.
+    const isLeft = isOperand(operands.left);
+    const isRight = isOperand(operands.right);
+    return isLeft && isRight;
 }
 
 

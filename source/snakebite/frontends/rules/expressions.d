@@ -19,7 +19,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, isOfFunctions, Node, Operator;
+    BasicType, Qualifiers, CastParts, isOfFunctions, Node, Operator;
 
 
 // Reads the expression at `node` and writes its code. The result is where the
@@ -308,12 +308,16 @@ private Value otherConverted(Reading)(
     if (match == Match.none) {
         // A new value can become `immutable`, a constant can become an enum,
         // and a slice with a known length a static array.
-        const isUnknown = to == TypeTable.Kind.enum_
-            || to == TypeTable.Kind.staticArray
+        // A variable that can change is none of these.
+        const isVariable = value.hasAddress && !value.isConstant
+            && value.type.qualifiers == Qualifiers.none;
+        // An assignment to a static array takes each array.
+        const isUnknown = to == TypeTable.Kind.staticArray
+            || (!isVariable && (to == TypeTable.Kind.enum_
             || (from == to
                 && withNoQualifiers(*elaboration, value.type)
                     == withNoQualifiers(*elaboration, type))
-            || (from == TypeTable.Kind.staticArray && !value.hasAddress);
+            || (from == TypeTable.Kind.staticArray && !value.hasAddress)));
         if (isUnknown && !value.type.isAny(BasicType.void_))
             reading.notImplemented(node, "this conversion of a value");
         return reading.invalid;
@@ -328,6 +332,9 @@ private Value otherConverted(Reading)(
             reading.notImplemented(node, "a conversion to `void[]`");
         return sliceOfArray(reading, value, node).reinterpreted(type);
     }
+    static if (!Reading.hasCode)
+        if (!value.isConstant)
+            return Value.ofPlace(reading.temporary(type), type);
     if (from != to || (to == TypeTable.Kind.dynamicArray
             && elaboration.nextOf(type).isAny(BasicType.void_)))
         reading.notImplemented(node, "this conversion of a value");

@@ -209,6 +209,57 @@ private Value resultOf(Reading)(
 }
 
 
+// Whether both operands are numbers or characters and one of them is a
+// floating point number.
+private bool areFloating(in Operands operands) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.typeconversions:
+        isArithmetic, isFloating;
+
+    const left = operands.left.type;
+    const right = operands.right.type;
+    return left.isBasic && left.basic.isArithmetic && right.isBasic
+        && right.basic.isArithmetic
+        && (left.basic.isFloating || right.basic.isFloating);
+}
+
+
+// The result of `operator` on `operands`, one of which is a floating point
+// number, where only its type counts.
+private Value floatingResult(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+)
+if (!Reading.hasCode) {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.commontypes: ofNumbers;
+
+    final switch (operator.familyOf) with (Family) {
+        case Family.arithmetic: {
+            const type = ofNumbers(
+                reading.elaboration.types,
+                operands.left.type,
+                operands.right.type,
+            );
+            return typedOnly(reading, type.get);
+        }
+        case Family.comparison:
+            return typedOnly(reading, Type(BasicType.bool_));
+        case Family.bitwise, Family.shift, Family.concatenation:
+            return reading.invalid;
+        case other:
+            internalFailure("this operator does not have two operands");
+    }
+}
+
+
+// A value of `type` of which only the type counts, because nothing runs it.
+package Value typedOnly(Reading)(ref Reading reading, in Type type)
+if (!Reading.hasCode) {
+    return Value.ofPlace(reading.temporary(type), type);
+}
+
+
 // The value of the operator at `node` on `operands`, one of which is not an
 // integer.
 private Value resultOfOthers(Reading)(
@@ -221,6 +272,9 @@ private Value resultOfOthers(Reading)(
     import snakebite.frontends.rules.pointers: pointerArithmetic;
 
     const operator = reading.node(node).operator;
+    static if (!Reading.hasCode)
+        if (areFloating(operands))
+            return floatingResult(reading, operator, operands);
     final switch (operator.familyOf) with (Family) {
         case Family.arithmetic:
             return pointerArithmetic(reading, node, operands);
@@ -571,7 +625,23 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
-    const operand = lastOperand(reading, reading.firstChild(node));
+    const operandNode = reading.firstChild(node);
+    static if (!Reading.hasCode) {
+        const any = anyOperand(reading, operandNode);
+        if (reading.isInvalid)
+            return Value.init;
+        if (areFloating(Operands(any, any)))
+            return operator == Operator.complement
+                ? reading.invalid
+                : typedOnly(reading, any.type);
+        if (!any.isInteger)
+            reading.notImplemented(
+                operandNode,
+                "an operator on a value that is not an integer",
+            );
+        const operand = reading.settled(any);
+    } else
+        const operand = lastOperand(reading, operandNode);
     if (reading.isInvalid)
         return Value.init;
     const type = operand.basic.promoted;

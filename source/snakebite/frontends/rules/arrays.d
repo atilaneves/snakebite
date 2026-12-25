@@ -310,6 +310,14 @@ package Value valueFor(Reading)(
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
         return Value.init;
+    // Such a value can be a slice.
+    const kind = elaboration.kindOf(value.type);
+    const canBeSlice = value.type.isAny(BasicType.null_)
+        || (kind == TypeTable.Kind.enum_
+            && !elaboration.valuesOf(value.type).isBasic);
+    if (canBeSlice && value.type != type
+            && value.type != elaboration.nextOf(type))
+        reading.notImplemented(node, "this value for a static array");
     // `auto`: in a new array of arrays, each inner element can get the value.
     auto element = elaboration.nextOf(type);
     while (isInitial
