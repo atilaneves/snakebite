@@ -7,11 +7,15 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
-    branchOn, isPlainAssignment, Truth, truthOf;
-import snakebite.frontends.rules.expressions: expression;
+    assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
+    Condition, decidingValueOf, joined, logicalStart;
+import snakebite.frontends.rules.expressions: castTo, expression;
 import snakebite.frontends.rules.reading: Reading;
 import snakebite.frontends.rules.types: commonType, promoted;
-import snakebite.frontends.syntax.representation: BasicType, Node, Operator;
+import snakebite.frontends.rules.value: Truth, truthOf, Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, CastParts, ConditionalParts, Node, OperandParts, Operator;
 
 
 // What D says of an expression whose value nothing uses.
@@ -27,122 +31,224 @@ package enum Use {
 
 // An expression whose value nothing uses.
 package struct Discarded {
-    package BasicType type;
+    // Only the value of a constant can be used.
+    package Value value;
     package Use use;
 }
 
 
 // Reads the expression at `node`, whose value nothing uses.
-package Discarded discarded(Host)(ref Reading!Host reading, in uint node) {
-    alias valueOf = expression;
+package Discarded discarded(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
+    // Reads the expression as one whose value something uses.
+    Discarded dropped(in Use use) {
+        const value = expression(reading, node);
+        reading.drop(value);
+        return Discarded(value.withNoUse, use);
+    }
+
+    if (reading.isInvalid)
+        return Discarded.init;
     const item = reading.node(node);
-    switch (item.kind) with (Node.Kind) {
+    final switch (item.kind) with (Node.Kind) {
         case assign, call, prefixStep:
-            return Discarded(valueOf(reading, node).type, Use.effect);
+            return dropped(Use.effect);
         case postfixStep:
+            // Nothing uses the old value.
             return Discarded(
-                step(reading, node, Kept.newValue).type, Use.effect);
-        case comma: {
-            const first = discarded(reading, node + 1);
-            const second =
-                discarded(reading, reading.syntax.after(node + 1));
-            if (first.use == Use.useless || second.use == Use.useless)
-                reading.invalid;
-            return Discarded(second.type, Use.accepted);
-        }
+                step(reading, node, Kept.newValue).withNoUse,
+                Use.effect,
+            );
+        case comma:
+            return discardedComma(reading, node);
         case andAnd, orOr:
             return discardedLogical(reading, node);
         case conditional:
             return discardedConditional(reading, node);
         case cast_: {
-            const type = reading.node(node + 1).type;
-            const operand = discarded(reading, node + 2);
-            if (type == BasicType.void_)
-                return Discarded(type, Use.accepted);
-            if (operand.type == BasicType.void_)
-                reading.invalid;
-            // A cast to the type that the value has is no operation.
-            return Discarded(
-                type, type == operand.type ? operand.use : Use.useless);
+            const parts = reading.parts!CastParts(node);
+            const type = reading.node(parts.type).type;
+            const operand = discarded(reading, parts.operand);
+            return type == BasicType.void_
+                ? Discarded(Value.init, Use.accepted)
+                : discardedCast(reading, operand, type);
         }
         case unary: {
             if (item.operator != Operator.plus)
-                break;
-            const operand = discarded(reading, node + 1);
-            if (operand.type == BasicType.void_)
-                reading.invalid;
-            const type = operand.type.promoted;
-            return Discarded(
-                type, type == operand.type ? operand.use : Use.useless);
+                return dropped(Use.useless);
+            const operand = discarded(reading, reading.firstChild(node));
+            const type = operand.value.type.promoted;
+            return discardedCast(reading, operand, type);
         }
-        default:
+        case integer, boolean, local, name, binary, not:
+            return dropped(Use.useless);
+        case basicType, parameter, block, absent, break_, continue_,
+                function_, variable, uninitialized, compound, if_, while_,
+                do_, for_, return_:
+        case Node.Kind.expression:
+            internalFailure(text(item.kind, " is not an expression"));
     }
-    return Discarded(expression(reading, node).type, Use.useless);
 }
 
 
-private Discarded discardedLogical(Host)(
-    ref Reading!Host reading, in uint node,
+// The result of `operand` after a cast to `type`, which is not `void`.
+private Discarded discardedCast(Lookup)(
+    ref Reading!Lookup reading,
+    in Discarded operand,
+    in BasicType type,
 ) {
-    const deciding = reading.node(node).kind == Node.Kind.orOr;
-    const left = node + 1;
-    const right = reading.syntax.after(left);
-
-    CodeWriter.PendingJumps end;
-    const truth = branchOn(reading, left, deciding, end);
-    if (reading.isInvalid)
-        return Discarded.init;
-    if (isPlainAssignment(reading, right)) {
+    if (operand.value.type == BasicType.void_)
         reading.invalid;
-        return Discarded.init;
-    }
-    Discarded result;
-    if (truth == truthOf(deciding))
-        reading.readUnreachable({ result = discarded(reading, right); });
-    else
-        result = discarded(reading, right);
-    reading.code.resolve(end, reading.code.numInstructions);
-    const type = result.type == BasicType.void_
-        ? BasicType.void_ : BasicType.bool_;
-    return Discarded(
-        type, result.use == Use.effect ? Use.accepted : result.use);
+    // A cast to the type that the value has is no operation.
+    if (operand.value.type == type)
+        return operand;
+    const value = operand.value.isConstant
+        ? castTo(reading, operand.value, type)
+        : Value.unused(type);
+    return Discarded(value, Use.useless);
 }
 
 
-private Discarded discardedConditional(Host)(
-    ref Reading!Host reading, in uint node,
+private Discarded discardedComma(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
 ) {
-    const condition = node + 1;
-    const first = reading.syntax.after(condition);
-    const second = reading.syntax.after(first);
+    const start = reading.mark;
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    // `auto`: each operand takes the place of the one before it.
+    auto last = discarded(reading, chain.operand);
+    foreach (each; chain) {
+        if (last.use == Use.useless)
+            reading.invalid;
+        // dmd drops a left operand with no side effect, and then the right
+        // one is all of the expression. If not, a right operand with no side
+        // effect gets no code. A division is no side effect, also when it
+        // fails.
+        const hasLeft = reading.hasEffectSince(start);
+        if (!hasLeft)
+            reading.discardSince(start);
+        const rightStart = reading.mark;
+        last = discarded(reading, reading.parts!OperandParts(each).right);
+        if (hasLeft && !reading.hasEffectSince(rightStart))
+            reading.discardSince(rightStart);
+    }
+    const use = last.use == Use.useless ? Use.useless : Use.accepted;
+    return Discarded(last.value, use);
+}
 
-    CodeWriter.PendingJumps toSecond;
-    const truth = branchOn(reading, condition, false, toSecond);
+
+private Discarded discardedLogical(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const deciding = decidingValueOf(reading.node(node).kind);
+    const rightNode = reading.parts!OperandParts(node).right;
+
+    const start = logicalStart(reading);
+    CodeWriter.PendingJumps end;
+    const left = branchOnLeft(reading, node, end);
+    Discarded right;
+    if (left.truth == truthOf(deciding))
+        reading.readDropped({ right = discarded(reading, rightNode); });
+    else
+        right = discarded(reading, rightNode);
+    checkCondition(reading, right.value);
     if (reading.isInvalid)
         return Discarded.init;
-    Discarded[2] arms;
-    if (truth == Truth.alwaysFalse)
-        reading.readUnreachable({ arms[0] = discarded(reading, first); });
-    else
-        arms[0] = discarded(reading, first);
+    const use = right.use == Use.effect ? Use.accepted : right.use;
+    if (right.value.type == BasicType.void_) {
+        reading.resolveHere(end);
+        return Discarded(Value.init, use);
+    }
+
+    const condition = joined(
+        reading,
+        start,
+        left,
+        Condition.of(right.value),
+        deciding,
+        end,
+    );
+    reading.resolveHere(end);
+    const value = condition.isConstant
+        ? Value.ofConstant(
+            condition.truth == Truth.alwaysTrue,
+            BasicType.bool_,
+        )
+        : Value.unused(BasicType.bool_).withTruth(condition.truth);
+    return Discarded(value, use);
+}
+
+
+private Discarded discardedConditional(Lookup)(
+    ref Reading!Lookup reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!ConditionalParts(node);
+
+    const start = reading.mark;
+    CodeWriter.PendingJumps toSecond;
+    const truth = branchOn(
+        reading,
+        parts.condition,
+        /*jumpWhen*/ false,
+        toSecond,
+    ).truth;
+    // Reads the arm at `arm`, which D chooses when the condition is `chosen`.
+    Discarded readArm(in NodeIndex arm, in Truth chosen) {
+        Discarded result;
+        if (truth == Truth.unknown || truth == chosen)
+            result = discarded(reading, arm);
+        else
+            reading.readDropped({ result = discarded(reading, arm); });
+        return result;
+    }
+    if (truth != Truth.unknown) {
+        // dmd drops the condition, also when it has effects.
+        reading.discardSince(start);
+        toSecond = CodeWriter.PendingJumps.init;
+    }
+    const first = readArm(parts.first, Truth.alwaysTrue);
     CodeWriter.PendingJumps end;
     if (truth == Truth.unknown)
-        reading.code.addPending(end, reading.code.jump);
-    reading.code.resolve(toSecond, reading.code.numInstructions);
-    if (truth == Truth.alwaysTrue)
-        reading.readUnreachable({ arms[1] = discarded(reading, second); });
-    else
-        arms[1] = discarded(reading, second);
-    reading.code.resolve(end, reading.code.numInstructions);
+        reading.addPending(end, reading.jump);
+    reading.resolveHere(toSecond);
+    const second = readArm(parts.second, Truth.alwaysFalse);
+    reading.resolveHere(end);
 
+    const firstType = first.value.type;
+    const secondType = second.value.type;
     // D casts both arms to `void` when one of them is.
-    if (arms[0].type == BasicType.void_ || arms[1].type == BasicType.void_)
-        return Discarded(BasicType.void_, Use.accepted);
-    const type = arms[0].type == arms[1].type
-        ? arms[0].type : commonType(arms[0].type, arms[1].type);
-    // One arm with an effect is enough.
-    const isUseful = arms[0].use == Use.effect || arms[1].use == Use.effect
-        || (arms[0].use == Use.accepted && arms[1].use == Use.accepted);
-    return Discarded(type, isUseful ? Use.accepted : Use.useless);
+    if (firstType == BasicType.void_ || secondType == BasicType.void_)
+        return Discarded(Value.init, Use.accepted);
+    const type = firstType == secondType
+        ? firstType
+        : commonType(firstType, secondType);
+    const firstArm = discardedCast(reading, first, type);
+    const secondArm = discardedCast(reading, second, type);
+    // One arm with an effect is enough, unless a cast to the common type
+    // hides the effect.
+    const isUseful = firstArm.use == Use.effect
+        || secondArm.use == Use.effect
+        || (firstArm.use == Use.accepted && secondArm.use == Use.accepted);
+    const use = isUseful ? Use.accepted : Use.useless;
+    if (truth == Truth.unknown) {
+        // `auto`: it gets what D knows of the arms.
+        auto value = Value.unused(type);
+        value.assignment = assignmentOf(firstArm.value, secondArm.value, type);
+        return Discarded(value, use);
+    }
+    const takesFirst = truth == Truth.alwaysTrue;
+    const chosen = takesFirst ? firstArm.value : secondArm.value;
+    const other = takesFirst ? secondArm.value : firstArm.value;
+    // Not `auto`, which is `const` here: as above.
+    Value value = chosen;
+    value.assignment = assignmentOfChosen(chosen, other, type);
+    return Discarded(value, use);
 }

@@ -13,10 +13,16 @@ import snakebite.backends.bytecode.emitted: EmittedCode, FinishedCode,
     pointerFacts;
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
+import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
+import snakebite.language.layout.slots: SlotLayout;
+import snakebite.language.operators.integral: ShiftPlan;
 import snakebite.native.address: Address, Target;
+import snakebite.native.signature: Signature;
 import snakebite.native.value: CastKind, TypeFacts;
+import snakebite.stack.hostcall: HostCallLayout;
+import std.typecons: Nullable;
 
 
 // The binary operations on integers that are neither a shift nor a
@@ -36,7 +42,8 @@ package(snakebite) enum Arithmetic {
 // The two-address handler of `operation`. Only a division and its remainder
 // depend on the sign of the type.
 package(snakebite) Instruction.Handler arithmeticHandler(
-    in Arithmetic operation, in bool unsigned,
+    in Arithmetic operation,
+    in bool unsigned,
 ) @safe @nogc nothrow pure {
     final switch (operation) with (Arithmetic) {
         case add: return &opAdd;
@@ -51,13 +58,10 @@ package(snakebite) Instruction.Handler arithmeticHandler(
 }
 
 
-package(snakebite) Instruction.Handler shiftHandler(
-    in imported!"snakebite.language.operators.integral".ShiftPlan plan,
-) @safe @nogc nothrow pure {
-    alias Direction =
-        imported!"snakebite.language.operators.integral".ShiftPlan.Direction;
-
-    final switch (plan.direction) with (Direction) {
+package(snakebite) Instruction.Handler shiftHandler(in ShiftPlan plan)
+    @safe @nogc nothrow pure
+{
+    final switch (plan.direction) with (ShiftPlan.Direction) {
         case left: return &opShiftLeft;
         case rightArithmetic: return &opShiftRightArithmetic;
         case rightLogical: return &opShiftRightLogical;
@@ -67,7 +71,8 @@ package(snakebite) Instruction.Handler shiftHandler(
 
 // The two-address handler that compares two integers.
 package(snakebite) Instruction.Handler comparisonHandler(
-    in Comparison comparison, in bool unsigned,
+    in Comparison comparison,
+    in bool unsigned,
 ) @safe @nogc nothrow pure {
     final switch (comparison) with (Comparison) {
         case lessThan:
@@ -78,7 +83,8 @@ package(snakebite) Instruction.Handler comparisonHandler(
             return unsigned ? &opGreaterThanUnsigned : &opGreaterThanSigned;
         case greaterOrEqual:
             return unsigned
-                ? &opGreaterOrEqualUnsigned : &opGreaterOrEqualSigned;
+                ? &opGreaterOrEqualUnsigned
+                : &opGreaterOrEqualSigned;
         case equal:
             return &opEqual;
         case notEqual:
@@ -179,7 +185,7 @@ package(snakebite) Instruction.Handler swappedForm(
 // `kind` as the compile-time argument of `opCastAs`. A cast that no
 // instruction does (`copy`, `classReference`, `zero`) and the truth of a value
 // have no handler here.
-package Instruction.Handler castOp(in CastKind kind) @safe {
+private Instruction.Handler castOp(in CastKind kind) @safe {
     import std.traits: EnumMembers;
 
     final switch (kind) with (CastKind) {
@@ -212,19 +218,21 @@ package(snakebite) struct CodeWriter {
     // temporary of this function. `size_t.max` until a call needs it.
     private size_t _windowSlot = size_t.max;
     // How many bytes of the windows around the code being written are in use.
-    package size_t windowDepth;
+    private size_t _windowDepth;
+    // Whether the last instruction waits for `placeResult`.
+    private bool _hasUnplacedResult;
+    private bool _isAbandoned;
 
     package(snakebite) this(Program* program) @safe @nogc nothrow pure {
         _program = program;
     }
 
-    // Starts the frame with the storage that the layout of the function
-    // declares.
-    package(snakebite) void beginFrame(
-        in size_t size, in uint alignment,
-    ) @safe @nogc nothrow pure {
-        code.frameSize = size;
-        code.frameAlignment = alignment;
+    // Starts the frame with the storage that the function declares.
+    package(snakebite) void beginFrame(in SlotLayout declared)
+        @safe @nogc nothrow pure
+    {
+        code.frameSize = declared.size;
+        code.frameAlignment = declared.alignment;
     }
 
     // Records that the declared storage at `offset` holds a value of `size`
@@ -245,6 +253,20 @@ package(snakebite) struct CodeWriter {
         return code.reserveTemp(facts);
     }
 
+    // Where an instruction leaves its result: a place in the frame, or null
+    // when `placeResult` gives the place before the next instruction.
+    package(snakebite) alias Destination = Nullable!size_t;
+
+    // The compiler found that the program is not valid: nothing runs the
+    // code, so no rule for its results holds any more.
+    package(snakebite) void abandon() @safe @nogc nothrow pure {
+        _isAbandoned = true;
+    }
+
+    package(snakebite) bool isAbandoned() const @safe @nogc nothrow pure {
+        return _isAbandoned;
+    }
+
     package(snakebite) size_t numInstructions() const @safe @nogc nothrow pure {
         return code.instructions.data.length;
     }
@@ -256,8 +278,14 @@ package(snakebite) struct CodeWriter {
         in size_t width,
         in size_t sourceWidth = 0,
     ) {
+        if (_hasUnplacedResult && !_isAbandoned)
+            internalFailure("the result of an instruction has no place");
         code.emit(handler, destination, source, width, sourceWidth);
     }
+
+    // What an instruction has as its destination until `placeResult` gives it
+    // the place.
+    private enum size_t noPlace = 0;
 
     // An instruction whose `destination` is an address.
     package void emit(
@@ -297,7 +325,8 @@ package(snakebite) struct CodeWriter {
     // The address goes into the instruction that `emit` appends next. The
     // handler says which fields may hold one.
     private void recordOperand(
-        in Instruction.Handler handler, in Place.Field field,
+        in Instruction.Handler handler,
+        in Place.Field field,
         in Address address,
     ) {
         import std.conv: text;
@@ -306,16 +335,27 @@ package(snakebite) struct CodeWriter {
             return;
         Roles roles;
         const known = rolesOf(handler, roles);
-        const role = field == Place.Field.destination ? roles.destination
-            : field == Place.Field.source ? roles.source
+        const sourceRole = field == Place.Field.source
+            ? roles.source
             : roles.sourceWidth;
+        const role = field == Place.Field.destination
+            ? roles.destination
+            : sourceRole;
         if (!known || role != Role.address)
-            internalFailure(text("this handler holds no address in `", field,
-                "`"));
+            internalFailure(text(
+                "this handler holds no address in `",
+                field,
+                "`",
+            ));
         if (!address.isNull)
             code.relocs ~= Reloc(
-                Place(Place.Section.instruction, field, code.instructions.length),
-                address.target);
+                Place(
+                    Place.Section.instruction,
+                    field,
+                    code.instructions.length,
+                ),
+                address.target,
+            );
     }
 
     // Whether the word of `target` has a record: in a save each word does,
@@ -333,23 +373,36 @@ package(snakebite) struct CodeWriter {
     package size_t addConstant(in Address address) {
         if (!address.isNull && recordsAddress(address.target))
             code.relocs ~= Reloc(
-                Place(Place.Section.constant, Place.Field.word,
-                    code.constants.length),
-                address.target);
+                Place(
+                    Place.Section.constant,
+                    Place.Field.word,
+                    code.constants.length,
+                ),
+                address.target,
+            );
         return addConstant(cast(long) address.word);
     }
 
     // Copies the `width` bytes of a constant at `constant` to `destination`.
     package(snakebite) void loadConstant(
-        in size_t destination, in Address constant, in size_t width,
+        in size_t destination,
+        in Address constant,
+        in size_t width,
     ) {
-        emit(&opStaticLoad, destination, constant, width,
-            Instruction.immutableSource);
+        emit(
+            &opStaticLoad,
+            destination,
+            constant,
+            width,
+            Instruction.immutableSource,
+        );
     }
 
     // Copies a value in the frame, unless it is in its place already.
     package(snakebite) void copyValue(
-        in size_t destination, in size_t source, in size_t width,
+        in size_t destination,
+        in size_t source,
+        in size_t width,
     ) {
         if (destination != source)
             emit(&opCopy, destination, source, width);
@@ -357,55 +410,88 @@ package(snakebite) struct CodeWriter {
 
     // `destination = left op right` for a three-address handler.
     package(snakebite) void combine(
-        Instruction.Handler handler, in size_t destination, in size_t left,
-        in size_t right, in size_t width,
+        Instruction.Handler handler,
+        in size_t destination,
+        in size_t left,
+        in size_t right,
+        in size_t width,
     ) {
         emit(handler, destination, left, width, right);
     }
 
+    // As above, for a result that can wait for its place.
+    package(snakebite) void combine(Right)(
+        Instruction.Handler handler,
+        in Destination destination,
+        in size_t left,
+        in Right right,
+        in size_t width,
+    ) {
+        combine(handler, destination.get(noPlace), left, right, width);
+        _hasUnplacedResult = destination.isNull;
+    }
+
     // As above, with a constant right operand.
     package(snakebite) void combine(
-        Instruction.Handler handler, in size_t destination, in size_t left,
-        in Address right, in size_t width,
+        Instruction.Handler handler,
+        in size_t destination,
+        in size_t left,
+        in Address right,
+        in size_t width,
     ) {
         emit(constantForm(handler), destination, left, width, right);
     }
 
-    // Casts the value at `source` to `destination`, for a cast between two
-    // integers of different size.
-    package(snakebite) void castInteger(
-        in CastKind kind, in size_t destination, in size_t source,
-        in size_t width, in size_t sourceWidth,
+    // Converts the value at `source` to `destination`, for a kind of cast that
+    // one instruction does.
+    package(snakebite) void convert(
+        in CastKind kind,
+        in size_t destination,
+        in size_t source,
+        in size_t width,
+        in size_t sourceWidth = 0,
     ) {
         emit(castOp(kind), destination, source, width, sourceWidth);
     }
 
+    // As above, for a result that can wait for its place.
+    package(snakebite) void convert(
+        in CastKind kind,
+        in Destination destination,
+        in size_t source,
+        in size_t width,
+        in size_t sourceWidth,
+    ) {
+        convert(kind, destination.get(noPlace), source, width, sourceWidth);
+        _hasUnplacedResult = destination.isNull;
+    }
+
     // Replaces the value at `place`, `width` bytes, with its negation.
     package(snakebite) void negate(in size_t place, in size_t width) {
-        emit(&opNegate, place, 0, width);
+        emit(&opNegate, place, unused, width);
     }
 
     // Replaces the value at `place`, `width` bytes, with its complement.
     package(snakebite) void complement(in size_t place, in size_t width) {
-        emit(&opComplement, place, 0, width);
+        emit(&opComplement, place, unused, width);
     }
 
     // Replaces the value at `place`, `width` bytes, with its truth: one byte.
     package(snakebite) void reduceToBool(in size_t place, in size_t width) {
-        emit(&opCastToBool, place, 0, width);
+        emit(&opCastToBool, place, unused, width);
     }
 
     // Replaces the value at `place`, `width` bytes, with the negation of its
     // truth: one byte.
     package(snakebite) void reduceToNot(in size_t place, in size_t width) {
-        emit(&opLogicalNot, place, 0, width);
+        emit(&opLogicalNot, place, unused, width);
     }
 
     // A jump to `target`, or to where `patchTarget` says later. Returns the
     // index of the instruction.
     package(snakebite) size_t jump(in size_t target = 0) {
         const index = numInstructions;
-        emit(&opJump, target, 0, 0);
+        emit(&opJump, target, unused, unused);
         return index;
     }
 
@@ -413,33 +499,51 @@ package(snakebite) struct CodeWriter {
     // `jumpWhen`. `patchTarget` says where it goes. Returns the index of the
     // instruction.
     package(snakebite) size_t branch(
-        in bool jumpWhen, in size_t place, in size_t width,
+        in bool jumpWhen,
+        in size_t place,
+        in size_t width,
     ) {
         const index = numInstructions;
-        emit(jumpWhen ? &opBranchTrue : &opBranchFalse, place, 0, width);
+        emit(jumpWhen ? &opBranchTrue : &opBranchFalse, place, unused, width);
         return index;
     }
 
     // A branch that is taken when the answer of the comparison is `jumpWhen`,
     // as `branch`.
     package(snakebite) size_t branchOnComparison(
-        in Comparison comparison, in CompareKind kind, in bool jumpWhen,
-        in size_t left, in size_t right, in size_t width,
+        in Comparison comparison,
+        in CompareKind kind,
+        in bool jumpWhen,
+        in size_t left,
+        in size_t right,
+        in size_t width,
     ) {
         const index = numInstructions;
-        emit(fusedBranchHandler(comparison, kind, jumpWhen, /*constant*/ false),
-            left, right, width, 0);
+        emit(
+            fusedBranchHandler(comparison, kind, jumpWhen, /*constant*/ false),
+            left,
+            right,
+            width,
+        );
         return index;
     }
 
     // As above, with a constant right operand.
     package(snakebite) size_t branchOnComparison(
-        in Comparison comparison, in CompareKind kind, in bool jumpWhen,
-        in size_t left, in Address right, in size_t width,
+        in Comparison comparison,
+        in CompareKind kind,
+        in bool jumpWhen,
+        in size_t left,
+        in Address right,
+        in size_t width,
     ) {
         const index = numInstructions;
-        emit(fusedBranchHandler(comparison, kind, jumpWhen, /*constant*/ true),
-            left, right, width);
+        emit(
+            fusedBranchHandler(comparison, kind, jumpWhen, /*constant*/ true),
+            left,
+            right,
+            width,
+        );
         return index;
     }
 
@@ -448,15 +552,22 @@ package(snakebite) struct CodeWriter {
     // currency `bindInstructionReferences` later turns into a real address,
     // via the same field each opcode keeps it in (`branchTargetField`).
     package(snakebite) void patchTarget(
-        in size_t instructionIndex, in size_t target,
+        in size_t instructionIndex,
+        in size_t target,
     ) {
         *targetOf(instructionIndex) = target;
     }
 
+    // What a field gets that the handler of the instruction does not read.
+    private enum size_t unused = 0;
+
     private size_t* targetOf(in size_t instructionIndex) {
+        // `auto`: the caller writes the target.
         auto field = branchTargetField(code.instructions[instructionIndex]);
         if (field is null)
-            internalFailure("patchTarget met an instruction without a branch target");
+            internalFailure(
+                "patchTarget met an instruction without a branch target",
+            );
         return field;
     }
 
@@ -473,7 +584,8 @@ package(snakebite) struct CodeWriter {
     }
 
     package(snakebite) void addPending(
-        ref PendingJumps pending, in size_t instructionIndex,
+        ref PendingJumps pending,
+        in size_t instructionIndex,
     ) {
         patchTarget(instructionIndex, pending._last);
         pending._last = instructionIndex;
@@ -481,28 +593,49 @@ package(snakebite) struct CodeWriter {
 
     // Gives each jump of `pending` the target `target`.
     package(snakebite) void resolve(
-        ref PendingJumps pending, in size_t target,
+        ref PendingJumps pending,
+        in size_t target,
     ) {
         while (!pending.isEmpty) {
+            // `auto`: it gets the target.
             auto field = targetOf(pending._last);
             pending._last = *field;
             *field = target;
         }
     }
 
+    // As above, for the next instruction as the target.
+    package(snakebite) void resolveHere(ref PendingJumps pending) {
+        resolve(pending, numInstructions);
+    }
+
     // Returns the value at `place`, or nothing.
     package(snakebite) void returnValue(in size_t place, in size_t width) {
-        emit(&opReturn, 0, place, width);
+        emit(&opReturn, unused, place, width);
     }
 
     package(snakebite) void returnVoid() {
-        emit(&opReturnVoid, 0, 0, 0);
+        emit(&opReturnVoid, unused, unused, unused);
     }
 
-    // The slot that the windows of this function start at, or `size_t.max`
-    // when no call has a window.
-    package size_t windowSlot() const @safe @nogc nothrow pure {
-        return _windowSlot;
+    // Ends a function that returns a value, for a path that does not return
+    // one. A program that dmd accepts can have such a path, because the rules
+    // of dmd for the end of a function are not exact. The program then stops
+    // with a message that names the function by `fileName` and `line`.
+    package(snakebite) void trapAtEnd(in string fileName, in size_t line) {
+        const zero = reserveTemporary(pointerFacts);
+        emit(&opConstant, zero, addConstant(0), size_t.sizeof);
+        code.assertSites ~= AssertSite(
+            "internal error: control reached the end of a non-void function",
+            fileName,
+            line,
+        );
+        emit(
+            &opAssert,
+            zero,
+            code.assertSites.length - 1,
+            size_t.sizeof,
+        );
     }
 
     package size_t windowBaseSlot() {
@@ -513,61 +646,110 @@ package(snakebite) struct CodeWriter {
         return _windowSlot;
     }
 
-    // The window of a call to a callee whose frame has the alignment
-    // `calleeAlignment` and parameters up to `parametersEnd`, from the windows
-    // that are open now. `scratchBytes` and `scratchAlignment` are of a result
-    // that nothing reads. It takes the frame slot that holds where the windows
-    // start.
+    // The window of a call from the windows that are open now. `parameters` is
+    // the part of the callee's frame that holds its parameters, with the
+    // alignment of that frame. `result` is of a result that nothing reads. It
+    // takes the frame slot that holds where the windows start.
     package(snakebite) CallSite.Window windowOf(
-        in uint calleeAlignment, in size_t parametersEnd,
-        in size_t scratchBytes, in uint scratchAlignment,
+        in SlotLayout parameters,
+        in TypeFacts result,
     ) {
         const window = CallSite.Window.of(
-            windowBaseSlot, windowDepth, calleeAlignment, parametersEnd,
-            scratchBytes, scratchAlignment);
+            windowBaseSlot,
+            _windowDepth,
+            parameters.alignment,
+            parameters.size,
+            result.size,
+            result.alignment,
+        );
         if (window.alignment > code.frameAlignment)
             code.frameAlignment = window.alignment;
-        if (scratchAlignment > code.frameAlignment)
-            code.frameAlignment = scratchAlignment;
+        if (result.alignment > code.frameAlignment)
+            code.frameAlignment = result.alignment;
         if (window.end > code.windowReach)
             code.windowReach = window.end;
         return window;
     }
 
-    // Opens `window` for the arguments of its call: a call among them gets a
-    // window after it. Returns the depth that `closeWindow` takes.
-    package(snakebite) size_t openWindow(in CallSite.Window window)
-        @safe @nogc nothrow pure
-    {
-        const outer = windowDepth;
-        windowDepth = window.end;
-        return outer;
+    package size_t windowDepth() const @safe @nogc nothrow pure {
+        return _windowDepth;
     }
 
-    package(snakebite) void closeWindow(in size_t outer)
-        @safe @nogc nothrow pure
+    // Opens `window` for the arguments of its call: a call among them gets a
+    // window after it. The window is open while the result lives, and the
+    // writer must not move in that time.
+    package(snakebite) OpenWindow openWindow(in CallSite.Window window)
+        return @safe @nogc nothrow pure
     {
-        windowDepth = outer;
+        return openWindow(window.end);
+    }
+
+    // As above, for windows that use `depth` bytes together.
+    package OpenWindow openWindow(in size_t depth)
+        return @safe @nogc nothrow pure
+    {
+        const outer = _windowDepth;
+        _windowDepth = depth;
+        return OpenWindow(&_windowDepth, outer);
+    }
+
+    package(snakebite) struct OpenWindow {
+        private size_t* _depth;
+        private size_t _outer;
+
+        @disable this(this);
+
+        ~this() @safe @nogc nothrow pure {
+            // It is null in the initial value alone.
+            if (_depth !is null)
+                *_depth = _outer;
+        }
     }
 
     // Calls through `site`, whose arguments are in `window`, and leaves the
     // result at `destination` or, for `discardResult`, nowhere.
     package(snakebite) void callInWindow(
-        CallSite site, in CallSite.Window window, in size_t destination,
+        CallSite site,
+        in CallSite.Window window,
+        in size_t destination,
     ) {
         const siteIndex = code.callSites.length;
         site.useWindow(window);
         code.callSites ~= site;
-        emit(windowCallHandler(destination), destination, siteIndex, 0);
+        emit(windowCallHandler(destination), destination, siteIndex, unused);
     }
 
-    // Gives the last instruction, which writes a result and does not read its
-    // destination, the destination `destination`.
+    // As above, for a result that waits for its place.
+    package(snakebite) void callInWindow(
+        CallSite site,
+        in CallSite.Window window,
+    ) {
+        callInWindow(site, window, discardResult);
+        _hasUnplacedResult = true;
+    }
+
+    // Gives the result of the last instruction, which waits for it, the place
+    // `destination`.
     package(snakebite) void placeResult(in size_t destination) {
+        if (!_hasUnplacedResult && !_isAbandoned)
+            internalFailure("no result waits for a place");
+        _hasUnplacedResult = false;
+        // `auto`: it gets its destination.
         auto last = &code.instructions.data[$ - 1];
         if (last.handler is &opCallWindowDiscard)
             last.handler = windowCallHandler(destination);
         last.destination = destination;
+    }
+
+    // Nothing uses the result of the last instruction, which waits for its
+    // place. `facts` is of that result.
+    package(snakebite) void dropResult(in TypeFacts facts) {
+        // A call has a form with no result. Another instruction stays with its
+        // result, because it can fail: a division by zero does.
+        if (code.instructions.data[$ - 1].handler is &opCallWindowDiscard)
+            _hasUnplacedResult = false;
+        else
+            placeResult(reserveTemporary(facts));
     }
 
     // How much code there is, to take back what comes after it.
@@ -587,7 +769,10 @@ package(snakebite) struct CodeWriter {
 
     // Takes back the instructions since `mark`: the code of a part that no
     // path reaches. Nothing before the mark refers to them.
-    package(snakebite) void discardSince(in Mark mark) @safe @nogc nothrow pure {
+    package(snakebite) void discardSince(in Mark mark)
+        @safe @nogc nothrow pure
+    {
+        _hasUnplacedResult = false;
         code.instructions.truncate(mark._numInstructions);
         code.callSites.truncate(mark._numCallSites);
         code.relocs = code.relocs[0 .. mark._numRelocs];
@@ -595,28 +780,34 @@ package(snakebite) struct CodeWriter {
 
     // What a complete function holds in addition to its code.
     package struct Shape {
-        ExceptionHandler[] exceptionHandlers;
-        size_t closureOffset = size_t.max;
-        size_t contextOffset = size_t.max;
-        size_t closureSize;
-        uint closureAlignment = 1;
-        ClosureSlot[] closureSlots;
-        size_t[] parameterOffsets;
-        size_t cursorOffset = size_t.max;
-        const(imported!"snakebite.native.signature".Signature)* signature;
-        imported!"snakebite.stack.hostcall".HostCallLayout hostCall;
-        bool windowCallable;
+        package ExceptionHandler[] exceptionHandlers;
+        package size_t closureOffset = size_t.max;
+        package size_t contextOffset = size_t.max;
+        package size_t closureSize;
+        package uint closureAlignment = 1;
+        package ClosureSlot[] closureSlots;
+        package size_t[] parameterOffsets;
+        package size_t cursorOffset = size_t.max;
+        package const(Signature)* signature;
+        package HostCallLayout hostCall;
+        package bool windowCallable;
     }
 
     // The function that the code is, after `finish` gave `finished`.
     package Function functionOf(Shape shape, in FinishedCode finished) {
+        // `auto`: it gets the parts that the code itself does not give.
         auto result = Function(
-            code.instructions, code.constants, code.callSites,
+            code.instructions,
+            code.constants,
+            code.callSites,
             code.assertSites,
             shape.exceptionHandlers,
-            code.frameSize, code.frameAlignment,
-            shape.closureOffset, shape.contextOffset,
-            shape.closureSize, shape.closureAlignment,
+            code.frameSize,
+            code.frameAlignment,
+            shape.closureOffset,
+            shape.contextOffset,
+            shape.closureSize,
+            shape.closureAlignment,
             shape.closureSlots,
             shape.parameterOffsets,
             shape.cursorOffset,
@@ -641,12 +832,14 @@ package(snakebite) struct CodeWriter {
     package(snakebite) void completeInto(
         Function* function_,
         in TypeFacts returnFacts,
-        const(imported!"snakebite.native.signature".Signature)* signature,
-        imported!"snakebite.stack.hostcall".HostCallLayout hostCall,
-        ref imported!"snakebite.backends.bytecode.runner".Runner runner,
+        const(Signature)* signature,
+        HostCallLayout hostCall,
+        ref Runner runner,
     ) {
         import snakebite.backends.bytecode.emitted: finish, FinishPlan;
         import snakebite.stack.frames: ReturnPlace;
+        import std.algorithm.iteration: map;
+        import std.array: array;
 
         const plan = FinishPlan(
             ReturnPlace.init,
@@ -657,14 +850,19 @@ package(snakebite) struct CodeWriter {
         );
         const finished = code.finish!(() => CallSite.init)(plan);
         Shape shape;
-        foreach (parameter; hostCall.parameters)
-            shape.parameterOffsets ~= parameter.offset;
+        shape.parameterOffsets = hostCall.parameters
+            .map!(parameter => parameter.offset)
+            .array;
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
         *function_ = functionOf(shape, finished);
-        if (const reason = Program.complete(function_, _program.plans,
-                runner.jitSetting, runner.jitInstance))
+        if (const reason = Program.complete(
+            function_,
+            _program.plans,
+            runner.jitSetting,
+            runner.jitInstance,
+        ))
             internalFailure(reason);
     }
 }
@@ -672,7 +870,8 @@ package(snakebite) struct CodeWriter {
 
 // The operand of the slot at `offset` from the start of `window`.
 package(snakebite) size_t inWindow(
-    in CallSite.Window window, in size_t offset,
+    in CallSite.Window window,
+    in size_t offset,
 ) @safe @nogc nothrow pure {
     return indirectStorage(window.baseSlot) + window.frame + offset;
 }
@@ -684,5 +883,6 @@ package Instruction.Handler windowCallHandler(in size_t destOffset)
     if (destOffset == discardResult)
         return &opCallWindowDiscard;
     return (destOffset & (1UL << 63)) != 0
-        ? &opCallWindowIndirect : &opCallWindowFrame;
+        ? &opCallWindowIndirect
+        : &opCallWindowFrame;
 }

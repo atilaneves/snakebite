@@ -9,13 +9,10 @@ import snakebite.frontend.typefacts: typeFacts;
 package(snakebite) alias ShiftPlan =
     imported!"snakebite.language.operators.integral".ShiftPlan;
 
-package(snakebite) ShiftPlan shiftPlan(imported!"snakebite.frontend.ast".BinExp expression) {
-    const operator = expression.isShlExp
-        ? ShiftPlan.Operator.left
-        : expression.isUshrExp
-            ? ShiftPlan.Operator.unsignedRight
-            : ShiftPlan.Operator.right;
-
+package(snakebite) ShiftPlan shiftPlan(
+    imported!"snakebite.frontend.ast".BinExp expression,
+) {
+    const operator = operatorOf(expression);
     return ShiftPlan.plain(operator, typeFacts(expression.e1.type));
 }
 
@@ -24,11 +21,7 @@ package(snakebite) ShiftPlan shiftPlan(
 ) {
     import snakebite.language.operators.compound: compoundTarget;
 
-    const operator = expression.isShlAssignExp
-        ? ShiftPlan.Operator.left
-        : expression.isUshrAssignExp
-            ? ShiftPlan.Operator.unsignedRight
-            : ShiftPlan.Operator.right;
+    const operator = operatorOf(expression);
     auto shifted = expression.e1;
     if (auto promotion = shifted.isCastExp)
         shifted = promotion.e1;
@@ -39,4 +32,24 @@ package(snakebite) ShiftPlan shiftPlan(
         typeFacts(shifted.type),
         typeFacts(expression.e1.type).size,
     );
+}
+
+
+// The operator of the shift `expression`, plain or compound.
+private ShiftPlan.Operator operatorOf(
+    imported!"snakebite.frontend.ast".BinExp expression,
+) {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontend.ast: EXP;
+
+    switch (expression.op) with (EXP) {
+        case leftShift, leftShiftAssign:
+            return ShiftPlan.Operator.left;
+        case rightShift, rightShiftAssign:
+            return ShiftPlan.Operator.right;
+        case unsignedRightShift, unsignedRightShiftAssign:
+            return ShiftPlan.Operator.unsignedRight;
+        default:
+            internalFailure("this expression is not a shift");
+    }
 }

@@ -1,0 +1,163 @@
+module snakebite.frontends.syntax.nodewriter;
+
+
+private:
+
+
+import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers: NodeIndex, Number;
+import snakebite.frontends.syntax.representation: Node, Representation;
+
+
+// Adds nodes to a representation in the order of the text.
+//
+// That is the order of the nodes too, but for one case: the parser knows an
+// operator only after its left operand, and the node of the operator comes
+// before it. The writer keeps such a late parent apart. When it has the full
+// expression, it moves each node one time to the place that leaves room for
+// the late parents before it. So an expression takes a time that is linear in
+// its length, and the nodes are in prefix order before a rule reads them.
+// Until then, an index counts the nodes that are there with no late parent.
+package struct NodeWriter {
+    @safe nothrow pure:
+
+    private Representation* _syntax;
+
+    // The number of a late parent in its expression.
+    package alias LateIndex = Number!"late parent";
+
+    private static struct LateParent {
+        private Node node;
+        // Its first child.
+        private NodeIndex first;
+        // The late parent that is a child of this one and has the same first
+        // child, or none.
+        private LateIndex inner;
+    }
+    private Column!(LateParent, LateIndex) _lateParents;
+
+    private NodeIndex _expressionStart;
+    // For each node of the expression, the outermost late parent whose first
+    // child it is, or none.
+    private Column!LateIndex _outermost;
+    // For each node of the expression that has moved, its new place.
+    private Column!NodeIndex _places;
+
+    // The end of the last node that assigns to something.
+    private NodeIndex _lastAssignmentEnd = NodeIndex(0);
+
+    package this(Representation* syntax) @nogc {
+        _syntax = syntax;
+    }
+
+    // The index that the next node gets.
+    package NodeIndex next() const @nogc {
+        return _syntax.nextNode;
+    }
+
+    package NodeIndex add(in Node node, in uint position) {
+        return _syntax.addNode(node, position);
+    }
+
+    // Ends `parent`, whose last child is the last node.
+    package void close(in NodeIndex parent) {
+        // `auto`: it gets its end.
+        auto node = _syntax.node(parent);
+        end(node, parent);
+        _syntax.setNode(parent, node);
+    }
+
+    // Makes the nodes from `first` to the last one the start of a late parent.
+    // `endLate` takes the result.
+    package LateIndex startLate(in NodeIndex first, in Node parent) {
+        const index = _lateParents.next;
+        noteNodes;
+        // `auto`: it gets the new late parent.
+        auto outermost = &_outermost[first.value - _expressionStart.value];
+        _lateParents.put(LateParent(parent, first, *outermost));
+        *outermost = index;
+        return index;
+    }
+
+    // Gives each node of the expression an item in `_outermost`.
+    private void noteNodes() {
+        foreach (_; _expressionStart.value + _outermost.length .. next.value)
+            _outermost.put(LateIndex.init);
+    }
+
+    // Ends the late parent `index`, whose last child is the last node.
+    package void endLate(in LateIndex index) {
+        // `auto`: it gets its end.
+        auto parent = &_lateParents[index];
+        end(parent.node, parent.first);
+    }
+
+    // Ends `node`, whose nodes start at `first`.
+    private void end(ref Node node, in NodeIndex first) @nogc {
+        node.endAt(next);
+        if (node.isAssignment)
+            _lastAssignmentEnd = next;
+        node.assigns = _lastAssignmentEnd.value > first.value;
+    }
+
+    // An expression that is a part of no other one starts at the next node.
+    package void startExpression() @nogc {
+        _expressionStart = next;
+        _lateParents.truncate(0);
+        _outermost.truncate(0);
+    }
+
+    // The expression is complete: its nodes get their places.
+    package void endExpression() {
+        uint numLate = _lateParents.length;
+        if (numLate == 0)
+            return;
+
+        noteNodes;
+        const start = _expressionStart.value;
+        const numNodes = _outermost.length;
+        _places.truncate(0);
+        _places.extend(numNodes);
+        _syntax.addNodes(numLate);
+
+        // The index after the last node that is before the end `end`, when
+        // the nodes have their places.
+        NodeIndex placeOfEnd(in NodeIndex end) {
+            const lastNode = end.value - 1 - start;
+            return NodeIndex(_places[lastNode].value + 1);
+        }
+
+        // From the last node to the first one: a node goes to a place that
+        // no node has any more.
+        foreach_reverse (offset; 0 .. numNodes) {
+            const from = NodeIndex(start + offset);
+            // `auto`: the late parents before the node get the next places.
+            auto to = NodeIndex(from.value + numLate);
+            // `auto`: a parent gets its new end.
+            auto node = _syntax.node(from);
+            const position = _syntax.positionOf(from);
+            _places[offset] = to;
+            if (node.isParent)
+                node.endAt(placeOfEnd(node.end));
+            _syntax.setNode(to, node, position);
+
+            // The innermost late parent is next to its first child.
+            // `auto`: it goes from each late parent to the one inside it.
+            auto late = _outermost[offset];
+            uint numHere;
+            // `auto`: as `late`.
+            for (auto each = late; !each.isNone;
+                    each = _lateParents[each].inner)
+                ++numHere;
+            numLate -= numHere;
+            to = NodeIndex(from.value + numLate);
+            for (; !late.isNone; late = _lateParents[late].inner) {
+                // `auto`: it gets its new end.
+                auto parent = _lateParents[late].node;
+                parent.endAt(placeOfEnd(parent.end));
+                _syntax.setNode(to, parent, position);
+                to = NodeIndex(to.value + 1);
+            }
+        }
+    }
+}

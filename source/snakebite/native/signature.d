@@ -18,6 +18,12 @@ package(snakebite) struct Shape {
     package(snakebite) uint alignment;
     package(snakebite) Class class_;
 
+    package(snakebite) static Shape of(in TypeFacts facts, in Class class_)
+        @safe @nogc nothrow pure
+    {
+        return Shape(facts.size, facts.alignment, class_);
+    }
+
     package(snakebite) TypeFacts facts() const {
         return TypeFacts(size, alignment, false, false);
     }

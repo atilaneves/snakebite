@@ -29,7 +29,7 @@ package(snakebite) struct Source {
 
     // The line of the byte at `position`, counted now: only a message and an
     // instruction that can fail need one.
-    private size_t lineOf(in uint position) const @safe @nogc nothrow pure {
+    package size_t lineOf(in uint position) const @safe @nogc nothrow pure {
         import std.algorithm.searching: count;
         import std.utf: byCodeUnit;
 
@@ -40,7 +40,8 @@ package(snakebite) struct Source {
     // `construct`, which is at `position`. The frontend never goes on without
     // the construct, and never gives a program that has it to dmd.
     package(snakebite) noreturn notImplemented(
-        in uint position, in char[] construct,
+        in uint position,
+        in char[] construct,
     ) const @safe {
         import std.conv: text;
 
@@ -53,10 +54,12 @@ package(snakebite) struct Source {
 package(snakebite) Source sourceOf(in string fileName) {
     import std.stdio: File;
 
+    // `auto`: a read changes it.
     auto file = File(fileName, "rb");
     // An index of the representation has 32 bits.
     if (file.size >= uint.max)
         notImplemented("a source file of 4 GiB", fileName);
+    // `auto`: it gets the bytes of the file.
     auto text = new char[cast(size_t) file.size + 1];
     const read = file.rawRead(text[0 .. $ - 1]);
     text[read.length .. $] = Source.end;
@@ -99,13 +102,28 @@ private Source decoded(in string fileName, const(char)[] text) {
 // source file. `place` is the file or the directory that has it, or null for
 // an option of the command line.
 package(snakebite) noreturn notImplemented(
-    in char[] construct, in string place = null,
-) @trusted {
+    in char[] construct,
+    in string place = null,
+) @safe {
+    import std.conv: text;
+
+    endWith(text(
+        place,
+        place.length ? ": " : "",
+        "fused frontend: not implemented: ",
+        construct,
+    ));
+}
+
+
+// Prints `message` and ends the process with a failure. `@trusted`: `stderr`
+// is a global variable that other threads can use, and `_Exit` is a C function
+// that takes only a number. No other thread runs while a frontend does.
+private noreturn endWith(in string message) @trusted {
     import core.stdc.stdlib: _Exit, EXIT_FAILURE;
     import std.stdio: stderr;
 
-    stderr.writeln(place, place.length ? ": " : "",
-        "fused frontend: not implemented: ", construct);
+    stderr.writeln(message);
     stderr.flush;
     _Exit(EXIT_FAILURE);
 }

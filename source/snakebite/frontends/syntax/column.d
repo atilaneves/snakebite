@@ -6,7 +6,8 @@ private:
 
 // An array that a parse or a compile only appends to. Its storage is reserved
 // one time from an estimate, so an append in the usual case is one store.
-package(snakebite.frontends) struct Column(T) {
+// `Index` is the type of the place of an item.
+package(snakebite.frontends) struct Column(T, Index = uint) {
     // A copy would share the free storage with the original.
     @disable this(this);
 
@@ -21,49 +22,88 @@ package(snakebite.frontends) struct Column(T) {
         return cast(uint) _length;
     }
 
+    // The place that the next item gets.
+    package(snakebite.frontends) Index next() const @safe @nogc nothrow pure {
+        return Index(length);
+    }
+
     package(snakebite.frontends) inout(T)[] items() inout
         @safe @nogc nothrow pure
     {
         return _storage[0 .. _length];
     }
 
-    package(snakebite.frontends) ref inout(T) opIndex(in size_t index) inout
+    package(snakebite.frontends) ref inout(T) opIndex(in Index index) inout
         @safe @nogc nothrow pure
     {
-        return _storage[0 .. _length][index];
+        static if (is(Index == uint))
+            return items[index];
+        else
+            return items[index.value];
     }
 
     // Appends `item` and returns its index.
-    package(snakebite.frontends) uint put(T item) @safe nothrow pure {
+    package(snakebite.frontends) Index put(T item) @safe nothrow pure {
+        const index = next;
         if (_length == _storage.length)
-            grow;
-        _storage[_length] = item;
-        return cast(uint) _length++;
+            grow(_length + 1);
+        _storage[_length++] = item;
+        return index;
     }
 
-    // Puts `item` at `index`, before the items that are there.
-    package(snakebite.frontends) void insert(in size_t index, T item)
+    // Adds `numItems` items, which the caller then sets.
+    package(snakebite.frontends) void extend(in size_t numItems)
         @safe nothrow pure
     {
-        put(item);
-        foreach_reverse (i; index + 1 .. _length)
-            _storage[i] = _storage[i - 1];
-        _storage[index] = item;
+        if (_length + numItems > _storage.length)
+            grow(_length + numItems);
+        _length += numItems;
     }
 
-    // Keeps the first `length` items.
-    package(snakebite.frontends) void truncate(in size_t length)
+    // Keeps the first `numItems` items.
+    package(snakebite.frontends) void truncate(in size_t numItems)
         @safe @nogc nothrow pure
+    in (numItems <= _length)
     {
-        _length = length;
+        _length = numItems;
     }
 
-    private void grow() @safe nothrow pure {
-        enum firstCapacity = 16;
+    private void grow(in size_t minCapacity) @safe nothrow pure {
+        import std.algorithm.comparison: max;
 
+        enum firstCapacity = 16;
+        enum growthFactor = 2;
+
+        // `auto`: the items go into it.
         auto storage = new T[
-            _storage.length == 0 ? firstCapacity : _storage.length * 2];
+            max(firstCapacity, minCapacity, growthFactor * _storage.length)];
         storage[0 .. _length] = _storage[0 .. _length];
         _storage = storage;
+    }
+}
+
+
+// Storage for arrays that something keeps, such as the arguments of a call
+// that a compiled function refers to. An array stays where it is; many of them
+// share one allocation.
+package(snakebite.frontends) struct Arrays(T) {
+    @disable this(this);
+
+    private T[] _free;
+
+    // An array of `numItems` items.
+    package(snakebite.frontends) T[] take(in size_t numItems)
+        @safe nothrow pure
+    {
+        import std.algorithm.comparison: max;
+
+        enum numItemsAtOnce = 256;
+
+        if (_free.length < numItems)
+            _free = new T[max(numItems, numItemsAtOnce)];
+        // `auto`: the caller sets the items.
+        auto taken = _free[0 .. numItems];
+        _free = _free[numItems .. $];
+        return taken;
     }
 }

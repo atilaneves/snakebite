@@ -5,108 +5,280 @@ private:
 
 
 import snakebite.frontends.rules.ranges: Range;
+import snakebite.frontends.syntax.numbers: LocalIndex;
 import snakebite.frontends.syntax.representation: BasicType;
+import std.sumtype: match, SumType;
 
 
-package struct TypeSet {
+private struct TypeSet {
     private uint _bits;
 
-    package bool has(in BasicType type) const @safe @nogc nothrow pure {
+    private bool has(in BasicType type) const @safe @nogc nothrow pure {
         return (_bits & 1U << type) != 0;
     }
 
-    package void add(in BasicType type) @safe @nogc nothrow pure {
+    private void add(in BasicType type) @safe @nogc nothrow pure {
         _bits |= 1U << type;
     }
 
-    // The types that both sets have.
-    package TypeSet opBinary(string op : "&")(in TypeSet other) const
+    // `&` gives the types that both sets have, and `|` the types that one of
+    // them has.
+    private TypeSet opBinary(string op)(in TypeSet other) const
+        @safe @nogc nothrow pure
+    if (op == "&" || op == "|")
+    {
+        return TypeSet(mixin("_bits " ~ op ~ " other._bits"));
+    }
+}
+
+
+// The types that D converts an expression to with no cast.
+package struct Targets {
+    package enum Answer {
+        refused,
+        permitted,
+        // Only what dmd finds for the expression gives the answer, and this
+        // frontend does not have it.
+        undecided,
+    }
+
+    private TypeSet _permitted;
+    // It can also have types that are permitted.
+    private TypeSet _undecided;
+
+    package Answer answerFor(in BasicType type) const
         @safe @nogc nothrow pure
     {
-        return TypeSet(_bits & other._bits);
+        if (_permitted.has(type))
+            return Answer.permitted;
+        return _undecided.has(type) ? Answer.undecided : Answer.refused;
     }
+
+    package void add(in BasicType type, in Answer answer)
+        @safe @nogc nothrow pure
+    {
+        final switch (answer) with (Answer) {
+            case refused:
+                break;
+            case permitted:
+                _permitted.add(type);
+                break;
+            case undecided:
+                _undecided.add(type);
+                break;
+        }
+    }
+
+    // The same types, but none of them is certain.
+    package Targets doubted() const @safe @nogc nothrow pure {
+        return Targets(TypeSet.init, _permitted | _undecided);
+    }
+
+    // The targets of both, or of one of them.
+    package Targets opBinary(string op)(in Targets other) const
+        @safe @nogc nothrow pure
+    if (op == "&" || op == "|")
+    {
+        const permitted =
+            mixin("_permitted " ~ op ~ " other._permitted");
+        const possible = mixin(
+            "(_permitted | _undecided) " ~ op
+                ~ " (other._permitted | other._undecided)",
+        );
+        return Targets(permitted, possible);
+    }
+}
+
+
+// The targets of an expression because of what it was made of: D looks through
+// a cast, and at each arm of `?:`. dmd folds the constants of the expression
+// while it looks for an answer, and a folded constant has fewer targets: for
+// example `cast(uint) -1` converts to `byte`, and 4294967295 does not. So the
+// targets depend on what dmd has folded.
+package struct Conversions {
+    // With nothing folded.
+    package Targets asWritten;
+    // With the operand of the outermost cast folded.
+    package Targets operandFolded;
+    // With all folded.
+    package Targets folded;
+}
+
+
+// Whether a value is true whatever the program does. The expression that gives
+// it can still have effects.
+package enum Truth {
+    unknown,
+    alwaysFalse,
+    alwaysTrue,
+}
+
+
+package Truth truthOf(in bool value) @safe @nogc nothrow pure {
+    return value ? Truth.alwaysTrue : Truth.alwaysFalse;
+}
+
+
+// Whether D sees an expression as `a = b`, which it refuses as a condition: it
+// is usually a `==` with a fault.
+package enum Assignment {
+    none,
+    // It is the arm of a `?:` that D does not choose. D refuses this too, but
+    // for the condition of a loop.
+    inDroppedArm,
+    itself,
 }
 
 
 // What the rules know of an expression after they read it: its type, and
 // where its value is. No tree of the expression is kept.
 package struct Value {
-    package enum Kind : ubyte {
-        // The expression is not valid D.
-        invalid,
-        // The expression has the type `void`.
-        none,
-        constant,
-        // In the frame, at `place`.
-        stored,
-        // The last instruction makes the value, and its destination is not
-        // set yet.
-        result,
-    }
+    @safe @nogc nothrow pure:
 
-    // The value of `variable` for a value that is not the one of a variable.
-    package enum uint noVariable = uint.max;
+    // No code gives the value: the expression has the type `void`, it is not
+    // valid D, or nothing uses it.
+    private static struct Nowhere {}
+    // `bits` is the value as `normalised` gives it.
+    private static struct Constant { ulong bits; }
+    // In the frame, at `place`. `variable` is the variable whose storage that
+    // is, or none. Such a value changes when the variable does, and no
+    // instruction may use its storage.
+    private static struct Stored { size_t place; LocalIndex variable; }
+    // The last instruction makes the value, and its destination is not set
+    // yet.
+    private static struct Result {}
 
-    package Kind kind;
+    private SumType!(Nowhere, Constant, Stored, Result) _location;
     package BasicType type;
-    // The slot of the variable whose storage is `place`. Such a value changes
-    // when the variable does, and no instruction may use its storage.
-    package uint variable = noVariable;
-    // The value of a constant, as `normalised` gives it.
-    package ulong constant;
-    package size_t place;
     package Range range;
-    // The types that the value converts to because of what it was made of: D
-    // looks through a cast, and at each arm of `?:`.
-    package TypeSet convertsTo;
+    // The conversions that the type and the range do not show.
+    package Conversions conversions;
+    // Whether this is the value of a `?:`. D casts each arm of it alone.
+    package bool isChoice;
+    package Assignment assignment;
+    // What D knows of the truth of a value that is no constant.
+    private Truth _truth;
 
-    package static Value ofConstant(in ulong constant, in BasicType type)
-        @safe @nogc nothrow pure
-    {
+    package static Value ofConstant(in ulong constant, in BasicType type) {
         import snakebite.frontends.rules.types: normalised;
 
+        const bits = constant.normalised(type);
         Value value;
-        value.kind = Kind.constant;
+        value._location = Constant(bits);
         value.type = type;
-        value.constant = constant.normalised(type);
-        value.range = Range.ofConstant(value.constant, type);
+        value.range = Range.ofConstant(bits, type);
         return value;
     }
 
-    package static Value ofPlace(in size_t place, in BasicType type)
-        @safe @nogc nothrow pure
-    {
+    package static Value ofPlace(in size_t place, in BasicType type) {
+        return ofVariable(LocalIndex.init, place, type);
+    }
+
+    // The value of `variable`, whose storage is at `place`.
+    package static Value ofVariable(
+        in LocalIndex variable,
+        in size_t place,
+        in BasicType type,
+    ) {
         Value value;
-        value.kind = Kind.stored;
+        value._location = Stored(place, variable);
         value.type = type;
-        value.place = place;
         value.range = Range.of(type);
         return value;
     }
 
-    package static Value ofResult(in BasicType type, in Range range)
-        @safe @nogc nothrow pure
-    {
+    package static Value ofResult(in BasicType type, in Range range) {
         Value value;
-        value.kind = Kind.result;
+        value._location = Result();
         value.type = type;
         value.range = range;
         return value;
     }
 
-    package static Value none() @safe @nogc nothrow pure {
+    // A value of `type` that nothing uses and that is no constant.
+    package static Value unused(in BasicType type) {
         Value value;
-        value.kind = Kind.none;
-        value.type = BasicType.void_;
+        value.type = type;
         return value;
     }
 
-    package bool isConstant() const @safe @nogc nothrow pure {
-        return kind == Kind.constant;
+    // The same value at `place`, which is not the storage of a variable.
+    package Value movedTo(in size_t place) const {
+        // Not `auto`, which is `const` here: it gets the place.
+        Value value = this;
+        value._location = Stored(place, LocalIndex.init);
+        return value;
+    }
+
+    // The same value when its code is there but nothing uses it.
+    package Value withNoUse() const {
+        if (isConstant)
+            return this;
+        // Not `auto`, which is `const` here.
+        Value value = this;
+        value._location = Nowhere();
+        return value;
+    }
+
+    // The same value, of which D knows the truth `truth`.
+    package Value withTruth(in Truth truth) const
+    in (!isConstant)
+    {
+        // Not `auto`, which is `const` here.
+        Value value = this;
+        value._truth = truth;
+        return value;
+    }
+
+    package bool isConstant() const {
+        return _location.match!((in Constant _) => true, _ => false);
+    }
+
+    // Whether the last instruction makes the value and has no destination.
+    package bool isResult() const {
+        return _location.match!((in Result _) => true, _ => false);
     }
 
     // Whether the expression has a value that an operator can use.
-    package bool isUsable() const @safe @nogc nothrow pure {
-        return kind >= Kind.constant;
+    package bool isUsable() const {
+        return _location.match!((in Nowhere _) => false, _ => true);
+    }
+
+    // The variable whose storage has the value, or none.
+    package LocalIndex variable() const {
+        return _location.match!(
+            (in Stored stored) => stored.variable,
+            _ => LocalIndex.init,
+        );
+    }
+
+    // The bits of a constant, as `normalised` gives them.
+    package ulong constant() const {
+        import snakebite.failure.report: internalFailure;
+
+        return _location.match!(
+            (in Constant constant) => constant.bits,
+            (in _) {
+                internalFailure("this value is not a constant");
+                return ulong.init;
+            },
+        );
+    }
+
+    // Where the frame has the value.
+    package size_t place() const {
+        import snakebite.failure.report: internalFailure;
+
+        return _location.match!(
+            (in Stored stored) => stored.place,
+            (in _) {
+                internalFailure("this value is not in the frame");
+                return size_t.init;
+            },
+        );
+    }
+
+    package Truth truth() const {
+        return isConstant ? truthOf(constant != 0) : _truth;
     }
 }

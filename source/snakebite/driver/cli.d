@@ -187,8 +187,11 @@ public int run(string[] args) {
 
 
 // Ends the process with the "not implemented" message when `options` has an
-// option that changes what the dmd frontend does: the fused frontend does not
-// have these, and the program can give another result without them.
+// option that changes what a program means: the fused frontend does not have
+// these, and the program can give another result without them. `--lowmem` is
+// not one. It asks for the frontend to take its memory from the GC. The fused
+// frontend always does, and the dmd frontend reads the option when it prints
+// the errors of a program.
 private void stopAtFrontendOption(in Options options) {
     import snakebite.frontends.syntax.source: notImplemented;
 
@@ -198,8 +201,6 @@ private void stopAtFrontendOption(in Options options) {
         notImplemented("the option `--string-import-path`");
     if (options.versions.length)
         notImplemented("the option `--version`");
-    if (options.lowmem)
-        notImplemented("the option `--lowmem`");
 }
 
 
@@ -315,6 +316,7 @@ public CliResult parseArgs(string[] args) {
     import snakebite.backends: parseBackendName, validBackendNames;
     import snakebite.build: parseBuildName, validBuildNames;
     import snakebite.driver.options: backendOption, parseProjectOptions;
+    import std.conv: ConvException, to;
     import std.getopt: GetOptException;
 
     CliResult result;
@@ -353,18 +355,20 @@ public CliResult parseArgs(string[] args) {
                 "valid backends: " ~ validBackendNames,
         );
 
-    if (!parseFrontendName(frontendName, result.options.frontend))
-        return CliResult(
-            1,
-            "unknown frontend: " ~ frontendName ~ "\n" ~
-                "valid frontends: " ~ validFrontendNames,
-        );
-
     if (!parseBuildName(buildName, result.options.build))
         return CliResult(
             1,
             "unknown build mode: " ~ buildName ~ "\n" ~
                 "valid build modes: " ~ validBuildNames,
+        );
+
+    try
+        result.options.frontend = frontendName.to!Frontend;
+    catch (ConvException)
+        return CliResult(
+            /*status*/ 1,
+            "unknown frontend: " ~ frontendName ~ "\n" ~
+                "valid frontends: " ~ validFrontendNames,
         );
 
     if (const diagnostic = optionConflict(result.options, args.length))
@@ -375,20 +379,6 @@ public CliResult parseArgs(string[] args) {
     if (const diagnostic = buildConflict(result.options))
         return CliResult(1, diagnostic ~ "\n" ~ helpText);
     return result;
-}
-
-
-// Sets `frontend` to the one that `name` spells, or returns false.
-private bool parseFrontendName(in string name, out Frontend frontend) {
-    import std.conv: text;
-    import std.traits: EnumMembers;
-
-    foreach (member; EnumMembers!Frontend)
-        if (name == text(member)) {
-            frontend = member;
-            return true;
-        }
-    return false;
 }
 
 

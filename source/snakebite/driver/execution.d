@@ -384,6 +384,8 @@ public FusedPreparation prepareFused(
     in imported!"core.time".Duration discovery,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
+    import snakebite.failure.report: SnakebiteException;
+    import snakebite.frontend.compiler: compilerPath;
     import snakebite.frontends.fused.compile: compile;
     import snakebite.frontends.syntax.parser: Validity;
     import snakebite.frontends.syntax.source: notImplemented;
@@ -398,16 +400,25 @@ public FusedPreparation prepareFused(
         notImplemented("a dub project", directory);
     if (checked._sources.files.length != 1)
         notImplemented(
-            "a program that does not have one source file", directory);
+            "a program that does not have one source file",
+            directory,
+        );
 
+    const fileName = checked._sources.files[0];
+    // `auto`: a range changes when it is read.
     auto objectFiles = checked._hostImportPaths
         .map!(path => path.buildPath("object.d"))
         .find!exists;
     if (objectFiles.empty)
-        throw new Exception("the import paths have no `object.d`");
+        throw new SnakebiteException(
+            "the import paths have no `object.d`",
+        );
+    // `auto`: the compile and the run change the program.
     auto made = newProgram(/*image*/ null, jit);
+    scope(failure) made.runner.end;
     const validity = compile(
-        checked._sources.files[0],
+        fileName,
+        compilerPath(fileName, directory),
         objectFiles.front,
         *made.program,
         *made.runner,
@@ -430,10 +441,12 @@ public FusedPreparation prepareFused(
 // Runs the program that `prepareFused` made, as `executeLoaded` runs one from
 // a file.
 public ExecutionReport executeFused(
-    LoadedProgram program, in string[] arguments,
+    LoadedProgram program,
+    in string[] arguments,
 ) {
     import std.datetime.stopwatch: AutoStart, StopWatch;
 
+    // `auto`: the run reads it as a `ref`.
     auto stopWatch = StopWatch(AutoStart.yes);
     return runOnce(program, arguments, stopWatch);
 }
@@ -613,6 +626,8 @@ private LoadedProgram newProgram(
     // On the GC heap, as the backend of a compile is: the module destructors
     // run when the process ends, after a run returns, and callback entries
     // reach the program and the runner until then.
+    // `wire` makes the runner in the memory that it gets here: `new` would
+    // make one first, and a `Runner` has no default value.
     auto result = LoadedProgram(
         image,
         new Program(image),

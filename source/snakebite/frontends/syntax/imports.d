@@ -84,7 +84,7 @@ private struct ImportReader {
     private void readDeclaration() @safe {
         // A contract follows a function body, and so does the body after it.
         bool isFunction = _token == Keyword.in_ || _token == Keyword.out_
-            || _token == Keyword.do_ || _token == Keyword.body_;
+            || _token == Keyword.do_;
         bool isAggregate, isTemplate, isInitialised;
 
         while (!_hasError && _token != Token.Kind.braceClose) {
@@ -228,19 +228,8 @@ private struct ImportReader {
         }
         _previous = _token;
         _token = _lexer.next;
-        if (_token == Token.Kind.malformed || startsInterpolated)
+        if (_token == Token.Kind.malformed)
             _hasError = true;
-    }
-
-    // Whether the tokens are the start of an interpolated string, `i"..."` or
-    // `iq{...}`. The lexer does not know where such a string ends.
-    private bool startsInterpolated() const @safe {
-        if (_previous.end != _token.start || !_previous.isName)
-            return false;
-        if (_token == Token.Kind.string_)
-            return spellingOf(_previous) == "i";
-        return _token == Token.Kind.braceOpen
-            && spellingOf(_previous) == "iq";
     }
 
     private const(char)[] spellingOf(in Token token) const @safe {

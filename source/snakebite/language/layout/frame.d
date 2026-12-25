@@ -28,12 +28,13 @@ import snakebite.stack.hostcall:
 // instance - is not this type's concern; a caller that needs those grows
 // its own frame past `size` on top of what this type already reserved.
 package(snakebite) struct FrameLayout {
+    import snakebite.language.layout.slots: SlotLayout;
     import snakebite.native.value: TypeFacts;
     import snakebite.frontend.ast: ArrayLiteralExp, FuncDeclaration,
         DmdParameter = Parameter, TypeFunction, VarDeclaration;
 
     // The size and the alignment of the frame.
-    package(snakebite) imported!"snakebite.language.layout.slots".SlotLayout slots;
+    package(snakebite) SlotLayout slots;
     alias slots this;
 
     package(snakebite) imported!"snakebite.stack.frames".ReturnPlace returnPlace;
@@ -311,9 +312,7 @@ package(snakebite) struct FrameLayout {
 
         Shape[] shapes;
         foreach (parameter; parameters)
-            shapes ~= Shape(
-                parameter.facts.size, parameter.facts.alignment,
-                parameter.class_);
+            shapes ~= Shape.of(parameter.facts, parameter.class_);
         const variadic = type.parameterList.varargs != VarArg.variadic
             ? Signature.Variadic.none
             : type.isDstyleVariadic
@@ -454,8 +453,10 @@ package(snakebite) struct FrameLayout {
         HostCallLayout result;
         result.name = name;
         foreach (parameter; parameters)
-            result.parameters ~= HostCallLayout.Argument(
-                parameter.offset, parameter.facts.size);
+            result.parameters ~= HostCallLayout.Argument.of(
+                parameter.offset,
+                parameter.facts,
+            );
         if (hiddenThis.variable !is null) {
             result.hasHiddenThis = true;
             result.hiddenThis = HostCallLayout.Argument(
@@ -825,7 +826,7 @@ package(snakebite) Shape.Class classOf(imported!"snakebite.frontend.ast".Type ty
 package(snakebite) Shape shapeOf(
     imported!"snakebite.frontend.ast".Type type, in imported!"snakebite.native.value".TypeFacts facts,
 ) {
-    return Shape(facts.size, facts.alignment, classOf(type));
+    return Shape.of(facts, classOf(type));
 }
 
 

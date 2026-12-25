@@ -132,7 +132,10 @@ private CastPlan classifyIntegral(
     final switch (destKind) with (TypeKind) {
     case integral:
         return CastPlan(
-            integralCast(sourceFacts, destFacts), sourceFacts, destFacts);
+            integralCast(sourceFacts, destFacts),
+            sourceFacts,
+            destFacts,
+        );
     case floating:
         return CastPlan(CastKind.integralToFloat, sourceFacts, destFacts);
     case complex:

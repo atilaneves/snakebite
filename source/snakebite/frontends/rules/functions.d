@@ -4,9 +4,11 @@ module snakebite.frontends.rules.functions;
 private:
 
 
+import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.reading: Reading;
-import snakebite.frontends.syntax.representation:
-    BasicType, Node, Representation;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.language.layout.slots: SlotLayout;
 
 
 // What a call needs to know of a function: its declaration, and where its
@@ -17,75 +19,91 @@ package(snakebite.frontends) struct FunctionType {
         package(snakebite.frontends) size_t offset;
     }
 
+    // The node of the declaration.
+    package(snakebite.frontends) NodeIndex declaration;
     package(snakebite.frontends) BasicType returnType;
     package(snakebite.frontends) Parameter[] parameters;
-    // The part of the frame that holds the parameters.
-    package(snakebite.frontends)
-        imported!"snakebite.language.layout.slots".SlotLayout frame;
+    // The part of the frame that holds the parameters, with the alignment of
+    // the frame.
+    package(snakebite.frontends) SlotLayout frame;
     // The compiled function. It is empty until its body is compiled.
-    package(snakebite.frontends)
-        imported!"snakebite.backends.bytecode.vm".Function* code;
-
-    // The first byte after the last parameter.
-    package(snakebite.frontends) size_t parametersEnd() const
-        @safe @nogc nothrow pure
-    {
-        return frame.size;
-    }
+    package(snakebite.frontends) Function* code;
 }
 
 
-// What the rules say of the function declaration at `node`, whose code will
-// be in `code`. The type of a parameter that is `void` makes it null.
-package(snakebite.frontends) FunctionType* functionType(
-    in Representation* syntax, in uint node,
-    imported!"snakebite.backends.bytecode.vm".Function* code,
+// What the rules say of the function declaration at `node`, whose code will be
+// in `code`. `parameters` is the storage for the parameters. Null when a
+// parameter has the type `void`.
+package(snakebite.frontends)
+    imported!"std.typecons".Nullable!FunctionType functionType(
+    in imported!"snakebite.frontends.syntax.representation".Representation*
+        syntax,
+    in NodeIndex node,
+    Function* code,
+    ref imported!"snakebite.frontends.syntax.column".Arrays!(
+        FunctionType.Parameter) parameters,
 ) @safe nothrow pure {
     import snakebite.frontends.rules.types: factsOf;
+    import std.algorithm.searching: count;
+    import std.typecons: nullable, Nullable;
 
-    const first = node + 3; // after its type and its name
-    uint end = first;
-    while (syntax.nodes[end].kind == Node.Kind.parameter)
-        ++end;
-
-    auto type = new FunctionType;
-    type.returnType = syntax.nodes[node + 1].type;
-    type.parameters = new FunctionType.Parameter[end - first];
+    FunctionType type;
+    type.declaration = node;
+    type.returnType = syntax.node(syntax.firstChild(node)).type;
+    type.parameters = parameters.take(syntax.parameters(node).count);
     type.code = code;
-    foreach (i, ref parameter; type.parameters) {
-        parameter.type = syntax.nodes[first + i].type;
+    size_t numDone;
+    foreach (declared; syntax.parameters(node)) {
+        // `auto`: it gets its type and its place.
+        auto parameter = &type.parameters[numDone++];
+        parameter.type = declared.type;
         if (parameter.type == BasicType.void_)
-            return null;
+            return Nullable!FunctionType.init;
         parameter.offset = type.frame.reserve(parameter.type.factsOf);
     }
-    return type;
+    return type.nullable;
 }
 
 
-// Reads the body at `node` of a function of `type` and writes its code to
-// `reading`. The result says whether the body is valid.
+// Whether `type` is one that D permits for `main`. A parameter of `main` has a
+// type that this frontend does not have, so a function with one is not valid.
+package(snakebite.frontends) bool canBeMain(in FunctionType type)
+    @safe @nogc nothrow pure
+{
+    return type.parameters.length == 0
+        && (type.returnType == BasicType.int_
+            || type.returnType == BasicType.void_);
+}
+
+
+// Reads the body at `node` of a function of `type` with `reading`, and writes
+// its code to `writer`. The result says whether the body is valid.
 package(snakebite.frontends)
-    imported!"snakebite.frontends.syntax.parser".Validity readBody(Host)(
-    ref Reading!Host reading, in FunctionType* type, in uint node,
+    imported!"snakebite.frontends.syntax.parser".Validity readBody(Lookup)(
+    ref Reading!Lookup reading,
+    imported!"snakebite.backends.bytecode.writer".CodeWriter writer,
+    in FunctionType* type,
+    in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.reading: Local;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.rules.types: factsOf;
     import snakebite.frontends.syntax.parser: Validity;
 
-    reading.returnType = type.returnType;
-    reading.code.beginFrame(type.frame.size, type.frame.alignment);
+    reading.restart(writer, type);
+    reading.beginFrame(type.frame);
     foreach (parameter; type.parameters) {
-        reading.code.addDeclared(
-            parameter.offset, parameter.type.factsOf.size);
-        reading.locals.put(
-            Reading!Host.Local(parameter.type, parameter.offset));
+        reading.addDeclared(parameter.offset, parameter.type.factsOf.size);
+        reading.addLocal(Local(parameter.type, parameter.offset));
     }
 
     const flow = statement(reading, node);
-    if (flow.falls) {
-        if (type.returnType != BasicType.void_)
-            reading.invalid;
-        reading.code.returnVoid;
-    }
+    const returnsValue = type.returnType != BasicType.void_;
+    if (returnsValue && flow.assumed.falls)
+        reading.invalid;
+    else if (returnsValue && flow.possible.falls)
+        reading.trapAtEnd;
+    else if (flow.possible.falls)
+        reading.returnVoid;
     return reading.isInvalid ? Validity.invalid : Validity.valid;
 }
