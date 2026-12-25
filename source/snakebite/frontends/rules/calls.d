@@ -819,10 +819,14 @@ private Nullable!Qualifiers inoutOf(Reading)(
     in DeclaredFunction function_,
     in uint firstCalled,
 ) {
+    import std.algorithm.comparison: min;
+
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     Nullable!Qualifiers result;
-    foreach (i; 0 .. elaboration.callArguments.length - firstCalled) {
+    const numGiven = elaboration.callArguments.length - firstCalled;
+    // A variadic function can get more.
+    foreach (i; 0 .. min(numGiven, function_.numParameters)) {
         const type =
             elaboration.parameters[function_.firstParameter + i].type;
         if (!elaboration.hasInout(type))

@@ -48,15 +48,71 @@ package const(char)[] symbolOf(Lookup)(
 }
 
 
-// The text of `type` in a symbol.
-package const(char)[] mangledType(Lookup)(
+// `a.mangleof` at `node`, where `meaning` is what `a` means: a type, a function
+// or a symbol. Null when that is not valid.
+package const(char)[] mangledMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Type type,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
 ) {
+    import snakebite.frontends.rules.requests: functionAlone;
+
+    if (meaning.isType) {
+        // `auto`: it writes the text.
+        auto writer = start(elaboration);
+        writer.type(meaning.type, Qualifiers.none);
+        return writer.text;
+    }
+    if (meaning.isFunction)
+        return mangledFunction(elaboration, scope_, node, meaning);
+    const symbol = elaboration.symbolOf(meaning);
+    const declared = elaboration.scopeOf(symbol.module_);
+    const template_ = &declared.template_(symbol.template_);
+    const isOnly = symbol.isAlone || template_.nextOverload.isNone;
+    if (template_.form == Template.Form.function_ && isOnly) {
+        const function_ = functionAlone(
+            elaboration,
+            declared,
+            meaning,
+            symbol.template_,
+        );
+        return mangledFunction(elaboration, scope_, node, function_);
+    }
+    // dmd gives only the name of what is not one thing.
     // `auto`: it writes the text.
     auto writer = start(elaboration);
-    writer.type(type, Qualifiers.none);
+    writer.around(symbol.instance, declared);
+    writer.identifier(declared.identifierOf(template_.name));
     return writer.text;
+}
+
+
+private const(char)[] mangledFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning function_,
+) {
+    import snakebite.frontends.rules.definitions: isInTemplate;
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+
+    if (!function_.isFunction)
+        return null;
+    const index = function_.function_;
+    const instance = elaboration.functionAt(index).instance;
+    if (isInferred(elaboration, index)) {
+        if (!readNow(elaboration, index))
+            return null;
+        if (elaboration.functionAt(index).state
+                == DeclaredFunction.State.inProgress)
+            scope_.notImplemented(node, "the symbol of a function in itself");
+    } else if (isInTemplate(elaboration, instance))
+        scope_.notImplemented(
+            node,
+            "the symbol of a function in an instance of a template",
+        );
+    return symbolOf(elaboration, elaboration.functionAt(index));
 }
 
 

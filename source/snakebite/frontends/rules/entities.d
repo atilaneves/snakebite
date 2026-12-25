@@ -271,11 +271,14 @@ private bool isRuntime(Reading)(
     in Entity base,
     in DotParts parts,
 ) {
-    if (base.isValue || base.meaning.isFunction)
-        return true;
-    if (isFunctionSymbol(reading, base.meaning))
+    if (base.isValue)
         return true;
     const name = reading.source.identifierAt(parts.name);
+    // It says something of the function, which does not run.
+    if (name == Identifiers.WellKnown.mangleof_)
+        return base.meaning.isValue;
+    if (base.meaning.isFunction || isFunctionSymbol(reading, base.meaning))
+        return true;
     return base.meaning.isValue && !isOfType(name);
 }
 

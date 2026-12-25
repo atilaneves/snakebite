@@ -29,6 +29,25 @@ private Definition whereDefined(Lookup)(
 }
 
 
+// Whether `instance` is one of a template, or is in one.
+package bool isInTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = instance;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const form = elaboration.templateOf(around).form;
+        const isAlone = form == Template.Form.function_
+            || form == Template.Form.members
+            || form == Template.Form.literal;
+        if (!isAlone)
+            return true;
+    }
+    return false;
+}
+
+
 // What `definitionOf` asks of a function.
 private struct DeclaredInstance(Lookup) {
     private Elaboration!Lookup* _elaboration;
@@ -67,17 +86,7 @@ private struct DeclaredInstance(Lookup) {
     }
 
     public bool isInstantiated() {
-        // Not `auto`, which is `const` here: it goes out.
-        InstanceIndex around = _instance;
-        for (; !around.isNone; around = _elaboration.instance(around).outer) {
-            const form = _elaboration.templateOf(around).form;
-            const isAlone = form == Template.Form.function_
-                || form == Template.Form.members
-                || form == Template.Form.literal;
-            if (!isAlone)
-                return true;
-        }
-        return false;
+        return isInTemplate(*_elaboration, _instance);
     }
 
     // The compile stops at what it cannot make code of.
