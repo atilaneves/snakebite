@@ -57,11 +57,22 @@ package(snakebite.frontends) struct DeclaredFunction {
     package(snakebite.frontends) static struct Parameter {
         package(snakebite.frontends) Type type;
         package(snakebite.frontends) size_t offset;
-        // Whether the frame has the address of the argument.
+        // Whether the parameter is the argument itself.
         package(snakebite.frontends) bool isRef;
+        // Whether the value stays where the caller made it, and the frame has
+        // its address. dmd passes a struct that is no plain data in this way
+        // (`ISX64REF` in `e2ir.d`).
+        package(snakebite.frontends) bool isInCaller;
         package MemberSlot slot;
         // Can be absent.
         package NodeIndex default_;
+
+        // Whether the frame has the address of the value and not the value.
+        package(snakebite.frontends) bool hasAddress() const
+            @safe @nogc nothrow pure
+        {
+            return isRef || isInCaller;
+        }
     }
 
     // What the rules know of the body.
@@ -127,7 +138,7 @@ package Meaning functionMeaning(Lookup)(
     in ulong refs,
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
     import snakebite.frontends.syntax.representation: Template;
     import snakebite.native.value: TypeFacts;
 
@@ -202,6 +213,8 @@ package Meaning functionMeaning(Lookup)(
         if (!elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {
+            parameter.get.isInCaller = !parameter.get.isRef
+                && isPassedInMemory(elaboration, parameter.get.type);
             const facts = factsOf(elaboration, scope_, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
@@ -524,7 +537,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         if (!parameter.isRef)
             begin(
                 reading,
-                StoredValue(parameter.type, parameter.offset, start),
+                StoredValue(parameter.type, placeOf(parameter), start),
             );
     reading.body_ = reading.source.bodyOf(template_);
     reading.isOfConstructor = isInConstructor(reading);
@@ -579,9 +592,22 @@ private void bindParameter(Lookup)(
     in DeclaredFunction.Parameter parameter,
 ) {
     const local = elaboration.addLocal(
-        Local(parameter.type, parameter.offset, parameter.isRef),
+        Local(parameter.type, placeOf(parameter), parameter.isRef),
     );
     elaboration.bind(scope_, parameter.slot, Meaning(local));
+}
+
+
+// Where the function has the value of `parameter`, or the address of the
+// argument of a `ref` one.
+private size_t placeOf(in DeclaredFunction.Parameter parameter)
+    @safe @nogc nothrow pure
+{
+    import snakebite.backends.bytecode.writer: CodeWriter;
+
+    return parameter.isInCaller
+        ? CodeWriter.placeBehind(parameter.offset)
+        : parameter.offset;
 }
 
 

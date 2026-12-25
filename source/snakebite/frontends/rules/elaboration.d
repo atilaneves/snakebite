@@ -761,6 +761,10 @@ package struct CallArgument {
     // change `value` and the rules do not know yet which of the two the
     // function takes.
     package Nullable!Value kept;
+    // Whether the code evaluates it before the other code of the call, because
+    // an argument after it can throw: dmd gives such a value a variable, and
+    // the function gets a copy of the bytes.
+    package bool isInPrefix;
 }
 
 

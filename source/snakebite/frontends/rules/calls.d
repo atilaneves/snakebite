@@ -435,7 +435,8 @@ private bool readArguments(Reading)(
     // code for the arguments up to that one then comes before all other code of
     // the call.
     bool hasDestroyed;
-    bool hasPrefix;
+    // The end of these arguments, or 0.
+    uint prefixEnd;
     foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
         const before = reading.effects;
         const canChange = canAssign(reading, argument);
@@ -453,8 +454,8 @@ private bool readArguments(Reading)(
         if (value.isAddressUnknown)
             reading.notImplemented(argument, "this argument of a call");
         // An array can become a slice of itself, which is no copy.
-        hasPrefix = hasPrefix
-            || (hasDestroyed && reading.effects.canThrowMoreThan(before));
+        if (hasDestroyed && reading.effects.canThrowMoreThan(before))
+            prefixEnd = elaboration.callArguments.length + 1;
         const taken = elaboration.kindOf(value.type).isAggregate
                 && hasLifetime(reading, value.type)
             ? takenBy(*elaboration, callee.meaning, number, value)
@@ -469,7 +470,9 @@ private bool readArguments(Reading)(
         }
         elaboration.addCallArgument(CallArgument(value, argument));
     }
-    if (hasPrefix && callee.hasReceiver) {
+    foreach (i; firstCalled + callee.hasReceiver .. prefixEnd)
+        elaboration.callArguments[i].isInPrefix = true;
+    if (prefixEnd != 0 && callee.hasReceiver) {
         const now = elaboration.callArguments[firstCalled].value;
         const isOrdered = !callee.hasEffect && receiver.isShared
             && now.isAt(receiver.place)
@@ -963,9 +966,26 @@ private ArgumentOwners passArguments(Reading)(
         const value = passed(reading, *argument, type, parameter.isRef, isThis);
         if (reading.isInvalid)
             return ArgumentOwners.init;
-        elaboration.callArguments[place].value = value;
+        elaboration.callArguments[place].value = parameter.isInCaller
+            ? inCaller(reading, value, argument.isInPrefix)
+            : value;
     }
     return owners;
+}
+
+
+// `value` in storage of the caller that only the function uses from now on.
+private Value inCaller(Reading)(
+    ref Reading reading,
+    in Value value,
+    in bool isInPrefix,
+) {
+    const own = reading.owned(value);
+    if (!isInPrefix)
+        return own;
+    const place = reading.temporary(own.type);
+    reading.store(own, place);
+    return Value.ofPlace(place, own.type);
 }
 
 
@@ -1001,7 +1021,7 @@ private size_t writeCall(Reading)(
                 &elaboration.callArguments.items[firstCalled + i].value;
             const operand = inWindow(window, parameter.offset);
             const width = reading.factsOf(parameter).size;
-            if (parameter.isRef)
+            if (parameter.hasAddress)
                 reading.storeAddress(value.place, operand);
             else
                 reading.store(reading.settledForWindow(*value), operand);

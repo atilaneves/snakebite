@@ -223,6 +223,21 @@ package const(Aggregate)* aggregateIn(Lookup)(
 }
 
 
+// Whether a function gets the address of a value of `type` and not the value.
+// This is a struct that is no plain data (`isPOD` in `dsymbolsem.d` of dmd),
+// but not an array of such structs.
+package bool isPassedInMemory(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    if (type.isBasic || !elaboration.kindOf(type).isAggregate)
+        return false;
+    const aggregate = aggregateIn(elaboration, type);
+    return aggregate.hasPostblit || aggregate.hasDestructor
+        || aggregate.hasContext;
+}
+
+
 // `type`, or the type of the elements that are no arrays when it is a static
 // array.
 package Type innermost(ref TypeTable types, Type type) @safe nothrow pure {
@@ -392,7 +407,7 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
 ) {
     import snakebite.native.value: TypeFacts;
 
-    return parameter.isRef
+    return parameter.hasAddress
         ? TypeFacts.pointer
         : factsOf(elaboration, scope_, parameter.type);
 }
