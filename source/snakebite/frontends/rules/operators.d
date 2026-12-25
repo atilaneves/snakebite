@@ -111,10 +111,7 @@ private Operands convertedTo(Reading)(
 
 
 // The value of the operator at `node`.
-package Value binaryValue(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
     // `auto`: each operator is the left operand of the next one.
@@ -248,7 +245,7 @@ package Nullable!Operands wordsOf(Reading)(
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (!isPointerOrNull(reading, operands.left)
             || !isPointerOrNull(reading, operands.right))
         return Nullable!Operands.init;
@@ -270,7 +267,7 @@ private Value arithmetic(Reading)(
         return foldedOperands(reading, operator, operands);
     writeArithmetic(reading, operator, operands, unplaced);
     const type = operands.type;
-    return Value.ofResult(
+    return reading.lastResult(
         type,
         rangeOf(operator, operands.left.range, operands.right.range, type),
     );
@@ -456,7 +453,7 @@ private Value shift(Reading)(
     writeCombination(reading, shiftHandler(plan), converted, unplaced);
     // dmd converts each count to `int`.
     const countRange = castRange(operands.right, BasicType.int_);
-    return Value.ofResult(
+    return reading.lastResult(
         type,
         rangeOf(operator, converted.left.range, countRange, type),
     );
@@ -484,12 +481,13 @@ package Value countAs(Reading)(
 package bool isCount(in Value count, in BasicType type)
     @safe @nogc nothrow pure
 {
-    enum bitsPerByte = 8;
+    import core.stdc.limits: CHAR_BIT;
+
     // A negative count is a great number here.
     if (!count.isConstant)
         return true;
     const known = count.constant.normalised(BasicType.int_);
-    return known < bitsPerByte * type.factsOf.size;
+    return known < CHAR_BIT * type.factsOf.size;
 }
 
 
@@ -524,7 +522,7 @@ private Value comparison(Reading)(
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = comparisonHandler(comparisonOf(operator), isUnsigned);
     writeCombination(reading, handler, operands, unplaced);
-    return Value.ofResult(BasicType.bool_, Range.of(BasicType.bool_));
+    return reading.lastResult(BasicType.bool_, Range.of(BasicType.bool_));
 }
 
 
@@ -549,10 +547,7 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 }
 
 
-package Value unaryValue(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;

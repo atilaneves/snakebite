@@ -17,13 +17,21 @@ import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Representation, SlotUse, Template;
+    FunctionAttributes, Representation, SlotUse, Template;
 
 
 // What is missing for a use of a meaning that is not known yet because it needs
 // itself.
 package enum orderOfAnalysis =
     "a compile-time test that depends on the order of analysis";
+
+
+// Whether D reads both operands of `&&` and `||`. In the condition of a `static
+// if`, for example, it does not read the right one when the left one decides.
+package enum Reads : bool {
+    all,
+    whatDecides,
+}
 
 
 // Where the source of a node is, for the rules: the names in it mean what
@@ -35,6 +43,12 @@ package(snakebite.frontends) struct Scope {
     package ModuleIndex module_;
     // None at the level of the module.
     package InstanceIndex instance;
+    package Reads reads;
+
+    // The same place, in a part of the source where D reads what `reads` says.
+    package Scope reading(in Reads reads) const @safe @nogc nothrow pure {
+        return Scope(syntax, module_, instance, reads);
+    }
 
     // The identifier that the name at `index` is.
     package IdentifierNumber identifierAt(in NodeIndex index) const
@@ -63,6 +77,8 @@ package(snakebite.frontends) struct Scope {
 //   `demandCondition(module_, condition)`,
 //   `demandBody(module_, template_)`: read the text of an item if nothing
 //     did before;
+//   `chainOverload(module_, template_, next)`: makes `next` the overload after
+//     `template_`;
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
 // It has also what the code of the functions needs:
@@ -76,6 +92,8 @@ package(snakebite.frontends) struct Scope {
 //   `fileNameOf(module_)`: the name of a source file as the program sees it;
 //   `fileNameAddress(module_)`: the address of that name;
 //   `lineOf(module_, position)`: the line of a byte of a source file.
+//
+// It is a template because the rules do not know which frontend asks them.
 package(snakebite.frontends) struct Elaboration(Lookup) {
     private Lookup* _lookup;
     // The rules make types and values through the elaboration.
@@ -89,7 +107,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(Names*, ModuleIndex) _names;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
-    package Column!(Field, FieldIndex) fields;
+    private Column!(Field, FieldIndex) _fields;
     // The functions that something asked for, and their parameters.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     package(snakebite.frontends)
@@ -108,6 +126,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Column!Live lives;
     // The `with` statements that the rules are reading, the innermost last.
     package Column!With withs;
+    // The attributes of the function or the function literal that the rules are
+    // reading, or none for an instance that is not in it. An expression that
+    // only a test reads has to keep them, but not in a `typeof`.
+    package FunctionAttributes promises;
+    package bool isInTypeof;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
@@ -125,7 +148,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         private Column!(Meaning, NameIndex) _meanings;
         // Whether a lookup in the public imports of the module is not done
         // yet.
-        private bool isSearched;
+        private bool _isSearched;
 
         private Meaning meaningOf(in NameIndex name) const
             @safe @nogc nothrow pure
@@ -164,10 +187,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.newWriter;
     }
 
-    package void complete(Writer)(
-        in FunctionIndex index,
-        ref Writer writer,
-    ) {
+    package void complete(Writer)(in FunctionIndex index, ref Writer writer) {
         _lookup.complete(this, _functions[index], writer);
     }
 
@@ -401,6 +421,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             hold(item);
     }
 
+    // What a rule holds from now on belongs to the result.
+    package Held!Lookup startHolding() return {
+        return Held!Lookup(&this, _held.length);
+    }
+
+    private void releaseFrom(in uint first) @safe @nogc nothrow pure {
+        _held.truncate(first);
+    }
+
     // They stay where they are only until a rule holds more.
     package const(Meaning)[] heldFrom(in uint first) const return
         @safe @nogc nothrow pure
@@ -408,8 +437,47 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _held.items[first .. $];
     }
 
-    package void releaseFrom(in uint first) @safe @nogc nothrow pure {
-        _held.truncate(first);
+    // The functions that the rules are reading.
+
+    // The locals from now on are there until the result goes.
+    package auto startLocals() @safe @nogc nothrow pure {
+        return locals.truncatedAtEnd;
+    }
+
+    // The fields of the structs and the unions.
+
+    package ref const(Field) field(in FieldIndex index) const return
+        @safe @nogc nothrow pure
+    {
+        return _fields[index];
+    }
+
+    // The place that the next field gets.
+    package FieldIndex nextField() const @safe @nogc nothrow pure {
+        return _fields.next;
+    }
+
+    package void addField(Field field) @safe nothrow pure {
+        _fields.put(field);
+    }
+
+    package void setFieldOffset(in FieldIndex index, in ulong offset)
+        @safe @nogc nothrow pure
+    {
+        _fields[index].offset = offset;
+    }
+
+    // As `startLocals`, for the arguments of a call.
+    package auto startCallArguments() @safe @nogc nothrow pure {
+        return callArguments.truncatedAtEnd;
+    }
+
+    package LocalIndex addLocal(Local local) @safe nothrow pure {
+        return locals.put(local);
+    }
+
+    package void addCallArgument(CallArgument argument) @safe nothrow pure {
+        callArguments.put(argument);
     }
 
     // The names of modules.
@@ -445,8 +513,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     {
         // `auto`: it changes.
         auto names = namesOf(module_);
-        const before = names.isSearched;
-        names.isSearched = isSearched;
+        const before = names._isSearched;
+        names._isSearched = isSearched;
         return before;
     }
 
@@ -552,10 +620,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _lookup.demandBody(module_, template_);
     }
 
-    package auto readBody(
-        in ModuleIndex module_,
-        in TemplateIndex template_,
-    ) {
+    package auto readBody(in ModuleIndex module_, in TemplateIndex template_) {
         return _lookup.readBody(module_, template_);
     }
 
@@ -565,7 +630,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in TemplateIndex template_,
         in TemplateIndex next,
     ) {
-        _lookup.syntaxOf(module_).chainOverload(template_, next);
+        _lookup.chainOverload(module_, template_, next);
     }
 
     // Stops at the construct that the node `node` says this frontend does not
@@ -628,4 +693,19 @@ package struct CallArgument {
     package imported!"std.typecons".Nullable!(
         imported!"snakebite.frontends.rules.value".Value
     ) kept;
+}
+
+
+// The meanings that a rule holds while it is at work. The end of this object
+// releases them.
+private struct Held(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    // The place of the first one: see `Elaboration.heldFrom`.
+    package uint first;
+
+    @disable this(this);
+
+    package ~this() @safe @nogc nothrow pure {
+        _elaboration.releaseFrom(first);
+    }
 }

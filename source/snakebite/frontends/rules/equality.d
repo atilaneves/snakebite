@@ -58,7 +58,7 @@ private Operands sameTypes(Reading)(
     in bool isIdentity,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const left = operands.left;
     const right = operands.right;
     const leftKind = elaboration.kindOf(left.type);
@@ -134,7 +134,7 @@ private size_t partsEqual(Reading)(
     in Operands operands,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const type = operands.left.type;
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.dynamicArray) {
@@ -175,7 +175,7 @@ private bool isMemory(Lookup)(
             return true;
         case struct_, union_:
             return demandFields(elaboration, inner).indices.all!(
-                index => isMemory(elaboration, elaboration.fields[index].type)
+                index => isMemory(elaboration, elaboration.field(index).type)
             );
         case dynamicArray, staticArray, associativeArray, enum_,
                 functionLiteral, placeholder:
@@ -198,7 +198,7 @@ private bool needsParts(Lookup)(
         return false;
     foreach (index; aggregate.indices) {
         const field =
-            innermost(elaboration.types, elaboration.fields[index].type);
+            innermost(elaboration.types, elaboration.field(index).type);
         const kind = elaboration.kindOf(field);
         const isIn = kind == TypeTable.Kind.dynamicArray
             || (kind.isAggregate && needsParts(elaboration, field));
@@ -217,7 +217,7 @@ private size_t fieldsEqual(Reading)(
     in Operands operands,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const type = operands.left.type;
     const left = reading.placeOf(operands.left);
     const right = reading.placeOf(operands.right);
@@ -226,7 +226,7 @@ private size_t fieldsEqual(Reading)(
     );
     CodeWriter.PendingJumps end;
     foreach (index; demandFields(*elaboration, type).indices) {
-        const field = elaboration.fields[index];
+        const field = elaboration.field(index);
         Value fieldAt(in size_t place) {
             return Value.ofStorage(
                 CodeWriter.placeAfter(place, cast(size_t) field.offset),

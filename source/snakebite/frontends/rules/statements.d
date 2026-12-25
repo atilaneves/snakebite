@@ -134,7 +134,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return staticIfStatement(reading, node);
         case alias_, enumConstant, enumType, importedName, template_, aggregate,
                 staticAssert:
-            if (!declareOne(reading.elaboration, reading.source, node))
+            if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
         case missing:
@@ -234,11 +234,11 @@ private Flow staticIfStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.compiletime: staticCondition;
 
     const parts = reading.parts!StaticIfParts(node);
     const truth =
-        truthOf(reading.elaboration, reading.source, parts.condition);
+        staticCondition(*reading.elaboration, reading.source, parts.condition);
     if (truth.isNull) {
         reading.invalid;
         return Flow.init;
@@ -259,14 +259,11 @@ private Flow inSameScope(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-private void declareVariable(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.functions: checkType;
+    import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
     const parts = reading.parts!VariableParts(node);
     // D takes the type of the value when the text has no type.
@@ -305,7 +302,15 @@ private void declareVariable(Reading)(
         );
     if (reading.isInvalid)
         return;
-    checkType(reading.elaboration, reading.source, node, type);
+    checkType(*reading.elaboration, reading.source, node, type);
+    if (reading.elaboration.hasInout(type)) {
+        if (reading.function_.isNone)
+            reading.notImplemented(node, "an `inout` variable");
+        if (!hasInoutParameter(*reading.elaboration, reading.function_)) {
+            reading.invalid;
+            return;
+        }
+    }
     const item = reading.node(node);
     if (isInitial) {
         if (item.kind != Node.Kind.uninitialized
@@ -336,7 +341,7 @@ private void declareVariable(Reading)(
         if (value.isConstant)
             declared.constant = value.constant;
     }
-    const local = reading.elaboration.locals.put(declared);
+    const local = reading.elaboration.addLocal(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
 }
@@ -357,7 +362,7 @@ private Value bracedValue(Reading)(
 
     const isOfFields = reading.elaboration.kindOf(type).isAggregate
         && !declares(
-            reading.elaboration,
+            *reading.elaboration,
             type,
             Identifiers.WellKnown.__ctor_,
         );
@@ -397,13 +402,10 @@ private Nullable!Qualifiers qualifiersOfInferred(Reading)(
 }
 
 
-private Type typeOfVariable(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Type typeOfVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: typeAt;
 
-    const type = typeAt(reading.elaboration, reading.source, node);
+    const type = typeAt(*reading.elaboration, reading.source, node);
     if (type.isNull || type.get.isAny(BasicType.void_)) {
         reading.invalid;
         return Type(BasicType.void_);
@@ -420,7 +422,7 @@ private bool hasInitial(Reading)(ref Reading reading, in Type type) {
 
     const inner = innermost(reading.elaboration.types, type);
     return !reading.elaboration.kindOf(inner).isAggregate
-        || hasDefault(reading.elaboration, inner);
+        || hasDefault(*reading.elaboration, inner);
 }
 
 
@@ -437,10 +439,7 @@ private Value initialOf(Reading)(ref Reading reading, in Type type) {
 }
 
 
-private Flow assertStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.conditions: conditionAt;
     import snakebite.frontends.rules.value: Assignment;
 
@@ -498,10 +497,10 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
         if (reading.source.identifierAt(parts.name)
                 == Identifiers.WellKnown.stringof_) {
             const type =
-                typeAt(reading.elaboration, reading.source, parts.base);
+                typeAt(*reading.elaboration, reading.source, parts.base);
             if (!type.isNull)
                 return nameOf(
-                    reading.elaboration,
+                    *reading.elaboration,
                     reading.source,
                     node,
                     type.get,
@@ -512,18 +511,12 @@ private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-private string stopAtMessage(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private string stopAtMessage(Reading)(ref Reading reading, in NodeIndex node) {
     reading.notImplemented(node, "this message of an `assert`");
 }
 
 
-private Flow ifStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!IfParts(node);
     const hasElse = !reading.isAbsent(parts.else_);
 
@@ -579,10 +572,7 @@ private Flow loopBody(Reading)(
 }
 
 
-private Flow whileStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow whileStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!WhileParts(node);
     return loopWithTest(
         reading,
@@ -593,10 +583,7 @@ private Flow whileStatement(Reading)(
 }
 
 
-private Flow forStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!ForParts(node);
     const firstLive = reading.elaboration.lives.length;
     // `auto`: the loop comes after it.
@@ -684,10 +671,7 @@ private Flow loopWithTest(Reading)(
 }
 
 
-private Flow doStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!DoParts(node);
 
     Loop loop;
@@ -751,10 +735,7 @@ private Exits exitsOfDo(in Exits body_, in Truth truth, in bool canThrow)
 }
 
 
-private void returnStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType;
 
@@ -801,17 +782,13 @@ private void returnStatement(Reading)(
             return;
         }
         if (Reading.hasCode)
-            checkType(reading.elaboration, reading.source, node, type);
+            checkType(*reading.elaboration, reading.source, node, type);
         returnValue(reading, node, value);
         return;
     }
     if (reading.returnsPlace)
         return returnValue(reading, node, anyOperand(reading, operand));
-    returnValue(
-        reading,
-        node,
-        converted(reading, operand, returned.get),
-    );
+    returnValue(reading, node, converted(reading, operand, returned.get));
 }
 
 
@@ -851,10 +828,10 @@ private void returnValue(Reading)(
                 node,
                 "a function that returns a slice of its parameter",
             );
-        const place = placeReturned(reading, node, value);
+        const returned = valueReturned(reading, node, value);
         endExpression(reading, reading.firstTemporary, node);
         leave(reading, reading.firstLive);
-        reading.returnValue(place, reading.factsOf(type).size);
+        reading.returnValue(returned);
         return;
     }
     if (value.isAddressUnknown)
@@ -873,17 +850,16 @@ private void returnValue(Reading)(
         reading.findings.isSafe = false;
     if (type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
-    const address = reading.reserveTemporary(TypeFacts.pointer);
-    reading.loadAddress(address, value.place);
+    const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
-    reading.returnValue(address, TypeFacts.pointer.size);
+    reading.returnLast(address, TypeFacts.pointer.size);
 }
 
 
-// The place of `value`, which the `return` at `node` returns, after the
-// function destroyed its variables.
-private size_t placeReturned(Reading)(
+// `value`, which the `return` at `node` returns, as it is after the function
+// destroyed its variables.
+private Value valueReturned(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Value value,
@@ -895,17 +871,15 @@ private size_t placeReturned(Reading)(
             && isReturnedVariable(reading, operand.slotUse.slot, value.type)
             && !isParameter(reading, value);
         if (isMoved)
-            return value.place;
+            return value;
         const place = reading.temporary(value.type);
         construct(reading, value, place, node);
-        return place;
+        return Value.ofPlace(place, value.type);
     }
     // A destructor can change what the value is a part of.
     const canChange =
         reading.elaboration.lives.length != reading.firstLive;
-    return canChange && value.isShared
-        ? reading.owned(value).place
-        : reading.placeOf(value);
+    return canChange ? reading.owned(value) : value;
 }
 
 

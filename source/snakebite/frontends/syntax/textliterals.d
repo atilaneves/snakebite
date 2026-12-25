@@ -27,7 +27,7 @@ package struct Character {
 
 
 // The value of the character literal `literal`, with its quotation marks.
-package Character characterOf(in char[] literal) @safe pure {
+package Character characterOf(in char[] literal) @safe @nogc nothrow pure {
     enum markLength = 1;
 
     // `auto`: reading the character makes it shorter.
@@ -96,7 +96,8 @@ package StringLiteral readString(in char[] literal, ref Column!char text)
         if (c == '\r') {
             // Each end of a line is one character of the text.
             const isTwo = rest.length > 1 && rest[1] == '\n';
-            rest = rest[isTwo ? 2 : 1 .. $];
+            const length = isTwo ? "\r\n".length : "\r".length;
+            rest = rest[length .. $];
             text.put('\n');
         } else if (hasEscapes && c == '\\') {
             const escape = takeEscape(rest);
@@ -113,7 +114,8 @@ package StringLiteral readString(in char[] literal, ref Column!char text)
             const wide = takeCharacter(rest);
             if (wide.isNull)
                 return StringLiteral(Finding.invalid);
-            put(text, isUnicodeLineEnd(wide.get) ? '\n' : wide.get);
+            const character = isUnicodeLineEnd(wide.get) ? '\n' : wide.get;
+            put(text, character);
         }
     }
     return StringLiteral(Finding.valid, postfix);
@@ -147,6 +149,17 @@ private bool isUnicodeLineEnd(in dchar c) @safe @nogc nothrow pure {
 }
 
 
+// Whether `text` is in UTF-8.
+package(snakebite.frontends) bool isUtf8(const(char)[] text)
+    @safe @nogc nothrow pure
+{
+    while (text.length != 0)
+        if (takeCharacter(text).isNull)
+            return false;
+    return true;
+}
+
+
 private void put(ref Column!char text, in dchar c) @safe pure {
     import std.utf: encode;
 
@@ -159,7 +172,9 @@ private void put(ref Column!char text, in dchar c) @safe pure {
 
 
 // Takes the first character of `rest`, or gives null when it is not UTF-8.
-private Nullable!dchar takeCharacter(ref const(char)[] rest) @safe pure {
+private Nullable!dchar takeCharacter(ref const(char)[] rest)
+    @safe @nogc nothrow pure
+{
     import std.typecons: Yes;
     import std.utf: decodeFront, replacementDchar;
 
@@ -173,19 +188,19 @@ private Nullable!dchar takeCharacter(ref const(char)[] rest) @safe pure {
 }
 
 
-private struct Escape {
-    private Finding finding;
-    private dchar value;
+package struct Escape {
+    package Finding finding;
+    package dchar value;
     // Whether it gives one byte of a text, and not a character.
-    private bool isByte;
+    package bool isByte;
 }
 
 
 // Takes the escape sequence that `rest` starts with.
-private Escape takeEscape(ref const(char)[] rest) @safe pure {
+package Escape takeEscape(ref const(char)[] rest) @safe @nogc nothrow pure {
     import std.algorithm.searching: countUntil;
     import std.ascii: isOctalDigit;
-    import std.utf: isValidDchar;
+    import std.utf: byCodeUnit, isValidDchar;
 
     // The characters and the byte that each of them means.
     enum letters = `'"?\abfnrtv`;
@@ -202,7 +217,7 @@ private Escape takeEscape(ref const(char)[] rest) @safe pure {
         return Escape(Finding.invalid);
     const letter = rest[markLength];
     const digits = rest[markLength .. $];
-    const known = letters.countUntil(letter);
+    const known = letters.byCodeUnit.countUntil(letter);
     if (known != -1) {
         rest = digits[1 .. $];
         return Escape(Finding.valid, values[known], /*isByte*/ true);

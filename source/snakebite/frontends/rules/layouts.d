@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.rules.aggregates:
     Aggregate, declares, demandFields, hasCopyConstructor, hasFixedField, readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -16,7 +17,7 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 // The size and the alignment of the values of a type, in bytes.
 package struct Layout {
     package ulong size;
-    package ulong alignment;
+    package uint alignment;
 
     private static Layout of(T)() {
         return Layout(T.sizeof, T.alignof);
@@ -104,6 +105,7 @@ package Aggregate.State measure(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.native.value: alignUp;
     import std.algorithm.comparison: max;
 
     const state = elaboration.aggregateOf(type).layoutState;
@@ -117,8 +119,15 @@ package Aggregate.State measure(Lookup)(
     const node = elaboration.declaredType(type).node;
     const scope_ = elaboration.scopeOfDeclared(type);
     // `auto`: the fields change it.
-    auto alignment = ulong(1);
+    auto alignment = 1U;
     ulong end;
+    ulong offsetAfter(in ulong end, in uint alignment) {
+        const offset = alignUp(end, alignment);
+        // dmd counts the bytes in a `uint`.
+        if (offset < end)
+            scope_.notImplemented(node, "a layout with so many bytes");
+        return offset;
+    }
     // `auto`: as `alignment`.
     auto isOfFunctions = !hasCopyConstructor(elaboration, type);
     // `auto`: as `alignment`.
@@ -136,7 +145,7 @@ package Aggregate.State measure(Lookup)(
     bool hasFixedField;
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
     foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.fields[index].type;
+        const field = elaboration.field(index).type;
         const inner = innermost(elaboration.types, field);
         if (elaboration.kindOf(inner).isAggregate) {
             demandFields(elaboration, inner);
@@ -149,8 +158,8 @@ package Aggregate.State measure(Lookup)(
             hasContext = hasContext || own.hasContext;
         }
         const layout = layoutOf(elaboration, scope_, node, field);
-        const offset = isUnion ? 0 : alignedUp(end, layout.alignment);
-        elaboration.fields[index].offset = offset;
+        const offset = isUnion ? 0 : offsetAfter(end, layout.alignment);
+        elaboration.setFieldOffset(index, offset);
         end = max(end, offset + layout.size);
         alignment = max(alignment, layout.alignment);
         isOfFunctions = isOfFunctions && .isOfFunctions(elaboration, field);
@@ -161,13 +170,14 @@ package Aggregate.State measure(Lookup)(
     // `auto`: it gets what was found.
     auto aggregate = &elaboration.aggregateOf(type);
     if (isNested) {
-        aggregate.contextOffset = alignedUp(end, size_t.alignof);
+        enum uint contextAlignment = size_t.alignof;
+        aggregate.contextOffset = offsetAfter(end, contextAlignment);
         end = aggregate.contextOffset + size_t.sizeof;
-        alignment = max(alignment, size_t.alignof);
+        alignment = max(alignment, contextAlignment);
     }
     aggregate.hasContext = hasContext;
     // One with no fields has one byte.
-    aggregate.layout = Layout(alignedUp(max(end, 1), alignment), alignment);
+    aggregate.layout = Layout(offsetAfter(max(end, 1), alignment), alignment);
     // Nothing says which field of a union to copy or to destroy.
     aggregate.isOfFunctions =
         isOfFunctions && !(isUnion && (hasDestructor || hasPostblit));
@@ -250,15 +260,6 @@ private bool isBeingMeasured(Lookup)(
 }
 
 
-private ulong alignedUp(in ulong offset, in ulong alignment)
-    @safe @nogc nothrow pure
-{
-    return alignment == 0
-        ? offset
-        : (offset + alignment - 1) / alignment * alignment;
-}
-
-
 // The layout of a value of `type`, a type that the rules for functions have.
 package(snakebite.frontends)
 imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
@@ -308,4 +309,19 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
             internalFailure("a function has no value of this type");
             return TypeFacts.init;
     }
+}
+
+
+// The layout of what a call gives the parameter: the address of the argument
+// for a `ref` one.
+package(snakebite.frontends)
+imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction.Parameter parameter,
+) {
+    import snakebite.native.value: TypeFacts;
+
+    return parameter.isRef
+        ? TypeFacts.pointer
+        : factsOf(elaboration, parameter.type);
 }

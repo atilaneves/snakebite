@@ -15,7 +15,7 @@ import snakebite.frontends.rules.pointers: isPointer, moved;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: placeAt, unplaced;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -74,7 +74,11 @@ private Value targetOf(Reading)(
             const target = anyOperand(reading, node);
             if (reading.isInvalid)
                 return Value.init;
-            if (kindIsMember(item) && !target.hasAddress)
+            // D permits one to each element of an array that has no address.
+            const canBeOther = canCallOrChangeMore(item)
+                || reading.elaboration.kindOf(target.type)
+                    == TypeTable.Kind.staticArray;
+            if (canBeOther && !target.hasAddress)
                 reading.notImplemented(
                     node,
                     "an assignment to a member or to elements",
@@ -91,7 +95,7 @@ private Value targetOf(Reading)(
                 );
             if (!target.hasAddress || (target.type.qualifiers & constant))
                 break;
-            if (hasFixedField(reading.elaboration, target.type))
+            if (hasFixedField(*reading.elaboration, target.type))
                 reading.notImplemented(
                     node,
                     "an assignment to a value with a field that is `const`",
@@ -114,17 +118,14 @@ private Value targetOf(Reading)(
 
 // Whether an assignment to the expression can be one that calls a function or
 // that changes more than one element.
-private bool kindIsMember(in Node item) @safe @nogc nothrow pure {
+private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
     return item.kind == Node.Kind.dot || item.kind == Node.Kind.slice
         || item.kind == Node.Kind.name || item.kind == Node.Kind.slot;
 }
 
 
 // As `targetOf`, for an operator on integers and pointers.
-private Value numberTargetOf(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
+private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     const target = targetOf(reading, node);
     if (!reading.isInvalid && !target.isInteger
             && !isPointer(reading, target))
@@ -132,6 +133,9 @@ private Value numberTargetOf(Reading)(
             node,
             "an assignment with an operator to a value that is no integer",
         );
+    // D permits one only through an atomic operation.
+    if (target.type.qualifiers & Qualifiers.shared_)
+        return reading.invalid;
     return target;
 }
 
@@ -235,9 +239,7 @@ package Value compoundAssignment(Reading)(
         );
     } else {
         Operands operands;
-        operands.left = reading.settled(
-            castTo(reading, target, operationType),
-        );
+        operands.left = reading.settled(castTo(reading, target, operationType));
         operands.right = reading.settled(castTo(reading, value, operationType));
         writeArithmetic(reading, operator, operands, destination);
     }
@@ -257,7 +259,7 @@ private void writeNarrowed(Reading)(
 ) {
     import snakebite.native.value: CastKind;
 
-    const wide = reading.settled(Value.ofResult(type, Range.of(type)));
+    const wide = reading.settled(reading.lastResult(type, Range.of(type)));
     reading.convert(
         CastKind.narrow,
         target.place,
@@ -293,7 +295,8 @@ private void writeCompoundShift(Reading)(
         const kind =
             plan.signExtend ? CastKind.widenSigned : CastKind.widenUnsigned;
         reading.convert(kind, unplaced, target.place, width, facts.size);
-        operands.left = reading.settled(Value.ofResult(type, Range.of(type)));
+        const wide = reading.lastResult(type, Range.of(type));
+        operands.left = reading.settled(wide);
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
 }

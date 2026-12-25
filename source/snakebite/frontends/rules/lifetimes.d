@@ -1,9 +1,10 @@
 module snakebite.frontends.rules.lifetimes;
 
 
-// When the code copies a value of a struct and when it destroys one. The owner of a value destroys it: a variable at the end of its scope, a
-// parameter at the end of the function that has it, and a value that no
-// variable gets at the end of the full expression that makes it.
+// When the code copies a value of a struct and when it destroys one. The owner
+// of a value destroys it: a variable at the end of its scope, a parameter at
+// the end of the function that has it, and a value that no variable gets at the
+// end of the full expression that makes it.
 private:
 
 
@@ -44,7 +45,7 @@ private Lifetime lifetimeOf(Reading)(ref Reading reading, in Type type) {
     if (type.isBasic)
         return Lifetime.init;
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const inner = innermost(elaboration.types, type);
     if (!elaboration.kindOf(inner).isAggregate)
         return Lifetime.init;
@@ -157,7 +158,7 @@ package void replace(Reading)(
     if (lifetime.isPlain)
         return reading.store(value, target.place);
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (elaboration.kindOf(target.type) == TypeTable.Kind.staticArray)
         reading.notImplemented(
             node,
@@ -214,7 +215,7 @@ package void endScope(Reading)(
 // for the code after it.
 package void leave(Reading)(ref Reading reading, in uint first) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     foreach_reverse (i; first .. elaboration.lives.length) {
         if (reading.isInvalid)
             return;
@@ -246,11 +247,11 @@ package void finishCopy(Reading)(
     in NodeIndex node,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
         return eachElement!finishCopy(reading, type, place, node, Order.first);
     foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.fields[index];
+        const field = elaboration.field(index);
         if (lifetimeOf(reading, field.type).isCopied)
             finishCopy(reading, field.type, placeOf(field, place), node);
     }
@@ -267,12 +268,12 @@ private void destroy(Reading)(
     in NodeIndex node,
 ) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
         return eachElement!destroy(reading, type, place, node, Order.last);
     callOwn(reading, type, place, Identifiers.WellKnown.__dtor_, node);
     foreach_reverse (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.fields[index];
+        const field = elaboration.field(index);
         if (lifetimeOf(reading, field.type).isDestroyed)
             destroy(reading, field.type, placeOf(field, place), node);
     }
@@ -301,7 +302,7 @@ private void callOwn(Reading)(
     import std.typecons: Nullable;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     // D runs it whatever module the code is in, also for a `const` value.
     const own = elaboration.scopeOfMembers(type);
     const function_ = memberOf(*elaboration, type, name, own, node);
@@ -338,7 +339,7 @@ package void eachElement(alias each, Reading)(
     import snakebite.frontends.syntax.representation: BasicType;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(type);
     const numElements = cast(size_t) elaboration.lengthOf(type);
     const size = reading.factsOf(element).size;

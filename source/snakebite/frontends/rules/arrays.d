@@ -34,7 +34,7 @@ package imported!"std.typecons".Nullable!Value literalOf(Reading)(
     import std.typecons: nullable, Nullable;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const wanted = reading.takeWanted;
     if (elaboration.kindOf(type) != TypeTable.Kind.staticArray)
         return Nullable!Value.init;
@@ -79,7 +79,7 @@ package Value elementsAssignment(Reading)(
 
     const parts = reading.parts!AssignParts(node);
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     // The slice of the target does not leave the expression.
     const isSafe = reading.findings.isSafe;
     const target = anyOperand(reading, parts.target);
@@ -127,7 +127,7 @@ private void assignElements(Reading)(
     import snakebite.frontends.rules.expressions: anyOperand;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(slice.type);
     if (reading.node(valueNode).kind == Node.Kind.arrayLiteral) {
         const literal = literalAsElements(reading, element, valueNode);
@@ -180,7 +180,7 @@ private bool isElement(Reading)(
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(value.type);
     const isArray = kind == TypeTable.Kind.dynamicArray
         || kind == TypeTable.Kind.staticArray;
@@ -198,7 +198,7 @@ private bool canCopy(Reading)(
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const from = elaboration.nextOf(source.type);
     return from == element
         || conversionOf(*elaboration, from, element) != Match.none;
@@ -216,7 +216,7 @@ private Value asElements(Reading)(
     import snakebite.frontends.rules.strings: convertedText;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (!value.isText)
         return value;
     const fixed = elaboration
@@ -240,7 +240,7 @@ private Value literalAsElements(Reading)(
     import std.range: walkLength;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(element);
     if (kind == TypeTable.Kind.dynamicArray
             || kind == TypeTable.Kind.staticArray)
@@ -272,8 +272,8 @@ private void copyElements(Reading)(
         return;
     }
     static if (Reading.hasCode) {
-        import snakebite.backends.bytecode.vm: Arg;
         import snakebite.backends.bytecode.writer: CodeWriter;
+        import snakebite.frontends.rules.entities: failBounds;
         import snakebite.language.call.druntimehook: DruntimeHook;
 
         const size =
@@ -289,13 +289,8 @@ private void copyElements(Reading)(
             valid,
             reading.branch(isWhenValid, conforms, bool.sizeof),
         );
-        Arg[] noArguments;
-        reading.callFileLineHook(
-            reading.elaboration.planOf(DruntimeHook.rangeError),
-            noArguments,
-            reading.elaboration.fileNameAddress(reading.source.module_),
-            reading.elaboration.lineOf(reading.source, node),
-        );
+        const size_t[0] noPlaces;
+        failBounds(reading, DruntimeHook.rangeError, noPlaces, node);
         reading.resolveHere(valid);
         reading.copyElements(to, from, size);
     }
@@ -316,7 +311,7 @@ package Value valueFor(Reading)(
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (isInitial && elaboration.kindOf(type).isAggregate)
         return structFor(reading, node, type);
     if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
@@ -390,7 +385,7 @@ private Value structFor(Reading)(
     const constructor = value.type.unqualified == type.unqualified
         ? Meaning.unset
         : memberOf(
-            reading.elaboration,
+            *reading.elaboration,
             type,
             Identifiers.WellKnown.__ctor_,
             reading.source,
@@ -433,7 +428,7 @@ private Value arrayOfSlice(Reading)(
     import snakebite.frontends.rules.lifetimes: finishCopy, hasLifetime, made;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(type);
     const from = elaboration.nextOf(value.type);
     const isSame = withNoQualifiers(*elaboration, from)

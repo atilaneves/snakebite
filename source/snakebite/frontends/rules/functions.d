@@ -8,9 +8,10 @@ import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterParts;
+    BasicType, FunctionAttributes, ParameterParts, Qualifiers;
 import std.typecons: nullable, Nullable;
 
 
@@ -34,7 +35,7 @@ package struct Findings {
     }
 
     // Whether the body keeps each promise in `attributes`.
-    private bool keeps(in FunctionAttributes attributes) const
+    package bool keeps(in FunctionAttributes attributes) const
         @safe @nogc nothrow pure
     {
         return (isSafe || !attributes.isSafe)
@@ -155,8 +156,7 @@ package Meaning functionMeaning(Lookup)(
     result.findings.isNogc = attributes.isNogc;
 
     // The type of the function can name its parameters.
-    const numOuter = elaboration.locals.length;
-    scope(exit) elaboration.locals.truncate(numOuter);
+    const truncated = elaboration.startLocals;
     const first = elaboration.parameters.length;
     bool hasInoutParameter;
     if (!template_.thisSlot.isNone) {
@@ -186,13 +186,13 @@ package Meaning functionMeaning(Lookup)(
         parameter.get.isRef = passedAs.isAuto
             ? (refs >> number & 1) != 0
             : passedAs.isRef;
+        if (!isDefaultValid(elaboration, scope_, parameter.get))
+            return Meaning.invalid;
         const type = scope_.parts!ParameterParts(node).type;
         if (!elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {
-            const facts = parameter.get.isRef
-                ? TypeFacts.pointer
-                : factsOf(elaboration, parameter.get.type);
+            const facts = factsOf(elaboration, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
         hasInoutParameter = hasInoutParameter
@@ -244,6 +244,38 @@ private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
 }
 
 
+// Whether the default argument of the parameter, if it has one, converts to the
+// type of the parameter.
+private bool isDefaultValid(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in DeclaredFunction.Parameter parameter,
+) {
+    return scope_.isAbsent(parameter.default_)
+        || !defaultValue(elaboration, scope_, parameter).isNull;
+}
+
+
+// The default argument of the parameter of the function of `scope_`, or null
+// when it is not valid.
+package Nullable!Value defaultValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in DeclaredFunction.Parameter parameter,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: converted;
+
+    if (parameter.isRef)
+        scope_.notImplemented(parameter.default_, "a default of a `ref`");
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const type = elaboration.withoutInout(parameter.type, Qualifiers.none);
+    const value = converted(reading, parameter.default_, type);
+    return reading.isInvalid ? Nullable!Value.init : Nullable!Value(value);
+}
+
+
 // Stops at the type at `node` if a function cannot have a value of `type`.
 package void checkType(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -253,6 +285,21 @@ package void checkType(Lookup)(
 ) {
     if (!elaboration.isOfFunctions(type))
         scope_.notImplemented(node, "a value of this type in a function");
+}
+
+
+// Whether a parameter of the function says what `inout` stands for.
+package bool hasInoutParameter(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import std.algorithm.searching: any;
+    import std.range: iota;
+
+    const function_ = elaboration.functionAt(index);
+    const first = function_.firstParameter;
+    return iota(first, first + function_.numParameters)
+        .any!(i => elaboration.hasInout(elaboration.parameters[i].type));
 }
 
 
@@ -312,6 +359,8 @@ private void compile(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
     const instance = elaboration.functionAt(index).instance;
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.instance(instance).template_;
@@ -325,9 +374,10 @@ private void compile(Lookup)(
         scope_.notImplemented(notRunnable, "a value of this type in a body");
 
     // The instances that the body asks for are in this one.
-    const numOutside = elaboration.numInProgress;
-    elaboration.numInProgress = elaboration.functionAt(index).numAround;
-    scope(exit) elaboration.numInProgress = numOutside;
+    const numOutside = elaboration.numInProgress
+        .setUntilEnd(elaboration.functionAt(index).numAround);
+    const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, elaboration.newWriter);
@@ -393,7 +443,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     import snakebite.native.value: TypeFacts;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const function_ = elaboration.functionAt(index);
     const template_ = elaboration.instance(function_.instance).template_;
     reading.function_ = index;
@@ -408,17 +458,13 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         reading.source.template_(template_).numSlots,
     );
 
-    const numOuter = elaboration.locals.length;
-    scope(exit) elaboration.locals.truncate(numOuter);
-    foreach (i; 0 .. function_.numParameters) {
-        const parameter =
-            elaboration.parameters[function_.firstParameter + i];
-        const facts = parameter.isRef
-            ? TypeFacts.pointer
-            : factsOf(*elaboration, parameter.type);
-        reading.addDeclared(parameter.offset, facts.size);
-        bindParameter(*elaboration, reading.source, parameter);
-    }
+    const truncated = elaboration.startLocals;
+    foreach (i; 0 .. function_.numParameters)
+        bindParameter(
+            *elaboration,
+            reading.source,
+            elaboration.parameters[function_.firstParameter + i],
+        );
 
     scope(exit) elaboration.lives.truncate(reading.firstLive);
     // The first parameter ends first.
@@ -489,7 +535,7 @@ package void bindParameter(Lookup)(
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
-    const local = elaboration.locals.put(
+    const local = elaboration.addLocal(
         Local(parameter.type, parameter.offset, parameter.isRef),
     );
     elaboration.bind(scope_, parameter.slot, Meaning(local));
@@ -498,17 +544,17 @@ package void bindParameter(Lookup)(
 
 // What a call of a function literal gives.
 package struct LiteralResult {
-    package bool isValid;
     package Type type;
     package bool returnsPlace;
-    package bool canThrow;
+    package Findings findings;
 }
 
 
 // Checks the function literal at `node`, with `numArguments` arguments that
-// `Elaboration.callArguments` has last, or none when nothing calls it. Each
-// use of the literal reads it again: the names around it can have changed.
-package LiteralResult checkedLiteral(Lookup)(
+// `Elaboration.callArguments` has last, or none when nothing calls it. The
+// result is null when it is not valid. Each use of the literal reads it again:
+// the names around it can have changed.
+package Nullable!LiteralResult checkedLiteral(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -518,6 +564,9 @@ package LiteralResult checkedLiteral(Lookup)(
     import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.statements: statement;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    alias Result = Nullable!LiteralResult;
 
     elaboration.checkStack(scope_, node);
     const template_ = scope_.node(node).template_;
@@ -527,18 +576,26 @@ package LiteralResult checkedLiteral(Lookup)(
         template_: template_,
         outer: scope_.instance,
     };
-    const instance = elaboration
-        .addInstance(made, scope_.template_(template_).numSlots);
+    const record = scope_.template_(template_);
+    const instance = elaboration.addInstance(made, record.numSlots);
     const inner = elaboration.scopeOf(instance);
+    // Not `auto`, which is `const` here: it gets what the function around the
+    // literal says.
+    FunctionAttributes attributes = record.attributes;
+    attributes.isPure = attributes.isPure || elaboration.promises.isPure;
+    const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     // `auto`: the rules change it.
     auto reading = readingOf(elaboration, inner, NoCode.init);
-    reading.returnsPlace = scope_.template_(template_).attributes.isRef;
-    const record = scope_.template_(template_);
+    reading.returnsPlace = attributes.isRef;
+    reading.promises = attributes;
+    // D infers those that the literal does not have.
+    reading.needsAttributes = true;
 
-    const numOuter = elaboration.locals.length;
-    scope(exit) elaboration.locals.truncate(numOuter);
-    if (!numArguments.isNull && numArguments.get != record.numCalledWith)
-        return LiteralResult.init;
+    const truncated = elaboration.startLocals;
+    const numGiven = numArguments.get(record.numCalledWith);
+    if (numGiven > record.numCalledWith)
+        return Result.init;
     const firstArgument =
         elaboration.callArguments.length - numArguments.get(0);
     uint numDone;
@@ -546,16 +603,20 @@ package LiteralResult checkedLiteral(Lookup)(
         // `auto`: it can become a `ref` one.
         auto parameter = parameterAt(elaboration, inner, parameterNode);
         if (parameter.isNull)
-            return LiteralResult.init;
+            return Result.init;
         parameter.get.isRef = scope_.node(parameterNode).passedAs.isRef;
         const number = numDone++;
-        if (!numArguments.isNull && !takesArgument(
+        const isGiven = number < numGiven;
+        if (!isDefaultValid(elaboration, inner, parameter.get)
+                || (!isGiven && scope_.isAbsent(parameter.get.default_)))
+            return Result.init;
+        if (isGiven && !numArguments.isNull && !takesArgument(
             elaboration,
             inner,
             parameter.get,
             elaboration.callArguments[firstArgument + number],
         ))
-            return LiteralResult.init;
+            return Result.init;
         bindParameter(elaboration, inner, parameter.get);
     }
 
@@ -564,10 +625,16 @@ package LiteralResult checkedLiteral(Lookup)(
     if (!isVoid && flow.assumed.falls
             && !reading.findings.returnType.get.isAny(BasicType.void_))
         reading.invalid;
+    if (reading.isInvalid)
+        return Result.init;
+    if (!reading.findings.keeps(attributes))
+        scope_.notImplemented(
+            node,
+            "a function literal whose attributes are not certain",
+        );
     return LiteralResult(
-        !reading.isInvalid,
         isVoid ? Type(BasicType.void_) : reading.findings.returnType.get,
         reading.returnsPlace,
-        !reading.findings.isNothrow,
-    );
+        withPromises(reading.findings, attributes),
+    ).nullable;
 }

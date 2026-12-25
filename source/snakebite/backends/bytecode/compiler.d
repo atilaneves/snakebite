@@ -9602,9 +9602,11 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         Arg[] extraArgs,
         in Loc loc,
     ) {
+        // The writer sets those of the file and the line.
+        Arg[CodeWriter.numFileLineArguments] ofFileAndLine;
         _code.callFileLineHook(
             planOf(_bytecode._staticWorld.plans, hook),
-            extraArgs,
+            ofFileAndLine[] ~ extraArgs,
             _bytecode.adoptedString(loc.filename),
             loc.linnum,
         );

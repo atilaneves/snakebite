@@ -9,8 +9,8 @@ module snakebite.backends.bytecode.writer;
 private:
 
 
-import snakebite.backends.bytecode.emitted: EmittedCode, FinishedCode,
-    pointerFacts;
+import snakebite.backends.bytecode.emitted: CompileBuffer, EmittedCode,
+    FinishedCode, pointerFacts, writesReturnPlace;
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
 import snakebite.backends.bytecode.runner: Runner;
@@ -18,6 +18,7 @@ import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.integral: ShiftPlan;
+import snakebite.memory.arrays: Arrays;
 import snakebite.native.address: Address, Target;
 import snakebite.native.signature: Signature;
 import snakebite.native.value: CastKind, TypeFacts;
@@ -219,12 +220,40 @@ package(snakebite) struct CodeWriter {
     private size_t _windowSlot = size_t.max;
     // How many bytes of the windows around the code being written are in use.
     private size_t _windowDepth;
-    // Whether the last instruction waits for `placeResult`.
-    private bool _hasUnplacedResult;
+    // How many instructions wait for `placeResult`.
+    private size_t _numUnplaced;
+    // The number of instructions up to and with the last call in a window.
+    private size_t _callsEnd;
     private bool _isAbandoned;
+    // The last instruction that a jump goes to, but for a jump back.
+    private size_t _lastTarget;
+    // Where the code was when `mark` was called last: the instructions before
+    // it stay when the ones after it are taken back.
+    private size_t _lastMark;
+    // The frame slot that holds the address of the place for the result, or
+    // `size_t.max` when no instruction writes to that place.
+    private size_t _returnSlot = size_t.max;
+    // The records of the instructions, while `completeInto` makes them.
+    private CompileBuffer!TargetWord _targetWords;
+    private CompileBuffer!CountingSite _countingSites;
 
     package(snakebite) this(Program* program) @safe @nogc nothrow pure {
         _program = program;
+    }
+
+    // Takes back the code, to write another function of the same program.
+    package(snakebite) void clear() @safe @nogc nothrow pure {
+        // `auto`: they go to the next code.
+        auto code = this.code;
+        auto targetWords = _targetWords;
+        auto countingSites = _countingSites;
+        code.clear;
+        targetWords.truncate(0);
+        countingSites.truncate(0);
+        this = CodeWriter(_program);
+        this.code = code;
+        _targetWords = targetWords;
+        _countingSites = countingSites;
     }
 
     // Starts the frame with the storage that the function declares.
@@ -245,16 +274,16 @@ package(snakebite) struct CodeWriter {
 
     // Storage in the frame for a variable of the function.
     package(snakebite) size_t reserveVariable(in TypeFacts facts) {
-        return code.reserveStorage(facts);
+        return code.growFrame(facts);
     }
 
     // Storage in the frame for a value that only the code itself reads.
     package(snakebite) size_t reserveTemporary(in TypeFacts facts) {
-        return code.reserveTemp(facts);
+        return code.growFrame(facts);
     }
 
     // Where an instruction leaves its result: a place in the frame, or null
-    // when `placeResult` gives the place before the next instruction.
+    // when `placeResult` gives the place later.
     package(snakebite) alias Destination = Nullable!size_t;
 
     // The compiler found that the program is not valid: nothing runs the
@@ -265,6 +294,13 @@ package(snakebite) struct CodeWriter {
 
     package(snakebite) bool isAbandoned() const @safe @nogc nothrow pure {
         return _isAbandoned;
+    }
+
+    // The instruction that was written last.
+    package(snakebite) size_t lastInstruction() const
+        @safe @nogc nothrow pure
+    {
+        return numInstructions - 1;
     }
 
     package(snakebite) size_t numInstructions() const @safe @nogc nothrow pure {
@@ -278,14 +314,12 @@ package(snakebite) struct CodeWriter {
         in size_t width,
         in size_t sourceWidth = 0,
     ) {
-        if (_hasUnplacedResult && !_isAbandoned)
-            internalFailure("the result of an instruction has no place");
         code.emit(handler, destination, source, width, sourceWidth);
     }
 
     // What an instruction has as its destination until `placeResult` gives it
     // the place.
-    private enum size_t noPlace = 0;
+    private enum size_t noPlace = discardResult - 1;
 
     // An instruction whose `destination` is an address.
     package void emit(
@@ -429,7 +463,7 @@ package(snakebite) struct CodeWriter {
         in size_t width,
     ) {
         combine(handler, destination.get(noPlace), left, right, width);
-        _hasUnplacedResult = destination.isNull;
+        _numUnplaced += destination.isNull;
     }
 
     // As above, with a constant right operand.
@@ -464,7 +498,7 @@ package(snakebite) struct CodeWriter {
         in size_t sourceWidth,
     ) {
         convert(kind, destination.get(noPlace), source, width, sourceWidth);
-        _hasUnplacedResult = destination.isNull;
+        _numUnplaced += destination.isNull;
     }
 
     // Replaces the value at `place`, `width` bytes, with its negation.
@@ -572,18 +606,29 @@ package(snakebite) struct CodeWriter {
             emit(&opFrameAddress, destination, place, size_t.sizeof);
             return;
         }
-        emit(
-            &opCopy,
-            destination,
-            place.addressSlotOf,
-            size_t.sizeof,
-        );
+        emit(&opCopy, destination, place.addressSlotOf, size_t.sizeof);
         const displacement = cast(uint) place;
         if (displacement != 0) {
             const offset = reserveTemporary(pointerFacts);
             loadWord(offset, displacement);
             emit(&opAdd, destination, offset, size_t.sizeof);
         }
+    }
+
+    // The frame slot that holds the address of `place` already, or null.
+    package(snakebite) static Destination slotWithAddressOf(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        const isWhole = !place.isFrameOperand && cast(uint) place == 0;
+        return isWhole ? Destination(place.addressSlotOf) : Destination.init;
+    }
+
+    // Whether `loadAddress` writes the address of `place` with one
+    // instruction, which can write it to any place.
+    package(snakebite) static bool isAddressInOneStep(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        return place.isFrameOperand || !slotWithAddressOf(place).isNull;
     }
 
     package(snakebite) void loadWord(in size_t destination, in long value) {
@@ -622,21 +667,20 @@ package(snakebite) struct CodeWriter {
         emit(&opAssert, place, code.assertSites.length - 1, width);
     }
 
+    // How many arguments the call of a hook has for the file and the line.
+    package(snakebite) enum numFileLineArguments = 2;
+
     // Calls a druntime hook, which has the call plan `plan`. The hook takes the
-    // file and the line of a check that failed, and then `extraArguments`.
+    // file and the line of a check that failed, and then other arguments.
+    // `arguments` has them all; this sets the first `numFileLineArguments`.
     package(snakebite) void callFileLineHook(
         const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
-        Arg[] extraArguments,
+        Arg[] arguments,
         in Address fileName,
         in size_t line,
     ) {
         const fileOffset = reserveTemporary(pointerFacts);
-        emit(
-            &opConstant,
-            fileOffset,
-            addConstant(fileName),
-            size_t.sizeof,
-        );
+        emit(&opConstant, fileOffset, addConstant(fileName), size_t.sizeof);
         const lineOffset = reserveTemporary(pointerFacts);
         emit(
             &opConstant,
@@ -644,11 +688,8 @@ package(snakebite) struct CodeWriter {
             addConstant(cast(long) line),
             uint.sizeof,
         );
-        // `auto`: the site keeps it.
-        auto arguments = [
-            Arg(fileOffset, 0, size_t.sizeof),
-            Arg(lineOffset, 0, uint.sizeof),
-        ] ~ extraArguments;
+        arguments[0] = Arg(fileOffset, 0, size_t.sizeof);
+        arguments[1] = Arg(lineOffset, 0, uint.sizeof);
         code.callSites ~= CallSite.native(plan, arguments, 0);
         ++code.hookSites;
         emit(&opCall, discardResult, code.callSites.length - 1, 0);
@@ -763,17 +804,64 @@ package(snakebite) struct CodeWriter {
         ref PendingJumps pending,
         in size_t target,
     ) {
+        import std.algorithm.comparison: max;
+
         while (!pending.isEmpty) {
             // `auto`: it gets the target.
             auto field = targetOf(pending._last);
             pending._last = *field;
             *field = target;
+            _lastTarget = max(_lastTarget, target);
         }
     }
 
     // As above, for the next instruction as the target.
     package(snakebite) void resolveHere(ref PendingJumps pending) {
         resolve(pending, numInstructions);
+    }
+
+    // Returns the result of `instruction`, which waits for its place. `facts`
+    // is of that result.
+    package(snakebite) void returnResult(
+        in size_t instruction,
+        in TypeFacts facts,
+    ) {
+        if (_isAbandoned)
+            return;
+        // It is in the frame only when the instruction cannot write the place
+        // of the result of the function.
+        const place = code.nextStorage(facts);
+        placeResult(instruction, place, facts);
+        if (returnsInPlace(place, facts.size)) {
+            returnVoid;
+            return;
+        }
+        code.growFrame(facts);
+        returnValue(place, facts.size);
+    }
+
+    // As `returnValue`, for the value at `place`, which can be the one that the
+    // last instruction made.
+    package(snakebite) void returnLast(in size_t place, in size_t width) {
+        if (returnsInPlace(place, width))
+            returnVoid;
+        else
+            returnValue(place, width);
+    }
+
+    // Whether the last instruction makes the `width` bytes at `place` and now
+    // writes them where the caller wants them.
+    private bool returnsInPlace(in size_t place, in size_t width) {
+        // A jump can come here with another value, and an instruction before a
+        // mark can stay without the return.
+        const isAlone = numInstructions > _lastTarget
+            && numInstructions > _lastMark;
+        return isAlone && code.writesReturnPlace(
+            code.instructions.data[lastInstruction],
+            place,
+            width,
+            _returnSlot,
+        );
     }
 
     // Returns the value at `place`, or nothing.
@@ -797,12 +885,7 @@ package(snakebite) struct CodeWriter {
             fileName,
             line,
         );
-        emit(
-            &opAssert,
-            zero,
-            code.assertSites.length - 1,
-            size_t.sizeof,
-        );
+        emit(&opAssert, zero, code.assertSites.length - 1, size_t.sizeof);
     }
 
     package size_t windowBaseSlot() {
@@ -884,6 +967,7 @@ package(snakebite) struct CodeWriter {
         site.useWindow(window);
         code.callSites ~= site;
         emit(windowCallHandler(destination), destination, siteIndex, unused);
+        _callsEnd = numInstructions;
     }
 
     // As above, for a result that waits for its place.
@@ -891,45 +975,68 @@ package(snakebite) struct CodeWriter {
         CallSite site,
         in CallSite.Window window,
     ) {
-        callInWindow(site, window, discardResult);
-        _hasUnplacedResult = true;
+        callInWindow(site, window, noPlace);
+        ++_numUnplaced;
     }
 
-    // Gives the result of the last instruction, which waits for it, the place
-    // `destination`. `facts` is of that result.
+    // Whether the result of `instruction` can go into a window that opens now.
+    // The frame of a function that was called starts where that window does, so
+    // neither a call after `instruction` nor `instruction` itself can be one.
+    package(snakebite) bool canPlaceInWindow(in size_t instruction) const
+        @safe @nogc nothrow pure
+    {
+        return instruction >= _callsEnd;
+    }
+
+    // Gives the result of `instruction`, which waits for it, the place
+    // `destination`. Nothing read or wrote that place after the instruction.
+    // `facts` is of that result.
     package(snakebite) void placeResult(
+        in size_t instruction,
         in size_t destination,
         in TypeFacts facts,
     ) {
-        if (!_hasUnplacedResult && !_isAbandoned)
-            internalFailure("no result waits for a place");
+        if (_isAbandoned)
+            return;
         // A call takes the address 0 for a result that nothing uses, and a
-        // write through a null pointer has to fail.
-        const isCall =
-            code.instructions.data[$ - 1].handler is &opCallWindowDiscard;
-        if (isCall && !isInFrame(destination)) {
+        // write through a null pointer has to fail. An instruction before the
+        // last one can run before the frame has the address.
+        const isDirect = isInFrame(destination)
+            || destination == discardResult
+            || (instruction == lastInstruction
+                && code.instructions.data[instruction].handler
+                    !is windowCallHandler(noPlace));
+        if (!isDirect) {
             const result = reserveTemporary(facts);
-            placeResult(result, facts);
+            placeResult(instruction, result, facts);
             copyValue(destination, result, facts.size);
             return;
         }
-        _hasUnplacedResult = false;
         // `auto`: it gets its destination.
-        auto last = &code.instructions.data[$ - 1];
-        if (last.handler is &opCallWindowDiscard)
-            last.handler = windowCallHandler(destination);
-        last.destination = destination;
+        auto waiting = &code.instructions.data[instruction];
+        if (waiting.destination != noPlace)
+            internalFailure("this result does not wait for a place");
+        --_numUnplaced;
+        if (waiting.handler is windowCallHandler(noPlace))
+            waiting.handler = windowCallHandler(destination);
+        waiting.destination = destination;
     }
 
-    // Nothing uses the result of the last instruction, which waits for its
-    // place. `facts` is of that result.
-    package(snakebite) void dropResult(in TypeFacts facts) {
+    // Nothing uses the result of `instruction`, which waits for its place.
+    // `facts` is of that result.
+    package(snakebite) void dropResult(
+        in size_t instruction,
+        in TypeFacts facts,
+    ) {
         // A call has a form with no result. Another instruction stays with its
         // result, because it can fail: a division by zero does.
-        if (code.instructions.data[$ - 1].handler is &opCallWindowDiscard)
-            _hasUnplacedResult = false;
-        else
-            placeResult(reserveTemporary(facts), facts);
+        const isCall = code.instructions.data[instruction].handler
+            is windowCallHandler(noPlace);
+        placeResult(
+            instruction,
+            isCall ? discardResult : reserveTemporary(facts),
+            facts,
+        );
     }
 
     // How much code there is, to take back what comes after it.
@@ -937,13 +1044,18 @@ package(snakebite) struct CodeWriter {
         private size_t _numInstructions;
         private size_t _numCallSites;
         private size_t _numRelocs;
+        private size_t _lastTarget;
+        private size_t _returnSlot;
     }
 
-    package(snakebite) Mark mark() const @safe @nogc nothrow pure {
+    package(snakebite) Mark mark() @safe @nogc nothrow pure {
+        _lastMark = numInstructions;
         return Mark(
             numInstructions,
             code.callSites.data.length,
             code.relocs.length,
+            _lastTarget,
+            _returnSlot,
         );
     }
 
@@ -952,8 +1064,15 @@ package(snakebite) struct CodeWriter {
     package(snakebite) void discardSince(in Mark mark)
         @safe @nogc nothrow pure
     {
-        _hasUnplacedResult = false;
+        import std.algorithm.comparison: min;
+
+        foreach (ref instruction; code.instructions.data
+                [mark._numInstructions .. $])
+            _numUnplaced -= instruction.destination == noPlace;
         code.instructions.truncate(mark._numInstructions);
+        _callsEnd = min(_callsEnd, mark._numInstructions);
+        _lastTarget = mark._lastTarget;
+        _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);
         code.relocs = code.relocs[0 .. mark._numRelocs];
     }
@@ -975,6 +1094,19 @@ package(snakebite) struct CodeWriter {
 
     // The function that the code is, after `finish` gave `finished`.
     package Function functionOf(Shape shape, in FinishedCode finished) {
+        // `auto`: it gets its records.
+        auto result = withFacts(shape, finished.resultPlace);
+        recordLocalReferences(result);
+        writeHostCodeDistances(result);
+        return result;
+    }
+
+    // The function that the code is, with no records of its instructions.
+    // `resultPlace` is where it writes its result for the caller.
+    private Function withFacts(
+        Shape shape,
+        in imported!"snakebite.stack.frames".ReturnPlace resultPlace,
+    ) {
         // `auto`: it gets the parts that the code itself does not give.
         auto result = Function(
             code.instructions,
@@ -992,7 +1124,7 @@ package(snakebite) struct CodeWriter {
             shape.parameterOffsets,
             shape.cursorOffset,
             shape.signature,
-            finished.resultPlace,
+            resultPlace,
         );
         result.hostCall = shape.hostCall;
         result.relocs = code.relocs;
@@ -1001,42 +1133,56 @@ package(snakebite) struct CodeWriter {
         result.windowSlot = _windowSlot;
         result.windowBytes = code.windowReach;
         result.windowCallable = shape.windowCallable;
-        recordLocalReferences(result);
-        writeHostCodeDistances(result);
         return result;
     }
 
     // Completes a function that no other function copies and that has no
     // exception handler, no closure and no context, and makes it ready to run
-    // on `runner`. `returnFacts` is of the value that it returns, or `init`.
+    // on `runner`. The rules wrote each instruction with its final operands,
+    // so no pass moves or removes one. `returnFacts` is of the value that it
+    // returns, or `init`. The function keeps arrays of `arrays`.
     package(snakebite) void completeInto(
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,
         HostCallLayout hostCall,
         ref Runner runner,
+        ref FunctionArrays arrays,
     ) {
-        import snakebite.backends.bytecode.emitted: finish, FinishPlan;
+        import snakebite.backends.bytecode.emitted: chooseHandlers;
         import snakebite.stack.frames: ReturnPlace;
-        import std.algorithm.iteration: map;
-        import std.array: array;
 
-        const plan = FinishPlan(
-            ReturnPlace.init,
-            returnFacts,
-            /*redirectsReturns*/ returnFacts.size != 0,
-            /*copyable*/ false,
-            /*recursiveTarget*/ null,
-        );
-        const finished = code.finish!(() => CallSite.init)(plan);
+        if (_numUnplaced != 0)
+            internalFailure("the result of an instruction has no place");
+        endCode;
+        code.chooseHandlers;
+        const resultPlace = _returnSlot == size_t.max
+            ? ReturnPlace.init
+            : ReturnPlace(_returnSlot, returnFacts.size, returnFacts.alignment);
+
         Shape shape;
-        shape.parameterOffsets = hostCall.parameters
-            .map!(parameter => parameter.offset)
-            .array;
+        shape.parameterOffsets =
+            arrays.offsets.take(hostCall.parameters.length);
+        foreach (i, parameter; hostCall.parameters)
+            shape.parameterOffsets[i] = parameter.offset;
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
-        *function_ = functionOf(shape, finished);
+        code.instructions.data = arrays.instructions.keep(code.instructions);
+        code.constants.data = arrays.constants.keep(code.constants);
+        code.callSites.data = arrays.callSites.keep(code.callSites);
+        code.assertSites.data = arrays.assertSites.keep(code.assertSites);
+        // `auto`: it gets its records.
+        auto result = withFacts(shape, resultPlace);
+        recordLocalReferences(
+            result.instructions,
+            _targetWords,
+            _countingSites,
+        );
+        result.targetWords = arrays.targetWords.keep(_targetWords);
+        result.countingSites = arrays.countingSites.keep(_countingSites);
+        writeHostCodeDistances(result);
+        *function_ = result;
         if (const reason = Program.complete(
             function_,
             _program.plans,
@@ -1045,6 +1191,29 @@ package(snakebite) struct CodeWriter {
         ))
             internalFailure(reason);
     }
+
+    // Dispatch tests no end of the code: the last instruction leaves it, and no
+    // jump goes past it.
+    private void endCode() {
+        const isOpen = numInstructions == _lastTarget
+            || (code.instructions.data[$ - 1].handler !is &opReturn
+                && code.instructions.data[$ - 1].handler !is &opReturnVoid
+                && code.instructions.data[$ - 1].handler !is &opJump);
+        if (isOpen)
+            returnVoid;
+    }
+}
+
+
+// The arrays that the functions of a compile keep.
+package(snakebite) struct FunctionArrays {
+    private Arrays!Instruction instructions;
+    private Arrays!long constants;
+    private Arrays!CallSite callSites;
+    private Arrays!AssertSite assertSites;
+    private Arrays!TargetWord targetWords;
+    private Arrays!CountingSite countingSites;
+    private Arrays!size_t offsets;
 }
 
 

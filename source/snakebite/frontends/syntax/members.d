@@ -119,10 +119,12 @@ private void functionOrFields(ref Parser parser) @safe {
     if (!hasNoType) {
         if (!parser.token.isName && !startsType(parser.token))
             return missingInstead(parser, node, missingMember);
-        // The parameters are after the type, and it can use them.
         const type = parser.nextNode;
-        parser.wholeType;
-        parser.takeBack(type);
+        if (isBeforeFunction(parser))
+            // Most types have one token.
+            parser.advance;
+        else
+            parser.wholeType;
         const isFunction =
             parser.token.isName && parser.peek == Token.Kind.parenOpen;
         if (!isFunction) {
@@ -131,10 +133,17 @@ private void functionOrFields(ref Parser parser) @safe {
             };
             if (head.attributes != onlyQualified)
                 return missingInstead(parser, node, missingMember);
+            if (head.typeStart == start)
+                return fieldsAfterType(parser, node, start);
+            // The qualifiers are a part of the type.
             parser.takeBack(node);
             parser.moveTo(start);
-            return fields(parser);
+            const field = parser.open(Node.Kind.field);
+            parser.wholeType;
+            return fieldsAfterType(parser, field, start);
         }
+        // The parameters are after the type, and it can use them.
+        parser.takeBack(type);
         head.result = FunctionHead.Result.typed;
     } else if (head.typeStart == start)
         // Neither a type nor an attribute is before the name.
@@ -146,6 +155,14 @@ private void functionOrFields(ref Parser parser) @safe {
     head.nameNode = parser.nextNode;
     parser.plainName;
     member(parser, node, head, identifier);
+}
+
+
+// Whether the name of a function comes after the present token.
+private bool isBeforeFunction(ref Parser parser) @safe {
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    return lexer.next.isName && lexer.next == Token.Kind.parenOpen;
 }
 
 
@@ -201,17 +218,21 @@ private void member(
 }
 
 
-// Fields of one type, as in `int a, b = 2;`, or a member that this frontend
-// does not have.
-private void fields(ref Parser parser) @safe {
+// The names and the values of fields of one type, as in `int a, b = 2;`, or a
+// member that this frontend does not have. The type starts at the byte `start`,
+// and the parser made its nodes in the node `first`.
+private void fieldsAfterType(
+    ref Parser parser,
+    in NodeIndex first,
+    in uint start,
+) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
     import snakebite.frontends.syntax.templates:
         declaredSlot, endOfDeclaration;
 
-    const start = parser.token.start;
-    // `auto`: each name gets a field.
-    auto field = parser.open(Node.Kind.field);
-    parser.wholeType;
+    parser.setNode(first, Node.ofKind(Node.Kind.field));
+    // Not `auto`, which is `const` here: each name gets a field.
+    NodeIndex field = first;
     while (true) {
         const next = parser.peek;
         const isField = parser.token.isName && (next == Token.Kind.semicolon

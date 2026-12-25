@@ -25,26 +25,7 @@ package struct NoCode {
         return _isAbandoned;
     }
 
-    static foreach (name; [
-        "beginFrame", "addDeclared", "loadConstant", "copyValue", "combine",
-        "convert", "negate", "complement", "reduceToBool", "reduceToNot",
-        "addPending", "resolve", "resolveHere", "compareBytes",
-        "compareElements", "compareSlices", "copyElements", "fillElements",
-        "returnValue", "returnVoid", "callInWindow", "placeResult",
-        "dropResult", "loadAddress", "loadFixedAddress", "loadWord",
-        "loadElementAddress", "checkAssertion", "callFileLineHook",
-        "discardSince", "trapAtEnd",
-    ])
-        mixin("package void ", name, "(Arguments...)(",
-            "scope auto ref Arguments) {}");
-
-    // The place of storage, or of an instruction. Nothing reads it.
-    static foreach (name; [
-        "reserveVariable", "reserveTemporary", "numInstructions", "jump",
-        "branch", "branchOnComparison",
-    ])
-        mixin("package size_t ", name, "(Arguments...)(",
-            "scope auto ref Arguments) const { return 0; }");
+    mixin WithNoCode;
 
     package CodeWriter.Mark mark() const {
         return CodeWriter.Mark.init;
@@ -55,4 +36,47 @@ package struct NoCode {
     ) const {
         return CallSite.Window.init;
     }
+}
+
+
+// Each function of a `CodeWriter` that gives nothing, a truth, or a number,
+// which is a place of storage or of an instruction. It does nothing here, and
+// nothing reads what it gives.
+private mixin template WithNoCode() {
+    static foreach (name; __traits(allMembers, CodeWriter)) {
+        static if (givesNothing!name)
+            mixin("package void ", name, "(Arguments...)(",
+                "scope auto ref Arguments) {}");
+        else static if (givesValue!name)
+            mixin("package ResultOf!name ", name, "(Arguments...)(",
+                "scope auto ref Arguments) const { return ResultOf!name.init; }");
+    }
+}
+
+
+private enum bool givesNothing(string name) =
+    isRule!name && is(ResultOf!name == void);
+
+
+private enum bool givesValue(string name) = isRule!name
+    && (is(ResultOf!name == size_t) || is(ResultOf!name == bool));
+
+
+// Whether the rules can call the function `name` of a `CodeWriter`.
+private template isRule(string name) {
+    static if (__traits(getOverloads, CodeWriter, name).length != 0)
+        enum isRule = __traits(getVisibility, OverloadOf!name) == "package";
+    else
+        enum isRule = false;
+}
+
+
+private alias OverloadOf(string name) =
+    __traits(getOverloads, CodeWriter, name)[0];
+
+
+private template ResultOf(string name) {
+    import std.traits: ReturnType;
+
+    alias ResultOf = ReturnType!(OverloadOf!name);
 }

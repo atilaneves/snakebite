@@ -79,12 +79,12 @@ private struct Skimmer {
 
     // What the text around a declaration says of it.
     private static struct Context {
-        private Visibility visibility;
-        private ConditionIndex condition;
+        private Visibility _visibility;
+        private ConditionIndex _condition;
         // An import is private unless the source says `public`.
-        private bool isPublicImport;
+        private bool _isPublicImport;
         // Whether there is an attribute that is not a visibility.
-        private bool hasAttributes;
+        private bool _hasAttributes;
     }
 
     // Reads the declaration at the start of the text, and moves `lexer` after
@@ -135,16 +135,16 @@ private struct Skimmer {
         // `auto`: the attributes of the declaration change it.
         auto own = context;
         // Those of the text around it are not a part of its text.
-        own.hasAttributes = false;
+        own._hasAttributes = false;
         while (true) {
             const attribute = token;
             if (!acceptAttribute(own))
                 break;
             if (accept(Token.Kind.colon)) {
-                context.visibility = own.visibility;
-                context.isPublicImport = own.isPublicImport;
-                context.hasAttributes =
-                    context.hasAttributes || own.hasAttributes;
+                context._visibility = own._visibility;
+                context._isPublicImport = own._isPublicImport;
+                context._hasAttributes =
+                    context._hasAttributes || own._hasAttributes;
                 return;
             }
             // `static` is an attribute too, but not of a declaration that
@@ -162,10 +162,10 @@ private struct Skimmer {
                 return advance;
         }
         if (token == Token.Kind.braceOpen) {
-            own.hasAttributes = context.hasAttributes || own.hasAttributes;
+            own._hasAttributes = context._hasAttributes || own._hasAttributes;
             return block(own);
         }
-        own.hasAttributes = context.hasAttributes;
+        own._hasAttributes = context._hasAttributes;
         if (!token.isKeyword)
             return functionOrVariables(own, functionStart);
 
@@ -219,41 +219,41 @@ private struct Skimmer {
                 advance;
             while (token == Token.Kind.parenOpen)
                 skipParentheses;
-            context.hasAttributes = true;
+            context._hasAttributes = true;
             return true;
         }
         if (!token.isKeyword)
             return false;
         with (Keyword) switch (token.keyword) {
             case public_, export_:
-                context.visibility = Visibility.public_;
-                context.isPublicImport = true;
+                context._visibility = Visibility.public_;
+                context._isPublicImport = true;
                 advance;
                 return true;
             case private_, protected_:
-                context.visibility = Visibility.private_;
-                context.isPublicImport = false;
+                context._visibility = Visibility.private_;
+                context._isPublicImport = false;
                 advance;
                 return true;
             case package_:
                 advance;
-                context.visibility = token == Token.Kind.parenOpen
+                context._visibility = token == Token.Kind.parenOpen
                     ? Visibility.namedPackage
                     : Visibility.package_;
-                context.isPublicImport = false;
+                context._isPublicImport = false;
                 skipOptionalParentheses;
                 return true;
             case extern_, align_, deprecated_, pragma_:
                 advance;
                 skipOptionalParentheses;
-                context.hasAttributes = true;
+                context._hasAttributes = true;
                 return true;
             case const_, immutable_, shared_, inout_: {
                 // With parentheses it is a type.
                 const start = token;
                 advance;
                 if (token != Token.Kind.parenOpen) {
-                    context.hasAttributes = true;
+                    context._hasAttributes = true;
                     return true;
                 }
                 backTo(start);
@@ -262,7 +262,7 @@ private struct Skimmer {
             case static_, final_, abstract_, override_, synchronized_, auto_,
                 scope_, ref_, pure_, nothrow_, __gshared_:
                 advance;
-                context.hasAttributes = true;
+                context._hasAttributes = true;
                 return true;
             default:
                 return false;
@@ -327,13 +327,13 @@ private struct Skimmer {
         advance;
         const start = token.start;
         skipParentheses;
-        const outer = context.condition;
-        context.condition =
+        const outer = context._condition;
+        context._condition =
             addCondition(Condition(start, /*isElse*/ false, outer));
         blockOrDeclaration(context);
         if (!accept(Keyword.else_))
             return;
-        context.condition =
+        context._condition =
             addCondition(Condition(start, /*isElse*/ true, outer));
         blockOrDeclaration(context);
     }
@@ -343,6 +343,8 @@ private struct Skimmer {
         do {
             advance;
             const import_ = importedModule(context);
+            if (isInvalid)
+                return;
             const index = _isDiscarded ? ImportIndex.init : addImport(import_);
             if (token == Token.Kind.colon)
                 return bindings(context, index, import_.isPublic);
@@ -355,32 +357,47 @@ private struct Skimmer {
         // `auto`: the loop below gives it its parts.
         auto import_ = Import(
             start: token.start,
-            isPublic: context.isPublicImport,
+            isPublic: context._isPublicImport,
             isOpen: true,
             isLocal: _isLocal,
-            condition: context.condition,
+            condition: context._condition,
         );
         void addPart(in IdentifierNumber part) {
+            if (isInvalid)
+                return;
             const numBefore = addPathPart(part);
             if (import_.numParts++ == 0)
                 import_.firstPart = numBefore;
         }
         do {
             const part = token;
-            advance;
+            expectName;
             if (accept(Token.Kind.assign)) {
                 // The name before it is one for the module.
-                if (!_isLocal)
+                if (!_isLocal && !isInvalid)
                     declareName(context, part.identifier, import_.start);
                 import_.isOpen = false;
                 import_.isRenamed = true;
-                addPart(token.identifier);
-                advance;
+                const first = token;
+                expectName;
+                addPart(first.identifier);
             } else
                 addPart(part.identifier);
         } while (accept(Token.Kind.dot));
         import_.isOpen = import_.isOpen && token != Token.Kind.colon;
         return import_;
+    }
+
+    // Goes past a name of a module or of a declaration.
+    private void expectName() {
+        if (token == Token.Kind.foreignIdentifier)
+            notImplementedAt(
+                token.start,
+                "an identifier with a character that is not ASCII",
+            );
+        if (!token.isName)
+            return fail;
+        advance;
     }
 
     private void bindings(
@@ -391,20 +408,20 @@ private struct Skimmer {
         do {
             advance;
             const name = token;
-            advance;
+            expectName;
             const isRenamed = accept(Token.Kind.assign);
-            const importedName = isRenamed ? token.identifier : name.identifier;
+            const imported = isRenamed ? token : name;
             if (isRenamed)
-                advance;
+                expectName;
             if (_isDiscarded || isInvalid)
                 continue;
             const declaration = Declaration(
                 visibility: isPublic ? Visibility.public_ : Visibility.private_,
                 name: nameOf(name.identifier),
                 start: name.start,
-                condition: context.condition,
+                condition: context._condition,
                 import_: import_,
-                importedName: nameOf(importedName),
+                importedName: nameOf(imported.identifier),
                 isLocal: _isLocal,
             );
             if (_isLocal)
@@ -423,11 +440,11 @@ private struct Skimmer {
         if (_isDiscarded)
             return;
         const declaration = Declaration(
-            visibility: context.visibility,
+            visibility: context._visibility,
             name: nameOf(identifier),
             start: start,
-            condition: context.condition,
-            hasOuterAttributes: context.hasAttributes,
+            condition: context._condition,
+            hasOuterAttributes: context._hasAttributes,
         );
         declare(declaration);
     }

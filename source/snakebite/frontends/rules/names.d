@@ -73,23 +73,41 @@ private Meaning laterMeaning(Lookup)(
 
     const name = scope_.node(node).name;
     const identifier = scope_.identifierOf(name);
-    // `auto`: it goes out.
-    auto outer = elaboration.instance(owner).outer;
-    while (!outer.isNone) {
-        const instance = elaboration.instance(outer);
-        const around = elaboration.scopeOf(outer);
-        const slot = around.slotOf(instance.template_, identifier);
-        if (!slot.isNone) {
-            const known = elaboration.meaningIn(around, slot);
-            const meaning = known == Meaning.unset
-                ? demandMember(elaboration, around, slot)
-                : known;
-            if (meaning != Meaning.unset)
-                return meaning;
-        }
-        outer = instance.outer;
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = owner;
+    while (!around.isNone) {
+        const meaning = meaningAround(elaboration, around, identifier);
+        if (meaning != Meaning.unset)
+            return meaning;
+        around = elaboration.instance(around).outer;
     }
     return moduleMeaning(elaboration, scope_, name, node);
+}
+
+
+// What the last declaration of `identifier` that the instance has means, or
+// `Meaning.unset` when it has none. An `is()` can declare the name of a
+// parameter again: an instance for which it does not match has the parameter.
+private Meaning meaningAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex index,
+    in IdentifierNumber identifier,
+) {
+    import snakebite.frontends.rules.declarations: demandMember;
+    import std.algorithm.iteration: filter;
+    import std.range: retro;
+
+    const scope_ = elaboration.scopeOf(index);
+    const names = scope_.namesOf(elaboration.instance(index).template_);
+    foreach (name; names.retro.filter!(a => a.isVisibleAs(identifier))) {
+        const known = elaboration.meaningIn(scope_, name.slot);
+        const meaning = known == Meaning.unset
+            ? demandMember(elaboration, scope_, name.slot)
+            : known;
+        if (meaning != Meaning.unset)
+            return meaning;
+    }
+    return Meaning.unset;
 }
 
 
@@ -202,8 +220,11 @@ private Meaning declaredMeaning(Lookup)(
                 lastTemplate = elaboration.symbolOf(meaning).template_;
             continue;
         }
-        // Two imports can give the same thing to a name.
-        if (isFirstImported && !declaration.import_.isNone && result == meaning)
+        // Two imports can give the same thing to a name, but not each thing:
+        // dmd refuses the same constant.
+        const isSame = isFirstImported && !declaration.import_.isNone
+            && result == meaning;
+        if (isSame && !meaning.isValue)
             continue;
         if (!result.isValid || !meaning.isValid)
             return Meaning.invalid;
@@ -233,7 +254,7 @@ private bool isActive(Lookup)(
     in Scope scope_,
     in ConditionIndex condition,
 ) {
-    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.compiletime: staticCondition;
 
     if (condition.isNone)
         return true;
@@ -241,7 +262,7 @@ private bool isActive(Lookup)(
         return false;
     elaboration.demandCondition(scope_.module_, condition);
     const item = scope_.condition(condition);
-    const truth = truthOf(elaboration, scope_, item.node);
+    const truth = staticCondition(elaboration, scope_, item.node);
     if (truth.isNull)
         scope_.notImplementedAt(
             item.start,
@@ -262,6 +283,21 @@ package Meaning boundMeaning(Lookup)(
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier);
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
+}
+
+
+// `binding` names something that the imported module does not have. Stops when
+// the import has another name: dmd says nothing of the error when a test such
+// as an `is()` was the first to use a name of the import.
+package void checkMissingName(in Scope scope_, in Declaration binding) @safe {
+    foreach (index; scope_.declarationIndices) {
+        const other = scope_.declaration(index);
+        if (other.import_ == binding.import_ && other.start != binding.start)
+            scope_.notImplementedAt(
+                binding.start,
+                "a name that the imported module does not have",
+            );
+    }
 }
 
 
@@ -346,6 +382,9 @@ private bool isVisible(Lookup)(
     in Scope from,
     in Declaration declaration,
 ) {
+    // A module can import itself.
+    if (user == from.module_)
+        return true;
     final switch (declaration.visibility) with (Visibility) {
         case public_:
             return true;

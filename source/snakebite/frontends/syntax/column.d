@@ -68,6 +68,21 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         _length += numItems;
     }
 
+    // Takes the last item out.
+    package(snakebite.frontends) T takeLast() @safe @nogc nothrow pure
+    in (_length != 0)
+    {
+        return _storage[--_length];
+    }
+
+    // Keeps only the items of now when the result goes.
+    package(snakebite.frontends) auto truncatedAtEnd() @safe @nogc nothrow pure
+    {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return setUntilEnd(_length, _length);
+    }
+
     // Keeps the first `numItems` items.
     package(snakebite.frontends) void truncate(in size_t numItems)
         @safe @nogc nothrow pure
@@ -87,31 +102,5 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
             max(firstCapacity, minCapacity, growthFactor * _storage.length)];
         storage[0 .. _length] = _storage[0 .. _length];
         _storage = storage;
-    }
-}
-
-
-// Storage for arrays that something keeps, such as the arguments of a call
-// that a compiled function refers to. An array stays where it is; many of them
-// share one allocation.
-package(snakebite.frontends) struct Arrays(T) {
-    @disable this(this);
-
-    private T[] _free;
-
-    // An array of `numItems` items.
-    package(snakebite.frontends) T[] take(in size_t numItems)
-        @safe nothrow pure
-    {
-        import std.algorithm.comparison: max;
-
-        enum numItemsAtOnce = 256;
-
-        if (_free.length < numItems)
-            _free = new T[max(numItems, numItemsAtOnce)];
-        // `auto`: the caller sets the items.
-        auto taken = _free[0 .. numItems];
-        _free = _free[numItems .. $];
-        return taken;
     }
 }

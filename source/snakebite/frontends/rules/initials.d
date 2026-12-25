@@ -49,7 +49,7 @@ private void writeFields(Lookup)(
     import snakebite.frontends.rules.layouts: factsOf;
 
     foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.fields[index];
+        const field = elaboration.field(index);
         const initial = initialOf(elaboration, type, index);
         const offset = cast(size_t) field.offset;
         const end = offset + factsOf(elaboration, field.type).size;
@@ -77,7 +77,7 @@ package void storeFieldTexts(Reading)(
     import snakebite.frontends.rules.value: Value;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.staticArray) {
         const element = elaboration.nextOf(type);
@@ -93,7 +93,7 @@ package void storeFieldTexts(Reading)(
     if (!kind.isAggregate)
         return;
     foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.fields[index];
+        const field = elaboration.field(index);
         const initial = initialOf(*elaboration, type, index);
         const target =
             CodeWriter.placeAfter(place, cast(size_t) field.offset);
@@ -124,7 +124,7 @@ private bool hasFieldText(Lookup)(
     const inner = innermost(elaboration.types, type);
     return elaboration.kindOf(inner).isAggregate
         && elaboration.aggregateOf(inner).indices.any!((index) {
-            const field = elaboration.fields[index].type;
+            const field = elaboration.field(index).type;
             const initial = initialOf(elaboration, inner, index);
             return (initial.isValue && !field.isBasic
                     && elaboration.valueOf(initial).bits != 0)

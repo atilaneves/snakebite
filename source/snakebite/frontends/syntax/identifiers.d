@@ -20,8 +20,8 @@ package(snakebite) struct Identifiers {
         "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
         "init", "keys", "length", "mangleof", "mant_dig", "max",
         "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
-        "min_normal", "nan", "offsetof", "ptr", "sizeof", "stringof",
-        "tupleof", "values",
+        "im", "min_normal", "nan", "offsetof", "ptr", "re", "sizeof",
+        "stringof", "tupleof", "values",
         "compiles", "getAliasThis", "getMember", "isArithmetic",
         "isAssociativeArray", "isFloating", "isIntegral", "isSame",
         "isScalar", "isStaticArray", "isTemplate", "isUnsigned", "isZeroInit",
@@ -65,9 +65,9 @@ package(snakebite) struct Identifiers {
     @disable this(this);
 
     private struct Entry {
-        private uint start;
-        private uint length;
-        private uint hash;
+        private uint _start;
+        private uint _length;
+        private uint _hash;
     }
 
     private Column!(Entry, IdentifierNumber) _entries;
@@ -143,7 +143,7 @@ package(snakebite) struct Identifiers {
         auto index = hash._value & mask;
         while (!_slots[index].isNone) {
             const number = _slots[index];
-            if (_entries[number].hash == hash._value
+            if (_entries[number]._hash == hash._value
                     && spellingOf(number) == spelling)
                 return number;
             index = (index + 1) & mask;
@@ -165,7 +165,7 @@ package(snakebite) struct Identifiers {
         in IdentifierNumber number,
     ) const @safe @nogc nothrow pure {
         const entry = _entries[number];
-        return _spellings.items[entry.start .. entry.start + entry.length];
+        return _spellings.items[entry._start .. entry._start + entry._length];
     }
 
     // Whether D keeps the identifier for the compiler: it can declare such a
@@ -186,7 +186,7 @@ package(snakebite) struct Identifiers {
         const mask = _slots.length - 1;
         foreach (number, entry; _entries.items) {
             // `auto`: it goes from slot to slot.
-            auto index = entry.hash & mask;
+            auto index = entry._hash & mask;
             while (!_slots[index].isNone)
                 index = (index + 1) & mask;
             _slots[index] = IdentifierNumber(cast(uint) number);

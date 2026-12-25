@@ -41,8 +41,8 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
     if (index.isNone)
         return false;
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
-    const type = elaboration.fields[index].type;
+    auto elaboration = reading.elaboration;
+    const type = elaboration.field(index).type;
     enum constant = Qualifiers.const_ | Qualifiers.immutable_;
     const isPlain =
         !(type.qualifiers & constant) && !hasLifetime(reading, type);
@@ -75,7 +75,7 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
 // The struct that the constructor of the source is a member of.
 private Type typeOfStruct(Reading)(ref Reading reading) {
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const outer = elaboration.instance(reading.source.instance).outer;
     return elaboration.instance(outer).result.type;
 }
@@ -94,7 +94,7 @@ private FieldIndex fieldOfThis(Reading)(
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.slot || kind == Node.Kind.name) {
         const meaning =
-            meaningOf(reading.elaboration, reading.source, node);
+            meaningOf(*reading.elaboration, reading.source, node);
         const isOfWith = meaning.isField
             && !subjectFor(
                 reading,
@@ -112,7 +112,7 @@ private FieldIndex fieldOfThis(Reading)(
     if (!isThis(reading, parts.base))
         return FieldIndex.init;
     const meaning = memberOf(
-        reading.elaboration,
+        *reading.elaboration,
         typeOfStruct(reading),
         reading.source.identifierAt(parts.name),
         reading.source,
@@ -153,7 +153,7 @@ package Meaning constructorOfThis(Reading)(
         );
     reading.fieldsSet.addEach;
     return memberOf(
-        reading.elaboration,
+        *reading.elaboration,
         typeOfStruct(reading),
         Identifiers.WellKnown.__ctor_,
         reading.source,
@@ -176,12 +176,12 @@ package void checkFieldsSet(Reading)(
     if (reading.isInvalid || !reading.isOfConstructor)
         return;
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     uint number;
     foreach (index; demandFields(*elaboration, typeOfStruct(reading)).indices) {
         const field = number++;
         const type =
-            innermost(elaboration.types, elaboration.fields[index].type);
+            innermost(elaboration.types, elaboration.field(index).type);
         const needsValue = elaboration.kindOf(type).isAggregate
             && (!hasDefault(*elaboration, type) || hasContext(reading, type));
         const isSet = field < FieldsSet.maxNumFields

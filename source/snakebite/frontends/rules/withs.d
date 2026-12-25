@@ -21,7 +21,7 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.lifetimes: endScope;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const parts = reading.parts!WithParts(node);
     const start = reading.mark;
     const firstLive = elaboration.lives.length;
@@ -52,7 +52,7 @@ private With subjectOf(Reading)(
     import snakebite.frontends.rules.typetable: isAggregate;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     // `auto`: a value adds itself.
     auto result = With(
         reading.source.instance,

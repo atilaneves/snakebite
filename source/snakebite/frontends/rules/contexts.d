@@ -18,7 +18,7 @@ package bool hasContext(Reading)(ref Reading reading, in Type type) {
     import snakebite.frontends.rules.layouts: innermost, measure;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const inner = innermost(elaboration.types, type);
     if (!Reading.hasCode || !elaboration.kindOf(inner).isAggregate)
         return false;
@@ -41,7 +41,7 @@ package void giveContexts(Reading)(
     if (reading.isInvalid || !hasContext(reading, type))
         return;
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
         return eachElement!giveContexts(
             reading,
@@ -52,7 +52,7 @@ package void giveContexts(Reading)(
         );
     giveContext(reading, type, place, node);
     foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.fields[index];
+        const field = elaboration.field(index);
         const fieldPlace =
             CodeWriter.placeAfter(place, cast(size_t) field.offset);
         giveContexts(reading, field.type, fieldPlace, node);
@@ -71,7 +71,7 @@ package void giveContext(Reading)(
     if (reading.isInvalid || !hasContext(reading, type))
         return;
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
     if (aggregate.contextFunction.isNone)
         return;
@@ -94,7 +94,7 @@ private size_t contextFor(Reading)(
     import snakebite.frontends.syntax.representation: BasicType;
 
     // `auto`: the rules change it.
-    auto elaboration = reading.elaborationPointer;
+    auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
     if (reading.source.instance == aggregate.contextFunction) {
         const place = reading.temporary(Type(BasicType.ulong_));

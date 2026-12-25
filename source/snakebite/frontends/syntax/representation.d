@@ -7,6 +7,7 @@ module snakebite.frontends.syntax.representation;
 private:
 
 
+import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
@@ -309,6 +310,15 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.qualified, qualifiers, /*operand*/ 0);
     }
 
+    // An `index` or a `slice` whose end is not known yet. `isInExpression` says
+    // whether D reads it as an expression and never as a type.
+    package static Node ofBrackets(in Kind kind, in bool isInExpression)
+        @safe @nogc nothrow pure
+    in (kind == Kind.index || kind == Kind.slice)
+    {
+        return Node(kind, isInExpression, /*operand*/ 0);
+    }
+
     // A leaf that its kind says all of, or a parent whose end is not known yet
     // (`endAt`).
     package static Node ofKind(
@@ -318,21 +328,25 @@ package(snakebite.frontends) struct Node {
         return Node(kind, operator, /*operand*/ 0);
     }
 
-    // Every walk over the nodes asks this for each node, so it is a table that
-    // the compiler makes: a `switch` cost 4% of the instructions of a compile.
+    // Every walk over the nodes asks this for each node: see `answers`.
     package(snakebite.frontends) bool isParent() const
         @safe @nogc nothrow pure
     {
-        static immutable areParents = parentKinds;
+        static immutable areParents = answers!isParentKind;
         return areParents[kind];
     }
 
-    private static bool[Kind.max + 1] parentKinds() @safe @nogc nothrow pure {
+    // What `question` says for each kind. The compiler makes such a table of a
+    // question that the walks ask for each node: a `switch` cost 4% of the
+    // instructions of a compile.
+    private static bool[Kind.max + 1] answers(alias question)()
+        @safe @nogc nothrow pure
+    {
         import std.traits: EnumMembers;
 
         bool[Kind.max + 1] result;
         foreach (kind; EnumMembers!Kind)
-            result[kind] = isParentKind(kind);
+            result[kind] = question(kind);
         return result;
     }
 
@@ -377,6 +391,14 @@ package(snakebite.frontends) struct Node {
     in (isParent)
     {
         return cast(Operator) _small;
+    }
+
+    // See `ofBrackets`.
+    package(snakebite.frontends) bool isInExpression() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.index || kind == Kind.slice)
+    {
+        return _small != 0;
     }
 
     // The operator of an `is()` is after the type in the text.
@@ -454,9 +476,69 @@ package(snakebite.frontends) struct Node {
     package(snakebite.frontends) bool isOperator() const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.binary || kind == Kind.unary
-            || kind == Kind.conditional || kind == Kind.cast_
-            || kind == Kind.andAnd || kind == Kind.orOr || kind == Kind.not;
+        static immutable areOperators = answers!isOperatorKind;
+        return areOperators[kind];
+    }
+
+    private static bool isOperatorKind(in Kind kind)
+        @safe @nogc nothrow pure
+    {
+        final switch (kind) with (Kind) {
+            case binary, unary, conditional, cast_, andAnd, orOr, not:
+                return true;
+            case basicType, name, parameter, integer, boolean, absent, break_,
+                    continue_, slot, plainName, null_, otherLiteral, string_, dollar,
+                    obsoleteType, typeKeyword, templateRecord, importedName,
+                    functionLiteral, foreachForm, namedArgument, with_, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    return_, comma, assign, prefixStep, postfixStep, call,
+                    addressOf, dereference, moduleScope, dot, instance, index,
+                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
+                    is_, traits, alias_, enumConstant, enumType, enumMember,
+                    aggregate, field, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_:
+                return false;
+        }
+    }
+
+    // What a node is as a condition, or as a part of one.
+    package(snakebite.frontends) enum ConditionForm {
+        boolean,
+        not,
+        // `&&` or `||`.
+        logical,
+        conditional,
+        is_,
+        other,
+    }
+
+    package(snakebite.frontends) ConditionForm conditionForm() const
+        @safe @nogc nothrow pure
+    {
+        final switch (kind) with (Kind) {
+            case boolean:
+                return ConditionForm.boolean;
+            case not:
+                return ConditionForm.not;
+            case andAnd, orOr:
+                return ConditionForm.logical;
+            case conditional:
+                return ConditionForm.conditional;
+            case is_:
+                return ConditionForm.is_;
+            case basicType, name, parameter, integer, absent, break_, continue_,
+                    slot, plainName, null_, otherLiteral, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, namedArgument, with_, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, return_, comma, assign,
+                    binary, unary, prefixStep, postfixStep, cast_, call,
+                    addressOf, dereference, moduleScope, dot, instance, index,
+                    slice, arrayLiteral, qualified, pointer, typeof_, vector,
+                    traits, alias_, enumConstant, enumType, enumMember,
+                    aggregate, field, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_:
+                return ConditionForm.other;
+        }
     }
 
     // How an argument gets to the parameter of a function.
@@ -498,10 +580,30 @@ package(snakebite.frontends) struct Node {
     package(snakebite.frontends) bool declaresMember() const
         @safe @nogc nothrow pure
     {
-        return kind == Kind.alias_ || kind == Kind.enumConstant
-            || kind == Kind.template_ || kind == Kind.importedName
-            || kind == Kind.aggregate || kind == Kind.field
-            || kind == Kind.enumType;
+        static immutable declareMembers = answers!declaresMemberKind;
+        return declareMembers[kind];
+    }
+
+    private static bool declaresMemberKind(in Kind kind)
+        @safe @nogc nothrow pure
+    {
+        final switch (kind) with (Kind) {
+            case alias_, enumConstant, template_, importedName, aggregate,
+                    field, enumType:
+                return true;
+            case basicType, name, parameter, integer, boolean, absent, break_,
+                    continue_, slot, plainName, null_, otherLiteral, string_, dollar,
+                    obsoleteType, typeKeyword, templateRecord, functionLiteral,
+                    foreachForm, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, typeof_, vector, is_, traits,
+                    enumMember, namedArgument, with_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                return false;
+        }
     }
 
     // Whether the text says `private` of the member of a struct that the node
@@ -536,7 +638,8 @@ package(snakebite.frontends) struct Node {
         _small = cast(ushort) slot.value;
     }
 
-    // Makes the parent, which was read as a constant, a template.
+    // Makes the declaration, which has parameters after its name, one of a
+    // template.
     package void becomeTemplate() @safe @nogc nothrow pure
     in (kind == Kind.alias_ || kind == Kind.enumConstant
         || kind == Kind.template_ || kind == Kind.aggregate)
@@ -578,8 +681,9 @@ package(snakebite.frontends) struct Node {
 static assert(Node.sizeof == 8);
 
 
-// The children of the parents that have a fixed number of them, in the order
-// of the _nodes. A child that the source can leave out is then `absent`.
+// Each `Parts` structure below names the children of a parent that has a fixed
+// number of them, in the order that the nodes have. A child that the source
+// leaves out is a node of the kind `absent`.
 
 package(snakebite.frontends) struct ParameterParts {
     package(snakebite.frontends) NodeIndex type;
@@ -770,8 +874,7 @@ package(snakebite.frontends) struct StaticForeachParts {
 package(snakebite.frontends) struct SlotUse {
     private enum numSlotBits = 12;
     package enum numSlots = 1 << numSlotBits;
-    private enum bitsPerByte = 8;
-    private enum numDepthBits = bitsPerByte * ushort.sizeof - numSlotBits;
+    private enum numDepthBits = CHAR_BIT * ushort.sizeof - numSlotBits;
     package enum maxDepth = (1 << numDepthBits) - 1;
 
     // How many templates are between the use and the one that has the slot.
@@ -990,7 +1093,7 @@ package(snakebite.frontends) struct Template {
 
 
 // A name that a template declares, and the slot of it.
-package struct TemplateName {
+package(snakebite.frontends) struct TemplateName {
     package enum Kind : ubyte {
         // A parameter of the template.
         parameter,
@@ -1004,7 +1107,7 @@ package struct TemplateName {
 
     // None for a parameter with no name.
     package IdentifierNumber identifier;
-    package MemberSlot slot;
+    package(snakebite.frontends) MemberSlot slot;
     // The level of the template.
     package uint level;
     package Kind kind;
@@ -1012,6 +1115,14 @@ package struct TemplateName {
     // the byte `end`.
     package uint start;
     package uint end = uint.max;
+
+    // Whether the text after the template's own text sees the name, and it is
+    // `identifier`.
+    package(snakebite.frontends) bool isVisibleAs(
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return this.identifier == identifier && end == uint.max;
+    }
 }
 
 
@@ -1134,6 +1245,18 @@ package(snakebite.frontends) struct Representation {
     {
         this.source = source;
         _versions = versions;
+    }
+
+    package(snakebite.frontends) string text() const
+        @safe @nogc nothrow pure
+    {
+        return source.text;
+    }
+
+    package(snakebite.frontends) string fileName() const
+        @safe @nogc nothrow pure
+    {
+        return source.fileName;
     }
 
     // The source has `version = identifier;`.
@@ -1351,9 +1474,9 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The names that the template declares.
-    package const(TemplateName)[] namesOf(in TemplateIndex index) const
-        @safe @nogc nothrow pure
-    {
+    package(snakebite.frontends) const(TemplateName)[] namesOf(
+        in TemplateIndex index,
+    ) const @safe @nogc nothrow pure {
         const item = _templates[index];
         return _templateNames
             .items[item._firstName .. item._firstName + item._numNames];
@@ -1386,7 +1509,7 @@ package(snakebite.frontends) struct Representation {
         in IdentifierNumber identifier,
     ) const @safe @nogc nothrow pure {
         foreach (name; namesOf(index))
-            if (name.identifier == identifier && name.end == uint.max)
+            if (name.isVisibleAs(identifier))
                 return name.slot;
         return MemberSlot.init;
     }

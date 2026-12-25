@@ -195,7 +195,8 @@ package void appendInlined(
     }
 
     const constantBase = code.constants.length;
-    code.constants ~= body_.constants;
+    foreach (constant; body_.constants)
+        code.constants ~= constant;
     const start = code.instructions.length;
     size_t next = start;
     foreach (i, instruction; instructions) {

@@ -4,6 +4,7 @@ module snakebite.frontends.rules.overloads;
 private:
 
 
+import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.rules.arguments: Argument, isDependent;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
@@ -23,15 +24,14 @@ package struct Arguments {
     // The first one of those that are held.
     package uint first;
     package uint numArguments;
-    // Whether a call follows them: then the elaboration holds one more item,
-    // and then the `numCalled` arguments of the call.
-    package bool isCall;
-    package uint numCalled;
+    // How many arguments the call has that follows them, or null when none
+    // does. The elaboration holds one more item before those arguments.
+    package Nullable!uint numCalled;
     // Whether the value that a member of a struct is called on is before the
     // arguments of the call. `numCalled` does not count it.
     package bool hasReceiver;
     // A bit for each argument: see `Argument.isAny`.
-    private ulong any;
+    private ulong _any;
 
     // The argument `index` of the call.
     private Meaning calledAt(Lookup)(
@@ -50,14 +50,13 @@ package struct Arguments {
         return elaboration.heldFrom(first)[numArguments + 1];
     }
 
-    private enum bitsPerByte = 8;
-    private enum maxNumAny = bitsPerByte * any.sizeof;
+    private enum maxNumAny = CHAR_BIT * _any.sizeof;
 
     private Argument at(Lookup)(
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        const isAny = index < maxNumAny && (any >> index & 1) != 0;
+        const isAny = index < maxNumAny && (_any >> index & 1) != 0;
         return Argument(elaboration.heldFrom(first)[index], isAny);
     }
 }
@@ -119,17 +118,17 @@ package InstanceIndex choose(Lookup)(
         }
         if (match.get == bestMatch) {
             const old = elaboration.instance(best).template_;
-            const isNew = isFunction
+            const newMatch = isFunction
                 ? functionAsSpecial(elaboration, instance, best)
                 : asSpecial(elaboration, symbol, module_, template_, old);
-            const isOld = isFunction
+            const oldMatch = isFunction
                 ? functionAsSpecial(elaboration, best, instance)
                 : asSpecial(elaboration, symbol, module_, old, template_);
-            if (isNew == isOld) {
+            if (newMatch == oldMatch) {
                 isAmbiguous = true;
                 continue;
             }
-            if (isOld > isNew) {
+            if (oldMatch > newMatch) {
                 // dmd keeps the ambiguity of two functions before this one.
                 isAmbiguous = isFunction && isAmbiguous;
                 continue;
@@ -345,7 +344,7 @@ private Nullable!Match matched(Lookup)(
     in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
-    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.compiletime: staticCondition;
 
     const scope_ = elaboration.scopeOf(instance);
     const index = elaboration.instance(instance).template_;
@@ -373,7 +372,7 @@ private Nullable!Match matched(Lookup)(
             continue;
         }
         // The arguments of the call can give the parameter its meaning.
-        if (place >= numArguments && arguments.isCall)
+        if (place >= numArguments && !arguments.numCalled.isNull)
             continue;
         const match = place < numArguments
             ? argumentMatch(
@@ -388,8 +387,7 @@ private Nullable!Match matched(Lookup)(
         result = min(result, match.get);
     }
 
-    const numOuter = elaboration.locals.length;
-    scope(exit) elaboration.locals.truncate(numOuter);
+    const truncated = elaboration.startLocals;
     if (template_.isFunction) {
         const match = matchedCall(
             elaboration,
@@ -404,7 +402,7 @@ private Nullable!Match matched(Lookup)(
     }
     if (!withConstraint || scope_.isAbsent(template_.constraint))
         return result.nullable;
-    const truth = truthOf(elaboration, scope_, template_.constraint);
+    const truth = staticCondition(elaboration, scope_, template_.constraint);
     if (truth.isNull)
         return Nullable!Match.init;
     return (truth.get ? result : Match.none).nullable;
@@ -435,10 +433,12 @@ private Nullable!Match matchedCall(Lookup)(
     const template_ = scope_.template_(index);
     // `auto`: each argument can make it worse.
     auto result = Match.exact;
+    // Whether a parameter of the function gets its default argument.
+    bool hasDefault;
     if (!template_.thisSlot.isNone) {
         const type = typeOfThis(elaboration, scope_.instance);
-        const local = elaboration.locals
-            .put(Local(type, /*place*/ 0, /*isRef*/ true));
+        const local =
+            elaboration.addLocal(Local(type, /*place*/ 0, /*isRef*/ true));
         elaboration.bind(scope_, template_.thisSlot, Meaning(local));
         if (arguments.hasReceiver) {
             const receiver = arguments.receiver(elaboration).runtimeType;
@@ -463,7 +463,8 @@ private Nullable!Match matchedCall(Lookup)(
         if (result == Match.none)
             return result.nullable;
     }
-    if (arguments.isCall) {
+    if (!arguments.numCalled.isNull) {
+        const numCalled = arguments.numCalled.get;
         uint numDone;
         foreach (node; scope_.calledWith(index)) {
             const number = numDone++;
@@ -473,9 +474,10 @@ private Nullable!Match matchedCall(Lookup)(
             if (!parameters.areIn(parts.type)
                     && typeAt(elaboration, scope_, parts.type).isNull)
                 return Nullable!Match.init;
-            if (number >= arguments.numCalled) {
+            if (number >= numCalled) {
                 if (scope_.isAbsent(parts.default_))
                     return Match.none.nullable;
+                hasDefault = true;
                 continue;
             }
             const argument = arguments.calledAt(elaboration, number);
@@ -508,7 +510,7 @@ private Nullable!Match matchedCall(Lookup)(
                 return Nullable!Match(match);
             result = min(result, match);
         }
-        if (arguments.numCalled > template_.numCalledWith)
+        if (numCalled > template_.numCalledWith)
             return Match.none.nullable;
     }
     uint place;
@@ -526,9 +528,20 @@ private Nullable!Match matchedCall(Lookup)(
                 );
             continue;
         }
+        const default_ = scope_.parts!TemplateParameterParts(node).default_;
+        // A default argument of the function can give it a meaning.
+        if (hasDefault && scope_.isAbsent(default_))
+            continue;
         const match = defaultMatch(elaboration, parameters, node);
         if (match.isNull || match.get == Match.none)
             return match;
+    }
+    if (hasDefault) {
+        const match =
+            matchedDefaults(elaboration, parameters, index, arguments);
+        if (match == Match.none)
+            return Nullable!Match(match);
+        result = min(result, match);
     }
 
     uint numDone;
@@ -539,7 +552,7 @@ private Nullable!Match matchedCall(Lookup)(
             return Match.none.nullable;
         const number = numDone++;
         const passedAs = scope_.node(node).passedAs;
-        const isGiven = arguments.isCall && number < arguments.numCalled;
+        const isGiven = number < arguments.numCalled.get(0);
         const isRef = passedAs.isRef && (!passedAs.isAuto || (isGiven
             && arguments.calledAt(elaboration, number).hasAddress));
         // With one function, a conversion with no answer is an error of the
@@ -562,14 +575,68 @@ private Nullable!Match matchedCall(Lookup)(
             result = min(result, known);
         }
         const local =
-            elaboration.locals.put(Local(type.get, /*place*/ 0, isRef));
-        elaboration.bind(
-            scope_,
-            scope_.node(node).memberSlot,
-            Meaning(local),
-        );
+            elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
+        elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
     }
     return result.nullable;
+}
+
+
+// How well the default arguments of the function template `index` match the
+// parameters that the call gives no argument. They give a meaning to each
+// parameter of the template that has none yet.
+private Match matchedDefaults(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in TemplateIndex index,
+    in Arguments arguments,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.deduction: deducedArgument;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const scope_ = parameters.scope_;
+    // `auto`: each argument can make it worse.
+    auto result = Match.exact;
+    uint numDone;
+    foreach (node; scope_.calledWith(index)) {
+        if (numDone++ < arguments.numCalled.get(0))
+            continue;
+        const parts = scope_.parts!ParameterParts(node);
+        if (!parameters.areOpenIn(elaboration, parts.type))
+            continue;
+        if (parameters.areKnownIn(elaboration, parts.type))
+            scope_.notImplemented(
+                parts.type,
+                "a type that a default argument gives a part of",
+            );
+        // `auto`: the rules change it.
+        auto reading = checkingOf(elaboration, scope_);
+        const value = anyOperand(reading, parts.default_);
+        if (reading.isInvalid)
+            scope_.notImplemented(
+                parts.default_,
+                "a default argument that is not valid",
+            );
+        const match = deducedArgument(
+            elaboration,
+            parameters,
+            parts.type,
+            value.type,
+            /*isRef*/ false,
+        );
+        result = min(result, match);
+        if (match == Match.none)
+            return match;
+    }
+    foreach (node; parameters.nodes.save)
+        if (elaboration.meaningIn(
+            scope_,
+            scope_.node(node).parameterUse.slot,
+        ) == Meaning.open)
+            return Match.none;
+    return result;
 }
 
 
@@ -580,15 +647,13 @@ package ulong refsOf(Lookup)(
     in InstanceIndex chosen,
     in Arguments arguments,
 ) {
-    if (!arguments.isCall)
-        return 0;
     const scope_ = elaboration.scopeOf(chosen);
     const index = elaboration.instance(chosen).template_;
     ulong refs;
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
         const number = numDone++;
-        if (number == arguments.numCalled)
+        if (number == arguments.numCalled.get(0))
             break;
         if (!scope_.node(node).passedAs.isAuto
                 || !arguments.calledAt(elaboration, number).hasAddress)
@@ -611,14 +676,14 @@ private Match asSpecial(Lookup)(
     in TemplateIndex other,
 ) {
     const set = elaboration.symbolOf(symbol);
-    const first = elaboration.numHeld;
-    scope(exit) elaboration.releaseFrom(first);
+    scope held = elaboration.startHolding;
+    const first = held.first;
     const own = newInstance(elaboration, symbol, set, scope_, template_);
     const any = holdAny(elaboration, elaboration.scopeOf(own), template_);
     const Arguments arguments = {
         first: first,
         numArguments: elaboration.numHeld - first,
-        any: any,
+        _any: any,
     };
 
     checkDefaults(scope_, other, arguments.numArguments);

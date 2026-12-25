@@ -41,11 +41,11 @@ package struct Instances {
     // A template and the arguments in the source. More than one request can
     // be for one instance, because of default arguments and conversions.
     private static struct Request {
-        private Meaning symbol;
-        private uint firstArgument;
-        private uint numArguments;
+        private Meaning _symbol;
+        private uint _firstArgument;
+        private uint _numArguments;
         // None until the template is chosen.
-        private InstanceIndex instance;
+        private InstanceIndex _instance;
     }
 
     private Column!(Instance, InstanceIndex) _items;
@@ -75,12 +75,10 @@ package struct Instances {
         return _items[index];
     }
 
-    // The instance that is `depth` instances out of `index`.
-    package InstanceIndex outerOf(in InstanceIndex index, in uint depth) const
+    // The instance that is `depth` instances out of `instance`.
+    package InstanceIndex outerOf(InstanceIndex instance, in uint depth) const
         @nogc
     {
-        // Not `auto`, which is `const` here: it goes out.
-        InstanceIndex instance = index;
         foreach (_; 0 .. depth)
             instance = _items[instance].outer;
         return instance;
@@ -159,7 +157,7 @@ package struct Instances {
     ) const @nogc {
         return _index.find(
             hash,
-            (in RequestIndex index) => _requests[index].symbol == symbol
+            (in RequestIndex index) => _requests[index]._symbol == symbol
                 && argumentsOf(index) == arguments,
         );
     }
@@ -185,13 +183,13 @@ package struct Instances {
     package void answer(in RequestIndex index, in InstanceIndex instance)
         @nogc
     {
-        _requests[index].instance = instance;
+        _requests[index]._instance = instance;
     }
 
     // The instance that the request is for, or none when the template is not
     // chosen yet.
     package InstanceIndex instanceOf(in RequestIndex index) const @nogc {
-        return _requests[index].instance;
+        return _requests[index]._instance;
     }
 
     // The arguments stay where they are only until a new request comes.
@@ -199,7 +197,7 @@ package struct Instances {
         return
     {
         const request = _requests[index];
-        return _arguments.items[request.firstArgument
-            .. request.firstArgument + request.numArguments];
+        return _arguments.items[request._firstArgument
+            .. request._firstArgument + request._numArguments];
     }
 }

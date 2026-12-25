@@ -27,16 +27,19 @@ package(snakebite.frontends) struct Modules {
     @disable this(this);
 
     private static struct Loaded {
-        private Representation* syntax;
-        alias syntax this;
-        private Parser parser;
-        // The parts of its name. The program is in no package, so it has
-        // none.
-        private const(IdentifierNumber)[] path;
+        private Representation* _syntax;
+        alias _syntax this;
+        private Parser _parser;
+        // The parts of its name.
+        private const(IdentifierNumber)[] _path;
         // The module of each import that something asked for.
-        private NumberTable!(ImportIndex, ModuleIndex) imported;
+        private NumberTable!(ImportIndex, ModuleIndex) _imported;
         // Where each line starts. It is empty until something asks for a line.
-        private uint[] lineStarts;
+        private uint[] _lineStarts;
+
+        private Validity parseModule() {
+            return _parser.parseModule;
+        }
     }
 
     private Identifiers* _identifiers;
@@ -45,8 +48,6 @@ package(snakebite.frontends) struct Modules {
     private Column!(Loaded*, ModuleIndex) _modules;
     // The module `object`, or none when nothing asked for it yet.
     private ModuleIndex _object;
-    // The name of the program when its source has no `module` declaration.
-    private IdentifierNumber _rootFileName;
 
     // The program is in the file `fileName`. The compile has the version
     // identifiers `versionIdentifiers`.
@@ -60,7 +61,6 @@ package(snakebite.frontends) struct Modules {
 
         _identifiers = identifiers;
         _importPaths = importPaths;
-        _rootFileName = identifiers.numberOf(fileName.baseName.stripExtension);
         // `auto`: it gets the version identifiers.
         auto versions = new Versions.Set;
         foreach (spelling; versionIdentifiers) {
@@ -69,7 +69,9 @@ package(snakebite.frontends) struct Modules {
                 versions.add(identifier, identifier);
         }
         _versions = versions;
-        add(fileName, /*path*/ null);
+        // The program has this name when its source declares none.
+        const name = identifiers.numberOf(fileName.baseName.stripExtension);
+        add(fileName, [name]);
     }
 
     private ModuleIndex add(
@@ -86,7 +88,19 @@ package(snakebite.frontends) struct Modules {
 
     // Reads the declarations of the module of the program.
     package Validity parseProgram() {
-        return _modules[root].parser.parseModule;
+        import std.algorithm.iteration: map;
+        import std.array: array;
+
+        // `auto`: it changes.
+        auto program = _modules[root];
+        const validity = program.parseModule;
+        // `auto`: a range.
+        auto declared = program.moduleName;
+        if (!declared.empty)
+            program._path = declared
+                .map!(node => program.identifierOf(program.node(node).name))
+                .array;
+        return validity;
     }
 
     // What the rules ask: see `Elaboration`.
@@ -94,7 +108,7 @@ package(snakebite.frontends) struct Modules {
     package(snakebite.frontends) Representation* syntaxOf(
         in ModuleIndex module_,
     ) @safe @nogc nothrow pure {
-        return _modules[module_].syntax;
+        return _modules[module_]._syntax;
     }
 
     // The line of the byte at `position`. A function can have many checks that
@@ -109,18 +123,26 @@ package(snakebite.frontends) struct Modules {
 
         // `auto`: it gets the lines.
         auto loaded = _modules[module_];
-        if (loaded.lineStarts.length == 0) {
-            const text = loaded.syntax.source.text;
-            loaded.lineStarts = new uint[1 + text.byCodeUnit.count('\n')];
+        if (loaded._lineStarts.length == 0) {
+            const text = loaded.text;
+            loaded._lineStarts = new uint[1 + text.byCodeUnit.count('\n')];
             // The first line starts at the byte 0.
             uint numDone = 1;
             foreach (place, c; text)
                 if (c == '\n')
-                    loaded.lineStarts[numDone++] = cast(uint) (place + 1);
+                    loaded._lineStarts[numDone++] = cast(uint) (place + 1);
         }
-        const starts = loaded.lineStarts;
+        const starts = loaded._lineStarts;
         return starts.length
             - starts.assumeSorted.upperBound(position).length;
+    }
+
+    package(snakebite.frontends) void chainOverload(
+        in ModuleIndex module_,
+        in TemplateIndex template_,
+        in TemplateIndex next,
+    ) @safe @nogc nothrow pure {
+        syntaxOf(module_).chainOverload(template_, next);
     }
 
     package(snakebite.frontends) ModuleIndex objectModule() {
@@ -142,7 +164,7 @@ package(snakebite.frontends) struct Modules {
     ) {
         // `auto`: it gets the module.
         auto importer = _modules[module_];
-        const known = importer.imported.find(import_);
+        const known = importer._imported.find(import_);
         if (!known.isNone)
             return known;
         const imported = moduleWithName(importer.pathOf(import_));
@@ -151,7 +173,7 @@ package(snakebite.frontends) struct Modules {
                 importer.import_(import_).start,
                 "an import of a module that the import paths do not have",
             );
-        importer.imported.add(import_, imported);
+        importer._imported.add(import_, imported);
         return imported;
     }
 
@@ -159,18 +181,30 @@ package(snakebite.frontends) struct Modules {
         in ModuleIndex module_,
         in ImportIndex import_,
     ) {
-        return fileNameOf(syntaxOf(module_).pathOf(import_)) !is null;
+        const path = syntaxOf(module_).pathOf(import_);
+        return !loadedModule(path).isNone || fileNameOf(path) !is null;
     }
 
-    // The module whose name has the parts `path`, or none when no file has it.
-    // An import finds its module only one time, and a program has few modules,
-    // so this looks at each of them.
+    // The module whose name has the parts `path`, or none when nothing read it
+    // yet. An import finds its module only one time, and a program has few
+    // modules, so this looks at each of them.
+    private ModuleIndex loadedModule(in IdentifierNumber[] path) const
+        @safe @nogc nothrow pure
+    {
+        foreach (index; _modules.indices)
+            if (_modules[index]._path == path)
+                return index;
+        return ModuleIndex.init;
+    }
+
+    // As `loadedModule`, but reads the module. The result is none when no file
+    // has it.
     private ModuleIndex moduleWithName(in IdentifierNumber[] path) {
         import snakebite.frontends.syntax.skimmer: skim;
 
-        foreach (index; _modules.indices)
-            if (_modules[index].path == path)
-                return index;
+        const known = loadedModule(path);
+        if (!known.isNone)
+            return known;
         const fileName = fileNameOf(path);
         if (fileName is null)
             return ModuleIndex.init;
@@ -210,14 +244,14 @@ package(snakebite.frontends) struct Modules {
         import std.path: baseName;
 
         const declaring = _modules[module_];
-        const path = declaring.path;
+        const path = declaring._path;
         // The module in this file has the name of its package.
         const isPackage =
-            declaring.syntax.source.fileName.baseName(".d") == "package";
+            declaring.fileName.baseName(".d") == "package";
         const package_ = isPackage ? path : path[0 .. $ - 1];
         // A module with one part in its name is in no package.
         return package_.length != 0
-            && _modules[user].path.startsWith(package_);
+            && _modules[user]._path.startsWith(package_);
     }
 
     package(snakebite.frontends) const(char)[] spellingOf(
@@ -235,16 +269,8 @@ package(snakebite.frontends) struct Modules {
     package(snakebite.frontends) bool startsModuleName(
         in IdentifierNumber identifier,
     ) const @safe {
-        const root = _modules[root].syntax;
-        // `auto`: a range.
-        auto declared = root.moduleName;
-        const first = declared.empty
-            ? _rootFileName
-            : root.identifierOf(root.node(declared.front).name);
-        if (identifier == first)
-            return true;
         foreach (loaded; _modules.items) {
-            if (loaded.path.length && loaded.path[0] == identifier)
+            if (loaded._path[0] == identifier)
                 return true;
             foreach (index; loaded.importIndices)
                 if (loaded.pathOf(index)[0] == identifier)
@@ -264,9 +290,9 @@ package(snakebite.frontends) struct Modules {
         const declaration = loaded.declaration(index);
         if (declaration.node.isNone)
             mustBeValid(
-                *loaded.syntax,
+                *loaded._syntax,
                 declaration.start,
-                parseDeclaration(loaded.parser, index),
+                parseDeclaration(loaded._parser, index),
             );
     }
 
@@ -281,9 +307,9 @@ package(snakebite.frontends) struct Modules {
         const condition = loaded.condition(index);
         if (condition.node.isNone)
             mustBeValid(
-                *loaded.syntax,
+                *loaded._syntax,
                 condition.start,
-                parseCondition(loaded.parser, index),
+                parseCondition(loaded._parser, index),
             );
     }
 
@@ -312,7 +338,7 @@ package(snakebite.frontends) struct Modules {
             || !loaded.bodyOf(index).isNone;
         return isRead
             ? Validity.valid
-            : parseTemplateBody(loaded.parser, index);
+            : parseTemplateBody(loaded._parser, index);
     }
 
     // The files of the compiler have no error, so this frontend does not know
@@ -332,6 +358,7 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
     in string fileName,
 ) {
     import snakebite.frontends.syntax.source: notImplemented, Source;
+    import std.exception: assumeUnique;
     import std.stdio: File;
 
     // `auto`: a read changes it.
@@ -343,5 +370,5 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
     auto text = new char[cast(size_t) file.size + 1];
     const read = file.rawRead(text[0 .. $ - 1]);
     text[read.length .. $] = Source.end;
-    return Source(fileName, text);
+    return Source(fileName, text.assumeUnique);
 }
