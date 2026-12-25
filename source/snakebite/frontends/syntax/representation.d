@@ -7,6 +7,7 @@ module snakebite.frontends.syntax.representation;
 private:
 
 
+import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
@@ -293,6 +294,15 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.qualified, qualifiers, /*operand*/ 0);
     }
 
+    // An `index` or a `slice` whose end is not known yet. `isInExpression` says
+    // whether D reads it as an expression and never as a type.
+    package static Node ofBrackets(in Kind kind, in bool isInExpression)
+        @safe @nogc nothrow pure
+    in (kind == Kind.index || kind == Kind.slice)
+    {
+        return Node(kind, isInExpression, /*operand*/ 0);
+    }
+
     // A leaf that its kind says all of, or a parent whose end is not known yet
     // (`endAt`).
     package static Node ofKind(
@@ -363,6 +373,14 @@ package(snakebite.frontends) struct Node {
     in (isParent)
     {
         return cast(Operator) _small;
+    }
+
+    // See `ofBrackets`.
+    package(snakebite.frontends) bool isInExpression() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.index || kind == Kind.slice)
+    {
+        return _small != 0;
     }
 
     // The operator of an `is()` is after the type in the text.
@@ -795,8 +813,7 @@ package(snakebite.frontends) struct StaticForeachParts {
 package(snakebite.frontends) struct SlotUse {
     private enum numSlotBits = 12;
     package enum numSlots = 1 << numSlotBits;
-    private enum bitsPerByte = 8;
-    private enum numDepthBits = bitsPerByte * ushort.sizeof - numSlotBits;
+    private enum numDepthBits = CHAR_BIT * ushort.sizeof - numSlotBits;
     package enum maxDepth = (1 << numDepthBits) - 1;
 
     // How many templates are between the use and the one that has the slot.

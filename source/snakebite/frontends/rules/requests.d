@@ -10,8 +10,9 @@ import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.overloads: Arguments;
 import snakebite.frontends.syntax.numbers:
-    MemberSlot, NodeIndex;
-import snakebite.frontends.syntax.representation: Node, Template;
+    MemberSlot, NodeIndex, TemplateIndex;
+import snakebite.frontends.syntax.representation:
+    Node, Template, TemplateParameterParts;
 import std.typecons: Nullable;
 
 
@@ -326,7 +327,8 @@ private InstanceIndex sameInstance(Lookup)(
     }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
-    const isOnly = set.template_ == index && template_.nextOverload.isNone;
+    const isOnly = set.template_ == index && template_.nextOverload.isNone
+        && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
@@ -334,12 +336,27 @@ private InstanceIndex sameInstance(Lookup)(
     // With one template, the request with all arguments is the same too.
     if (isOnly)
         return requestedBefore(elaboration, symbol, first, chosen);
-    // The arguments that the template has are not those of the request, so
-    // the key says that the choice was made.
+    // The arguments that the template has can be others than those of the
+    // request, so the key says that the choice was made.
     const alone = elaboration.ofSymbol(
         Symbol(set.module_, index, set.instance, /*isAlone*/ true),
     );
     return requestedBefore(elaboration, alone, first, chosen);
+}
+
+
+// Whether a parameter of the template `index` has a specialisation. Then an
+// argument is not what the parameter means: with `template A(T : T*)`, the
+// parameter of `A!(int**)` is `int*`, and `A!(int*)` is another instance.
+private bool hasSpecialisation(in Scope scope_, in TemplateIndex index)
+    @safe @nogc nothrow pure
+{
+    foreach (node; scope_.parametersOf(index)) {
+        const parts = scope_.parts!TemplateParameterParts(node);
+        if (!scope_.isAbsent(parts.specialisation))
+            return true;
+    }
+    return false;
 }
 
 

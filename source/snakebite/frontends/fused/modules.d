@@ -137,6 +137,14 @@ package(snakebite.frontends) struct Modules {
             - starts.assumeSorted.upperBound(position).length;
     }
 
+    package(snakebite.frontends) void chainOverload(
+        in ModuleIndex module_,
+        in TemplateIndex template_,
+        in TemplateIndex next,
+    ) @safe @nogc nothrow pure {
+        syntaxOf(module_).chainOverload(template_, next);
+    }
+
     package(snakebite.frontends) ModuleIndex objectModule() {
         import snakebite.failure.report: SnakebiteException;
 

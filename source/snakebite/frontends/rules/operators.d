@@ -399,12 +399,13 @@ package Value countAs(Reading)(
 package bool isCount(in Value count, in BasicType type)
     @safe @nogc nothrow pure
 {
-    enum bitsPerByte = 8;
+    import core.stdc.limits: CHAR_BIT;
+
     // A negative count is a great number here.
     if (!count.isConstant)
         return true;
     const known = count.constant.normalised(BasicType.int_);
-    return known < bitsPerByte * type.factsOf.size;
+    return known < CHAR_BIT * type.factsOf.size;
 }
 
 

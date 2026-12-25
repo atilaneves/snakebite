@@ -92,8 +92,7 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
 
     const meaning =
         meaningOf(*reading.elaboration, reading.source, node);
-    if (meaning.isType)
-        checkOperand(*reading.elaboration, reading.source, meaning.type, node);
+    checkOperand(reading.source, meaning, node);
     const value = knownValue(
         *reading.elaboration,
         reading.source,

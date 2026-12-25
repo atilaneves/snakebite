@@ -181,8 +181,7 @@ package Nullable!bool truthOf(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = oneMeaningOf(elaboration, scope_, node);
-    if (meaning.isType)
-        checkOperand(elaboration, scope_, meaning.type, node);
+    checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
@@ -192,27 +191,47 @@ package Nullable!bool truthOf(Lookup)(
 }
 
 
-// Stops at the type `type` in the place of an operand, at `node`, unless D
-// always refuses it there. For some operators dmd takes a type as a value of
-// that type.
-package void checkOperand(Lookup)(
-    ref const Elaboration!Lookup elaboration,
+// Stops when `operand`, which is what the operand at `node` means, is a type.
+// dmd takes a type as a value of that type for some operators and some types,
+// and this frontend does not know for which.
+package void checkOperand(
+    in Scope scope_,
+    in Meaning operand,
+    in NodeIndex node,
+) @safe {
+    if (operand.isType)
+        scope_.notImplemented(node, "a type as an operand");
+}
+
+
+// Stops when dmd can refuse `type`, which the `[]` or `[a]` at `node` makes,
+// because it reads the text as an expression: it then looks for an operator of
+// the `struct` in it.
+private void checkBrackets(Lookup)(
+    ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
     in NodeIndex node,
 ) {
+    if (scope_.node(node).isInExpression && isOfAggregates(elaboration, type))
+        scope_.notImplemented(node, "an array type in an expression");
+}
+
+
+// Whether `type` is a `struct` or a `union`, or is made of one without a
+// pointer.
+private bool isOfAggregates(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic:
-            if (type.basic == BasicType.void_)
-                return;
-            break;
         case struct_, union_:
-            return;
-        case pointer, dynamicArray, staticArray, associativeArray, enum_,
-                functionLiteral, placeholder:
-            break;
+            return true;
+        case dynamicArray, staticArray, associativeArray, enum_:
+            return isOfAggregates(elaboration, elaboration.nextOf(type));
+        case basic, pointer, functionLiteral, placeholder:
+            return false;
     }
-    scope_.notImplemented(node, "a type as an operand");
 }
 
 
@@ -349,6 +368,19 @@ private Meaning typeOf(Lookup)(
         const type = checkedType(elaboration, inside, child);
         return type.isNull ? Meaning.invalid : Meaning(type.get);
     }
+    if (scope_.node(child).kind == Node.Kind.dereference) {
+        const operand =
+            meaningOf(elaboration, inside, scope_.firstChild(child));
+        // dmd takes the type of a pointer as a pointer here.
+        const isPointer = operand.isType
+            && elaboration.kindOf(operand.type) == TypeTable.Kind.pointer;
+        if (isPointer) {
+            const next = elaboration.nextOf(operand.type);
+            return next.isAny(BasicType.void_)
+                ? Meaning.invalid
+                : Meaning(next);
+        }
+    }
     const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type:
@@ -430,6 +462,7 @@ package Meaning indexed(Lookup)(
         scope_.notImplemented(node, "an index at compile time");
     if (!base.isType)
         return Meaning.invalid;
+    checkBrackets(elaboration, scope_, base.type, node);
 
     const index = meaningOf(elaboration, scope_, parts.index);
     // D has no table whose keys are a sequence.
@@ -520,9 +553,10 @@ package Meaning sliced(Lookup)(
     }
     if (base.isValue)
         scope_.notImplemented(node, "a slice at compile time");
-    return base.isType && isWhole
-        ? Meaning(elaboration.arrayOf(base.type))
-        : Meaning.invalid;
+    if (!base.isType || !isWhole)
+        return Meaning.invalid;
+    checkBrackets(elaboration, scope_, base.type, node);
+    return Meaning(elaboration.arrayOf(base.type));
 }
 
 
@@ -592,6 +626,8 @@ package Meaning dereferenced(Lookup)(
 ) {
     if (operand.isSequence)
         scope_.notImplemented(node, "`*` before a sequence");
+    if (operand.isType && canBeDereferenced(elaboration, operand.type))
+        checkOperand(scope_, operand, node);
     if (!operand.isValue)
         return Meaning.invalid;
     const type = elaboration.valueOf(operand).type;
@@ -601,6 +637,30 @@ package Meaning dereferenced(Lookup)(
     if (elaboration.kindOf(type) == TypeTable.Kind.pointer)
         scope_.notImplemented(node, "`*` at compile time");
     return Meaning.invalid;
+}
+
+
+// Whether dmd can accept a `*` before a type that has `type` as its value.
+private bool canBeDereferenced(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: checkFields;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return type.basic == BasicType.null_;
+        case dynamicArray, staticArray, associativeArray:
+            return false;
+        case enum_:
+            return canBeDereferenced(elaboration, elaboration.nextOf(type));
+        case struct_, union_:
+            // A field is no operator.
+            checkFields(elaboration, type);
+            return false;
+        case pointer, functionLiteral, placeholder:
+            return true;
+    }
 }
 
 

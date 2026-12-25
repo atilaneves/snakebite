@@ -75,6 +75,8 @@ package(snakebite.frontends) struct Scope {
 //   `demandCondition(module_, condition)`,
 //   `demandBody(module_, template_)`: read the text of an item if nothing
 //     did before;
+//   `chainOverload(module_, template_, next)`: makes `next` the overload after
+//     `template_`;
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
 // It has also what the code of the functions needs:
@@ -87,6 +89,8 @@ package(snakebite.frontends) struct Scope {
 //   `fileNameOf(module_)`: the name of a source file as the program sees it;
 //   `fileNameAddress(module_)`: the address of that name;
 //   `lineOf(module_, position)`: the line of a byte of a source file.
+//
+// It is a template because the rules do not know which frontend asks them.
 package(snakebite.frontends) struct Elaboration(Lookup) {
     private Lookup* _lookup;
     // The rules make types and values through the elaboration.
@@ -397,6 +401,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Held!Lookup(&this, _held.length);
     }
 
+    private void releaseFrom(in uint first) @safe @nogc nothrow pure {
+        _held.truncate(first);
+    }
+
     // They stay where they are only until a rule holds more.
     package const(Meaning)[] heldFrom(in uint first) const return
         @safe @nogc nothrow pure
@@ -561,7 +569,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in TemplateIndex template_,
         in TemplateIndex next,
     ) {
-        _lookup.syntaxOf(module_).chainOverload(template_, next);
+        _lookup.chainOverload(module_, template_, next);
     }
 
     // Stops at the construct that the node `node` says this frontend does not
@@ -621,6 +629,6 @@ private struct Held(Lookup) {
     @disable this(this);
 
     package ~this() @safe @nogc nothrow pure {
-        _elaboration._held.truncate(first);
+        _elaboration.releaseFrom(first);
     }
 }

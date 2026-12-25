@@ -14,7 +14,7 @@ import snakebite.frontends.syntax.representation: BasicType;
 // The size and the alignment of the values of a type, in bytes.
 package struct Layout {
     package ulong size;
-    package ulong alignment;
+    package uint alignment;
 
     private static Layout of(T)() {
         return Layout(T.sizeof, T.alignof);
@@ -87,6 +87,7 @@ private Layout ofAggregate(Lookup)(
     in Type aggregate,
 ) {
     import snakebite.frontends.rules.aggregates: fieldTypes, isInItself;
+    import snakebite.native.value: alignUp;
     import std.algorithm.comparison: max;
 
     if (elaboration.isBeingRead(aggregate))
@@ -95,26 +96,26 @@ private Layout ofAggregate(Lookup)(
     scope(exit) elaboration.setBeingRead(aggregate, /*isBeingRead*/ false);
     if (isInItself(elaboration, aggregate))
         scope_.notImplemented(node, "the layout of a type that is in itself");
+
+    ulong offsetAfter(in ulong end, in uint alignment) {
+        const offset = alignUp(end, alignment);
+        // dmd counts the bytes in a `uint`.
+        if (offset < end)
+            scope_.notImplemented(node, "a layout with so many bytes");
+        return offset;
+    }
+
     const isUnion = elaboration.kindOf(aggregate) == TypeTable.Kind.union_;
     // An aggregate with no fields has one byte. `auto`: the fields change it.
-    auto alignment = ulong(1);
+    auto alignment = 1U;
     ulong end;
     foreach (type; fieldTypes(elaboration, aggregate)) {
         const field = layoutOf(elaboration, scope_, node, type);
-        const offset = isUnion ? 0 : alignedUp(end, field.alignment);
+        const offset = isUnion ? 0 : offsetAfter(end, field.alignment);
         end = max(end, offset + field.size);
         alignment = max(alignment, field.alignment);
     }
-    return Layout(alignedUp(max(end, 1), alignment), alignment);
-}
-
-
-private ulong alignedUp(in ulong offset, in ulong alignment)
-    @safe @nogc nothrow pure
-{
-    return alignment == 0
-        ? offset
-        : (offset + alignment - 1) / alignment * alignment;
+    return Layout(offsetAfter(max(end, 1), alignment), alignment);
 }
 
 

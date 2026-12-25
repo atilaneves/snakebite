@@ -588,12 +588,25 @@ private Match ofTable(Lookup)(
     const scope_ = parameters.scope_;
     if (!isTable(scope_, node))
         return Match.none;
-    const keyMatch = deduced(
-        elaboration,
-        parameters,
-        scope_.parts!IndexParts(node).index,
-        elaboration.keyOf(type),
-    );
+    const key = elaboration.keyOf(type);
+    const keyNode = scope_.parts!IndexParts(node).index;
+    const keyItem = scope_.node(keyNode);
+    // dmd can make the contents of the keys of `type` `const` and not those of
+    // the pattern: see `isMerged`.
+    if (outer != Qualifiers.none && keyItem.kind != Node.Kind.basicType
+            && !parameters.has(keyItem))
+        scope_.notImplemented(
+            keyNode,
+            "the keys of an associative array in a pattern with a qualifier",
+        );
+    // dmd refuses such keys, but only when the table is a part of a type.
+    if (keyItem.kind == Node.Kind.qualified
+            && elaboration.kindOf(key) == TypeTable.Kind.staticArray)
+        scope_.notImplemented(
+            keyNode,
+            "a static array as the key of a pattern with a qualifier",
+        );
+    const keyMatch = deduced(elaboration, parameters, keyNode, key);
     return keyMatch == Match.none
         ? Match.none
         : ofNext(elaboration, parameters, node, outer, type);

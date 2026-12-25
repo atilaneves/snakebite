@@ -265,6 +265,8 @@ private bool declareMember(Lookup)(
     in NodeIndex node,
     in IsConditional isConditional,
 ) {
+    import snakebite.frontends.rules.names: checkMissingName;
+
     const item = scope_.node(node);
     const isTemplate = item.kind == Node.Kind.template_;
     if (isTemplate) {
@@ -279,8 +281,15 @@ private bool declareMember(Lookup)(
         ? memberAt(elaboration, scope_, item.memberSlot)
         : node;
     const isSecond = isConditional ? isKnown || !first.isNone : first != node;
-    if (!isSecond)
-        return isKnown || declareName(elaboration, scope_, node).isValid;
+    if (!isSecond) {
+        if (isKnown || declareName(elaboration, scope_, node).isValid)
+            return true;
+        if (item.kind == Node.Kind.importedName) {
+            const binding = scope_.declaration(item.importedDeclaration);
+            checkMissingName(scope_, binding);
+        }
+        return false;
+    }
     // The first template has the next ones as its overloads.
     if (isTemplate && !first.isNone
             && scope_.node(first).kind == Node.Kind.template_)

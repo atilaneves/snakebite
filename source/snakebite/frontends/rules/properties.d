@@ -240,15 +240,15 @@ package struct Limits {
 
 
 package Limits limitsOf(in BasicType type) @safe @nogc nothrow pure {
+    import core.stdc.limits: CHAR_BIT;
     import snakebite.frontends.rules.types: factsOf;
 
-    enum bitsPerByte = 8;
     if (type == BasicType.bool_)
         return Limits(bool.min, bool.max);
     if (type == BasicType.dchar_)
         return Limits(dchar.min, dchar.max);
     const facts = type.factsOf;
-    const numUnusedBits = bitsPerByte * (ulong.sizeof - facts.size);
+    const numUnusedBits = CHAR_BIT * (ulong.sizeof - facts.size);
     if (facts.isUnsigned)
         return Limits(ulong.min, ulong.max >> numUnusedBits);
     return Limits(long.min >> numUnusedBits, long.max >> numUnusedBits);

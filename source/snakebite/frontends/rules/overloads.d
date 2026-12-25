@@ -4,6 +4,7 @@ module snakebite.frontends.rules.overloads;
 private:
 
 
+import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.rules.arguments: Argument, isDependent;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
@@ -37,8 +38,7 @@ package struct Arguments {
         return elaboration.heldFrom(first)[numArguments + 1 + index];
     }
 
-    private enum bitsPerByte = 8;
-    private enum maxNumAny = bitsPerByte * _any.sizeof;
+    private enum maxNumAny = CHAR_BIT * _any.sizeof;
 
     private Argument at(Lookup)(
         ref const Elaboration!Lookup elaboration,

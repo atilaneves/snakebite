@@ -75,12 +75,10 @@ package struct Instances {
         return _items[index];
     }
 
-    // The instance that is `depth` instances out of `index`.
-    package InstanceIndex outerOf(in InstanceIndex index, in uint depth) const
+    // The instance that is `depth` instances out of `instance`.
+    package InstanceIndex outerOf(InstanceIndex instance, in uint depth) const
         @nogc
     {
-        // Not `auto`, which is `const` here: it goes out.
-        InstanceIndex instance = index;
         foreach (_; 0 .. depth)
             instance = _items[instance].outer;
         return instance;

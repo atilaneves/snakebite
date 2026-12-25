@@ -107,6 +107,9 @@ private Value integerTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
             node,
             "an assignment with an operator to a value that is no integer",
         );
+    // D permits one only through an atomic operation.
+    if (target.type.qualifiers & Qualifiers.shared_)
+        return reading.invalid;
     return target;
 }
 
@@ -233,7 +236,8 @@ private void writeCompoundShift(Reading)(
         const kind =
             plan.signExtend ? CastKind.widenSigned : CastKind.widenUnsigned;
         reading.convert(kind, unplaced, target.place, width, facts.size);
-        operands.left = reading.settled(reading.lastResult(type, Range.of(type)));
+        const wide = reading.lastResult(type, Range.of(type));
+        operands.left = reading.settled(wide);
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
 }
