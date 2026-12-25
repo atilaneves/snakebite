@@ -11,6 +11,11 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, Qualifiers;
+import std.typecons: Flag;
+
+
+// Whether a value is the first one of a variable.
+package alias IsInitial = Flag!"IsInitial";
 
 
 // The value of the array literal at `node` as one of the static array `type`,
@@ -290,14 +295,16 @@ private void copyElements(Reading)(
 
 
 // The value at `node` as the initial or the new value of a variable of `type`.
-// Each element of a static array can get one value.
+// Each element of a static array can get one value, or the element of a slice
+// with its index.
 package Value valueFor(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type type,
+    in IsInitial isInitial,
 ) {
-    import snakebite.frontends.rules.entities: sliceOfArray;
     import snakebite.frontends.rules.expressions: anyOperand, converted;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaborationPointer;
@@ -307,26 +314,84 @@ package Value valueFor(Reading)(
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
         return Value.init;
-    const element = elaboration.nextOf(type);
-    if (!isElement(reading, value, element))
-        return implicitlyConverted(reading, value, type, node);
+    // `auto`: in a new array of arrays, each inner element can get the value.
+    auto element = elaboration.nextOf(type);
+    while (isInitial
+            && elaboration.kindOf(element) == TypeTable.Kind.staticArray
+            && isElement(reading, value, element)
+            && conversionOf(*elaboration, value.type, element) == Match.none)
+        element = elaboration.nextOf(element);
+    if (!isElement(reading, value, element)) {
+        const isSlice = !value.isText
+            && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
+        // An assignment also has to find out if the two have common memory.
+        return isSlice && isInitial
+            ? arrayOfSlice(reading, value, type, node)
+            : implicitlyConverted(reading, value, type, node);
+    }
     const each = reading.settled(
         implicitlyConverted(reading, value, element, node),
     );
     if (reading.isInvalid)
         return Value.init;
-    const place = reading.reserveVariable(reading.factsOf(type));
-    // `auto`: it gets an address.
-    auto array = Value.ofNew(place, type);
+    const facts = reading.factsOf(type);
+    // `auto`: it gets the owner of what the elements refer to.
+    auto array = Value.ofNew(reading.reserveVariable(facts), type);
     array.points = each.points;
-    // `auto`: as `array`, for its slice.
-    auto target = array;
-    target.hasAddress = true;
-    const slice = sliceOfArray(reading, target, node);
+    const elementSize = reading.factsOf(element).size;
+    const flat = elementSize == 0
+        ? type
+        : elaboration.staticArrayOf(element, facts.size / elementSize);
     reading.fillElements(
-        reading.placeOf(slice),
+        reading.placeOf(wholeSlice(reading, array, flat, node)),
         reading.placeOf(each),
-        reading.factsOf(element).size,
+        elementSize,
     );
     return array;
+}
+
+
+// The new array `array` as a slice. `type` is the static array that the memory
+// is read as.
+private Value wholeSlice(Reading)(
+    ref Reading reading,
+    in Value array,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: sliceOfArray;
+
+    // `auto`: it gets an address.
+    auto target = array.reinterpreted(type);
+    target.hasAddress = true;
+    const isSafe = reading.findings.isSafe;
+    const slice = sliceOfArray(reading, target, node);
+    // The slice does not leave the expression.
+    reading.findings.isSafe = isSafe;
+    return slice;
+}
+
+
+// A new static array of the type `type` with the elements of the slice `value`.
+private Value arrayOfSlice(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaborationPointer;
+    const element = elaboration.nextOf(type);
+    const from = elaboration.nextOf(value.type);
+    const isSame = withNoQualifiers(*elaboration, from)
+        == withNoQualifiers(*elaboration, element);
+    if (!isSame || !canCopy(reading, value, element))
+        reading.notImplemented(node, "this static array from a slice");
+    const source = reading.settled(value);
+    // `auto`: it gets the owner of what the elements refer to.
+    auto array =
+        Value.ofNew(reading.reserveVariable(reading.factsOf(type)), type);
+    array.points = source.points;
+    copyElements(reading, wholeSlice(reading, array, type, node), source, node);
+    return reading.isInvalid ? Value.init : array;
 }

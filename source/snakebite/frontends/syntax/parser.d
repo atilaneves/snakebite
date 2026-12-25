@@ -1209,10 +1209,24 @@ package(snakebite.frontends) struct Parser {
     // The argument of a template that is not in parentheses is one token: the
     // `*` in `S!int*` is not a part of it.
     package void singleArgument() {
-        if (basicTypeOf(token).isNull)
-            primary;
-        else
-            basicPart(this);
+        if (!basicTypeOf(token).isNull)
+            return basicPart(this);
+        const isLiteral = token == Token.Kind.integer
+            || token == Token.Kind.floating || token == Token.Kind.character
+            || token == Token.Kind.string_;
+        const isOther = token == Token.Kind.foreignIdentifier
+            || (token.isKeyword && token != Keyword.is_
+                && token != Keyword.__traits_ && token != Keyword.typeof_
+                && token != Keyword.ref_
+                && qualifierOf(token) == Qualifiers.none);
+        if (!token.isName && !isLiteral && !isOther)
+            return fail;
+        primary;
+    }
+
+    // The name that a type starts with, or a `__traits` in its place.
+    package void typeName() {
+        primary;
     }
 
     private void primary() {
