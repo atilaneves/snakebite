@@ -333,6 +333,14 @@ package(snakebite.frontends) struct Parser {
         _nodes.takeBack(first);
     }
 
+    // Adds the node of an `int` that the source does not write.
+    package void addInteger(in ulong value, in uint position) {
+        import snakebite.frontends.syntax.representation: BasicType;
+
+        const literal = _syntax.addLiteral(value);
+        _nodes.add(Node.ofInteger(BasicType.int_, literal), position);
+    }
+
     // Adds a node for `construct`, which this frontend does not have. The
     // compile stops if something demands it.
     package void addMissing(in char[] construct, in uint position) {
@@ -503,6 +511,9 @@ package(snakebite.frontends) struct Parser {
     private enum Place {
         // Between other statements.
         inBlock,
+        // Between the statements after a `case` or a `default`. It is not a `;`
+        // alone.
+        afterCase,
         // A part of an `if` or of a loop. It is one node, and not a `;` alone.
         inStatement,
     }
@@ -520,7 +531,7 @@ package(snakebite.frontends) struct Parser {
     // block.
     private void statement(in Place place) {
         if (token == Token.Kind.semicolon) {
-            if (place == Place.inStatement)
+            if (place != Place.inBlock)
                 return fail;
             const empty = open(Node.Kind.compound);
             advance;
@@ -635,9 +646,9 @@ package(snakebite.frontends) struct Parser {
     // Opens one node around a statement that can add more than one, or none
     // between other statements.
     private NodeIndex openFor(in Place place) {
-        return place == Place.inBlock
-            ? NodeIndex.init
-            : open(Node.Kind.compound);
+        return place == Place.inStatement
+            ? open(Node.Kind.compound)
+            : NodeIndex.init;
     }
 
     private void closeFor(in NodeIndex compound) {
@@ -1057,8 +1068,8 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.semicolon);
     }
 
-    // `name: statement`, at the `:`. The name is an expression statement, whose
-    // node is `statement`: the label takes its place.
+    // `name: statement`, at the `:`. The name was read as the statement whose
+    // node is `expression`: the node of the label takes its place.
     private void labelStatement(
         in NodeIndex expression,
         in IdentifierNumber name,
@@ -1134,7 +1145,7 @@ package(snakebite.frontends) struct Parser {
                     && token != Token.Kind.braceClose
                     && token != Token.Kind.end) {
                 const isBreak = token == Keyword.break_;
-                nested!statement(Place.inBlock);
+                nested!statement(Place.afterCase);
                 if (isBreak && endsAtBreak)
                     break;
             }
@@ -1143,8 +1154,8 @@ package(snakebite.frontends) struct Parser {
         _templates.leaveBlock(outer, token.start);
     }
 
-    // The body of a loop whose variables are in the block that `outer` is
-    // around.
+    // The body of a `foreach`, whose variables are in the block at the
+    // position.
     package void bodyOfLoop() {
         scopedStatement(_isElseAwaited);
     }

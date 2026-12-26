@@ -6,7 +6,8 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.functions:
+    declaredFinding, DeclaredFunction, Finding, isInferred;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -70,6 +71,13 @@ package Type typeOfFunction(Lookup)(
     const template_ = &elaboration.templateOf(function_.instance);
     const own = elaboration.scopeOf(function_.instance);
     const attributes = template_.attributes;
+    const isUnsure = function_.state == DeclaredFunction.State.inProgress
+        && isInferred(elaboration, index);
+    if (isUnsure || !function_.findings.isCertain)
+        scope_.notImplemented(
+            node,
+            "the address of a function whose attributes are not certain",
+        );
     const isOther = function_.hasThis || function_.returnsPlace
         || template_.extraArguments != Template.ExtraArguments.none
         || attributes.isProperty || attributes.isScope || attributes.isReturn
@@ -95,13 +103,14 @@ package Type typeOfFunction(Lookup)(
     }
     const findings = function_.findings;
     const isTrusted = attributes.safety == Safety.trusted;
-    const safety = findings.isSafe ? Safety.safe : Safety.inferred;
+    const isSafe = findings.safe == Finding.kept;
+    const safety = isSafe ? Safety.safe : Safety.inferred;
     const use = FunctionTypeUse.of(
         attributes.linkage,
         isTrusted ? Safety.trusted : safety,
-        findings.isPure,
-        findings.isNothrow,
-        findings.isNogc,
+        findings.pure_ == Finding.kept,
+        findings.nothrow_ == Finding.kept,
+        findings.nogc == Finding.kept,
     );
     return elaboration.functionOf(function_.returnType, parameters, use);
 }
@@ -124,10 +133,11 @@ package FunctionIndex functionOfType(Lookup)(
     const use = elaboration.useOf(type);
     DeclaredFunction result = { state: DeclaredFunction.State.valid };
     result.findings.returnType = elaboration.nextOf(type);
-    result.findings.isSafe = use.safety != Safety.inferred;
-    result.findings.isPure = use.isPure;
-    result.findings.isNothrow = use.isNothrow;
-    result.findings.isNogc = use.isNogc;
+    const isSafe = use.safety != Safety.inferred;
+    result.findings.safe = declaredFinding(isSafe);
+    result.findings.pure_ = declaredFinding(use.isPure);
+    result.findings.nothrow_ = declaredFinding(use.isNothrow);
+    result.findings.nogc = declaredFinding(use.isNogc);
     // `auto`: `walkLength` and the loop go over it.
     auto parameters = elaboration.parameterTypes(type);
     result.numParameters = cast(uint) parameters.walkLength;

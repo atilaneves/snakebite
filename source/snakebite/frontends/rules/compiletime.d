@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
+import snakebite.frontends.rules.enums: successorAt;
 import snakebite.frontends.rules.functiontypes: functionTypeAt;
 import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
@@ -134,6 +135,8 @@ private Meaning anyMeaningOf(Lookup)(
             ));
         case string_:
             return stringMeaning(elaboration, scope_, item);
+        case successor:
+            return successorAt(elaboration, scope_, node);
         case not: {
             const operand = scope_.firstChild(node);
             const truth = truthOf(elaboration, scope_, operand);
@@ -156,16 +159,15 @@ private Meaning anyMeaningOf(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
 
-        case parameter, parameterType, plainName, absent, break_,
-                continue_, breakTo,
-                continueTo, goto_, gotoDefault, typeKeyword, templateRecord,
-                importedName, foreachForm, variableRecord, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, with_, return_, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+        case parameter, parameterType, plainName, absent, break_, continue_,
+                breakTo, continueTo, goto_, gotoDefault, typeKeyword,
+                templateRecord, importedName, foreachForm, variableRecord,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, with_, return_,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticVariable,
+                staticIf, staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
     }
 }

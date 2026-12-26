@@ -63,6 +63,13 @@ package(snakebite.frontends) bool isFloating(in BasicType type)
 }
 
 
+package(snakebite.frontends) bool isNumberOrVoid(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type.isIntegerOrVoid || type.isFloating;
+}
+
+
 // The qualifiers of a type. `immutable` is never with another one.
 package(snakebite.frontends) enum Qualifiers : ubyte {
     none = 0,
@@ -227,6 +234,8 @@ package(snakebite.frontends) struct Node {
         enumConstant,    // `EnumConstantParts`
         enumType,        // `EnumTypeParts`, enumMember...
         enumMember,      // `EnumMemberParts`
+        successor,       // `SuccessorParts`: the value of an enum member that
+                         // the source gives none
         aggregate,       // `AggregateParts`
         field,           // `FieldParts`; `memberSlot`
         // A variable that is not in the frame of a function.
@@ -448,9 +457,9 @@ package(snakebite.frontends) struct Node {
                     moduleScope, dot, instance, index, slice, arrayLiteral,
                     namedArgument, qualified, pointer, functionType,
                     parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert:
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, staticVariable, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert:
                 return true;
         }
     }
@@ -589,9 +598,9 @@ package(snakebite.frontends) struct Node {
                     dereference, moduleScope, dot, instance, index, slice,
                     arrayLiteral, qualified, pointer, functionType,
                     parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, staticVariable, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -633,9 +642,9 @@ package(snakebite.frontends) struct Node {
                     addressOf, dereference, moduleScope, dot, instance, index,
                     slice, arrayLiteral, qualified, pointer, functionType,
                     parameterType, typeof_, vector, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, staticVariable, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -702,8 +711,9 @@ package(snakebite.frontends) struct Node {
                     call, addressOf, dereference, moduleScope, dot, instance,
                     index, slice, arrayLiteral, qualified, pointer,
                     functionType, parameterType, typeof_, vector, is_, traits,
-                    enumMember, namedArgument, with_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    enumMember, successor, namedArgument, with_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_:
                 return false;
         }
     }
@@ -926,9 +936,17 @@ package(snakebite.frontends) struct AliasParts {
 
 
 package(snakebite.frontends) struct EnumConstantParts {
-    package(snakebite.frontends) NodeIndex type; // can be absent
+    package(snakebite.frontends) NodeIndex type;  // can be absent
     package(snakebite.frontends) NodeIndex name;
-    package(snakebite.frontends) NodeIndex value;
+    package(snakebite.frontends) NodeIndex value; // absent for the first member
+                                                  // of an enum with a type
+}
+
+
+package(snakebite.frontends) struct SuccessorParts {
+    package(snakebite.frontends) NodeIndex before; // the member before it
+    package(snakebite.frontends) NodeIndex base;   // the type of the values of
+                                                   // the enum; can be absent
 }
 
 
@@ -1290,7 +1308,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     // Whether the source declares the function only to refuse its use.
     package(snakebite.frontends) bool isDisabled;
     package(snakebite.frontends) bool isLive;
-    // Only of a variable: see `VariableRecord`.
+    // Whether the text has `__gshared`, which has an effect on a variable
+    // only: see `VariableRecord`.
     package(snakebite.frontends) bool isGshared;
     // Whether it has `extern` with no language: another object has the
     // function, whatever the text has as its body.
@@ -1298,6 +1317,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     // `scope` and `return`, as for a parameter: they are for `this`.
     package(snakebite.frontends) bool isScope;
     package(snakebite.frontends) bool isReturn;
+    // Whether that is a `return scope`: the result can have the addresses in
+    // the object, and not the one of the object.
     package(snakebite.frontends) bool isReturnScope;
     // Whether the C runtime calls the function: before druntime starts, or
     // after it ends. The text around a declaration does not give it these.
@@ -1308,6 +1329,13 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
     // The name that the text gives the symbol of the function, or none.
     package(snakebite.frontends) NameIndex symbolName;
+
+    // Whether the result can have the address of the object.
+    package(snakebite.frontends) bool givesObject() const
+        @safe @nogc nothrow pure
+    {
+        return isReturn && !isReturnScope;
+    }
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const
@@ -2200,7 +2228,7 @@ package(snakebite.frontends) struct Representation {
 
     // The index after the node at `index` and its descendants.
     pragma(inline, true)
-    package NodeIndex after(in NodeIndex index) const
+    package(snakebite.frontends) NodeIndex after(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
         const node = _nodes[index];

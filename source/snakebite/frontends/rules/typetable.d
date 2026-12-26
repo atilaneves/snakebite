@@ -408,7 +408,7 @@ package(snakebite.frontends) struct TypeTable {
     }
 
     // The parameters of a function type, as a range.
-    package auto parameterTypes(in Type function_) const @nogc
+    package auto parameterTypes(in Type function_) const return @nogc
     in (kindOf(function_) == Kind.function_)
     {
         static struct Parameters {
@@ -432,10 +432,7 @@ package(snakebite.frontends) struct TypeTable {
             }
         }
 
-        return (() @trusted => Parameters(
-            &this,
-            _entries[function_.index]._key,
-        ))();
+        return Parameters(&this, _entries[function_.index]._key);
     }
 
     // Whether `type` is a pointer to a function.
@@ -528,12 +525,12 @@ package(snakebite.frontends) struct TypeTable {
         }
     }
 
-    // The place of `entry`, which the table gets when it is new.
     // The type that is `entry`, which is no enum.
     private Type typeOf(in Entry entry, in Qualifiers qualifiers) {
         return Type(intern(entry), BasicType.null_, qualifiers);
     }
 
+    // The place of `entry`, which the table gets when it is new.
     private TypeIndex intern(in Entry entry) {
         import snakebite.failure.report: internalFailure;
         import snakebite.frontends.rules.hashindex: hashOf;

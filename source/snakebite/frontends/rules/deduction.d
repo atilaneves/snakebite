@@ -358,9 +358,9 @@ private Match deduced(Lookup)(
                 comma, assign, conditional, andAnd, with_, orOr, binary, unary,
                 not, prefixStep, postfixStep, cast_, call, addressOf,
                 dereference, arrayLiteral, is_, traits, alias_, namedArgument,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+                enumConstant, enumType, enumMember, successor, aggregate, field,
+                template_, templateParameter, aliasAssign, staticVariable,
+                staticIf, staticForeach, staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -719,7 +719,7 @@ private bool isTable(in Scope scope_, in NodeIndex node)
                 conditional, andAnd, with_, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_:
             return false;

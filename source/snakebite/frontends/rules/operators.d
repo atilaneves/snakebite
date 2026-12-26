@@ -14,7 +14,8 @@ import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
     commonType, factsOf, normalised, promoted;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable, withMerged;
+import snakebite.frontends.rules.typetable:
+    isAggregate, Type, TypeTable, withMerged;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -108,27 +109,20 @@ private Operands operandsInMemory(Reading)(
     const isRightFirst = kind.isAggregate
         && (reading.node(node).operator.isIdentity
             || !needsParts(*elaboration, left.type));
+    const isOnce = isSeen && reading.runsOnceSince(start);
+    const isLeftLate = isSeen && (isRightFirst || !isOnce);
     Operands operands;
-    if (!isSeen)
-        operands.left = reading.settled(left);
-    else if (!isRightFirst && reading.runsOnceSince(start))
+    operands.left = reading.settled(left);
+    if (isOnce && !isLeftLate)
         operands.left = kind == TypeTable.Kind.dynamicArray
-            ? heldBefore(reading, left, parts.right)
-            : placedBefore(reading, left, parts.right);
-    else if (!isRightFirst && !reading.hasCodeSince(start))
-        operands.left = reading.settled(left);
-    else {
-        reading.discardSince(start);
-        operands.right = placedBefore(
-            reading,
-            reading.settled(anyOperand(reading, parts.right)),
-            parts.left,
-        );
-        if (!reading.isInvalid)
-            operands.left = reading.settled(anyOperand(reading, parts.left));
-        return operands;
-    }
+            ? heldBefore(reading, operands.left, parts.right)
+            : placedBefore(reading, operands.left, parts.right);
+    const middle = reading.position;
     operands.right = reading.settled(anyOperand(reading, parts.right));
+    if (isLeftLate && !reading.isInvalid) {
+        operands.right = placedBefore(reading, operands.right, parts.left);
+        reading.exchange(reading.codeSince(start).first, middle);
+    }
     return operands;
 }
 
@@ -243,24 +237,22 @@ private bool areComparable(Reading)(
 // it: a result has the qualifiers of its operands when both have one type and
 // D promotes neither.
 private Value withQualifiersOf(
-    in Value value,
+    Value value,
     in Operator operator,
     in Operands operands,
 ) @safe @nogc nothrow pure {
-    // Not `auto`, which is `const` here: it gets the type.
-    Value result = value;
     const left = operands.left.type;
     const right = operands.right.type;
     if (operator.isComparison || value.basic != operands.left.basic)
-        return result;
+        return value;
     if (operator.isShift || right == left)
-        result.type = left;
+        value.type = left;
     else if (left.unqualified == right.unqualified && !left.isBasic)
-        result.type = left.withMerged(right.qualifiers);
+        value.type = left.withMerged(right.qualifiers);
     else if (left.plain == right.plain)
-        // The result of an enum and another type is no enum.
-        result.type = left.plain;
-    return result;
+        // The value of an enum and another type is no enum.
+        value.type = left.plain;
+    return value;
 }
 
 

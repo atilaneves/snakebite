@@ -20,6 +20,7 @@ import snakebite.frontends.rules.value: Addressable, Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
+import std.typecons: nullable, Nullable;
 
 
 // The variable or the element that an assignment to the expression at `node`
@@ -110,8 +111,9 @@ private Value targetOf(Reading)(
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
                 with_, typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_:
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -222,9 +224,8 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
         : startTarget!targetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
-    const value = timed.finish!targetOf(
+    const value = timed.finish(
         reading,
-        parts.target,
         valueFor(reading, parts.value, timed.target.type, IsInitial.no),
     );
     if (reading.isInvalid)
@@ -248,20 +249,16 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
 // it makes the new value.
 package struct TimedTarget {
     package Value target;
-    // Whether the rules have to read it again, after the value.
-    private bool _isReadAgain;
+    // Its code, when it has to run after the one of the value.
+    private Nullable!(CodeWriter.Part) _lateCode;
 
     // Gives `value`, the new value, whose code is there, for a store in the
-    // target. `read` reads the target at `node`.
-    package Value finish(alias read, Reading)(
-        ref Reading reading,
-        in NodeIndex node,
-        in Value value,
-    ) {
-        if (!_isReadAgain || reading.isInvalid)
+    // target.
+    package Value finish(Reading)(ref Reading reading, in Value value) {
+        if (_lateCode.isNull || reading.isInvalid)
             return value;
         const settled = reading.settled(value);
-        target = read(reading, node);
+        reading.exchange(_lateCode.get.first, _lateCode.get.end);
         return settled;
     }
 }
@@ -287,10 +284,8 @@ package TimedTarget startTarget(alias read, Reading)(
     const isCall = hasLifetime(reading, target.type);
     if (isCall || reading.runsOnceSince(start))
         return TimedTarget(placedBefore(reading, target, parts.value));
-    const isReadAgain = reading.hasCodeSince(start);
-    if (isReadAgain)
-        reading.discardSince(start);
-    return TimedTarget(target, isReadAgain);
+    const settled = reading.settled(target);
+    return TimedTarget(settled, reading.codeSince(start).nullable);
 }
 
 
@@ -308,57 +303,45 @@ package Value compoundAssignment(Reading)(
     if (reading.isInvalid)
         return Value.init;
     if (!timed.target.isNumber) {
-        const index = timed.finish!numberTargetOf(
-            reading,
-            parts.target,
-            lastOperand(reading, parts.value),
-        );
+        const index = timed.finish(reading, lastOperand(reading, parts.value));
         return movedTarget(reading, node, timed.target, index);
     }
     const type = timed.target.type;
     if (type.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
-    bool canChange() {
-        return canAssign(reading, parts.value);
-    }
+    const canChange = canAssign(reading, parts.value);
+    const beforeOperand = reading.mark;
+    const operand = type.basic == BasicType.bool_
+        ? reading.settled(converted(reading, parts.value, type))
+        : lastNumber(reading, parts.value);
     // dmd takes a `float` that it promotes from before the right operand. For
     // each other target, that operand comes first: its effects can change the
     // target.
     const isFloat = type.basic == BasicType.float_;
-    if (isFloat && timed._isReadAgain && isPromotedBy(reading, parts.value))
-        timed = TimedTarget(placedBefore(
-            reading,
-            numberTargetOf(reading, parts.target),
-            parts.value,
-        ));
-    const isTakenBefore = isFloat && !timed._isReadAgain && canChange;
-    const before =
-        isTakenBefore ? reading.owned(timed.target) : Value.init;
-    const operand = type.basic == BasicType.bool_
-        ? reading.settled(converted(reading, parts.value, type))
-        : lastNumber(reading, parts.value);
-    const value =
-        timed.finish!numberTargetOf(reading, parts.target, operand);
+    const isPromoted = operand.isFloating
+        && (!timed.target.isFloating || operand.basic > type.basic);
+    // `auto`: it can get a copy of the target.
+    auto before = timed.target;
+    if (isFloat && isPromoted && canChange && !reading.isInvalid) {
+        const operandCode = reading.codeSince(beforeOperand);
+        timed = TimedTarget(placedBefore(reading, before, parts.value));
+        before = reading.owned(timed.target);
+        reading.exchange(operandCode.first, operandCode.end);
+    }
+    const value = timed.finish(reading, operand);
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
     if (target.isFloating || value.isFloating) {
         reading.addEffect;
         // dmd and ldc do not agree on the value of the target here.
-        const isPromoted = !target.isFloating || value.basic > target.basic;
         if (isPromoted && !isFloat && canChange)
             reading.notImplemented(
                 node,
                 "an assignment that promotes a target that its step can change",
             );
-        return floatingAssignment(
-            reading,
-            operator,
-            target,
-            isTakenBefore ? before : target,
-            value,
-        );
+        return floatingAssignment(reading, operator, target, before, value);
     }
 
     const operationType = commonType(target.basic, value.basic);
@@ -388,17 +371,6 @@ package Value compoundAssignment(Reading)(
         writeNarrowed(reading, operationType, target);
     reading.addEffect;
     return target;
-}
-
-
-// Whether an operation on a `float` and the expression at `node` has a wider
-// type than `float`. The code of the expression goes: the target, which the
-// answer is for, comes before it.
-private bool isPromotedBy(Reading)(ref Reading reading, in NodeIndex node) {
-    const start = reading.mark;
-    const value = lastNumber(reading, node);
-    reading.discardSince(start);
-    return value.isFloating && value.basic > BasicType.float_;
 }
 
 

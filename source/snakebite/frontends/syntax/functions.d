@@ -15,10 +15,11 @@ import snakebite.frontends.syntax.representation:
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.ffi.argumentplan: Linkage;
 import snakebite.start.data: StartRole;
-import std.typecons: Nullable;
+import std.typecons: nullable, Nullable;
 
 
 // What the text says of a function before its parameters.
@@ -74,8 +75,9 @@ package AttributesOf functionOrVariables(ref Parser parser) @safe {
     FunctionHead head;
     const last = readAttributesBefore(parser, head.attributes, head.seen);
     const hasAttributes = last != Attribute.none;
-    parser.typeAttributes = head.attributes.within(parser.outerAttributes);
-    scope(exit) parser.typeAttributes.nullify;
+    const outerOfType = parser.typeAttributes.setUntilEnd(
+        head.attributes.within(parser.outerAttributes).nullable,
+    );
     const isGroup = parser.token == Token.Kind.colon
         || parser.token == Token.Kind.braceOpen;
     const canStart = parser.token.isName || startsType(parser.token);
@@ -375,9 +377,8 @@ package TemplateIndex functionAfterName(
     const FunctionAttributes ofParts = {
         linkage: head.attributes.within(parser.outerAttributes).linkage,
     };
-    const outerOfType = parser.typeAttributes;
-    parser.typeAttributes = ofParts;
-    scope(exit) parser.typeAttributes = outerOfType;
+    const outerOfType = parser.typeAttributes
+        .setUntilEnd(Nullable!FunctionAttributes(ofParts));
     record.nameNode = head.nameNode;
     record.attributes = head.attributes;
     if (isTemplate)
@@ -1240,15 +1241,17 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
         parser.missing("the type of a function in this declaration");
     const outer = known.get(FunctionAttributes.init);
     const FunctionAttributes ofParts = { linkage: outer.linkage };
-    parser.typeAttributes = ofParts;
     parser.expect(Token.Kind.parenOpen);
-    while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
-        parameterOfType(parser);
-        if (parser.token != Token.Kind.parenClose)
-            parser.expect(Token.Kind.comma);
+    {
+        const outerOfType = parser.typeAttributes
+            .setUntilEnd(Nullable!FunctionAttributes(ofParts));
+        while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
+            parameterOfType(parser);
+            if (parser.token != Token.Kind.parenClose)
+                parser.expect(Token.Kind.comma);
+        }
+        parser.expect(Token.Kind.parenClose);
     }
-    parser.expect(Token.Kind.parenClose);
-    parser.typeAttributes = known;
 
     FunctionAttributes own;
     SeenKeywords seen;

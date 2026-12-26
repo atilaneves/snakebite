@@ -13,6 +13,7 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
@@ -20,7 +21,8 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, doubted, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, isFloating, isIntegerOrVoid, Node, Operator;
+    BasicType, CastParts, isFloating, isIntegerOrVoid, isNumberOrVoid, Node,
+    Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -87,8 +89,9 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
                 with_, typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_:
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -171,19 +174,34 @@ package Value lastNumber(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Whether a value is the result of a function.
+package enum IsReturned : bool {
+    no,
+    yes,
+}
+
+
 // Reads the expression at `node` and converts it to `type` as D does with no
 // cast.
 package Value converted(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type type,
+    in IsReturned isReturned = IsReturned.no,
 ) {
+    import snakebite.frontends.rules.conversions: asResult;
+
     if (reading.node(node).kind == Node.Kind.arrayLiteral) {
         const literal = literalOf(reading, node, type);
         if (!literal.isNull)
             return literal.get;
     }
-    const value = reading.readFolded(node, () => anyOperand(reading, node));
+    // `auto`: a result gets more conversions.
+    auto value = reading.readFolded(node, () => anyOperand(reading, node));
+    // When the value of a result does not convert, dmd tries a cast to the
+    // `immutable` form of its type. For a cast the type is enough.
+    if (isReturned && value.isInteger)
+        value = asResult(value);
     return implicitlyConverted(reading, value, type, node);
 }
 
@@ -203,8 +221,20 @@ package Value implicitlyConverted(Reading)(
         return Value.init;
     if (value.type == type)
         return value;
-    const isInteger = type.isBasic && type.basic.isIntegerOrVoid
-        && !type.isAny(BasicType.void_);
+    const isInteger = isPlainInteger(type);
+    if (isInteger && value.isConstant && reading.elaboration
+            .kindOf(value.type) == TypeTable.Kind.enum_) {
+        if (value.isChoice)
+            reading.notImplemented(node, "this conversion of a value");
+        // The value of the constant decides, as for one with no enum.
+        const values = reading.elaboration.valuesOf(value.type);
+        if (isPlainInteger(values)) {
+            // `auto`: it gets what a cast shows.
+            auto plain = Value.ofConstant(value.constant, values.basic);
+            plain.conversions = value.conversions;
+            return implicitlyConverted(reading, plain, type, node);
+        }
+    }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
     final switch (implicitConversion(value, type.basic))
@@ -227,6 +257,13 @@ package Value implicitlyConverted(Reading)(
 }
 
 
+// Whether `type` is an integer type and no enum.
+private bool isPlainInteger(in Type type) @safe @nogc nothrow pure {
+    return type.isBasic && type.basic.isIntegerOrVoid
+        && !type.isAny(BasicType.void_);
+}
+
+
 // As above, when `value` or the result is not an integer.
 private Value otherConverted(Reading)(
     ref Reading reading,
@@ -235,6 +272,7 @@ private Value otherConverted(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.strings: convertedText;
+    import snakebite.frontends.rules.value: Targets;
     import snakebite.frontends.rules.typeconversions:
         conversionOf, Match, withNoQualifiers;
 
@@ -253,6 +291,26 @@ private Value otherConverted(Reading)(
         const plain =
             value.reinterpreted(elaboration.nextOf(value.type));
         return implicitlyConverted(reading, plain, type, node);
+    }
+    if (match == Match.none && value.isFloating && isPlainInteger(type)) {
+        // D looks through a cast, as in `int i = cast(float) 7;`.
+        final switch (value.conversions.asWritten.answerFor(type.basic))
+                with (Targets.Answer) {
+            case permitted:
+                // `auto`: it gets the qualifiers.
+                auto number = castTo(reading, value, type.basic);
+                number.type = type;
+                return number;
+            case undecided:
+                reading.notImplemented(
+                    node,
+                    "the range of the values of this expression",
+                );
+            case refused:
+                break;
+        }
+        if (reading.node(node).kind == Node.Kind.conditional)
+            reading.notImplemented(node, "the arms of a `?:` as an integer");
     }
     if (match == Match.none) {
         // A new value can become `immutable`, dmd looks for an enum in the
@@ -275,8 +333,11 @@ private Value otherConverted(Reading)(
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
         reading.notImplemented(node, "a conversion to this type");
     if (value.isNumber && type.basicOfValues.isFloating) {
+        // The type of a cast is enough.
+        const isWritten =
+            !value.isChoice && value.conversions != Value.init.conversions;
         const isRefused = value.isInteger && (value.isConstant
-            ? !isLossless(value, type.basicOfValues)
+            ? !isWritten && !isLossless(value, type.basicOfValues)
             : value.rounded.isInexactIn(type.basicOfValues));
         if (isRefused && value.rounded.isCast)
             reading.notImplemented(node, "the arms of a `?:` after a cast");
@@ -305,17 +366,34 @@ private Value otherConverted(Reading)(
 
 // Whether dmd can convert the expression `item`, which has not the type of an
 // enum, to one because of its operands, as in `E e = cast(int) E.a;`.
-private bool canHaveEnum(in Node item) @safe @nogc nothrow pure {
+private bool canHaveEnum(in Node item) @safe pure {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.operators: isBitwise;
+    import std.conv: text;
 
-    switch (item.kind) with (Node.Kind) {
+    final switch (item.kind) with (Node.Kind) {
         case integer, boolean, slot, name, dot, call, index, string_, null_,
                 floating_:
             return false;
         case binary:
             return item.operator.isBitwise;
-        default:
+        case unary, conditional, cast_, comma, assign, prefixStep, postfixStep,
+                not, andAnd, orOr, addressOf, dereference, moduleScope,
+                instance, slice, arrayLiteral, dollar, functionLiteral, missing,
+                is_, traits, namedArgument, basicType, obsoleteType, qualified,
+                pointer, functionType, parameterType, typeof_, vector:
             return true;
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, return_, plainName,
+                with_, typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
+        case Node.Kind.expression:
+            internalFailure(text(item.kind, " is not an expression"));
     }
 }
 
@@ -425,7 +503,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             type.get,
         ) != Match.none;
         if (!converts)
-            reading.findings.isSafe = false;
+            reading.findings.safe = Finding.broken;
         // Not `auto`, which is `const` here: it gets the type.
         Value same = value;
         same.type = type.get;
@@ -436,15 +514,55 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (isPointerOrNull(reading, value) && reading.elaboration
             .kindOf(type.get) == TypeTable.Kind.pointer) {
         if (!isSafeCast(reading, value.type, type.get))
-            reading.findings.isSafe = false;
+            reading.findings.safe = Finding.broken;
         return value.reinterpreted(type.get);
     }
+    if (reading.elaboration.kindOf(type.get) == TypeTable.Kind.dynamicArray)
+        return castToSlice(reading, value, type.get, node);
     const basic = type.get.basicOfValues;
-    if (!value.isNumber || !(basic.isIntegerOrVoid || basic.isFloating))
+    if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, "a cast that is not one of numbers");
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);
     result.type = type.get;
     result.addressable = Addressable.no;
     return result;
+}
+
+
+// The cast of `value` to the slice `type` at `node`.
+private Value castToSlice(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.pointers: isSafeCast;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // A later conversion of the text itself follows other rules after a cast.
+    if (value.isConstant && !value.type.isAny(BasicType.null_))
+        reading.notImplemented(node, "a cast of a constant to a slice");
+    if (conversionOf(*elaboration, value.type, type) != Match.none)
+        return implicitlyConverted(reading, value, type, node);
+    const kind = elaboration.kindOf(value.type);
+    const isStatic = kind == TypeTable.Kind.staticArray;
+    const isArray = isStatic || kind == TypeTable.Kind.dynamicArray;
+    const from = isArray ? elaboration.nextOf(value.type) : Type.init;
+    const to = elaboration.nextOf(type);
+    if (!isArray || from.unqualified != to.unqualified)
+        reading.notImplemented(node, "a cast to a slice of other elements");
+    const isSafe = isSafeCast(
+        reading,
+        elaboration.pointerTo(from),
+        elaboration.pointerTo(to),
+    );
+    if (!isSafe)
+        reading.findings.safe = Finding.broken;
+    if (!isStatic)
+        return value.reinterpreted(type);
+    const own = elaboration.arrayOf(from);
+    return implicitlyConverted(reading, value, own, node).reinterpreted(type);
 }

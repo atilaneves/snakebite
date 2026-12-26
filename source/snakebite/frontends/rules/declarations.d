@@ -47,8 +47,8 @@ package Meaning moduleDeclaration(Lookup)(
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,
                 parameterType, namedArgument, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                enumMember, successor, field, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -111,8 +111,9 @@ private Meaning declared(Lookup)(
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, functionType, parameterType, typeof_,
-                vector, is_, traits, enumMember, field, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                vector, is_, traits, enumMember, successor, field,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -151,6 +152,7 @@ package Meaning constantMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.enums: firstOfType;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
@@ -170,7 +172,9 @@ package Meaning constantMeaning(Lookup)(
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull)
         return Meaning.invalid;
-    return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
+    return scope_.isAbsent(valueNode)
+        ? firstOfType(elaboration, type.get)
+        : convertedMeaningAt(elaboration, scope_, valueNode, type.get);
 }
 
 
@@ -292,7 +296,7 @@ package bool declareOne(Lookup)(
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, functionType, parameterType,
                 namedArgument, typeof_, vector, is_, traits, enumMember,
-                templateParameter, assert_:
+                successor, templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
