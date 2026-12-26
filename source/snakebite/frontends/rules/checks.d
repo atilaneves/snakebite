@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    DeclarationIndex, IdentifierNumber, ModuleIndex, TemplateIndex;
+    DeclarationIndex, IdentifierNumber, ModuleIndex, NodeIndex,
+    TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation: Declaration, Node;
 
@@ -39,7 +40,7 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex module_,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
+    import snakebite.frontends.rules.compiletime: staticCondition;
     import snakebite.frontends.rules.names: isActive;
 
     const scope_ = elaboration.scopeOf(module_);
@@ -71,11 +72,31 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     }
     foreach (attribute; scope_.sourceAttributes)
         if (isActive(elaboration, scope_, attribute.condition)
-                && !meaningOf(elaboration, scope_, attribute.node).isValid)
+                && !isAttribute(elaboration, scope_, attribute.node))
             return Validity.invalid;
     return checkFunctions(elaboration, scope_)
         ? Validity.valid
         : Validity.invalid;
+}
+
+
+// Whether the expression at `node` can be an attribute: D wants its value at
+// compile time when it has one.
+private bool isAttribute(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: stopAtRuntime;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.variables: ofVariable;
+
+    const meaning = meaningOf(elaboration, scope_, node);
+    if (meaning.isRuntime)
+        stopAtRuntime(scope_, node);
+    return meaning.isVariable
+        ? ofVariable(elaboration, scope_, meaning.variable, node).isValid
+        : meaning.isValid;
 }
 
 
