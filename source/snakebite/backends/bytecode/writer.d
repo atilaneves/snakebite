@@ -353,9 +353,9 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
-    // Gives the next instruction a guard: it compares the pointers at `left` and
-    // `right` to values of `numBytes` bytes, or to values that only the guard
-    // can compare for 0.
+    // Gives the next instruction a guard: it compares the pointers at `left`
+    // and `right`, which refer to `numBytes` bytes. For 0 bytes the guard takes
+    // the values that they refer to as equal.
     package(snakebite) void guardPointers(
         in size_t left,
         in size_t right,

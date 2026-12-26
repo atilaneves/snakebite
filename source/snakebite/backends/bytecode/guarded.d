@@ -53,8 +53,8 @@ package(snakebite) struct Guard {
         // the contents of slices while it compiles.
         identical,
         // The instruction is the first one of a copy between the elements of
-        // two slices. Structs can have common memory while the program compiles,
-        // and `result` is then the slice at `target` after the copy.
+        // two slices. Structs can have common memory while the program
+        // compiles, and `result` is then the slice at `target` after the copy.
         moved,
         // As above, but only when the slice at `target` is empty.
         skippedIfEmpty,
@@ -1252,9 +1252,10 @@ package(snakebite) struct GuardedFunction {
     private void checkPointers(ref const Guard guard, ubyte* frame) {
         const left = addressAt(guard.target, frame);
         const right = addressAt(guard.value.bits, frame);
+        const numBytes = guard.numBytes;
         const areFields = left !is right
             && _host._fields.has(left) && _host._fields.has(right);
-        if (areFields && left[0 .. guard.numBytes] == right[0 .. guard.numBytes])
+        if (areFields && left[0 .. numBytes] == right[0 .. numBytes])
             stopAtFields;
     }
 

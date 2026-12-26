@@ -427,9 +427,9 @@ private Value literalAsElements(Reading)(
 
 
 // Copies the elements of `source` to those of `target`. The program ends with
-// an error when they do not have one length, or have common memory. `result` says
-// what the slice at `target` is after the copy while the program compiles, if
-// the program uses the value of the assignment at `node`.
+// an error when they do not have one length, or have common memory. `result`
+// says what the slice at `target` is after the copy while the program compiles,
+// if the program uses the value of the assignment at `node`.
 private void copyElements(Reading)(
     ref Reading reading,
     in Value target,

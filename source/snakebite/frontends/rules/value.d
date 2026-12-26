@@ -184,6 +184,8 @@ package struct Path {
         pointee,
         // The full value that a call or a `?:` gives a `ref` to.
         referent,
+        // A field of another struct.
+        field,
         // `p.field`, where `p` is a pointer.
         fieldOfPointee,
         // `a[i]`.
@@ -197,8 +199,6 @@ package struct Path {
     }
 
     private Kind _kind;
-    // Whether it is a field of a struct.
-    package bool isField;
 
     // The path to an element of a static array that has this path.
     package Path toElement(in bool isIndexConstant) const
@@ -207,7 +207,7 @@ package struct Path {
         if (!isIndexConstant)
             return Path(Kind.element);
         final switch (_kind) with (Kind) {
-            case other, pointee, referent:
+            case other, field, pointee, referent:
                 return Path(element);
             case variable:
                 return Path(elementOfVariable);
@@ -220,9 +220,13 @@ package struct Path {
 
     // The path to a field of a struct that has this path.
     package Path toField() const @safe @nogc nothrow pure {
-        const kind =
-            _kind == Kind.pointee ? Kind.fieldOfPointee : Kind.other;
-        return Path(kind, /*isField*/ true);
+        return Path(
+            _kind == Kind.pointee ? Kind.fieldOfPointee : Kind.field,
+        );
+    }
+
+    package bool isField() const @safe @nogc nothrow pure {
+        return _kind == Kind.field || _kind == Kind.fieldOfPointee;
     }
 
     package bool isVariable() const @safe @nogc nothrow pure {
