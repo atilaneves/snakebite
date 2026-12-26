@@ -236,19 +236,37 @@ private struct Compilation {
         const(Guard)[] guards,
         in Type type,
     ) {
-        import snakebite.frontends.rules.layouts: canHoldAddress;
+        import snakebite.frontends.rules.layouts: canHoldAddress, factsOf;
+        import snakebite.frontends.rules.typetable: TypeTable;
         import std.algorithm.iteration: map;
         import std.array: array;
 
+        if (index.isNone)
+            return GuardedFunction.Facts(
+                guards: guards,
+                key: index.value,
+                givesPointers: canHoldAddress(elaboration, type),
+                isExpression: true,
+            );
+        // `auto`: a range of them has no other name.
+        auto parameters =
+            elaboration.parametersOf(elaboration.functionAt(index));
+        const scope_ =
+            elaboration.scopeOf(elaboration.functionAt(index).instance);
+        uint sizeOfArray(Parameter)(in Parameter parameter) {
+            const isArray = !parameter.isRef
+                && elaboration.kindOf(parameter.type)
+                    == TypeTable.Kind.staticArray;
+            return isArray
+                ? cast(uint) factsOf(elaboration, scope_, parameter.type).size
+                : 0;
+        }
         return GuardedFunction.Facts(
             guards,
             index.value,
             canHoldAddress(elaboration, type),
-            index.isNone
-                ? null
-                : elaboration.parametersOf(elaboration.functionAt(index))
-                    .map!(parameter => parameter.isRef)
-                    .array,
+            parameters.map!(parameter => parameter.isRef).array,
+            parameters.map!(parameter => sizeOfArray(parameter)).array,
         );
     }
 

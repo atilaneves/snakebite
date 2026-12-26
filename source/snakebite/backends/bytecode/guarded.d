@@ -10,6 +10,7 @@ private:
 
 
 import snakebite.backends.bytecode.addresses: AddressSet;
+import snakebite.backends.bytecode.homes;
 import snakebite.backends.bytecode.positions;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
@@ -37,9 +38,19 @@ package(snakebite) struct Guard {
         stopIfEmpty,
         // dmd refuses the operation while it compiles.
         refused,
-        // As `stop`, but only when the function takes an address in the
-        // variable at `target`, which has `numBytes` bytes.
-        stopIfAddressed,
+        // The declaration of the struct or the static array at `target`, which
+        // has `numBytes` bytes, starts here. Another iteration of a loop can
+        // come to it again, and dmd makes a new one each time.
+        renewed,
+        // The variable at `target`, which has `numBytes` bytes, has a part in
+        // a `shared_` of the same function.
+        holder,
+        // The static array at `target`, which has `numBytes` bytes, gets
+        // another one here. Native code copies the elements. In dmd the two are
+        // one array while it compiles.
+        shared_,
+        // The function returns a static array here.
+        returned,
         // The instruction loads the first one of two constants: whether the
         // program compiles now. The copy loads the second one.
         compiling,
@@ -76,6 +87,13 @@ package(snakebite) struct Guard {
         pointers,
         // The instruction compares values that have pointers in them.
         valuesWithPointers,
+        // The copy of the code puts the word at `target` in the frame slot
+        // `value`, where the instruction can read it.
+        loaded,
+        // The guard reads an address that is in a variable with a home.
+        hidden,
+        // The run of an expression starts.
+        entered,
     }
 
     // The right operand of a compound assignment or of an `is`, or the source
@@ -96,9 +114,34 @@ package(snakebite) struct Guard {
         source,
     }
 
+    // Where the array is that a `shared_` or a `returned` is of.
+    package(snakebite) enum Source : ubyte {
+        // Nothing else has it.
+        new_,
+        // At the operand `value`.
+        place,
+        // It is the elements of the slice at `value`.
+        slice,
+        // The call that is the instruction of the guard returns it.
+        call,
+    }
+
+    // What a `shared_` or a `returned` says of its array.
+    package(snakebite) struct Array {
+        package(snakebite) Source source;
+        // Whether the elements are structs. dmd then gives the target the
+        // elements, and the target stays another array.
+        package(snakebite) bool hasStructs;
+        // Whether the array is all of a variable that the source names, and
+        // whether the target is. A variable in the frame then has a home.
+        package(snakebite) bool isVariable;
+        package(snakebite) bool isTargetVariable;
+    }
+
     package Kind kind;
     package Result result;
     package bool isOfStructs;
+    package Array array;
     package ubyte construct;
     package CompoundRule rule;
     package uint instruction;
@@ -107,6 +150,8 @@ package(snakebite) struct Guard {
     package uint numInstructions;
     package uint numBefore;
     package uint numBytes;
+    // The number of elements of a static array.
+    package uint numElements;
     // What the host knows the type of the operands of an `is` by.
     package uint type;
     // The storage operand of what the assignment or the copy changes, that of
@@ -162,6 +207,14 @@ package(snakebite) struct GuardedHost {
     // The addresses of fields that the runs took.
     private AddressSet _fields;
 
+    private Homes _homes;
+
+    // The homes, when the call of `frame` runs and each later one has ended.
+    private ref Homes homesIn(const(ubyte)* frame) return {
+        _homes.endAfter(frame);
+        return _homes;
+    }
+
     // The positions, when the call of `frame` runs and each later one has ended.
     private ref Positions positionsIn(const(ubyte)* frame) return {
         _positions.endAfter(frame);
@@ -210,8 +263,9 @@ package(snakebite) struct GuardedHost {
         const(GuardedFunction)* function_,
         in bool isReference,
         in size_t offset,
+        in size_t home,
     ) {
-        return _positions.add(function_, isReference, offset);
+        return _positions.add(function_, isReference, offset, home);
     }
 }
 
@@ -269,8 +323,11 @@ package(snakebite) struct Run {
     ~this() {
         _host.endActivationsFrom(_firstActive);
         _host.positionsIn(_start);
-        if (_firstActive == 0)
+        _host.homesIn(_start);
+        if (_firstActive == 0) {
+            _host._homes.clear;
             _host._fields.clear;
+        }
         _frames.releaseTo(_start);
     }
 
@@ -324,6 +381,12 @@ package(snakebite) struct Run {
         _host.enter(activation);
     }
 
+    // Whether the array at `array` is in the storage of a call and does not
+    // stay after it.
+    private bool isLeft(const(ubyte)* array) const {
+        return _frames.contains(array) && isUnusedFrom(array);
+    }
+
     // Whether no storage that has to stay is at `address` or after it.
     private bool isUnusedFrom(const(ubyte)* address) const {
         return address >= _fresh;
@@ -338,6 +401,13 @@ package(snakebite) struct Run {
     // The storage up to `end` has to stay.
     private void keepTo(const(ubyte)* end) {
         _fresh = cast(ubyte*) alignedUp(end, FrameStack.topAlignment);
+    }
+
+    // Something from before the call that runs has the array at `array`. `end`
+    // is the end of the storage of that call.
+    private void keepArray(const(ubyte)* array, const(ubyte)* end) {
+        if (isLeft(array))
+            keepTo(end);
     }
 
     private void refuse() {
@@ -368,6 +438,18 @@ private struct NamedVariable {
 }
 
 
+// A variable of a function that an instruction gets to through its home.
+private struct HomedVariable {
+    // Where the frame has it.
+    private size_t offset;
+    private uint numBytes;
+    // Where the frame has its home.
+    private size_t home;
+    // Whether it is a parameter, which can get the array of its argument.
+    private bool isParameter;
+}
+
+
 // A parameter that a call has to look at.
 private struct CheckedParameter {
     private size_t offset;
@@ -378,6 +460,10 @@ private struct CheckedParameter {
 
 
 private enum numFields = Field.max + 1;
+
+// Each operand can need a slot for the address that its check found, and one
+// for a word that the instruction can read only from the frame.
+private enum numAddressSlots = 2 * numFields;
 
 
 // The checks of one instruction.
@@ -424,6 +510,9 @@ package(snakebite) struct GuardedFunction {
     private GuardedFunction*[] _callees;
     private NamedVariable[] _named;
     private CheckedParameter[] _parameters;
+    private HomedVariable[] _homed;
+    // The first of the frame slots for the homes.
+    private size_t _homeSlots;
     // The first of the frame slots, one for each field of an instruction, for
     // the addresses that the checks find.
     private size_t _addressSlots;
@@ -448,26 +537,36 @@ package(snakebite) struct GuardedFunction {
         package(snakebite) bool givesPointers;
         // Which of its parameters are `ref`, in their order.
         package(snakebite) const(bool)[] areReferences;
+        // The number of bytes of each parameter that is a static array and not
+        // `ref`, or 0 for another one, in the same order.
+        package(snakebite) const(uint)[] arraySizes;
+        // Whether it is no function of the program, but the expression that the
+        // run is for.
+        package(snakebite) bool isExpression;
     }
 
     // Makes `own` the function with the checks that its instructions and
     // `facts` ask for. Nothing else uses its code.
     package(snakebite) this(Function own, in Facts facts, GuardedHost* host) {
         _function = own;
-        _guards = facts.guards;
+        _guards = inOrder(facts.guards);
         _key = facts.key;
         _host = host;
         // The JIT makes code from the instructions, with no checks.
         _function.keepInterpreted;
         _callees = new GuardedFunction*[_function.callSites.length];
+        orderAsSource;
+        noteElements;
+        findHomed(facts.arraySizes);
         addAddressSlots;
+        // No call makes the homes of an expression, whose code has no loop.
+        if (facts.isExpression && _homed.length != 0)
+            _guards = Guard(Guard.Kind.entered) ~ _guards;
         foreach (i, isReference; facts.areReferences)
             _parameters ~= CheckedParameter(
                 _function.parameterOffsets[i],
                 isReference,
             );
-        orderAsSource;
-        noteElements;
         addChecks(facts.givesPointers);
         _parameters = _parameters
             .filter!(each => each.isReference || !each.number.isNull)
@@ -477,8 +576,151 @@ package(snakebite) struct GuardedFunction {
     private void addAddressSlots() {
         _addressSlots = (_function.frameSize + size_t.sizeof - 1)
             / size_t.sizeof * size_t.sizeof;
-        _function.frameSize = _addressSlots + numFields * size_t.sizeof;
+        _homeSlots = _addressSlots + numAddressSlots * size_t.sizeof;
+        foreach (i, ref variable; _homed)
+            variable.home = _homeSlots + i * Home.sizeof;
+        _function.frameSize = _homeSlots + _homed.length * Home.sizeof;
         _function.fixWindowFacts;
+    }
+
+    // Finds the variables that can have the array of another variable, or whose
+    // array something else can have.
+    private void findHomed(in uint[] arraySizes) {
+        import std.algorithm.searching: any;
+
+        void add(in size_t offset, in uint numBytes, in bool isParameter) {
+            const isKnown = _homed.any!(each => each.offset == offset);
+            if (!isKnown && numBytes != 0)
+                _homed ~= HomedVariable(
+                    offset,
+                    numBytes,
+                    /*home*/ 0,
+                    isParameter,
+                );
+        }
+        foreach (i, numBytes; arraySizes)
+            add(_function.parameterOffsets[i], numBytes, /*isParameter*/ true);
+        foreach (guard; _guards) {
+            const isCopy = guard.kind == Guard.Kind.shared_;
+            const isTarget = guard.kind == Guard.Kind.holder
+                || (isCopy && guard.array.isTargetVariable
+                    && guard.target.isFrameOperand)
+                || (guard.kind == Guard.Kind.renewed && hasAddressIn(guard));
+            if (isTarget)
+                add(guard.target, guard.numBytes, /*isParameter*/ false);
+            const isSource = isCopy && guard.array.isVariable
+                && guard.array.source == Guard.Source.place
+                && guard.value.bits.isFrameOperand;
+            if (isSource)
+                add(guard.value.bits, guard.numBytes, /*isParameter*/ false);
+        }
+        // Another function can give one of these another array.
+        const forms = handlerForms;
+        foreach (ref instruction; _function.instructions) {
+            const form = forms.find(instruction.handler);
+            if (form !is null && form.hazard == Hazard.address
+                    && instruction.addressKindOf == AddressOf.array)
+                add(
+                    instruction.source,
+                    cast(uint) instruction.width,
+                    /*isParameter*/ false,
+                );
+        }
+    }
+
+    // The home of the variable at the storage operand `operand`, which an
+    // instruction gets to through it, or null.
+    private Home* homeAt(in size_t operand, ubyte* frame) const {
+        return !operand.isFrameOperand && operand.addressSlotOf >= _homeSlots
+            ? cast(Home*) (frame + operand.addressSlotOf)
+            : null;
+    }
+
+    // The variable with a home that has the byte `offset` of the frame, or
+    // null.
+    private const(HomedVariable)* homedAt(in size_t offset) const {
+        foreach (ref variable; _homed)
+            if (offset - variable.offset < variable.numBytes)
+                return &variable;
+        return null;
+    }
+
+    // Makes `instruction`, which has the form `form`, get to each variable with
+    // a home through it. Some operands can only be in the frame: `loads` gets
+    // the guards that copy them to there.
+    private const(HandlerForm)* throughHomes(
+        ref Instruction instruction,
+        const(HandlerForm)* form,
+        in uint index,
+        ref Guard[] loads,
+    ) {
+        // Reads the word at `offset` of a variable with a home from a slot.
+        size_t loaded(in size_t offset, in size_t slot) {
+            const place = throughHome(offset);
+            if (place == offset)
+                return offset;
+            Guard load = {
+                kind: Guard.Kind.loaded,
+                instruction: index,
+                target: place,
+                value: Guard.Operand(/*isConstant*/ false, slot),
+            };
+            loads ~= load;
+            return slot;
+        }
+        bool isChanged;
+        foreach (field; [EnumMembers!Field]) {
+            if (!(form.storage & 1 << field))
+                continue;
+            // `auto`: it gets the other place.
+            auto operand = instruction.operandOf(field);
+            const isIndirect = (form.cleared & 1 << field)
+                || !(*operand).isFrameOperand;
+            if (isIndirect) {
+                const slot = (*operand).addressSlotOf;
+                *operand = (*operand)
+                    .withAddressSlot(loaded(slot, loadSlotFor(field)));
+                continue;
+            }
+            const place = throughHome(*operand);
+            isChanged = isChanged || place != *operand;
+            *operand = place;
+        }
+        const indexSlot = instruction.checkedIndexSlot;
+        if (indexSlot != size_t.max)
+            instruction.width = (instruction.width & ~size_t(uint.max))
+                | loaded(indexSlot, loadSlotFor(Field.right));
+        if (!isChanged)
+            return form;
+        // The general handler finds each operand by its first bit.
+        foreach (field; [EnumMembers!Field])
+            if (form.cleared & 1 << field)
+                *instruction.operandOf(field) |= indirectBit;
+        instruction.handler = cast(Instruction.Handler) form.general;
+        return handlerForms.find(form.general);
+    }
+
+    // The storage operand for the byte `offset` of the frame.
+    private size_t throughHome(in size_t offset) const {
+        const variable = homedAt(offset);
+        return variable is null
+            ? offset
+            : indirectStorage(variable.home) + (offset - variable.offset);
+    }
+
+    // As above, for an operand of a guard. The word that has an address cannot
+    // be in a variable with a home.
+    private size_t guardOperand(in size_t operand, ref Guard guard) const {
+        if (operand.isFrameOperand)
+            return throughHome(operand);
+        if (homedAt(operand.addressSlotOf) !is null)
+            guard.kind = Guard.Kind.hidden;
+        return operand;
+    }
+
+    // The slot for a word that `loaded` copies, for the operand `field`.
+    private size_t loadSlotFor(in Field field) const {
+        return _addressSlots + (numFields + field) * size_t.sizeof;
     }
 
     // The copy of `compiled`, which the program can use too. The parameters are
@@ -517,6 +759,43 @@ package(snakebite) struct GuardedFunction {
             if (guards[i].kind == Guard.Kind.first)
                 putFirst(guards[i], guards[0 .. i]);
         _guards = guards;
+    }
+
+    // The guards of a function, those of one instruction in the order in which
+    // a run looks at them.
+    private static const(Guard)[] inOrder(const(Guard)[] guards) {
+        import std.algorithm.mutation: SwapStrategy;
+        import std.algorithm.searching: any;
+        import std.algorithm.sorting: sort;
+
+        enum Turn {
+            initialised,
+            declared,
+            // Such a guard can go past the first two.
+            other,
+        }
+        static Turn turnOf(in Guard guard) {
+            switch (guard.kind) with (Guard.Kind) {
+                case initialised:
+                    return Turn.initialised;
+                case declared:
+                    return Turn.declared;
+                default:
+                    return Turn.other;
+            }
+        }
+        // The writer adds only the guards of the declarations out of order.
+        if (!guards.any!(guard => turnOf(guard) != Turn.other))
+            return guards;
+        // `auto`: the sort changes it.
+        auto ordered = guards.dup;
+        ordered.sort!(
+            (a, b) => a.instruction == b.instruction
+                ? turnOf(a) < turnOf(b)
+                : a.instruction < b.instruction,
+            SwapStrategy.stable,
+        );
+        return ordered;
     }
 
     // Finds out if the function takes the address of an element of a static
@@ -615,9 +894,18 @@ package(snakebite) struct GuardedFunction {
         auto guards = _guards;
         Guard[] active;
         foreach (index, ref instruction; _function.instructions) {
-            const form = forms.find(instruction.handler);
+            // Not `auto`, which is `const` here: a home gives another one.
+            const(HandlerForm)* form = forms.find(instruction.handler);
             if (form is null || form.isAmbiguous)
                 internalFailure("the VM does not know what a handler does");
+            Guard[] loads;
+            if (_homed.length != 0)
+                form = throughHomes(
+                    instruction,
+                    form,
+                    cast(uint) index,
+                    loads,
+                );
             Check check = {
                 handler: cast(Instruction.Handler) form.plain,
                 places: placesOf(instruction, *form),
@@ -637,6 +925,7 @@ package(snakebite) struct GuardedFunction {
                     || (form.hazard == Hazard.return_ && !givesPointers))
                 check.hazard = Hazard.none;
             check.guardStart = cast(uint) active.length;
+            active ~= loads;
             for (; guards.length != 0 && guards[0].instruction == index;
                     guards = guards[1 .. $]) {
                 // Not `auto`, which is `const` here: it can get a variable.
@@ -669,32 +958,39 @@ package(snakebite) struct GuardedFunction {
             case compiling:
                 ++instruction.source;
                 return false;
-            case stopIfAddressed:
-                return hasAddressIn(guard, index);
-            case stop, refused, stopIfEmpty, compound, skipped, skippedIfEmpty,
-                    identical, moved, pointers, valuesWithPointers:
+            case renewed:
+                guard.target = guardOperand(guard.target, guard);
+                return !guard.target.isFrameOperand;
+            case holder:
+                return false;
+            case stopIfEmpty, compound, skippedIfEmpty, identical, moved,
+                    shared_, returned:
+                guard.target = guardOperand(guard.target, guard);
+                if (!guard.value.isConstant)
+                    guard.value.bits = guardOperand(guard.value.bits, guard);
                 return true;
+            case pointers:
+                guard.target = guardOperand(guard.target, guard);
+                guard.value.bits = guardOperand(guard.value.bits, guard);
+                return true;
+            case stop, refused, skipped, valuesWithPointers, entered:
+                return true;
+            case loaded, hidden:
+                internalFailure("only a run makes such a guard");
         }
     }
 
-    // Whether an instruction takes an address in the variable of `guard`. The
-    // first `numChecked` instructions have their check already.
-    private bool hasAddressIn(in Guard guard, in size_t numChecked) const {
-        foreach (i, ref instruction; _function.instructions) {
-            const isTaken = i < numChecked
-                && _checks[i].handler is &takeAddress;
-            const form = handlerForms.find(
-                i < numChecked ? _checks[i].handler : instruction.handler,
-            );
-            const isAddress = isTaken
-                || (form !is null && (form.hazard == Hazard.address
-                    || (_takesElements && form.general is &opIndexStatic)));
-            if (!isAddress)
+    // Whether an instruction takes an address in the variable of `guard`.
+    private bool hasAddressIn(in Guard guard) const {
+        const forms = handlerForms;
+        foreach (ref instruction; _function.instructions) {
+            const form = forms.find(instruction.handler);
+            const isAddress = form !is null
+                && (form.hazard == Hazard.address
+                    || (_takesElements && form.general is &opIndexStatic));
+            if (!isAddress || !isInFrame(instruction, *form))
                 continue;
-            const cleared = isTaken ? _checks[i].cleared : form.cleared;
-            const isInFrame = instruction.source.isFrameOperand
-                && !(cleared & 1 << Field.source);
-            if (isInFrame && instruction.source - guard.target < guard.numBytes)
+            if (instruction.source - guard.target < guard.numBytes)
                 return true;
         }
         return false;
@@ -727,7 +1023,8 @@ package(snakebite) struct GuardedFunction {
                 continue;
             const slot = operand.addressSlotOf;
             if (slot != _function.windowSlot
-                    && slot != _function.returnPlace.offset)
+                    && slot != _function.returnPlace.offset
+                    && slot < _homeSlots)
                 places |= bit;
         }
         return places;
@@ -753,8 +1050,8 @@ package(snakebite) struct GuardedFunction {
     // Notes which storage has to stay because of the address that `instruction`
     // writes.
     private void noteAddress(in Instruction instruction, in HandlerForm form) {
-        if (!isInFrame(instruction, form)) {
-            const slot = instruction.source.addressSlotOf;
+        const slot = instruction.source.addressSlotOf;
+        if (!isInFrame(instruction, form) && slot < _homeSlots) {
             _givesAddresses =
                 _givesAddresses || slot == _function.windowSlot;
             // The storage is of the function that called this one.
@@ -771,11 +1068,20 @@ package(snakebite) struct GuardedFunction {
 
     // The number of the variable whose name `instruction` takes, or 0.
     private uint variableOf(in Instruction instruction) {
+        // The frame offset of the variable.
+        size_t offsetOf() {
+            const operand = instruction.source;
+            foreach (variable; _homed)
+                if (!operand.isFrameOperand
+                        && operand.addressSlotOf == variable.home)
+                    return variable.offset;
+            return operand;
+        }
         final switch (instruction.addressKindOf) with (AddressOf) {
-            case place, field, pointee:
+            case place, field, pointee, partOfStruct:
                 return 0;
-            case variable, aggregate:
-                return numberAt(instruction.source);
+            case variable, aggregate, array:
+                return numberAt(offsetOf);
             case reference:
                 return numberAt(instruction.source.addressSlotOf);
         }
@@ -791,7 +1097,13 @@ package(snakebite) struct GuardedFunction {
         auto parameters = _parameters.find!(each => each.offset == offset);
         const isReference =
             parameters.length != 0 && parameters[0].isReference;
-        const number = _host.numberFor(&this, isReference, offset);
+        const homed = homedAt(offset);
+        const number = _host.numberFor(
+            &this,
+            isReference,
+            offset,
+            homed is null ? noHome : homed.home,
+        );
         _named ~= NamedVariable(offset, number);
         if (parameters.length != 0)
             parameters[0].number = number;
@@ -960,7 +1272,7 @@ package(snakebite) struct GuardedFunction {
         }
         size_t address;
         final switch ((*pc).addressKindOf) with (AddressOf) {
-            case variable, aggregate:
+            case variable, aggregate, array:
                 address = handleOf(check.variable);
                 break;
             case reference:
@@ -970,12 +1282,16 @@ package(snakebite) struct GuardedFunction {
             case pointee:
                 address = wordInSlot;
                 break;
-            case place, field: {
+            case place, field, partOfStruct: {
                 const isCleared = (check.cleared & 1 << Field.source) != 0;
-                address = cast(size_t) placeOf(
+                const place = placeOf(
                     isCleared ? operand | indirectBit : operand,
                     frame,
                 );
+                address = cast(size_t) place;
+                const isInStruct = (*pc).addressKindOf != AddressOf.place;
+                if (place !is null)
+                    _host._homes.addTaken(place, isInStruct);
                 break;
             }
         }
@@ -1092,12 +1408,11 @@ package(snakebite) struct GuardedFunction {
         const end = place + facts.reachBytes;
         if (!state.frames.hasSpaceTo(end))
             _host.stop(_key, "so much storage of calls at compile time");
+        // The first argument is not before it.
+        const start =
+            alignedUp(written + Activation.sizeof, site.windowAlignment);
         if (!canUseWindow) {
             state.frames.commitTo(cast(ubyte*) end);
-            const start = alignedUp(
-                written + Activation.sizeof,
-                site.windowAlignment,
-            );
             memcpy(
                 cast(ubyte*) place + facts.frameOffset,
                 start,
@@ -1114,6 +1429,14 @@ package(snakebite) struct GuardedFunction {
             callee.enterParameters(
                 *positions,
                 cast(ubyte*) place + facts.frameOffset,
+            );
+        // `auto`: as above.
+        auto homes = &_host.homesIn(frame);
+        if (callee._homed.length != 0)
+            callee.enterHomes(
+                *homes,
+                cast(ubyte*) place + facts.frameOffset,
+                start,
             );
         return enterActivation(
             pc,
@@ -1157,11 +1480,12 @@ package(snakebite) struct GuardedFunction {
     private const(Instruction)* afterGuards(
         ref const Check check,
         const(Instruction)* pc,
+        Activation* active,
         ubyte* frame,
     ) {
         const end = check.guardStart + check.numGuards;
         foreach (ref guard; _guards[check.guardStart .. end]) {
-            const next = afterGuard(guard, pc, frame);
+            const next = afterGuard(guard, pc, active, frame);
             if (next !is pc)
                 return next;
         }
@@ -1172,6 +1496,7 @@ package(snakebite) struct GuardedFunction {
     private const(Instruction)* afterGuard(
         ref const Guard guard,
         const(Instruction)* pc,
+        Activation* active,
         ubyte* frame,
     ) {
         const(Instruction)* stopped() {
@@ -1180,7 +1505,7 @@ package(snakebite) struct GuardedFunction {
         }
 
         final switch (guard.kind) with (Guard.Kind) {
-            case stop, stopIfAddressed:
+            case stop:
                 return stopped;
             case stopIfEmpty:
                 return isEmpty(guard, frame) ? stopped : pc;
@@ -1217,7 +1542,32 @@ package(snakebite) struct GuardedFunction {
                 if (!_host._fields.isEmpty)
                     stopAtFields;
                 return pc;
-            case compiling, first:
+            case loaded: {
+                import core.stdc.string: memcpy;
+
+                memcpy(
+                    frame + guard.value.bits,
+                    placeOf(guard.target, frame),
+                    size_t.sizeof,
+                );
+                return pc;
+            }
+            case renewed:
+                renew(guard.target, frame);
+                return pc;
+            case shared_:
+                return afterShared(guard, pc, frame);
+            case returned:
+                noteReturned(guard, pc, active, frame);
+                return pc;
+            case entered:
+                // It has no arguments, and no other call has one after it.
+                enterHomes(_host.homesIn(frame), frame, frame);
+                return pc;
+            case hidden:
+                stopSharing("an address in a static array that is copied");
+                return null;
+            case compiling, first, holder:
                 internalFailure("a run has a guard that is not for it");
         }
     }
@@ -1313,6 +1663,14 @@ package(snakebite) struct GuardedFunction {
         // `auto`: the value can be these elements.
         auto from = *cast(ubyte[]*) source;
         const numBytes = to.length * guard.numBytes;
+        // dmd makes new structs, and the old ones stay for what has them.
+        // `auto`: the check changes them.
+        auto homes = &_host.homesIn(frame);
+        const isStop = guard.isOfStructs
+            && (homes.isTakenInStruct(to.ptr, numBytes)
+                || homes.hasSharedElements(to.ptr, numBytes));
+        if (isStop)
+            stopSharing("new structs in an array that has an address");
         const isApart = to.ptr >= from.ptr + numBytes
             || from.ptr >= to.ptr + numBytes;
         // The instructions find what is not valid.
@@ -1340,6 +1698,308 @@ package(snakebite) struct GuardedFunction {
                 break;
         }
         return pc + guard.numInstructions;
+    }
+
+    // Ends the compile: the layout of D has one place for what dmd has as two
+    // static arrays while it compiles, or two places for one. `reason` says
+    // which copy needs it.
+    private void stopSharing(in string reason) {
+        _host.stop(_key, reason ~ " at compile time");
+    }
+
+    // The array that `guard`, which is not of a call, gives something, or null
+    // for a new one. `home` gets the home of the variable that it is the array
+    // or a part of.
+    private ubyte* arrayOf(ref const Guard guard, ubyte* frame, out Home* home)
+    {
+        final switch (guard.array.source) with (Guard.Source) {
+            case new_, call:
+                return null;
+            case slice: {
+                import snakebite.native.value:
+                    arrayLengthOffset, arrayPointerOffset;
+
+                // `auto`: another variable gets the array.
+                auto slice = placeOf(guard.value.bits, frame);
+                const numElements =
+                    *cast(const(size_t)*) (slice + arrayLengthOffset);
+                if (numElements != guard.numElements)
+                    stopSharing("a slice of another length as a static array");
+                return *cast(ubyte**) (slice + arrayPointerOffset);
+            }
+            case place: {
+                const operand = guard.value.bits;
+                home = homeAt(operand, frame);
+                if (home is null && guard.array.isVariable
+                        && !operand.isFrameOperand)
+                    home = _host.positionsIn(frame).homeOf(
+                        *cast(const(size_t)*) (frame + operand.addressSlotOf),
+                    );
+                return placeOf(operand, frame);
+            }
+        }
+    }
+
+    // Gives the variable with a home at the storage operand `operand` a new
+    // array, if something else can have the one that it has.
+    private void renew(in size_t operand, ubyte* frame) {
+        // `auto`: it gets another place.
+        auto home = homeAt(operand, frame);
+        if (_host.homesIn(frame).isUsed(home))
+            home.renew(newArray(home.numBytes).ptr);
+    }
+
+    // Does the copy of a static array at `pc`, which has the guard `guard`.
+    // Returns the instruction that the run goes on with, or null when D refuses
+    // the copy.
+    private const(Instruction)* afterShared(
+        ref const Guard guard,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        if (guard.numBytes == 0)
+            return pc;
+        // The call gives the target its array when it returns. The target can
+        // have another one from the last time.
+        if (guard.array.source == Guard.Source.call) {
+            renew(guard.target, frame);
+            return pc;
+        }
+        Home* source;
+        // `auto`: another variable gets it.
+        auto array = arrayOf(guard, frame, source);
+        const isNew = guard.array.source == Guard.Source.new_;
+        return array is null && !isNew
+            ? null
+            : sharedWith(guard, pc, frame, array, source);
+    }
+
+    // As above: the target of the copy and `array`, or a new array for null,
+    // become one array. `source` is the home of the variable that has it.
+    private const(Instruction)* sharedWith(
+        ref const Guard guard,
+        const(Instruction)* pc,
+        ubyte* frame,
+        ubyte* array,
+        Home* source,
+    ) {
+        // `auto`: they get what the program does.
+        auto homes = &_host.homesIn(frame);
+        const after = pc + guard.numInstructions;
+        const isArgument = !guard.target.isFrameOperand
+            && guard.target.addressSlotOf == _function.windowSlot;
+        if (isArgument) {
+            if (array is null)
+                return pc;
+            if (source !is null)
+                source.isShared = true;
+            homes.addArgument(
+                placeInFrame(guard.target, frame),
+                array,
+                source !is null && source.sharesElements,
+            );
+            return pc;
+        }
+        // `auto`: it gets another array.
+        auto target = targetHome(guard, frame);
+        if (target is null)
+            return partShared(guard, pc, frame, array, source);
+        if (guard.array.hasStructs
+                && !canLeaveStructs(*homes, target, array !is null))
+            stopSharing("new structs in an array that has an address");
+        if (array is null) {
+            const isOther = guard.array.hasStructs
+                ? target.sharesElements
+                : homes.isUsed(target);
+            if (isOther)
+                target.renew(newArray(target.numBytes).ptr);
+            return pc;
+        }
+        if (array is target.place)
+            return after;
+        const isPart = source is null || source.isPart
+            || !guard.array.isVariable;
+        if (source !is null)
+            source.isShared = true;
+        target.bindTo(array, isPart);
+        if (guard.array.hasStructs)
+            homes.noteSharedElements(target, source);
+        if (cast(const(ubyte)*) target < frame)
+            _host.run.keepArray(array, endOfStorage(frame));
+        return after;
+    }
+
+    // Whether the array of structs with the home `target` can get other
+    // structs. An address of the array sees them in dmd, and one of a part of a
+    // struct does not. `isOther` says that the array is then at another place.
+    private static bool canLeaveStructs(
+        ref const Homes homes,
+        const(Home)* target,
+        in bool isOther,
+    ) {
+        const place = target.place;
+        const numBytes = target.numBytes;
+        if (homes.isTakenInStruct(place, numBytes))
+            return false;
+        if (!isOther && !target.sharesElements)
+            return true;
+        return !homes.isOfArgument(target) && !homes.isTaken(place, numBytes);
+    }
+
+    // As `sharedWith`, for a target that is a part of a variable or of an
+    // allocation: it gets `array`, or a new one for null.
+    private const(Instruction)* partShared(
+        ref const Guard guard,
+        const(Instruction)* pc,
+        ubyte* frame,
+        ubyte* array,
+        Home* source,
+    ) {
+        // `auto`: they get the change.
+        auto homes = &_host.homesIn(frame);
+        const target = placeOf(guard.target, frame);
+        if (target is null)
+            return null;
+        // `auto`: another iteration of a loop needs another variable.
+        auto root = homeAt(guard.target, frame);
+        if (root !is null)
+            root.isShared = true;
+        const after = pc + guard.numInstructions;
+        // The variable `ref` can be all of what a pointer refers to, and dmd
+        // then copies the elements.
+        if (guard.array.isTargetVariable)
+            stopSharing("a copy to a `ref` to a part of a variable");
+        if (target is array)
+            return after;
+        if (!homes.leave(cast(ubyte*) target, guard.numBytes))
+            stopSharing("a copy to a static array that has an address");
+        if (array is null)
+            return pc;
+        const isAll = guard.array.isVariable && source !is null;
+        if (!isAll || !homes.moveTo(cast(ubyte*) target, source))
+            stopSharing("one static array for two parts of variables");
+        if (guard.array.hasStructs)
+            homes.noteSharedElements(source, null);
+        if (homes.hasBefore(frame, target, guard.numBytes))
+            _host.run.keepArray(target, endOfStorage(frame));
+        return after;
+    }
+
+    // The home of the variable that `guard` gives an array, or null when it
+    // changes a part of something.
+    private Home* targetHome(ref const Guard guard, ubyte* frame) {
+        if (!guard.array.isTargetVariable)
+            return null;
+        // `auto`: it gets the array.
+        auto home = homeAt(guard.target, frame);
+        if (home !is null || guard.target.isFrameOperand)
+            return home;
+        return _host.positionsIn(frame).homeOf(
+            *cast(const(size_t)*) (frame + guard.target.addressSlotOf),
+        );
+    }
+
+    // The call `active` of `frame` returns the array of `guard`, at `pc`.
+    private void noteReturned(
+        ref const Guard guard,
+        const(Instruction)* pc,
+        Activation* active,
+        ubyte* frame,
+    ) {
+        import core.stdc.string: memcpy;
+
+        // The call at `pc` says it when it returns.
+        if (guard.array.source == Guard.Source.call || guard.numBytes == 0)
+            return;
+        Home* home;
+        // `auto`: the caller can give it to a variable.
+        auto array = arrayOf(guard, frame, home);
+        if (array is null)
+            return;
+        // The last instruction wrote the elements only for the caller.
+        if (!checkAt(pc).isResultInFrame)
+            memcpy(array, active.returnPlace, guard.numBytes);
+        giveReturned(active, array, home);
+    }
+
+    // Gives `array`, the one of the variable with the home `home`, to what the
+    // caller of `active` has for the result of the call.
+    private static void giveReturned(
+        Activation* active,
+        ubyte* array,
+        Home* home,
+    ) {
+        while (active.parent !is null) {
+            // `auto`: the caller changes the storage.
+            auto function_ = cast(GuardedFunction*) active.function_;
+            // Nothing but the call has what does not stay after it.
+            if (array >= active.frame && function_._host.run.isLeft(array))
+                return;
+            active = active.parent;
+            // `auto`: as above.
+            auto caller = cast(GuardedFunction*) active.function_;
+            const guard = caller.guardOfResult(active.resume - 1);
+            if (guard is null)
+                return;
+            if (guard.kind == Guard.Kind.returned)
+                continue;
+            caller.sharedWith(
+                *guard,
+                active.resume - 1,
+                active.frame,
+                array,
+                home,
+            );
+            return;
+        }
+    }
+
+    // The guard for the result of the call at `pc`, or null.
+    private const(Guard)* guardOfResult(const(Instruction)* pc) const {
+        const check = &checkAt(pc);
+        const end = check.guardStart + check.numGuards;
+        foreach (ref guard; _guards[check.guardStart .. end])
+            if ((guard.kind == Guard.Kind.shared_
+                    || guard.kind == Guard.Kind.returned)
+                    && guard.array.source == Guard.Source.call)
+                return &guard;
+        return null;
+    }
+
+    // The place of `operand`, whose address is one of the VM.
+    private static ubyte* placeInFrame(in size_t operand, ubyte* frame) {
+        return cast(ubyte*) operandStorage(frame, operand);
+    }
+
+    // The end of the storage of the call of `frame`, with its call windows.
+    private const(ubyte)* endOfStorage(ubyte* frame) const {
+        const end = _function.windowSlot == size_t.max
+            ? frame + _function.frameSize
+            : *cast(ubyte**) (frame + _function.windowSlot)
+                + _function.windowBytes;
+        return end;
+    }
+
+    // Gives the variables of a new call of this function, of `frame`, their
+    // homes. `window` is where the call window has what the frame starts with.
+    private void enterHomes(
+        ref Homes homes,
+        ubyte* frame,
+        const(ubyte)* window,
+    ) {
+        foreach (ref variable; _homed) {
+            // `auto`: the call gets it.
+            auto home = cast(Home*) (frame + variable.home);
+            homes.start(
+                home,
+                frame + variable.offset,
+                variable.numBytes,
+                frame,
+            );
+            if (variable.isParameter && homes.hasArguments)
+                homes.startParameter(home, window + variable.offset);
+        }
+        homes.dropArguments(window);
     }
 
     private static ulong extended(
@@ -1425,7 +2085,7 @@ private const(Instruction)* checkThenRun(
     auto function_ = cast(GuardedFunction*) active.function_;
     const check = &function_.checkAt(pc);
     if (check.numGuards != 0) {
-        const next = function_.afterGuards(*check, pc, frame);
+        const next = function_.afterGuards(*check, pc, active, frame);
         if (next is null)
             return function_.refuse(active, state);
         if (next !is pc)

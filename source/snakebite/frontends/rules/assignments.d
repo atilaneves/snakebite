@@ -181,7 +181,8 @@ package Value assignment(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
-    import snakebite.frontends.rules.order: stopIfReplaced;
+    import snakebite.frontends.rules.arrays:
+        ArrayTarget, isForEachElement, storeArray;
 
     const parts = reading.parts!AssignParts(node);
     // A function can take the value, so the target depends on it.
@@ -201,9 +202,16 @@ package Value assignment(Reading)(
     const isArray = Reading.hasCode && !timed.target.type.isBasic
         && reading.elaboration.kindOf(timed.target.type)
             == TypeTable.Kind.staticArray;
-    if (isArray)
-        stopIfReplaced(reading, parts.target);
-    reading.store(value, timed.target.place);
+    // One value for each element changes the array that is there.
+    if (isArray && !isForEachElement(reading, parts.value, timed.target.type))
+        storeArray(
+            reading,
+            value,
+            parts.value,
+            ArrayTarget(timed.target.place, parts.target),
+        );
+    else
+        reading.store(value, timed.target.place);
     reading.addEffect;
     timed.runAgain(reading, kept);
     // Not `auto`, which is `const` here: it gets what D knows of the
