@@ -646,6 +646,7 @@ private Entity offsetOf(Reading)(
     in NodeIndex node,
     in NamedMember named,
 ) {
+    import snakebite.frontends.rules.completeness: demandComplete;
     import snakebite.frontends.rules.layouts: layoutOf;
     import snakebite.frontends.rules.nesting: countSizesIn;
 
@@ -672,6 +673,7 @@ private Entity offsetOf(Reading)(
         return memberAt(reading, node, named);
     if (!field.isField)
         reading.notImplemented(node, "`.offsetof` of what is not a field");
+    demandComplete(*elaboration, reading.source, node, holder);
     // The offset is that of a field in the layout.
     layoutOf(*elaboration, reading.source, node, holder);
     countSizesIn(*elaboration, holder);

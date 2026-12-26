@@ -65,6 +65,15 @@ package struct Aggregate {
         invalid,
     }
 
+    // What a question can need of the structs that a value has values of: see
+    // `completeness`.
+    package enum Need : ubyte {
+        // Their fields, with the values of an enum that is the type of one.
+        fields,
+        // Also their other declarations.
+        declarations,
+    }
+
     package State state;
     package LayoutState layoutState;
     package Initials initials;
@@ -93,6 +102,13 @@ package struct Aggregate {
     package InstanceIndex members;
     // What the rules know of the declarations that are no fields.
     package State declaredState;
+    // The number of its declarations that the rules are reading: see
+    // `completeness`.
+    package int numDeclaring;
+    // What the rules know of the structs that a value has values of.
+    package State[Need.max + 1] partStates;
+    // The last search through the fields that came here: see `completeness`.
+    package uint lastWalk;
     package Layout layout;
     // Whether something asked for the bodies of its functions.
     package bool areBodiesDemanded;
@@ -773,12 +789,15 @@ package Meaning fieldsOf(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
+    import snakebite.frontends.rules.completeness: demandComplete;
+
     // dmd has the context as a field here.
     if (!demandFields(elaboration, type).contextFunction.isNone)
         scope_.notImplemented(
             node,
             "`.tupleof` of a struct with a function in a function",
         );
+    demandComplete(elaboration, scope_, node, type);
     scope held = elaboration.startHolding;
     foreach (index; demandFields(elaboration, type).indices)
         elaboration.hold(Meaning(index, type.qualifiers));
@@ -839,8 +858,16 @@ package void checkInitial(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
-    const isCircular = elaboration.isReadingInitials
-        && hasInitialInProgress(elaboration, type);
+    import snakebite.frontends.rules.completeness: demandComplete;
+    import snakebite.frontends.rules.layouts: innermost;
+
+    demandComplete(elaboration, scope_, node, type);
+    if (!elaboration.isReadingInitials)
+        return;
+    const inner = innermost(elaboration.types, type);
+    const isCircular = elaboration.kindOf(inner).isAggregate
+        && elaboration.aggregateOf(inner).initials
+            == Aggregate.Initials.inProgress;
     if (isCircular)
         scope_.notImplemented(
             node,
@@ -849,31 +876,15 @@ package void checkInitial(Lookup)(
 }
 
 
-private bool hasInitialInProgress(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    import snakebite.frontends.rules.layouts: innermost;
-    import std.algorithm.searching: any;
-
-    const inner = innermost(elaboration.types, type);
-    if (!elaboration.kindOf(inner).isAggregate)
-        return false;
-    const state = elaboration.aggregateOf(inner).initials;
-    if (state == Aggregate.Initials.inProgress)
-        return true;
-    return demandFields(elaboration, inner).indices.any!(index =>
-        hasInitialInProgress(elaboration, elaboration.field(index).type)
-    );
-}
-
-
 private bool readInitials(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.completeness: startDeclaration;
     import snakebite.frontends.rules.nesting: countSizesIn;
 
+    const members = elaboration.aggregateOf(type).members;
+    scope declaration = startDeclaration(elaboration, members);
     const outerIsReading = elaboration.isReadingInitials.setUntilEnd(true);
     // What asks for the aggregate changes nothing in them.
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
@@ -894,6 +905,7 @@ package Aggregate.State readDeclarations(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.completeness: startDeclaration;
     import snakebite.frontends.rules.declarations: declare;
 
     if (elaboration.aggregateOf(type).members.isNone)
@@ -901,6 +913,8 @@ package Aggregate.State readDeclarations(Lookup)(
     if (elaboration.aggregateOf(type).declaredState != Aggregate.State.unread)
         return elaboration.aggregateOf(type).declaredState;
     elaboration.aggregateOf(type).declaredState = Aggregate.State.inProgress;
+    const members = elaboration.aggregateOf(type).members;
+    scope declaration = startDeclaration(elaboration, members);
     const scope_ = elaboration.scopeOfMembers(type);
     const isValid =
         declare(elaboration, scope_, bodyOfMembers(elaboration, type));
@@ -934,8 +948,56 @@ private bool demandBodiesIn(Lookup)(
     in Scope scope_,
     in NodeIndex body_,
 ) {
-    import snakebite.frontends.rules.compiletime: truthOf;
     import snakebite.frontends.rules.requests: demandPlain;
+
+    return eachFunction(
+        elaboration,
+        scope_,
+        body_,
+        (in Meaning symbol, in TemplateIndex template_) =>
+            demandPlain(elaboration, scope_, symbol, template_).isValid,
+    );
+}
+
+
+// Reads the types and the default arguments of the functions of the aggregate
+// `type`, whose declarations are known, but not of its templates.
+package void readSignatures(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.completeness: startDeclaration;
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    const members = elaboration.aggregateOf(type).members;
+    if (members.isNone)
+        return;
+    scope declaration = startDeclaration(elaboration, members);
+    const scope_ = elaboration.scopeOfMembers(type);
+    eachFunction(
+        elaboration,
+        scope_,
+        bodyOfMembers(elaboration, type),
+        (in Meaning symbol, in TemplateIndex template_) {
+            const node = scope_.template_(template_).calledWith;
+            const set = elaboration.symbolOf(symbol);
+            plainFunction(elaboration, scope_, node, set, template_);
+            return true;
+        },
+    );
+}
+
+
+// Calls `visit` with each function in the node `body_` that is no template, and
+// with the symbol of its name, as long as the result is true. Returns the last
+// result.
+private bool eachFunction(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex body_,
+    scope Visit visit,
+) {
+    import snakebite.frontends.rules.compiletime: truthOf;
     import snakebite.frontends.syntax.representation: Template, TemplateParts;
 
     foreach (member; scope_.children(body_)) {
@@ -945,7 +1007,7 @@ private bool demandBodiesIn(Lookup)(
             const isTrue = truthOf(elaboration, scope_, parts.condition).get;
             const branch = isTrue ? parts.body_ : parts.else_;
             if (!scope_.isAbsent(branch)
-                    && !demandBodiesIn(elaboration, scope_, branch))
+                    && !eachFunction(elaboration, scope_, branch, visit))
                 return false;
         }
         if (kind != Node.Kind.template_)
@@ -955,8 +1017,7 @@ private bool demandBodiesIn(Lookup)(
         if (scope_.template_(template_).form != Template.Form.function_)
             continue;
         const slot = scope_.node(member).memberSlot;
-        const symbol = elaboration.meaningIn(scope_, slot);
-        if (!demandPlain(elaboration, scope_, symbol, template_).isValid)
+        if (!visit(elaboration.meaningIn(scope_, slot), template_))
             return false;
     }
     return true;

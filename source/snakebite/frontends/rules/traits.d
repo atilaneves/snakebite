@@ -281,12 +281,14 @@ private Meaning lifetime(Lookup)(
     in Lifetime asked,
 ) {
     import snakebite.frontends.rules.aggregates: hasDisabledPostblit, isPlain;
+    import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.frontends.rules.layouts:
         aggregateIn, isOfFunctions, missingFor;
 
     const type = onlyTypeOf(elaboration, scope_, arguments);
     if (type.isNull)
         return Meaning.invalid;
+    demandDeclared(elaboration, scope_, node, type.get);
     const isSimple = isPlain(elaboration, type.get);
     if (!isSimple && !isOfFunctions(elaboration, type.get))
         scope_.notImplemented(node, missingFor(elaboration, type.get));

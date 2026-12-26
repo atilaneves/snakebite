@@ -25,6 +25,7 @@ package Value structLiteral(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates:
         canBeAbsent, checkInitial, demandFields, hasDefault;
+    import snakebite.frontends.rules.completeness: demandComplete;
     import snakebite.frontends.rules.contexts:
         giveContext, giveContexts, hasContext;
     import snakebite.frontends.rules.expressions: checkRunnable;
@@ -45,6 +46,8 @@ package Value structLiteral(Reading)(
     checkRunnable(reading, Value.ofInitial(type), node);
     if (numArguments < aggregate.numFields)
         checkInitial(*elaboration, reading.source, node, type);
+    else
+        demandComplete(*elaboration, reading.source, node, type);
     if (numArguments == 0 && !hasDefault(*elaboration, type))
         return reading.invalid;
     if (numArguments == 0 && !hasContext(reading, type))

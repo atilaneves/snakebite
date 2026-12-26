@@ -183,6 +183,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
     private Column!Meaning _held;
+    private uint _numWalks;
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
@@ -635,6 +636,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     private void releaseFrom(in uint first) @safe @nogc nothrow pure {
         _held.truncate(first);
+    }
+
+    // The number of a new search through the fields of structs.
+    package uint newWalk() @safe @nogc nothrow pure {
+        return ++_numWalks;
     }
 
     // They stay where they are only until a rule holds more.

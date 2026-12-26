@@ -205,6 +205,7 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.nesting: nestingAfterBlock;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -255,6 +256,7 @@ package bool declareOne(Lookup)(
                 ? elaboration.nesting
                 : nestingAfterBlock(elaboration.nesting);
             const nesting = elaboration.nesting.setUntilEnd(outer);
+            scope pause = pauseDeclaration(elaboration, scope_.instance);
             const truth =
                 staticCondition(elaboration, scope_.detached, condition);
             return !truth.isNull && truth.get;
@@ -514,6 +516,7 @@ private Meaning declareName(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates:
         aggregateOfMembers, demandFields;
+    import snakebite.frontends.rules.completeness: startDeclaration;
     import snakebite.frontends.rules.names: boundMeaning;
 
     const item = scope_.node(node);
@@ -525,6 +528,7 @@ private Meaning declareName(Lookup)(
         );
         return elaboration.meaningIn(scope_, item.memberSlot);
     }
+    scope declaration = startDeclaration(elaboration, scope_.instance);
     elaboration.bind(scope_, item.memberSlot, Meaning.inProgress);
     const meaning = item.kind == Node.Kind.importedName
         ? boundMeaning(

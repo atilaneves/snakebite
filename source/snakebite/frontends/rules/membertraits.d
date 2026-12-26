@@ -73,6 +73,7 @@ package Meaning memberNames(Lookup)(
     in Meaning meaning,
 ) {
     import snakebite.frontends.rules.aggregates: holdNames;
+    import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.frontends.rules.enums: namesOf;
 
     // D refuses a template, and each type that no declaration makes.
@@ -83,6 +84,7 @@ package Meaning memberNames(Lookup)(
     const type = meaning.type;
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case struct_, union_: {
+            demandDeclared(elaboration, scope_, node, type);
             scope held = elaboration.startHolding;
             holdNames(
                 elaboration,

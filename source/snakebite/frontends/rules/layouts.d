@@ -105,6 +105,7 @@ package Aggregate.LayoutState measure(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.native.value: alignUp;
     import std.algorithm.comparison: max;
 
@@ -113,6 +114,12 @@ package Aggregate.LayoutState measure(Lookup)(
         return Aggregate.LayoutState.endless;
     if (state != Aggregate.LayoutState.unread)
         return state;
+    demandDeclared(
+        elaboration,
+        elaboration.scopeOfDeclared(type),
+        elaboration.declaredType(type).node,
+        type,
+    );
 
     // The condition of a `static if` can say what the aggregate declares, and
     // it can need the layout itself.

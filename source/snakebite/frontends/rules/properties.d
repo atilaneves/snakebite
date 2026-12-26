@@ -136,11 +136,13 @@ private Meaning ofField(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.completeness: demandComplete;
     import snakebite.frontends.rules.layouts: layoutOf;
     import snakebite.frontends.rules.nesting: countSizesIn;
 
     if (name == WellKnown.offsetof_) {
         const owner = elaboration.field(field.field).owner;
+        demandComplete(elaboration, scope_, node, owner);
         // The layout gives each field its offset.
         layoutOf(elaboration, scope_, node, owner);
         countSizesIn(elaboration, owner);
@@ -197,6 +199,8 @@ package Meaning ofType(Lookup)(
     import snakebite.frontends.rules.aggregates:
         checkGenerated, checkInitial, fieldsOf, memberOf;
     import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.completeness:
+        demandComplete, demandDeclared;
     static import snakebite.frontends.rules.enums;
     import snakebite.frontends.rules.layouts: layoutOf;
     import snakebite.frontends.rules.nesting: countSize;
@@ -205,6 +209,8 @@ package Meaning ofType(Lookup)(
     import snakebite.frontends.rules.typenames: nameOf;
 
     const kind = elaboration.kindOf(type);
+    if (kind.isAggregate)
+        demandDeclared(elaboration, scope_, node, type);
     if (kind == TypeTable.Kind.enum_) {
         const member = snakebite.frontends.rules.enums
             .memberOf(elaboration, type, name);
@@ -227,6 +233,8 @@ package Meaning ofType(Lookup)(
     // The names of the source are not a closed set.
     if (isOfType(name))
         countSize(elaboration, scope_, node, type);
+    if (name == WellKnown.sizeof_ || name == WellKnown.alignof_)
+        demandComplete(elaboration, scope_, node, type);
     switch (name.value) with (WellKnown) {
         case init_.value:
             checkInitial(elaboration, scope_, node, type);
