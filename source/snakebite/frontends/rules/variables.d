@@ -14,8 +14,8 @@ import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid, Node, Qualifiers, StaticVariableParts,
-    VariableRecord;
+    BasicType, isFloating, isIntegerOrVoid, Node, Qualifiers,
+    StaticVariableParts, VariableRecord;
 import snakebite.native.address: Address;
 
 
@@ -74,7 +74,9 @@ package Meaning declaredVariable(Lookup)(
     import snakebite.language.definition: storageFor;
 
     const parts = scope_.parts!StaticVariableParts(node);
-    const type = typeOf(elaboration, scope_, parts);
+    // Not `auto`, which is `const` here: `typeOf` can set it.
+    Meaning initial = Meaning.unset;
+    const type = typeOf(elaboration, scope_, parts, initial);
     if (type.isNull)
         return Meaning.invalid;
     if (elaboration.hasInout(type.get))
@@ -87,6 +89,10 @@ package Meaning declaredVariable(Lookup)(
         node: node,
         name: scope_.identifierAt(parts.name),
         record: scope_.variableAt(parts.record),
+        state: initial == Meaning.unset
+            ? DeclaredVariable.State.unread
+            : DeclaredVariable.State.valid,
+        initial: initial,
     );
     variable.hasSymbol =
         storageFor(whereDefined(elaboration, variable)).isOfSymbol;
@@ -95,14 +101,18 @@ package Meaning declaredVariable(Lookup)(
 
 
 // The type of the variable with the parts `parts`, or null when it is not
-// valid. D takes the type of the value when the text has no type.
+// valid. D takes the type of the value when the text has no type, and `initial`
+// is then that value if it is a constant: nothing reads it one more time.
 private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in StaticVariableParts parts,
+    ref Meaning initial,
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.checking: ofValue;
+    import snakebite.frontends.rules.expressions:
+        anyOperand, implicitlyConverted;
     import snakebite.frontends.rules.statements: qualifiersOfInferred;
     import std.typecons: nullable, Nullable;
 
@@ -119,7 +129,16 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     const value = anyOperand(reading, parts.initializer);
     if (reading.isInvalid || value.type.isAny(BasicType.void_))
         return Nullable!Type.init;
-    return elaboration.qualified(value.type, qualifiers.get).nullable;
+    // Not `auto`, which is `const` here: `nullable` keeps a qualifier.
+    Type type = elaboration.qualified(value.type, qualifiers.get);
+    if (value.isConstant && (value.isNumber || value.isText)) {
+        const node = parts.initializer;
+        initial = ofValue(
+            elaboration,
+            implicitlyConverted(reading, value, type, node),
+        );
+    }
+    return type.nullable;
 }
 
 
