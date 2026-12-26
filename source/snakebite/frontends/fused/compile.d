@@ -19,14 +19,17 @@ import snakebite.native.value: TypeFacts;
 // The files of the modules that it imports are in `importPaths`, and
 // `versionIdentifiers` are the ones that the compile defines. It calls
 // `onImportedFile` with the name of the file of each imported module before it
-// reads the file, or with null when no file has the module. The result says
-// whether the program is valid; `program` is complete only when it is.
+// reads the file, or with null when no file has the module. It calls
+// `printMessages` when it finds a `pragma(msg)`, to print what dmd prints for
+// the program. The result says whether the program is valid; `program` is
+// complete only when it is.
 package(snakebite) Validity compile(
     in string path,
     in string fileName,
     in string[] importPaths,
     in string[] versionIdentifiers,
     void delegate(string) onImportedFile,
+    void delegate() printMessages,
     ref Program program,
     ref Runner runner,
 ) {
@@ -40,6 +43,7 @@ package(snakebite) Validity compile(
         importPaths,
         versionIdentifiers,
         onImportedFile,
+        printMessages,
     );
     return Compilation(modules, fileName, &program, &runner)
         .compileProgram;

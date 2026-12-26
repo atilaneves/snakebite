@@ -18,6 +18,7 @@ __gshared Compiler compiler;
 private shared uint _moduleCounter;
 
 public import snakebite.frontend.lock: metadataGeneration, withCompilerQuery;
+import snakebite.frontend.loaded: hasObserver;
 import snakebite.frontend.lock: discardMetadata, frontendMutex;
 
 shared static this() {
@@ -908,7 +909,6 @@ final class Compiler {
 
     Nullable!LoadedFiles filesLoadedBy(Load)(scope Load load) {
         import dmd.compiler: DmdCompiler = Compiler;
-        import dmd.dtemplate: TemplateStats;
         import dmd.globals: global;
 
         frontendMutex.lock;
@@ -921,16 +921,10 @@ final class Compiler {
         auto verbosity = &global.params.v;
         // `auto`: dmd gets it back.
         auto before = *verbosity;
-        scope(exit) {
-            *verbosity = before;
-            TemplateStats.stats = null;
-        }
+        scope(exit) *verbosity = before;
         // dmd gives the errors that it does not report to the diagnostic
         // handler too.
         verbosity.showGaggedErrors = true;
-        // dmd lists the template instances.
-        verbosity.templates = true;
-        verbosity.templatesListInstances = true;
         const analysisStarts = DmdCompiler.onStatementSemanticStart;
         const analysisEnds = DmdCompiler.onStatementSemanticDone;
         DmdCompiler.onStatementSemanticStart = &startLoadedStatement;
@@ -938,6 +932,20 @@ final class Compiler {
         scope(exit) {
             DmdCompiler.onStatementSemanticStart = analysisStarts;
             DmdCompiler.onStatementSemanticDone = analysisEnds;
+        }
+        static if (hasObserver) {
+            import dmd.location: Observer;
+
+            Observer.onPosition = &noteLoadedPosition;
+            Observer.onLocatedName = &noteLoadedName;
+            Observer.onNumberedName = &noteLoadedNumber;
+            Observer.onText = &noteLoadedText;
+            scope(exit) {
+                Observer.onPosition = null;
+                Observer.onLocatedName = null;
+                Observer.onNumberedName = null;
+                Observer.onText = null;
+            }
         }
         load();
         return loading.loaded;
@@ -1303,6 +1311,30 @@ private extern(C++) void endLoadedStatement(
     imported!"dmd.dscope".Scope*,
 ) {
     compiler._loading.endStatement;
+}
+
+static if (hasObserver) {
+    private void noteLoadedPosition(imported!"dmd.location".Loc location)
+        nothrow @nogc
+    {
+        compiler._loading.notePosition(location);
+    }
+
+    private void noteLoadedName(
+        imported!"dmd.location".Loc location,
+        uint line,
+        uint column,
+    ) nothrow {
+        compiler._loading.noteLocatedName(location, line, column);
+    }
+
+    private void noteLoadedNumber(const(char)[] name) nothrow {
+        compiler._loading.noteNumberedName(name);
+    }
+
+    private void noteLoadedText(const(char)[] text) nothrow {
+        compiler._loading.noteText(text);
+    }
 }
 
 // Drive dmd's shared semantic phases (the ones that must see every root

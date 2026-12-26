@@ -143,6 +143,7 @@ package(snakebite.frontends) struct Node {
         importedName,    // `memberSlot`, `importedDeclaration`
         fullImport,      // `import_`: an import in a template or a function
                          // that binds no single names
+        message,         // `pragma(msg, ...);` in a template or a function
         functionLiteral, // `template_`
         foreachForm,     // `foreachUse`
         missing,         // `name`: that of the construct that this frontend
@@ -296,6 +297,10 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.fullImport, /*small*/ 0, import_.value);
     }
 
+    package static Node ofMessage() @safe @nogc nothrow pure {
+        return Node(Kind.message, /*small*/ 0, /*operand*/ 0);
+    }
+
     package static Node ofForeach(in ForeachUse use) @safe @nogc nothrow pure {
         return Node(Kind.foreachForm, use.packed, /*operand*/ 0);
     }
@@ -358,7 +363,7 @@ package(snakebite.frontends) struct Node {
             case basicType, name, integer, boolean, absent, break_, continue_,
                     slot, plainName, null_, otherLiteral, string_, dollar,
                     obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, fullImport, foreachForm, missing:
+                    functionLiteral, fullImport, message, foreachForm, missing:
                 return false;
             case parameter, variable, uninitialized, compound, expression,
                     if_, while_, do_, for_, return_, assert_, comma, assign,
@@ -496,15 +501,15 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_, otherLiteral, string_,
                     dollar, obsoleteType, typeKeyword, templateRecord,
-                    importedName, functionLiteral, fullImport, foreachForm,
-                    missing, variable, uninitialized, compound, expression, if_,
-                    while_, do_, for_, return_, comma, assign, prefixStep,
-                    postfixStep, call, addressOf, dereference, moduleScope, dot,
-                    instance, index, slice, arrayLiteral, qualified, pointer,
-                    typeof_, vector, is_, traits, alias_, enumConstant,
-                    enumType, enumMember, aggregate, field, template_,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_:
+                    importedName, functionLiteral, fullImport, message,
+                    foreachForm, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, return_, comma, assign,
+                    prefixStep, postfixStep, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, typeof_, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -537,14 +542,14 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, absent, break_, continue_,
                     slot, plainName, null_, otherLiteral, string_, dollar,
                     obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, fullImport, foreachForm, missing, variable,
-                    uninitialized, compound, expression, if_, while_, do_, for_,
-                    return_, comma, assign, binary, unary, prefixStep,
-                    postfixStep, cast_, call, addressOf, dereference,
-                    moduleScope, dot, instance, index, slice, arrayLiteral,
-                    qualified, pointer, typeof_, vector, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    template_, templateParameter, aliasAssign, staticIf,
+                    functionLiteral, fullImport, message, foreachForm, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, return_, comma, assign, binary, unary,
+                    prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, index, slice,
+                    arrayLiteral, qualified, pointer, typeof_, vector, traits,
+                    alias_, enumConstant, enumType, enumMember, aggregate,
+                    field, template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_:
                 return ConditionForm.other;
         }
@@ -601,14 +606,15 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_, otherLiteral, string_,
                     dollar, obsoleteType, typeKeyword, templateRecord,
-                    functionLiteral, fullImport, foreachForm, missing, variable,
-                    uninitialized, compound, expression, if_, while_, do_, for_,
-                    return_, comma, assign, conditional, andAnd, orOr, binary,
-                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, moduleScope, dot, instance, index, slice,
-                    arrayLiteral, qualified, pointer, typeof_, vector, is_,
-                    traits, enumType, enumMember, field, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    functionLiteral, fullImport, message, foreachForm, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, return_, comma, assign, conditional, andAnd,
+                    orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                    call, addressOf, dereference, moduleScope, dot, instance,
+                    index, slice, arrayLiteral, qualified, pointer, typeof_,
+                    vector, is_, traits, enumType, enumMember, field,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_:
                 return false;
         }
     }

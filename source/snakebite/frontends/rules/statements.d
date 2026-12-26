@@ -125,7 +125,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
-        case alias_, enumConstant, importedName, fullImport, template_,
+        case alias_, enumConstant, importedName, fullImport, message, template_,
                 aggregate, staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;

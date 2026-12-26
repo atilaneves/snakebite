@@ -72,7 +72,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
         // The meaning at compile time stops at each of these.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, plainName,
-                typeKeyword, templateRecord, importedName, fullImport,
+                typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_:

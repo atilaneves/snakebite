@@ -24,10 +24,9 @@ public struct LoadedFiles {
     // module that it did not load, or loads modules that import each other in
     // another order.
     public RootPosition[] decidingStatements;
-    // What in the root modules decides with its line or its column too: the
-    // template instances that have their own line, or the name of the function
-    // around them, as an argument, and what made dmd load modules that import
-    // each other.
+    // What in the root modules decides with its line or its column too: what
+    // dmd took a position from while it analysed the declarations, and what
+    // made dmd load modules that import each other.
     public RootPosition[] decidingPositions;
     // Whether each byte of the root modules can decide.
     public bool dependsOnAllText;
@@ -48,6 +47,13 @@ public struct RootPosition {
 // same again when the same text decides it: the declarations, and the bodies
 // that dmd read for them. After it, dmd is done with each module that it
 // loaded, so a body can only decide what a module that dmd loads later finds.
+//
+// The positions in the text decide too when the analysis takes a value from
+// one, such as a line number. The text does not say if it does: an imported
+// module can take the position of a declaration of the program. So `Observer`
+// of dmd says it, at the places where a position becomes a value. While it says
+// nothing, the first part does not depend on the positions, and it is the same
+// again when the text moves.
 package struct Loading {
     import core.stdc.stdarg: va_list;
     import dmd.dmodule: Module;
@@ -55,7 +61,9 @@ package struct Loading {
     import dmd.func: FuncDeclaration;
     import dmd.location: Loc;
     import dmd.statement: Statement;
+    import snakebite.frontend.madenames: MadeNames;
     import std.array: Appender;
+    import std.container.array: Array;
     import std.typecons: Nullable;
 
     // A statement in the analysis of dmd, and the function that has it.
@@ -77,14 +85,12 @@ package struct Loading {
     private bool _isInDeclarations = true;
     // The statements of root modules that dmd read for the declarations.
     private Appender!(Loc[]) _neededStatements;
-    // The functions that dmd analysed for the declarations.
-    private bool[FuncDeclaration] _neededFunctions;
-    // The template instances for the declarations that have their own location
-    // as an argument.
-    private Loc[] _locatedInstances;
-    // Whether an instance for the declarations can ask for the position of
-    // each symbol.
-    private bool _asksForPositions;
+    // The locations whose position dmd took for the declarations. It is not a
+    // GC array: dmd is `@nogc` where it calls `notePosition`.
+    private Array!Loc _observedPositions;
+    private MadeNames _madeNames;
+    // Whether the analysis of the declarations took a name with a number.
+    private bool _hasNumberedName;
     private size_t _numKnownModules;
     private LateLoad[] _lateLoads;
 
@@ -92,6 +98,8 @@ package struct Loading {
     // The modules that dmd did not find, as the names of their files with no
     // extension.
     private const(char)[][] _missingModules;
+    // How many times dmd said that it did not find a module.
+    private size_t _numUnreadModules;
     private const(char)[][] _missingStringImports;
     // Null when it is not known if it would say all that decided, or when dmd
     // printed something.
@@ -106,8 +114,6 @@ package struct Loading {
         _statements.put(Analysed(statement.loc, scope_.func));
         if (_isInDeclarations && scope_._module.isRoot)
             _neededStatements.put(statement.loc);
-        if (_isInDeclarations && scope_.func)
-            _neededFunctions[scope_.func] = true;
     }
 
     package void endStatement() {
@@ -119,34 +125,34 @@ package struct Loading {
     package void startBodies() {
         noteLoads;
         _isInDeclarations = false;
-        noteInstances;
     }
 
-    // Notes what the templates of the instances say of positions.
-    private void noteInstances() {
-        import dmd.dtemplate: TemplateDeclaration, TemplateStats;
-        import std.algorithm.searching: any;
+    // dmd took a value from the position of `location`.
+    package void notePosition(Loc location) nothrow @nogc {
+        if (_isInDeclarations)
+            _observedPositions.insertBack(location);
+    }
 
-        foreach (address, ref made; TemplateStats.stats) {
-            // `auto`: dmd reads it as mutable.
-            auto template_ = cast(TemplateDeclaration) address;
-            // An instance can have an argument of its own for the parameter:
-            // then the worst is a check that is not needed.
-            const isLocated = (*template_.parameters)[].any!((parameter) {
-                auto value = parameter.isTemplateValueParameter;
-                return value && value.defaultValue
-                    && value.defaultValue.hasLocation;
-            });
-            // A call of a function template makes an instance at the call.
-            auto function_ = template_.onemember
-                ? template_.onemember.isFuncDeclaration
-                : null;
-            if (isLocated || (function_ && function_.takesCallLocation))
-                foreach (instance; (*made.allInstances)[])
-                    _locatedInstances ~= instance.loc;
-            _asksForPositions =
-                _asksForPositions || template_.asksForPositions;
-        }
+    // dmd made a name from `location`, which is at `line` and `column`.
+    package void noteLocatedName(
+        in Loc location,
+        in uint line,
+        in uint column,
+    ) nothrow {
+        _madeNames.addLocated(location, line, column);
+    }
+
+    // dmd made the name `name`, which ends with a number of its counter.
+    package void noteNumberedName(in char[] name) nothrow {
+        _madeNames.addNumbered(name);
+    }
+
+    // The program gets the value `text`, or it has the name `text`.
+    package void noteText(in char[] text) nothrow {
+        if (!_isInDeclarations)
+            return;
+        const hasNumbered = _madeNames.findIn(text, _observedPositions);
+        _hasNumberedName = _hasNumberedName || hasNumbered;
     }
 
     // Notes the modules that dmd loaded since the last call: the statements
@@ -187,7 +193,6 @@ package struct Loading {
         Module[] rootModules,
         ref LoadedFiles loaded,
     ) {
-        import dmd.location: SourceLoc;
         import std.algorithm.iteration: filter, map;
         import std.algorithm.searching: any;
         import std.array: array;
@@ -195,27 +200,17 @@ package struct Loading {
         size_t[const(char)[]] roots;
         foreach (index, module_; rootModules)
             roots[module_.srcfile.toString] = index;
-        // A location in the text of a string mixin has another file name. dmd
-        // computes that text from the same declarations and bodies, so it does
-        // not change without them.
-        RootPosition[] positionsOf(in Loc[] locations) {
+        RootPosition[] positionsOf(Locations)(Locations locations) {
             return locations
-                .filter!(location => SourceLoc(location).filename in roots)
-                .map!(location => RootPosition(
-                    roots[SourceLoc(location).filename],
-                    location.fileOffset,
-                ))
+                .map!placeOf
+                .filter!(place => place.fileName in roots)
+                .map!(place => RootPosition(roots[place.fileName], place.offset))
                 .array;
         }
         loaded.decidingStatements = positionsOf(_neededStatements[]);
-        loaded.decidingPositions = positionsOf(_locatedInstances);
-        // The location of a call is known only for a function template
-        // (`noteInstances`). Another call can be anywhere.
-        loaded.dependsOnAllText = _asksForPositions
-            || _neededFunctions.byKey.any!(
-                function_ => !function_.isFromTemplate
-                    && function_.takesCallLocation,
-            );
+        loaded.decidingPositions = positionsOf(_observedPositions[]);
+        // The number of a name depends on all that dmd read before it.
+        loaded.dependsOnAllText = _hasNumberedName || !hasObserver;
         foreach (load; _lateLoads) {
             // What a module finds depends on the order only if it imports
             // itself through other modules, which are late ones too.
@@ -245,25 +240,54 @@ package struct Loading {
 
     // A module or a file that dmd does not find in a `__traits(compiles)` or
     // an `is()` is no error of the program, and only this message of dmd
-    // shows that dmd looked for it. The messages are those of one version: with
-    // another one, compare them, and the searches of `Search`, with the source
-    // of dmd.
+    // shows that dmd looked for it. A message that is about a file or an import
+    // and that is not known here can be about such a search, so the check is
+    // then not saved. The messages are those of one version: with another one,
+    // compare them, and the searches of `Search`, with the source of dmd.
     static assert(import("VERSION") == "v2.113.0");
     package void noteGaggedError(
         const(char)* format,
         va_list arguments,
     ) nothrow {
         import core.stdc.stdarg: va_arg, va_copy, va_end;
-        import std.algorithm.searching: startsWith;
+        import std.algorithm.searching: any, canFind, startsWith;
         import std.path: stripExtension;
+
+        // These say that dmd looked for a file.
+        static immutable aboutFiles = ["file", "import", "package", "read mod"];
+        // These do not depend on a file that dmd did not read.
+        static immutable aboutText = [
+            "cannot take address of imported symbol",
+            "%s `%s` import `%s` not found",
+            "`%s` is not defined, perhaps `import",
+            "no property `%s` for type `%s`, perhaps `import",
+            "undefined identifier `%s` in %s `%s`, perhaps add `static import",
+            "%s %s is not accessible here, perhaps add 'static import",
+            "need `-J` switch to import text file",
+            "absolute path is not allowed in import expression",
+            "`%s` is not a valid filename on this platform",
+            "variable `%s` is imported here from: `%s`",
+            "forward reference of import `%s`",
+            "%s `%s` does not bind to one of ancestor packages of module",
+            "static import `%s` cannot have an import bind list",
+            "identifier expected following `import`",
+            "identifier expected following `package`",
+            "declaration expected following attribute, not end of file",
+            "closing `}` of unittest not found before end of file",
+            "matching `}` expected, not end of file",
+            "found end of file instead of initializer",
+            "premature end of file",
+        ];
 
         const message = format.fromC;
         va_list copy;
         va_copy(copy, arguments);
         scope(exit) va_end(copy);
 
-        // `Module.onFileReadError`, after "unable to read module".
-        if (message.startsWith("Expected '%.*s' or '%.*s' in one of")) {
+        // `Module.onFileReadError`. The next message has the name of the file.
+        if (message.startsWith("unable to read module"))
+            ++_numUnreadModules;
+        else if (message.startsWith("Expected '%.*s' or '%.*s' in one of")) {
             const length = va_arg!int(copy);
             const name = va_arg!(const(char)*)(copy)[0 .. length];
             _missingModules ~= name.stripExtension;
@@ -274,9 +298,8 @@ package struct Loading {
                 _isComplete = false;
             else
                 _missingStringImports ~= name;
-        // A file that dmd found and could not read.
-        } else if (message.startsWith("importing package '%s' requires")
-                || message.startsWith("cannot read file `%s`"))
+        } else if (aboutFiles.any!(word => message.canFind(word))
+                && !aboutText.any!(start => message.startsWith(start)))
             _isComplete = false;
     }
 
@@ -351,8 +374,9 @@ package struct Loading {
             reachedRoots.any!(index => rootModules[index].src.dependsOnTime);
         const fileDependsOnTime =
             fileNames.any!(fileName => fileName.textOf.dependsOnTime);
-        if (!_isComplete || !isSilent || !search.matchesDmd || readsUnexplained
-                || rootDependsOnTime || fileDependsOnTime)
+        const areAllNamed = _missingModules.length == _numUnreadModules;
+        if (!_isComplete || !areAllNamed || !isSilent || !search.matchesDmd
+                || readsUnexplained || rootDependsOnTime || fileDependsOnTime)
             return;
 
         LoadedFiles loaded = {
@@ -495,72 +519,32 @@ private struct Search {
 }
 
 
-// Whether `function_` is the function of an instance of a function template.
-private bool isFromTemplate(
-    imported!"dmd.func".FuncDeclaration function_,
-) {
-    // `auto`: dmd gives the instance of a mutable symbol.
-    auto instance = function_.parent
-        ? function_.parent.isTemplateInstance
-        : null;
-    return instance && instance.aliasdecl is function_;
+// Whether this build of dmd says what it takes from a position. A build for an
+// LDC target does (`vendor/ldc-frontend`), and one for a dmd target has the
+// frontend as it is in its package.
+package enum hasObserver =
+    __traits(compiles, imported!"dmd.location".Observer.init);
+
+
+// A byte in the text of a file that dmd read.
+private struct Place {
+    private const(char)[] fileName;
+    private uint offset;
 }
 
 
-// Whether a call of `function_` can have its own location as an argument.
-private bool takesCallLocation(
-    imported!"dmd.func".FuncDeclaration function_,
-) {
-    // `auto`: dmd reads it as mutable.
-    auto type = function_.type.isTypeFunction;
-    // Nothing calls a function whose type has an error.
-    if (type is null)
-        return false;
-    foreach (index; 0 .. type.parameterList.length) {
-        auto parameter = type.parameterList[index];
-        if (parameter.defaultArg && parameter.defaultArg.hasLocation)
-            return true;
+// Where `location` is. What is in the text of a string mixin has the place of
+// the mixin: dmd computes that text from the same declarations and bodies, so
+// it does not change without them.
+private Place placeOf(in imported!"dmd.location".Loc location) {
+    static if (hasObserver) {
+        const origin = location.origin;
+        return Place(origin.filename, origin.fileOffset);
+    } else {
+        import dmd.location: SourceLoc;
+
+        return Place(SourceLoc(location).filename, location.fileOffset);
     }
-    return false;
-}
-
-
-// Whether the default argument `value` depends on where in a file dmd puts it.
-// The text of dmd for it has the tokens of the source.
-private bool hasLocation(imported!"dmd.expression".Expression value) {
-    import std.algorithm.searching: any, canFind;
-
-    static immutable tokens =
-        ["__LINE__", "__FUNCTION__", "__PRETTY_FUNCTION__"];
-    const text = value.toChars.fromC;
-    return tokens.any!(token => text.canFind(token));
-}
-
-
-// Whether `template_` can ask for the position of a symbol.
-private bool asksForPositions(
-    imported!"dmd.dtemplate".TemplateDeclaration template_,
-) {
-    import dmd.location: SourceLoc;
-    import snakebite.frontends.syntax.imports:
-        declarationAsksForPositions, positionTraits;
-    import std.algorithm.searching: any, canFind;
-    import std.string: representation;
-
-    // `auto`: dmd gives the module of a mutable symbol.
-    auto module_ = template_.getModule;
-    const isPossible = positionTraits
-        .any!(trait => module_.src.canFind(trait.representation));
-    if (!isPossible)
-        return false;
-    // The offset in the text of a string mixin is not one in the file.
-    const fileName = module_.srcfile.toString;
-    return SourceLoc(template_.loc).filename != fileName
-        || declarationAsksForPositions(
-            fileName.idup,
-            cast(string) module_.src.idup,
-            template_.loc.fileOffset,
-        );
 }
 
 

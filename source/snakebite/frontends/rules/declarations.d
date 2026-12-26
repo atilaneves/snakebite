@@ -38,7 +38,7 @@ package Meaning moduleDeclaration(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, fullImport, foreachForm, variable,
+                functionLiteral, fullImport, message, foreachForm, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
                 return_, comma, assign, conditional, andAnd, orOr, binary,
                 unary, not, prefixStep, postfixStep, cast_, call, addressOf,
@@ -89,9 +89,9 @@ private Meaning declared(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, fullImport, foreachForm, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                return_, comma, assign, conditional, andAnd, orOr, binary,
+                functionLiteral, fullImport, message, foreachForm, missing,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, return_, comma, assign, conditional, andAnd, orOr, binary,
                 unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
@@ -251,6 +251,9 @@ package bool declareOne(Lookup)(
         }
         case fullImport:
             importInto(elaboration, scope_, node);
+        case message:
+            elaboration.printMessages(scope_, node);
+            return true;
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,

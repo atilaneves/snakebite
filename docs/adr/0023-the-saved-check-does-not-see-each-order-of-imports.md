@@ -38,35 +38,55 @@ other.
 2. After the first part, dmd is done with each module that it loaded. A body
    can then change the result for an imported module only if it makes dmd load
    a module. If such a module belongs to a group of modules that import each
-   other, the body that made dmd load it is in the hash too.
+   other, the body that made dmd load it is in the hash too, with its position.
 3. The record holds the names of the files that dmd read. If the fused
    frontend finds in its own work that the program imports a module that is not
    one of them, dmd checks the program again before the fused frontend goes on.
-   This is also so for an import in a template instance or in a function body
-   that nothing uses, because dmd reads each module that it finds there.
-4. The position of a declaration is a part of the hash when a value can depend
-   on it: a line number or the name of a function in the text, a mixin, a
-   function literal, a class with no name, or a static constructor or
-   destructor. The last three have their line in the name that dmd gives them.
-   A function body that is in the hash is there with its position when it has
-   one of these things, or when it is there because of point 2.
-   dmd also numbers some things while it reads the text, with one counter for
-   all files: a class with no name, an invariant, a parameter of a function
-   literal with no type, and a bit field with no name. The hash has a mark for
-   each one in a function body, so an edit that adds or removes one makes a
-   slow run.
-   A default argument can have the line of the call, and the text of the call
-   does not show it. dmd says which calls and instances for the declarations
-   have such an argument. One in a function body puts the body in the hash. For
-   one in another place, or when the place is not known, the hash is that of
-   the full text. This is also so when something asks dmd for the position of a
-   symbol.
-   Without a mixin, the name of the file and the name of the module do not
-   depend on an edit of another declaration.
+   This is so for each import that the fused frontend comes to: one in a
+   template instance, in the taken branch of a `static if` or a `version`, in
+   the text of a string mixin, or in a function body that nothing uses.
+4. The position of the text decides when the analysis takes a value from it: a
+   line number, the location of a symbol, or a name that dmd makes from a line
+   or a counter. A search in the text for what does this cannot be complete,
+   because an imported module can take the position of a declaration of the
+   program, also from a string that it makes. So dmd itself says it. A patch of
+   the dmd source reports each time that a position becomes a value.
+   This is complete for three reasons:
+   - dmd holds a position as a number that only one module of dmd can read. In
+     that module, each way from the number to a file name, a line or a column
+     reports. The exceptions are few and each one names its reason: the text of
+     an error message, debug information, the choice of the declaration that a
+     documentation comment is for, and the making of the names below.
+   - A name that has a line, a column or a counter in it can decide only when
+     the program gets it as text, or when the program has the same name. Both
+     report.
+   - Something in a string mixin has the position of the mixin in the file.
+   The first part of the analysis is a computation. Until it takes a position,
+   it does the same with the same text at other positions, so it comes to the
+   same first position, or to none.
+   When nothing reported a position, the text can move and the record holds.
+   When the position was in a function body, the record has that body with its
+   position. When it was in another place, the record has the position of all
+   that is not in a function body. When it was a name with a counter, the
+   record has the full text, because the counter counts in all files.
+   A frontend with no patch reports nothing, so its record always has the full
+   text.
 5. A program for which dmd prints something at compile time, such as the text
-   of a `pragma(msg)`, has no record. dmd runs each time and prints it.
-6. When it is not known if the record would say all that decided the check,
-   there is no record.
+   of a `pragma(msg)`, has no record. dmd runs each time and prints it. An edit
+   of a function body can add such a message while the record holds. The fused
+   frontend then finds the message in its own work, and dmd analyses the
+   program one time to print it.
+6. The record does not hold the instances of the templates of imported modules,
+   and a new instance does not end it. An instance is in full the work of the
+   fused frontend: when it makes one, it analyses each declaration and each
+   function body in it, used or not, as dmd does. It rejects the program for an
+   error in one, and it stops at a thing that it does not have yet. It never
+   passes over a part of an instance.
+7. When it is not known if the record would say all that decided the check,
+   there is no record. An error message of dmd about a file or an import that
+   has no known meaning is such a case.
+8. The record has a checksum of all of it. When the checksum is wrong, there is
+   no record.
 
 ## The accepted difference from dmd
 
@@ -97,6 +117,14 @@ does not reject the program, and dmd does.
   declarations in its tests.
 - The position of each declaration, for each program. Rejected: an edit that
   adds a line to a unit test then makes a slow run.
+- A search in the text of the root modules for what can take a position, such
+  as a line number, a mixin or a function literal. Rejected: it is not
+  complete, because an imported module can take the position of a symbol of the
+  program. It also makes slow runs with no reason, because most mixins and
+  function literals do not give their position to a value.
+- The set of instances of imported templates that dmd made at the check, with a
+  new check for each new instance. Rejected: the fused frontend analyses the
+  new instance itself, so dmd would do the same work a second time.
 - The bodies that the text of the declarations can reach by name. Rejected: a
   template of a library can find a function of the program by reflection, with
   no name in the text of the program.
@@ -112,7 +140,13 @@ does not reject the program, and dmd does.
   such modules.
 - A change of a declaration in a root module makes one slow run, also when the
   program stays valid. A change of a function body does not, unless dmd noted
-  that body, its imports change, or it moves a declaration whose position is in
-  the hash.
+  that body, its imports change, or it moves something and the record has the
+  positions.
+- A program that takes a position at compile time outside a function body, such
+  as an `enum` with the value of a call that has its line as a default
+  argument, makes a slow run after each edit that adds or removes a line. A
+  call in a function body that runs only at run time does not do this.
+- An update of dmd must apply the patch again. The list of exceptions in the
+  patch must then be compared with the new source.
 - A new build of `sb` makes a new record (ADR-0020), which removes a wrong
   result of this kind. A change of a flag or of an imported file does too.

@@ -27,14 +27,15 @@ package struct RecordedRoot {
     public ImportText.Digest digest;
     // The function bodies in the digest.
     public const(ImportText.DecidingBody)[] bodies;
-    // Whether the digest is that of the full text.
-    public bool isOfFullText;
+    // What the digest is of besides the bodies.
+    public ImportText.Extent extent;
 }
 
 
-// What the record on disk says. Its bytes are a header, then the fixed part of
-// each root module, the stamps of the paths, the function bodies, the
-// offset after each text, and the texts: the settings and the paths.
+// What the record on disk says. Its bytes are a digest of the other ones, a
+// header, the fixed part of each root module, the stamps of the paths, the
+// function bodies, the offset after each text, and the texts: the settings and
+// the paths.
 package struct CheckRecord {
     import snakebite.image.record: FileStamp;
     import std.typecons: Nullable;
@@ -61,8 +62,15 @@ package struct CheckRecord {
         private FileStamp _stamp;
         private ImportText.Digest _digest;
         private uint _numBodies;
-        private uint _isOfFullText;
+        private ImportText.Extent _extent;
     }
+
+    // It finds a byte that the disk or another program changed. It is not a
+    // digest that is hard to imitate: that would be the main cost of a check
+    // that holds.
+    private enum wordBits = 64;
+    private alias Checksum = imported!"std.digest.murmurhash".MurmurHash3!(
+        128, wordBits);
 
     // Stands for no stamp: a file system gives no file the inode 0.
     private enum noStamp = FileStamp.init;
@@ -74,6 +82,7 @@ package struct CheckRecord {
         import std.algorithm.iteration: joiner, map;
         import std.array: Appender, array;
         import std.conv: to;
+        import std.digest: digest;
 
         const paths = readFiles ~ otherPaths;
         Appender!(char[]) texts;
@@ -91,7 +100,7 @@ package struct CheckRecord {
                 root.stamp.get(noStamp),
                 root.digest,
                 root.bodies.length.to!uint,
-                root.isOfFullText,
+                root.extent,
             ))
             .array;
         const bodies = roots.map!(root => root.bodies).joiner.array;
@@ -102,12 +111,13 @@ package struct CheckRecord {
             otherPaths.length,
             bodies.length,
         )];
-        return bytesOf(header)
+        const parts = bytesOf(header)
             ~ bytesOf(fixedRoots)
             ~ bytesOf(stamps)
             ~ bytesOf(bodies)
             ~ bytesOf(ends)
             ~ bytesOf(texts[]);
+        return digest!Checksum(parts) ~ parts;
     }
 
     // @trusted: the values have no pointers and no padding, and a reader of
@@ -124,12 +134,20 @@ package struct CheckRecord {
         import std.algorithm.iteration: map, sum;
         import std.algorithm.sorting: isSorted;
         import std.array: array;
+        import std.digest: digest, DigestType;
         import std.range: iota, zip;
         import std.typecons: nullable;
         import snakebite.frontends.syntax.imports: ImportText;
 
+        const none = Nullable!CheckRecord.init;
+        enum checksumSize = DigestType!Checksum.sizeof;
+        const isChanged = contents.length < checksumSize
+            || contents[0 .. checksumSize]
+                != digest!Checksum(contents[checksumSize .. $]);
+        if (isChanged)
+            return none;
         // `auto`: each part is taken from its start.
-        auto rest = contents;
+        auto rest = contents[checksumSize .. $];
         bool isShort;
         const(T)[] take(T)(in ulong numValues) {
             // The size does not overflow after this.
@@ -141,7 +159,6 @@ package struct CheckRecord {
             return cast(const(T)[]) rest[0 .. size];
         }
 
-        const none = Nullable!CheckRecord.init;
         enum numHeaders = 1;
         const headers = take!Header(numHeaders);
         if (isShort)
@@ -186,7 +203,7 @@ package struct CheckRecord {
                 stampOf(root._stamp),
                 root._digest,
                 bodies[numDone .. end],
-                root._isOfFullText != 0,
+                root._extent,
             );
             numDone = end;
         }

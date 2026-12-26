@@ -83,11 +83,19 @@ public struct SavedCheck {
         import std.algorithm.iteration: map;
         import std.range: assumeSorted;
 
-        const isChecked = _isCheckedByDmd || _checkedFiles
+        const isRead = _checkedFiles
             .map!(file => file.path)
             .assumeSorted
             .contains(fileName);
-        if (!isChecked)
+        if (!isRead)
+            ensureOutput;
+    }
+
+    // As `ensure`, for a program for which dmd prints something, such as the
+    // text of a `pragma(msg)` in a function body that an edit changed. dmd
+    // printed nothing at the check of a record, so then no record is enough.
+    public void ensureOutput() {
+        if (!_isCheckedByDmd)
             check;
     }
 
@@ -179,7 +187,7 @@ public struct SavedCheck {
             auto root = decidingPartOf(index, text.get, loaded);
             if (fileName !in _sources.sourceOverrides)
                 root.stamp = FileStamp.of(fileName);
-            root.digest = digestOf(text.get, root);
+            root.digest = text.get.digestOf(root.extent, root.bodies);
             roots ~= root;
         }
         return roots.nullable;
@@ -193,34 +201,34 @@ public struct SavedCheck {
         in LoadedFiles loaded,
     ) @safe {
         import snakebite.frontend.loaded: RootPosition;
-        import std.algorithm.iteration: filter, map;
+        import std.algorithm.iteration: filter, map, uniq;
         import std.algorithm.searching: all;
+        import std.algorithm.sorting: sort;
         import std.array: array;
 
         uint[] offsetsIn(in RootPosition[] positions) {
             return positions
                 .filter!(position => position.root == index)
                 .map!(position => cast(uint) position.offset)
+                .array
+                .sort
+                .uniq
                 .array;
         }
         const located = offsetsIn(loaded.decidingPositions);
-        // A position is in the digest only with the function body around it.
+        // The position of a function body is in the digest with the body. For
+        // any other one, the digest has all of them.
         const areInBodies = located.all!(offset => text.isInBody(offset));
-        if (loaded.dependsOnAllText || !areInBodies)
-            return RecordedRoot(isOfFullText: true);
+        const outside = areInBodies
+            ? ImportText.Extent.declarations
+            : ImportText.Extent.positions;
         const statements = offsetsIn(loaded.decidingStatements);
         return RecordedRoot(
             bodies: text.decidingBodies(statements, located),
+            extent: loaded.dependsOnAllText
+                ? ImportText.Extent.everything
+                : outside,
         );
-    }
-
-    private static ImportText.Digest digestOf(
-        in ImportText text,
-        in RecordedRoot part,
-    ) @safe nothrow pure {
-        return part.isOfFullText
-            ? text.digestOfSource
-            : text.digestOf(part.bodies);
     }
 
     // The text of the root module with the index `index`, or null when it
@@ -269,7 +277,8 @@ public struct SavedCheck {
         if (!file.stamp.isNull && isUnchanged(file))
             return true;
         const text = readRoot(index);
-        return !text.isNull && digestOf(text.get, recorded) == recorded.digest;
+        return !text.isNull && recorded.digest
+            == text.get.digestOf(recorded.extent, recorded.bodies);
     }
 
     // Whether dmd finds at the path what the record says. A root module can

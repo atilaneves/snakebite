@@ -1,0 +1,492 @@
+What the saved check of snakebite (ADR-0023) asks of the dmd frontend: which
+values the analysis takes from the position of something in a source file, or
+from the counter that the frontend uses for names. `Observer` in
+`dmd/location.d` says how. The analysis gives the same result with it and
+without it.
+
+Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
+
+--- a/dmd/dsymbolsem.d
++++ b/dmd/dsymbolsem.d
+@@ -7427,6 +7427,7 @@
+ 
+ void adjustLocForMixin(const(char)[] input, Loc loc, ref BaseLoc baseLoc, ref Output mixinOut)
+ {
++    baseLoc.mixinLoc = loc;
+     if (mixinOut.doOutput)
+     {
+         const lines = mixinOut.bufferLines;
+@@ -7436,7 +7437,8 @@
+         return;
+     }
+ 
+-    SourceLoc sl = SourceLoc(loc);
++    // Each location in the text is observed as the one of the mixin.
++    SourceLoc sl = SourceLoc.forMessage(loc);
+     if (sl.filename.length == 0)
+     {
+         // Rare case of compiler-generated mixin exp, e.g. __xtoHash
+--- a/dmd/errors.d
++++ b/dmd/errors.d
+@@ -465,7 +465,7 @@
+  */
+ private extern(C++) void vreportDiagnostic(Loc loc, const(char)* format, va_list ap, ErrorKind kind, const(char)* p1 = null, const(char)* p2 = null)
+ {
+-    return vreportDiagnostic(loc.SourceLoc, format, ap, kind, p1, p2);
++    return vreportDiagnostic(SourceLoc.forMessage(loc), format, ap, kind, p1, p2);
+ }
+ 
+ /// ditto
+@@ -593,7 +593,7 @@
+  */
+ private extern(C++) void vsupplementalDiagnostic(Loc loc, const(char)* format, va_list ap, ErrorKind kind)
+ {
+-    return vsupplementalDiagnostic(loc.SourceLoc, format, ap, kind);
++    return vsupplementalDiagnostic(SourceLoc.forMessage(loc), format, ap, kind);
+ }
+ 
+ /// ditto
+--- a/dmd/expression.d
++++ b/dmd/expression.d
+@@ -933,6 +933,7 @@
+     {
+         super(loc, EXP.string_);
+         this.string = cast(char*)string.ptr; // note that this.string should be const
++        Observer.text(cast(const(char)[]) string);
+         this.len = string.length;
+         this.sz = 1;                    // work around LDC bug #1286
+     }
+@@ -941,6 +942,8 @@
+     {
+         super(loc, EXP.string_);
+         this.string = cast(char*)string.ptr; // note that this.string should be const
++        if (sz == 1)
++            Observer.text((cast(const(char)*) string.ptr)[0 .. len]);
+         this.len = len;
+         this.sz = sz;
+         this.postfix = postfix;
+--- a/dmd/identifier.d
++++ b/dmd/identifier.d
+@@ -35,6 +35,11 @@
+ 
+     private const char[] name;
+ 
++    // The frontend made the name from a position or from a number.
++    private bool isMade;
++    // The name came from a text: a source file, or a string of the program.
++    private bool isUsed;
++
+ nothrow:
+ 
+     /// Construct an identifier from the given name.
+@@ -160,7 +165,7 @@
+      */
+     extern(D) static Identifier generateId(const(char)[] prefix)
+     {
+-        return generateId(prefix, newSuffix, false);
++        return numbered(generateId(prefix, newSuffix, false));
+     }
+ 
+     /**
+@@ -172,7 +177,7 @@
+      */
+     extern(D) static Identifier generateAnonymousId(const(char)[] name)
+     {
+-        return generateId("__anon" ~ name, newSuffix, true);
++        return numbered(generateId("__anon" ~ name, newSuffix, true));
+     }
+ 
+     /**
+@@ -207,7 +212,7 @@
+         OutBuffer buf;
+         buf.write(prefix);
+         buf.print(suffix);
+-        return idPool(buf[], isAnonymous);
++        return lookUp(buf[], isAnonymous);
+     }
+ 
+     /***************************************
+@@ -229,7 +234,7 @@
+     extern (D) static Identifier generateIdWithLoc(string prefix, Loc loc, const void* parent = null)
+     {
+         // generate `<prefix>_L<line>_C<col>`
+-        auto sl = SourceLoc(loc);
++        auto sl = SourceLoc.forMessage(loc);
+         OutBuffer idBuf;
+         idBuf.writestring(prefix);
+         idBuf.writestring("_L");
+@@ -282,7 +287,24 @@
+                 counters[key] = 1;
+         }
+ 
+-        return idPool(idBuf[]);
++        Observer.locatedName(loc, sl.line, sl.column);
++        return made(lookUp(idBuf[], false));
++    }
++
++    extern (D) private static Identifier numbered(Identifier id)
++    {
++        Observer.numberedName(id.name);
++        return made(id);
++    }
++
++    // Notes that the frontend made `id` from a position or from a number.
++    extern (D) private static Identifier made(Identifier id)
++    {
++        // The program had the name before.
++        if (id.isUsed && !id.isMade)
++            Observer.text(id.name);
++        id.isMade = true;
++        return id;
+     }
+ 
+     /********************************************
+@@ -295,6 +317,15 @@
+ 
+     extern (D) static Identifier idPool(scope const(char)[] s, bool isAnonymous = false)
+     {
++        auto id = lookUp(s, isAnonymous);
++        if (id.isMade)
++            Observer.text(id.name);
++        id.isUsed = true;
++        return id;
++    }
++
++    extern (D) private static Identifier lookUp(scope const(char)[] s, bool isAnonymous)
++    {
+         auto sv = stringtable.update(s);
+         auto id = sv.value;
+         if (!id)
+--- a/dmd/lexer.d
++++ b/dmd/lexer.d
+@@ -738,7 +738,7 @@
+                     if (doDocComment && t.ptr[2] == '*' && p - 4 != t.ptr)
+                     {
+                         // if /** but not /**/
+-                        getDocComment(t, lastLine == startLoc.linnum, startLoc.linnum - lastDocLine > 1);
++                        getDocComment(t, lastLine == startLoc.unobservedLinnum, startLoc.unobservedLinnum - lastDocLine > 1);
+                         lastDocLine = linnum;
+                     }
+                     continue;
+@@ -766,7 +766,7 @@
+                             }
+                             if (doDocComment && t.ptr[2] == '/')
+                             {
+-                                getDocComment(t, lastLine == startLoc.linnum, startLoc.linnum - lastDocLine > 1);
++                                getDocComment(t, lastLine == startLoc.unobservedLinnum, startLoc.unobservedLinnum - lastDocLine > 1);
+                                 lastDocLine = linnum;
+                             }
+                             //p = end;
+@@ -798,7 +798,7 @@
+                     }
+                     if (doDocComment && t.ptr[2] == '/')
+                     {
+-                        getDocComment(t, lastLine == startLoc.linnum, startLoc.linnum - lastDocLine > 1);
++                        getDocComment(t, lastLine == startLoc.unobservedLinnum, startLoc.unobservedLinnum - lastDocLine > 1);
+                         lastDocLine = linnum;
+                     }
+                     p++;
+@@ -870,7 +870,7 @@
+                         if (doDocComment && t.ptr[2] == '+' && p - 4 != t.ptr)
+                         {
+                             // if /++ but not /++/
+-                            getDocComment(t, lastLine == startLoc.linnum, startLoc.linnum - lastDocLine > 1);
++                            getDocComment(t, lastLine == startLoc.unobservedLinnum, startLoc.unobservedLinnum - lastDocLine > 1);
+                             lastDocLine = linnum;
+                         }
+                         continue;
+--- a/dmd/location.d
++++ b/dmd/location.d
+@@ -78,6 +78,36 @@
+         return result;
+     }
+ 
++    /// The place of this location in the text of a file that was read: for a location in the
++    /// text of a string mixin, it is the place of the mixin.
++    Origin origin() const @nogc
++    {
++        uint index = this.index;
++        while (true)
++        {
++            if (index == 0 || locFileTable.length == 0)
++                return Origin.init;
++            const base = locFileTable[fileTableIndex(index)];
++            if (base.mixinLoc.index == 0)
++                return Origin(base.filename, index - base.startIndex);
++            index = base.mixinLoc.index;
++        }
++    }
++
++    /// ditto
++    static struct Origin
++    {
++        const(char)[] filename;
++        uint fileOffset;
++    }
++
++    /// The line for a use that gives the program no value: the end of a scope in debug info, or
++    /// the choice of the declaration that a documentation comment is for
++    uint unobservedLinnum() const @nogc
++    {
++        return SourceLoc.forMessage(this).line;
++    }
++
+     /// utf8 code unit index relative to start of line, starting from 1
+     extern (C++) uint charnum() const @nogc @safe
+     {
+@@ -108,6 +138,9 @@
+             return null;
+ 
+         const i = fileTableIndex(this.index);
++        // Without these two, the name depends on the file only.
++        if (locFileTable[i].substitutions.length > 0 || locFileTable[i].mixinLoc.index != 0)
++            Observer.position(this);
+         if (locFileTable[i].substitutions.length > 0)
+         {
+             const si = locFileTable[i].getSubstitutionIndex(this.index - locFileTable[i].startIndex);
+@@ -123,12 +156,14 @@
+         bool showColumns = Loc.showColumns,
+         MessageStyle messageStyle = Loc.messageStyle) const nothrow
+     {
+-        return SourceLoc(this).toChars(showColumns, messageStyle);
++        // For messages only
++        return SourceLoc.forMessage(this).toChars(showColumns, messageStyle);
+     }
+ 
+     /// Returns: byte offset into source file
+     uint fileOffset() const
+     {
++        Observer.position(this);
+         const i = fileTableIndex(this.index);
+         return this.index - locFileTable[i].startIndex;
+     }
+@@ -148,8 +183,9 @@
+      */
+     extern (C++) bool equals(Loc loc) const
+     {
+-        SourceLoc lhs = SourceLoc(this);
+-        SourceLoc rhs = SourceLoc(loc);
++        // For messages only
++        SourceLoc lhs = SourceLoc.forMessage(this);
++        SourceLoc rhs = SourceLoc.forMessage(loc);
+         return (!showColumns || lhs.column == rhs.column) &&
+                lhs.line == rhs.line &&
+                FileName.equals(lhs.filename, rhs.filename);
+@@ -262,11 +298,19 @@
+ 
+     this(Loc loc) nothrow @nogc @trusted
+     {
++        Observer.position(loc);
++        this = forMessage(loc);
++    }
++
++    /// As the constructor, for a use that gives the program no value: a message, or a name that
++    /// `Observer` sees when the program gets it.
++    static SourceLoc forMessage(Loc loc) nothrow @nogc @trusted
++    {
+         if (loc.index == 0 || locFileTable.length == 0)
+-            return;
++            return SourceLoc.init;
+ 
+         const i = fileTableIndex(loc.index);
+-        this = locFileTable[i].getSourceLoc(loc.index - locFileTable[i].startIndex);
++        return locFileTable[i].getSourceLoc(loc.index - locFileTable[i].startIndex);
+     }
+ 
+     extern (C++) const(char)* toChars(
+@@ -285,6 +329,54 @@
+ 
+ }
+ 
++/**
++ * Gets each value that the analysis takes from the place of something in a source file, or from
++ * the order in which the parser reads the files. A program whose analysis takes no such value is
++ * analysed the same way when its text moves.
++ *
++ * There are two ways from a place to a value. A `Loc` gives its position only through its members
++ * and through `SourceLoc`, because its index is private. A name that the frontend makes from a
++ * position or from a counter becomes a value only as the text of a `StringExp`, or when the
++ * program has the same name.
++ */
++struct Observer
++{
++nothrow:
++    /// The analysis read the position of a location.
++    __gshared void function(Loc) nothrow @nogc onPosition;
++    /// The frontend made a name from the location, which has this line and this column.
++    __gshared void function(Loc, uint, uint) nothrow onLocatedName;
++    /// The frontend made this name, which ends with a number of its counter.
++    __gshared void function(const(char)[]) nothrow onNumberedName;
++    /// The program got a text of one byte per character, or it has a name that the frontend also
++    /// made.
++    __gshared void function(const(char)[]) nothrow onText;
++
++    static void position(Loc loc) @nogc @trusted
++    {
++        if (onPosition !is null)
++            onPosition(loc);
++    }
++
++    static void locatedName(Loc loc, uint line, uint column)
++    {
++        if (onLocatedName !is null)
++            onLocatedName(loc, line, column);
++    }
++
++    static void numberedName(const(char)[] name)
++    {
++        if (onNumberedName !is null)
++            onNumberedName(name);
++    }
++
++    static void text(const(char)[] value)
++    {
++        if (onText !is null)
++            onText(value);
++    }
++}
++
+ /// Given the `index` of a `Loc`, find the index in `locFileTable` of the corresponding `BaseLoc`
+ private size_t fileTableIndex(uint index) nothrow @nogc
+ {
+@@ -370,6 +462,7 @@
+     int startLine = 1; /// Line number at index 0
+     uint[] lines; /// For each line, the file offset at which it starts. At index 0 there's always a 0 entry.
+     BaseLoc[] substitutions; /// Substitutions from #line / #file directives
++    Loc mixinLoc; /// For the text of a string mixin: the location of the mixin
+ 
+     /// Cache for the last line lookup
+     private size_t lastLineIndex = 0;
+--- a/dmd/semantic3.d
++++ b/dmd/semantic3.d
+@@ -334,7 +334,7 @@
+             auto ss = new ScopeDsymbol(funcdecl.loc, null);
+             // find enclosing scope symbol, might skip symbol-less CTFE and/or FuncExp scopes
+             ss.parent = sc.inner().scopesym;
+-            ss.endlinnum = funcdecl.endloc.linnum;
++            ss.endlinnum = funcdecl.endloc.unobservedLinnum;
+             Scope* sc2 = sc.push(ss);
+             sc2.func = funcdecl;
+             sc2.parent = funcdecl;
+@@ -570,10 +570,10 @@
+                 /* https://issues.dlang.org/show_bug.cgi?id=3657
+                  * Set the correct end line number for fensure scope.
+                  */
+-                uint fensure_endlin = funcdecl.endloc.linnum;
++                uint fensure_endlin = funcdecl.endloc.unobservedLinnum;
+                 if (funcdecl.fensure)
+                     if (auto s = funcdecl.fensure.isScopeStatement())
+-                        fensure_endlin = s.endloc.linnum;
++                        fensure_endlin = s.endloc.unobservedLinnum;
+ 
+                 if ((needEnsure && global.params.useOut == CHECKENABLE.on) || fpostinv)
+                 {
+@@ -591,7 +591,7 @@
+             {
+                 auto sym = new ScopeDsymbol(funcdecl.loc, null);
+                 sym.parent = sc2.scopesym;
+-                sym.endlinnum = funcdecl.endloc.linnum;
++                sym.endlinnum = funcdecl.endloc.unobservedLinnum;
+                 sc2 = sc2.push(sym);
+ 
+                 auto ad2 = funcdecl.isMemberLocal();
+@@ -1047,7 +1047,7 @@
+                  */
+                 auto sym = new ScopeDsymbol(funcdecl.loc, null);
+                 sym.parent = sc2.scopesym;
+-                sym.endlinnum = funcdecl.endloc.linnum;
++                sym.endlinnum = funcdecl.endloc.unobservedLinnum;
+                 sc2 = sc2.push(sym);
+                 sc2.contract = Contract.require;
+ 
+--- a/dmd/statementsem.d
++++ b/dmd/statementsem.d
+@@ -494,7 +494,7 @@
+ 
+         ScopeDsymbol sym = new ScopeDsymbol();
+         sym.parent = sc.scopesym;
+-        sym.endlinnum = ss.endloc.linnum;
++        sym.endlinnum = ss.endloc.unobservedLinnum;
+         sc = sc.push(sym);
+ 
+         Statements* a = ss.statement.flatten(sc);
+@@ -649,7 +649,7 @@
+ 
+         auto sym = new ScopeDsymbol();
+         sym.parent = sc.scopesym;
+-        sym.endlinnum = fs.endloc.linnum;
++        sym.endlinnum = fs.endloc.unobservedLinnum;
+         sc = sc.push(sym);
+         sc.inLoop = true;
+ 
+@@ -750,7 +750,7 @@
+             // https://issues.dlang.org/show_bug.cgi?id=14653
+             // Extend the life of rvalue aggregate till the end of foreach.
+             vinit = copyToTemp(STC.rvalue, "__aggr", fs.aggr);
+-            vinit.endlinnum = fs.endloc.linnum;
++            vinit.endlinnum = fs.endloc.unobservedLinnum;
+             vinit.dsymbolSemantic(sc);
+             fs.aggr = new VarExp(fs.aggr.loc, vinit);
+         }
+@@ -862,7 +862,7 @@
+ 
+         auto sym = new ScopeDsymbol();
+         sym.parent = sc.scopesym;
+-        sym.endlinnum = fs.endloc.linnum;
++        sym.endlinnum = fs.endloc.unobservedLinnum;
+         auto sc2 = sc.push(sym);
+         sc2.inLoop = true;
+ 
+@@ -1650,7 +1650,7 @@
+ 
+         auto sym = new ScopeDsymbol();
+         sym.parent = sc.scopesym;
+-        sym.endlinnum = ifs.endloc.linnum;
++        sym.endlinnum = ifs.endloc.unobservedLinnum;
+         Scope* scd = sc.push(sym);
+         if (ifs.param)
+         {
+@@ -3230,7 +3230,7 @@
+         {
+             sym = new WithScopeSymbol(ws);
+             sym.parent = sc.scopesym;
+-            sym.endlinnum = ws.endloc.linnum;
++            sym.endlinnum = ws.endloc.unobservedLinnum;
+         }
+         else if (auto et = ws.exp.isTypeExp())
+         {
+@@ -3242,7 +3242,7 @@
+             }
+             sym = new WithScopeSymbol(ws);
+             sym.parent = sc.scopesym;
+-            sym.endlinnum = ws.endloc.linnum;
++            sym.endlinnum = ws.endloc.unobservedLinnum;
+         }
+         else if (ws.prm)
+         {
+@@ -3295,7 +3295,7 @@
+ 
+                 sym = new WithScopeSymbol(ws);
+                 sym.parent = sc.scopesym;
+-                sym.endlinnum = ws.endloc.linnum;
++                sym.endlinnum = ws.endloc.unobservedLinnum;
+             }
+             else if (t.ty == Tstruct)
+             {
+@@ -3327,14 +3327,14 @@
+                 // Need to set the scope to make use of resolveAliasThis
+                 sym.setScope(sc);
+                 sym.parent = sc.scopesym;
+-                sym.endlinnum = ws.endloc.linnum;
++                sym.endlinnum = ws.endloc.unobservedLinnum;
+             }
+             else if (auto tenum = texp.isTypeEnum())
+             {
+                 ws.exp = new TypeExp(ws.exp.loc, tenum);
+                 sym = new WithScopeSymbol(ws);
+                 sym.parent = sc.scopesym;
+-                sym.endlinnum = ws.endloc.linnum;
++                sym.endlinnum = ws.endloc.unobservedLinnum;
+             }
+             else
+             {
