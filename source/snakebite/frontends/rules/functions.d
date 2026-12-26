@@ -238,6 +238,7 @@ private bool holdsAddress(Lookup)(
 
 // The parameter at `node`, with no place yet, or null when it has no valid
 // type.
+pragma(inline, true)
 private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,

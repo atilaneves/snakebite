@@ -563,6 +563,26 @@ private struct PassedOwners {
     // Whether another parameter gets the address of the argument of a `ref`
     // parameter.
     private bool hasSliceOfCaller;
+    private bool _hasReference;
+
+    @safe @nogc nothrow pure:
+
+    // The argument of a `ref` parameter is `value`.
+    private void addReference(in Value value) {
+        const isSame = !_hasReference || byReference == value.owner;
+        byReference = isSame ? value.owner : Owner.unknown;
+        _hasReference = true;
+        isAnyOwn = isAnyOwn || value.owner != Owner.other
+            || value.points != Owner.other;
+    }
+
+    // The argument of another parameter is `value`, or a slice of it.
+    private void addValue(in Value value, in bool isSlice) {
+        const isOwn = isSlice && value.owner != Owner.other;
+        isAnyOwn = isAnyOwn || isOwn || value.points != Owner.other;
+        hasSliceOfCaller = hasSliceOfCaller || value.points == Owner.caller
+            || (isOwn && value.owner == Owner.caller);
+    }
 }
 
 
@@ -577,28 +597,20 @@ private PassedOwners passArguments(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     PassedOwners owners;
-    bool isFirst = true;
     foreach (i, parameter; elaboration.parametersOf(function_)) {
         const type = withActual(*elaboration, parameter.type, actual);
         const place = firstCalled + cast(uint) i;
         const argument = elaboration.callArguments[place];
-        // An array becomes a slice of itself for a parameter that is a slice.
-        const isOwn = argument.value.owner != Owner.other
-            && (parameter.isRef || (argument.value.type != type
+        if (parameter.isRef)
+            owners.addReference(argument.value);
+        else if (argument.value.owner != Owner.other
+                || argument.value.points != Owner.other) {
+            // An array becomes a slice of itself for a parameter that is a
+            // slice.
+            const isSlice = argument.value.type != type
                 && elaboration.kindOf(argument.value.type)
-                    == TypeTable.Kind.staticArray));
-        owners.isAnyOwn = owners.isAnyOwn || isOwn
-            || argument.value.points != Owner.other;
-        if (parameter.isRef) {
-            const isSame = isFirst
-                || owners.byReference == argument.value.owner;
-            owners.byReference =
-                isSame ? argument.value.owner : Owner.unknown;
-            isFirst = false;
-        } else {
-            const isOfCaller = argument.value.points == Owner.caller
-                || (isOwn && argument.value.owner == Owner.caller);
-            owners.hasSliceOfCaller = owners.hasSliceOfCaller || isOfCaller;
+                    == TypeTable.Kind.staticArray;
+            owners.addValue(argument.value, isSlice);
         }
         const value = passed(reading, argument, type, parameter.isRef);
         if (reading.isInvalid)
