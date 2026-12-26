@@ -8,7 +8,8 @@ import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.syntax.column: Column;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, ModuleIndex;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, ModuleIndex, Number;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 
 
@@ -29,11 +30,16 @@ package struct ImportedModules {
         known,
     }
 
+    private alias Place = Number!"imported module";
+
     private State _state;
-    // In the order of the first search.
-    private Column!ModuleIndex _modules;
-    // The value of each key is the key.
-    private NumberTable!(ModuleIndex, ModuleIndex) _isHere;
+    private Column!(ModuleIndex, Place) _modules;
+    private NumberTable!(ModuleIndex, Place) _placeOf;
+    // The modules before this place are there whatever the conditions of the
+    // `static if` around some imports are.
+    private Place _firstConditional;
+    // The modules that have an import in a `static if` that counts here.
+    private Column!ModuleIndex _withConditionalImport;
     // Whether one of the modules can declare names that nothing here has.
     package bool haveHiddenNames;
 
@@ -44,16 +50,9 @@ package struct ImportedModules {
     private NumberTable!(ModulePath, ModulePath) _packagePaths;
     private bool _arePathsKnown;
 
-    private bool add(in ModuleIndex module_) @safe nothrow pure {
-        if (has(module_))
-            return false;
-        _isHere.add(module_, module_);
-        _modules.put(module_);
-        return true;
-    }
-
-    private bool has(in ModuleIndex module_) const @safe @nogc nothrow pure {
-        return !_isHere.find(module_).isNone;
+    private void add(in ModuleIndex module_) @safe nothrow pure {
+        if (_placeOf.find(module_).isNone)
+            _placeOf.add(module_, _modules.put(module_));
     }
 }
 
@@ -79,19 +78,61 @@ package ImportedModules* importedModulesOf(Lookup)(
     }
     if (!onlyPublic && elaboration.objectModule != scope_.module_)
         result.add(elaboration.objectModule);
+    // The lists get more modules while the loops go over them.
+    alias Place = ImportedModules.Place;
     addImports(elaboration, scope_, onlyPublic, *result);
-    // The list gets more modules while the loop goes over it.
-    for (uint i = 0; i != result._modules.length; ++i) {
-        const each = elaboration.scopeOf(result._modules[i]);
-        result.haveHiddenNames = result.haveHiddenNames || each.hasHiddenNames;
-        addImports(elaboration, each, OnlyPublic.yes, *result);
+    for (uint i = 0; i != result._modules.length; ++i)
+        addImports(
+            elaboration,
+            elaboration.scopeOf(result._modules[Place(i)]),
+            OnlyPublic.yes,
+            *result,
+        );
+    result._firstConditional = result._modules.next;
+    for (uint i = 0; i != result._withConditionalImport.length; ++i) {
+        const module_ = result._withConditionalImport[i];
+        const isOwn = module_ == scope_.module_;
+        addConditionalImports(
+            elaboration,
+            elaboration.scopeOf(module_),
+            isOwn ? onlyPublic : OnlyPublic.yes,
+            *result,
+        );
     }
+    foreach (module_; result._modules.items)
+        result.haveHiddenNames = result.haveHiddenNames
+            || elaboration.scopeOf(module_).hasHiddenNames;
     result._state = ImportedModules.State.known;
     return result;
 }
 
 
+// Adds the modules that the open imports in no `static if` name.
 private void addImports(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in OnlyPublic onlyPublic,
+    ref ImportedModules modules,
+) {
+    // `auto`: an import can change it.
+    auto hasConditional = false;
+    foreach (index; scope_.importIndices) {
+        const import_ = scope_.import_(index);
+        if (import_.isLocal || (onlyPublic && !import_.isPublic))
+            continue;
+        if (!import_.condition.isNone)
+            hasConditional = true;
+        else if (import_.isOpen)
+            modules.add(elaboration.importedModule(scope_.module_, index));
+    }
+    if (hasConditional)
+        modules._withConditionalImport.put(scope_.module_);
+}
+
+
+// Adds the modules that the other open imports name, and what the public
+// imports of these give.
+private void addConditionalImports(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in OnlyPublic onlyPublic,
@@ -99,12 +140,44 @@ private void addImports(Lookup)(
 ) {
     import snakebite.frontends.rules.names: isActive;
 
+    const firstNew = modules._modules.length;
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
-        const counts = import_.isOpen && !import_.isLocal
-            && (!onlyPublic || import_.isPublic);
+        const counts = !import_.condition.isNone && import_.isOpen
+            && !import_.isLocal && (!onlyPublic || import_.isPublic);
         if (counts && isActive(elaboration, scope_, import_.condition))
             modules.add(elaboration.importedModule(scope_.module_, index));
+    }
+    // The list gets more modules while the loop goes over it.
+    alias Place = ImportedModules.Place;
+    for (uint i = cast(uint) firstNew; i != modules._modules.length; ++i)
+        addImports(
+            elaboration,
+            elaboration.scopeOf(modules._modules[Place(i)]),
+            OnlyPublic.yes,
+            modules,
+        );
+}
+
+
+// Stops when dmd can read a use of an imported name in the module `user` before
+// it reads the imports in a `static if`.
+package void checkConditionalImports(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref const ImportedModules modules,
+    in ModuleIndex user,
+) {
+    import snakebite.frontends.rules.analysisorder: checkIsAnalysed;
+
+    foreach (module_; modules._withConditionalImport.items) {
+        const scope_ = elaboration.scopeOf(module_);
+        foreach (index; scope_.importIndices)
+            checkIsAnalysed(
+                elaboration,
+                user,
+                module_,
+                scope_.import_(index).condition,
+            );
     }
 }
 
@@ -115,11 +188,8 @@ package struct Naming {
     // None when no module has the name.
     package ModuleIndex module_;
     package bool isMoreThanOne;
-
-    private void add(in ModuleIndex module_) @safe @nogc nothrow pure {
-        isMoreThanOne = !this.module_.isNone;
-        this.module_ = module_;
-    }
+    // Whether an import in a `static if` gives one of them.
+    package bool isConditional;
 }
 
 
@@ -131,19 +201,29 @@ package Naming modulesNaming(Lookup)(
     import std.range: walkLength;
 
     Naming result;
+    void add(in ModuleIndex module_, in ImportedModules.Place place) {
+        result.isMoreThanOne = !result.module_.isNone;
+        result.module_ = module_;
+        if (place.value >= modules._firstConditional.value)
+            result.isConditional = true;
+    }
     // `auto`: the loop goes over it.
     auto naming = elaboration.modulesNaming(identifier);
     // The shorter of the two lists.
     if (naming.save.walkLength(modules._modules.length + 1)
             <= modules._modules.length) {
-        foreach (module_; naming)
-            if (modules.has(module_))
-                result.add(module_);
+        foreach (module_; naming) {
+            const place = modules._placeOf.find(module_);
+            if (!place.isNone)
+                add(module_, place);
+        }
         return result;
     }
-    foreach (module_; modules._modules.items)
+    foreach (place; modules._modules.indices) {
+        const module_ = modules._modules[place];
         if (elaboration.syntaxOf(module_).names(identifier))
-            result.add(module_);
+            add(module_, place);
+    }
     return result;
 }
 
@@ -170,7 +250,10 @@ package bool importsPath(Lookup)(
         modules._arePathsKnown = true;
     }
     const known = isPackage ? &modules._packagePaths : &modules._modulePaths;
-    return !known.find(path).isNone;
+    if (known.find(path).isNone)
+        return false;
+    checkConditionalImports(elaboration, *modules, scope_.module_);
+    return true;
 }
 
 

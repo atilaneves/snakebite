@@ -7,6 +7,7 @@ private:
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
@@ -141,6 +142,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!Meaning _held;
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
+    private AnalysisPlace _analysisPlace;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
@@ -731,6 +733,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package const(Representation)* syntaxOf(in ModuleIndex module_) const {
         return _lookup.syntaxOf(module_);
+    }
+
+    package AnalysisPlace analysisPlace() const @safe @nogc nothrow pure {
+        return _analysisPlace;
+    }
+
+    package void analysisPlace(in AnalysisPlace place)
+        @safe @nogc nothrow pure
+    {
+        _analysisPlace = place;
     }
 
     // Records that the public imports of the module are being searched, or

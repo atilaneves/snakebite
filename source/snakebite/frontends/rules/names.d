@@ -4,6 +4,8 @@ module snakebite.frontends.rules.names;
 private:
 
 
+import snakebite.frontends.rules.analysisorder:
+    AnalysisPlace, checkIsAnalysed;
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.importedmodules: OnlyPublic;
@@ -210,8 +212,15 @@ package bool startsImport(Lookup)(
     auto index = scope_.importOf(identifier);
     for (; !index.isNone; index = scope_.import_(index).next) {
         const import_ = scope_.import_(index);
-        if ((!onlyPublic || import_.isPublic)
-                && isActive(elaboration, scope_, import_.condition))
+        if (onlyPublic && !import_.isPublic)
+            continue;
+        checkIsAnalysed(
+            elaboration,
+            scope_.module_,
+            scope_.module_,
+            import_.condition,
+        );
+        if (isActive(elaboration, scope_, import_.condition))
             return true;
     }
     return false;
@@ -334,6 +343,12 @@ private Meaning declaredMeaning(Lookup)(
     auto index = scope_.declarationOf(name);
     for (; !index.isNone; index = scope_.declaration(index).next) {
         const declaration = scope_.declaration(index);
+        checkIsAnalysed(
+            elaboration,
+            scope_.module_,
+            scope_.module_,
+            declaration.condition,
+        );
         if (!isActive(elaboration, scope_, declaration.condition))
             continue;
         const meaning = declaration.import_.isNone
@@ -394,7 +409,14 @@ package(snakebite.frontends) bool isActive(Lookup)(
         return false;
     elaboration.demandCondition(scope_.module_, condition);
     const item = scope_.condition(condition);
+    // dmd reads the condition at its place, and not at that of a later use.
+    const outerPlace = elaboration.analysisPlace;
+    if (outerPlace.module_ == scope_.module_
+            && outerPlace.position > item.start)
+        elaboration.analysisPlace =
+            AnalysisPlace(scope_.module_, item.start);
     const truth = staticCondition(elaboration, scope_, item.node);
+    elaboration.analysisPlace = outerPlace;
     if (truth.isNull)
         scope_.notImplementedAt(
             item.start,
@@ -421,30 +443,6 @@ package Meaning boundMeaning(Lookup)(
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier).meaning;
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
-}
-
-
-// Whether the module `from` imports the root module `wanted`, itself or through
-// the root modules that it imports. `searched` has the modules that need no
-// other search.
-private bool imports(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in ModuleIndex from,
-    in ModuleIndex wanted,
-    ref bool[ModuleIndex] searched,
-) {
-    if (!elaboration.isRoot(from) || from in searched)
-        return false;
-    searched[from] = true;
-    const scope_ = elaboration.scopeOf(from);
-    foreach (index; scope_.importIndices) {
-        const path = elaboration.pathOf(from, index);
-        const imported = elaboration.loadedModule(path);
-        if (!imported.isNone && (imported == wanted
-                || imports(elaboration, imported, wanted, searched)))
-            return true;
-    }
-    return false;
 }
 
 
@@ -482,11 +480,13 @@ private Found importedMeaning(Lookup)(
     in OnlyPublic onlyPublic,
 ) {
     import snakebite.frontends.rules.importedmodules:
-        importedModulesOf, modulesNaming;
+        checkConditionalImports, importedModulesOf, modulesNaming;
 
     const modules = importedModulesOf(elaboration, scope_, onlyPublic);
+    const naming = modulesNaming(elaboration, *modules, identifier);
+    if (naming.isConditional)
+        checkConditionalImports(elaboration, *modules, scope_.module_);
     if (!modules.haveHiddenNames) {
-        const naming = modulesNaming(elaboration, *modules, identifier);
         if (naming.module_.isNone)
             return Found.init;
         if (!naming.isMoreThanOne) {
@@ -598,16 +598,19 @@ private OwnMeaning ownMeaning(Lookup)(
     in IdentifierNumber identifier,
 ) {
     const scope_ = elaboration.scopeOf(from);
-    // A declaration that `user` does not see.
-    DeclarationIndex hidden;
+    // Whether there is a declaration that `user` does not see.
+    bool isHidden;
     // `auto`: it goes to each declaration.
     auto index = scope_.declarationOf(identifier);
     for (; !index.isNone; index = scope_.declaration(index).next) {
         const declaration = scope_.declaration(index);
+        checkIsAnalysed(elaboration, user, from, declaration.condition);
         if (!isActive(elaboration, scope_, declaration.condition))
             continue;
         if (!isVisible(elaboration, user, from, index)) {
-            hidden = index;
+            // dmd sees it before it analyses the declaration.
+            checkIsAnalysed(elaboration, user, from, declaration.start);
+            isHidden = true;
             continue;
         }
         const meaning = moduleMeaningAt(
@@ -618,10 +621,8 @@ private OwnMeaning ownMeaning(Lookup)(
         );
         return OwnMeaning(Found(meaning, from, index), /*isNamed*/ true);
     }
-    if (!hidden.isNone) {
-        checkHidden(elaboration, user, from, hidden);
+    if (isHidden)
         return OwnMeaning(Found.init, /*isNamed*/ true);
-    }
     if (!isNamedByImport(elaboration, scope_, identifier, OnlyPublic.no))
         return OwnMeaning.init;
     // `user` does not see the name, and the module has no other thing with it.
@@ -630,47 +631,6 @@ private OwnMeaning ownMeaning(Lookup)(
     const meaning =
         moduleAs(elaboration, scope_, elaboration.pathOf(identifier));
     return OwnMeaning(Found(meaning, from), /*isNamed*/ true);
-}
-
-
-// The module `user` does not see the declaration `hidden` of the module `from`.
-// Stops when dmd can see it: dmd does not know the visibility of a declaration
-// before its analysis. It can analyse a use of the declaration first when `from`
-// imports `user`, or when an import of `user` is after a declaration.
-private void checkHidden(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in ModuleIndex user,
-    in ModuleIndex from,
-    in DeclarationIndex hidden,
-) {
-    if (!elaboration.isRoot(user))
-        return;
-    bool[ModuleIndex] searched;
-    const canBeFirst = hasLateImport(elaboration.scopeOf(user))
-        || imports(elaboration, from, user, searched);
-    if (canBeFirst)
-        elaboration.scopeOf(from).notImplementedAt(
-            elaboration.scopeOf(from).declaration(hidden).start,
-            "a hidden name that the compile can use before its declaration",
-        );
-}
-
-
-// Whether the module has an import after another declaration.
-private bool hasLateImport(in Scope scope_) {
-    import std.algorithm.searching: any;
-
-    // Not `auto`, which is `const` here: it gets the smallest one.
-    uint firstDeclaration = uint.max;
-    foreach (index; scope_.declarationIndices) {
-        const declaration = scope_.declaration(index);
-        if (declaration.import_.isNone && declaration.start < firstDeclaration)
-            firstDeclaration = declaration.start;
-    }
-    return scope_.importIndices.any!((index) {
-        const import_ = scope_.import_(index);
-        return !import_.isLocal && import_.start > firstDeclaration;
-    });
 }
 
 
