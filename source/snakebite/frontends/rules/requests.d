@@ -11,7 +11,7 @@ import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.overloads: Arguments, AutoRefs;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
-    MemberSlot, NodeIndex, TemplateIndex;
+    MemberSlot, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Node, Qualifiers, Template, TemplateParameterParts;
 import std.typecons: Nullable;
@@ -310,11 +310,8 @@ private Meaning argumentMeaning(Lookup)(
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
-    import snakebite.frontends.rules.names: stopAtLaterMixin;
 
     const meaning = meaningOf(elaboration, scope_, written);
-    if (!meaning.isValid)
-        stopAtLaterMixin(elaboration, scope_, written);
     if (!meaning.isRuntime)
         return meaning;
     const node = unmixed(elaboration, scope_, written);
@@ -384,6 +381,8 @@ private Meaning templateAt(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.properties: memberNamed;
+    import snakebite.frontends.syntax.representation: DotParts;
 
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
@@ -393,6 +392,22 @@ private Meaning templateAt(Lookup)(
                 node,
                 "a member of a value, with arguments for a template",
             );
+        // In `a!int.b!int.c!int`, a second search for the instance would ask
+        // for each one before it again.
+        if (base.isContainer)
+            return memberNamed(
+                elaboration,
+                scope_,
+                node,
+                base,
+                scope_.identifierAt(scope_.parts!DotParts(node).name),
+            );
+    }
+    if (item.kind == Node.Kind.lateName) {
+        const own = eponymAround(elaboration, scope_, item.name);
+        return own.isNone
+            ? meaningOf(elaboration, scope_, node)
+            : elaboration.instance(own).symbol;
     }
     if (item.kind != Node.Kind.slot)
         return meaningOf(elaboration, scope_, node);
@@ -402,6 +417,29 @@ private Meaning templateAt(Lookup)(
     return own.eponymousSlot == use.slot
         ? elaboration.instance(owner).symbol
         : meaningOf(elaboration, scope_, node);
+}
+
+
+// The innermost instance around `scope_` whose block declares `name`, when that
+// is also the name of its template, or none.
+private InstanceIndex eponymAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+) {
+    const identifier = scope_.identifierOf(name);
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = scope_.instance;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const outer = elaboration.scopeOf(around);
+        if (elaboration.namesWith(outer, identifier).empty)
+            continue;
+        const template_ = elaboration.templateOf(around);
+        const isEponym = !template_.eponymousSlot.isNone
+            && outer.identifierOf(template_.name) == identifier;
+        return isEponym ? around : InstanceIndex.init;
+    }
+    return InstanceIndex.init;
 }
 
 
@@ -665,6 +703,6 @@ private bool declaresBlock(Lookup)(
     import snakebite.frontends.rules.declarations: declare;
 
     const index = elaboration.instance(scope_.instance).template_;
-    const open = elaboration.openBlock(scope_.instance);
+    const open = elaboration.openBlock(scope_);
     return declare(elaboration, scope_, scope_.bodyOf(index));
 }

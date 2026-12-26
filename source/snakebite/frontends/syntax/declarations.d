@@ -372,6 +372,9 @@ package void loop(ref Parser parser, in bool isStatic) @safe {
     if (!parser.templatePosition.isFunction) {
         // Its names are not directly in the block, as for a `static if`.
         const outer = parser.enterConditional;
+        const template_ = parser.templatePosition.template_;
+        if (!template_.isNone)
+            parser.syntax.setCanDeclareTwice(template_);
         blockOrDeclaration(parser);
     } else if (isStatic)
         parser.unscopedStatements;

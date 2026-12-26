@@ -133,6 +133,7 @@ private bool areValid(Lookup)(
     in Scope scope_,
     in Extent start,
 ) {
+    const inOrder = elaboration.openBlock(elaboration.scopeOf(scope_.module_));
     const end = scope_.end;
     // `auto`: it goes to the end.
     auto declarations = start.declarationsTo(end);
@@ -156,7 +157,7 @@ private bool areValid(Declarations, Lookup)(
     ref Declarations declarations,
 ) {
     foreach (node; nodes) {
-        if (!addsNames(scope_, node))
+        if (!scope_.node(node).addsNames)
             continue;
         const position = scope_.positionOf(node);
         if (!areValidBefore(elaboration, scope_, position, declarations))
@@ -192,15 +193,6 @@ private bool areValidBefore(Declarations, Lookup)(
             return false;
     }
     return true;
-}
-
-
-// Whether the node at `node` of a module adds names to it when the rules come
-// to it.
-private bool addsNames(in Scope scope_, in NodeIndex node) @safe {
-    const kind = scope_.node(node).kind;
-    return kind == Node.Kind.staticIf || kind == Node.Kind.templateMixin
-        || kind == Node.Kind.expansion;
 }
 
 
@@ -264,7 +256,7 @@ private bool isValidStaticIf(Declarations, Lookup)(
     if (scope_.isAbsent(branch))
         return true;
     foreach (inner; scope_.children(branch))
-        if (addsNames(scope_, inner))
+        if (scope_.node(inner).addsNames)
             elaboration.startWaiting(scope_.module_, isMixin(scope_, inner));
     // `auto`: a range.
     auto imports = scope_.importIndices

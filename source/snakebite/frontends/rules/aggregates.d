@@ -307,6 +307,8 @@ package Meaning initialOf(Lookup)(
             field.initializer,
             "a field of a union with a value",
         );
+    // D reads it after the declarations around the type.
+    const later = elaboration.readLater;
     const value = oneMeaningOf(elaboration, scope_, field.initializer);
     return convertedMeaning(
         elaboration,

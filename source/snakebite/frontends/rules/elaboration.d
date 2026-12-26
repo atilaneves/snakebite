@@ -12,7 +12,8 @@ import snakebite.frontends.rules.meanings:
     FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
     Symbol;
 import snakebite.frontends.rules.mixins: MixedTexts;
-import snakebite.frontends.rules.namelists: DeclaredNodes, MixedNames;
+import snakebite.frontends.rules.namelists:
+    DeclaredNodes, MixedNames, NotedUses;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -150,22 +151,24 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package FunctionAttributes promises;
     package bool isInTypeof;
     // Whether the rules read an operand of `typeof` or of a trait: see
-    // `stopAtLaterMixin`.
+    // `stopAtLaterName`.
     package bool isInOperand;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
     package Meaning indexedSequence;
-    // How many bodies of functions the rules read now, each in the other.
-    package uint numBodiesInProgress;
     // The last expression that is not valid because it is a template, a module
     // or a package that stands alone: see `stopAtTemplate`.
     package NodeIndex loneTemplate;
     // How many mixins of templates at the level of a module the rules read now.
     package uint numModuleMixinsInProgress;
-    // The instances whose blocks of declarations the rules read now, the
-    // innermost last.
-    private Column!InstanceIndex _openBlocks;
+    // The blocks of declarations that the rules read now, the innermost last.
+    private Column!OpenBlock _openBlocks;
+    // How many of them were open when the rules started to read what they read
+    // now: see `readLater`.
+    private size_t _numBlocksOutside;
+    // See `noteUse`.
+    private NotedUses _notedUses;
     // How many instances are being made.
     package uint numInProgress;
     // The address of the stack where the compile started.
@@ -211,6 +214,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _instances = Instances(numExpectedInstances);
         _mixedTexts = MixedTexts(numExpectedMixins);
         _mixedNames = MixedNames(numExpectedMixins);
+        _notedUses = NotedUses(numExpectedMixins);
         _declaredNodes = DeclaredNodes(numExpectedMixins);
     }
 
@@ -515,23 +519,120 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _declaredNodes.add(scope_.instance, slot, node);
     }
 
-    // The rules read the declarations in the block of `instance` until the
-    // result goes.
-    package auto openBlock(in InstanceIndex instance) return
-        @safe nothrow pure
-    {
+    // The rules read the declarations in the block of the instance of `scope_`,
+    // or the ones of its module, in the order of the text until the result
+    // goes: D reads them at the same time.
+    package auto openBlock(in Scope scope_) return @safe nothrow pure {
         // `auto`: such a guard cannot be a copy.
         auto open = _openBlocks.truncatedAtEnd;
-        _openBlocks.put(instance);
+        _openBlocks.put(OpenBlock(scope_.instance));
         return open;
     }
 
+    // Until the result goes, the rules read something that D reads after the
+    // declarations around it, such as the body of a function.
+    package auto readLater() return @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return _numBlocksOutside.setUntilEnd(_openBlocks.length);
+    }
+
+    // The rules came to the declaration at `node` of the innermost open block.
+    package void reach(in NodeIndex node) @safe @nogc nothrow pure {
+        _openBlocks.items[$ - 1].reached = node;
+    }
+
+    // Whether D reads now what the rules read. Something that does not say so
+    // is not in order.
+    package bool readsInOrder() const @safe @nogc nothrow pure {
+        return _openBlocks.length > _numBlocksOutside;
+    }
+
+    // Whether the innermost open block is that of `instance`.
+    package bool isInnermost(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
+    {
+        return _openBlocks.length != 0
+            && _openBlocks.items[$ - 1].instance == instance;
+    }
+
+    // Whether the rules read the block of `instance` now.
     package bool isOpen(in InstanceIndex instance) const
         @safe @nogc nothrow pure
     {
-        import std.algorithm.searching: canFind;
+        return openIndex(instance) != _openBlocks.length;
+    }
 
-        return _openBlocks.items.canFind(instance);
+    // Whether the rules read the block of the instance of `scope_` now, and the
+    // byte `position` is in the declaration that they came to, or after it.
+    package bool isReached(in Scope scope_, in uint position) const
+        @safe @nogc nothrow pure
+    {
+        const index = openIndex(scope_.instance);
+        return index != _openBlocks.length
+            && scope_.positionOf(_openBlocks.items[index].reached) <= position;
+    }
+
+    // Whether the rules read the block of the instance of `scope_` now, and the
+    // block has a mixin, a `static if` or a `static foreach` after the
+    // declaration that they came to.
+    package bool hasLaterBlock(in Scope scope_) @safe @nogc nothrow pure {
+        const index = openIndex(scope_.instance);
+        if (index == _openBlocks.length)
+            return false;
+        // `auto`: it keeps the answer of the search.
+        auto block = &_openBlocks.items[index];
+        if (block.lastAdding.isNull)
+            block.lastAdding = lastAdding(
+                scope_,
+                scope_.bodyOf(instance(scope_.instance).template_),
+            );
+        const last = block.lastAdding.get;
+        return !last.isNone && block.reached.value <= last.value;
+    }
+
+    // The place of the open block of `instance`, or the number of the open
+    // blocks.
+    private size_t openIndex(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
+    {
+        // The names of a module have another record.
+        if (!instance.isNone)
+            foreach_reverse (index, block; _openBlocks.items)
+                if (block.instance == instance)
+                    return index;
+        return _openBlocks.length;
+    }
+
+    // The last node in the block `body_` that can declare names when the rules
+    // come to it, or none.
+    private static NodeIndex lastAdding(in Scope scope_, in NodeIndex body_)
+        @safe @nogc nothrow pure
+    {
+        const numNodes = cast(uint) scope_.tree(body_).length;
+        foreach_reverse (value; body_.value .. body_.value + numNodes)
+            if (scope_.node(NodeIndex(value)).addsNames)
+                return NodeIndex(value);
+        return NodeIndex.init;
+    }
+
+    // A use of `identifier` that is not in order went out of the open block of
+    // the instance of `scope_`, which has no such name yet.
+    package void noteUse(in Scope scope_, in IdentifierNumber identifier)
+        @safe nothrow pure
+    {
+        _notedUses.add(scope_.instance, identifier);
+    }
+
+    package bool hasNotedUses() const @safe @nogc nothrow pure {
+        return !_notedUses.empty;
+    }
+
+    package bool isNoted(
+        in InstanceIndex instance,
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return _notedUses.has(instance, identifier);
     }
 
     // The mixins of templates at the level of the module.
@@ -608,13 +709,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in IdentifierNumber identifier,
     ) {
         return _lookup.syntaxOf(module_).nameOf(identifier);
-    }
-
-    // Whether the rules can read a function now that D reads later. D reads
-    // most bodies after the declarations. The rules do too, but not for a test
-    // whose answer is whether the body is valid.
-    package bool canReadEarly() const @safe @nogc nothrow pure {
-        return numTests != 0 && numBodiesInProgress != 0;
     }
 
     package bool isRequested(in Meaning symbol) @safe nothrow pure {
@@ -1018,6 +1112,17 @@ package struct Overloads {
     public Overloads save() const {
         return this;
     }
+}
+
+
+// A block of declarations that the rules read.
+private struct OpenBlock {
+    // None for the declarations of a module.
+    package InstanceIndex instance;
+    // The declaration that the rules came to.
+    package NodeIndex reached;
+    // See `Elaboration.lastAdding`. Null until something asks.
+    package Nullable!NodeIndex lastAdding;
 }
 
 

@@ -362,30 +362,13 @@ package struct Lexer {
 
     // Moves after a `q"..."` literal, from the byte after its first quote.
     private bool skipDelimited() @safe @nogc nothrow pure {
+        import std.ascii: isWhite;
+
         const open = _text[_position];
-        const start = _position;
-        if (classes[open] == Class.letter) {
-            // The delimiter is an identifier, and ends the text at the start
-            // of a line.
-            while (classes[_text[_position]] == Class.letter
-                    || classes[_text[_position]] == Class.digit)
-                ++_position;
-            const delimiter = _text[start .. _position];
-            while (true) {
-                while (_text[_position] != '\n') {
-                    if (isAtEnd)
-                        return false;
-                    ++_position;
-                }
-                ++_position;
-                const end = _position + delimiter.length;
-                if (end < _text.length && _text[end] == '"'
-                        && _text[_position .. end] == delimiter) {
-                    _position = cast(uint) end + 1;
-                    return true;
-                }
-            }
-        }
+        if (classes[open] == Class.letter)
+            return skipHeredoc;
+        if (isWhite(open))
+            return false;
 
         const close = closerOf(open);
         size_t depth;
@@ -404,6 +387,67 @@ package struct Lexer {
             }
         }
         return _text[_position++] == '"';
+    }
+
+    // As `skipDelimited`, for a delimiter that is an identifier: the text is
+    // the lines after it, up to a line that starts with the same identifier.
+    private bool skipHeredoc() @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.token: keywords;
+        import std.algorithm.searching: canFind;
+
+        static immutable reserved = keywords;
+
+        const delimiter = lineWord;
+        if (delimiter.length == 0 || reserved.canFind(delimiter))
+            return false;
+        while (true) {
+            // Nothing else can be on the line of the first identifier.
+            if (!skipEndOfLine)
+                return false;
+            if (classes[_text[_position]] == Class.letter) {
+                const word = lineWord;
+                if (word.length == 0)
+                    return false;
+                if (word == delimiter)
+                    return _text[_position++] == '"';
+            }
+            while (_text[_position] != '\n' && _text[_position] != '\r') {
+                if (isAtEnd)
+                    return false;
+                ++_position;
+            }
+        }
+    }
+
+    // Moves after the word at the position and returns it, or an empty text
+    // when D takes it for something else than an identifier.
+    private const(char)[] lineWord() return @safe @nogc nothrow pure {
+        import std.algorithm.comparison: among;
+        import std.algorithm.searching: any;
+        import std.ascii: isASCII;
+        import std.utf: byCodeUnit;
+
+        const start = _position;
+        while (classes[_text[_position]] == Class.letter
+                || classes[_text[_position]] == Class.digit)
+            ++_position;
+        const word = _text[start .. _position];
+        const next = _text[_position];
+        const startsLiteral = next.among('"', '`', '{') != 0
+            && word.among("r", "x", "q", "i", "iq") != 0;
+        if (!startsLiteral && !word.byCodeUnit.any!(c => !c.isASCII))
+            return word;
+        _missing = "a line of a delimited literal that starts with this word";
+        return null;
+    }
+
+    // Moves after the end of the line at the position. False if there is none.
+    private bool skipEndOfLine() @safe @nogc nothrow pure {
+        const isTwo = _text[_position] == '\r' && at(1) == '\n';
+        if (_text[_position] != '\n' && _text[_position] != '\r')
+            return false;
+        _position += isTwo ? "\r\n".length : "\n".length;
+        return true;
     }
 
     // The character that ends a literal whose delimiter is `open`.
@@ -479,8 +523,11 @@ package struct Lexer {
             if (digit >= max(base, Base.decimal)) {
                 // A letter of a hexadecimal digit is a wrong digit too, but
                 // not the first one after a single digit.
-                isWrong = isWrong || (digit < Base.hexadecimal
-                    && _position != start + 1 && !isFloating(base));
+                const isWrongLetter = digit < Base.hexadecimal
+                    && _position != start + 1 && !isFloating(base);
+                if (isWrongLetter && isFloatingAfterLetters(base))
+                    return floatingLiteral(start, base);
+                isWrong = isWrong || isWrongLetter;
                 break;
             }
             isWrong = isWrong || digit >= base;
@@ -488,14 +535,8 @@ package struct Lexer {
             hasDigits = true;
             ++_position;
         }
-        if (isFloating(base)) {
-            // For D, only the `0` of `0b1f` is the literal.
-            if (base == Base.binary) {
-                _position = start + 1;
-                return Token(Token.Kind.floating, start, _position);
-            }
+        if (isFloating(base))
             return floatingLiteral(start, base);
-        }
 
         bool isUnsigned, isLong;
         while (true) {
@@ -564,6 +605,24 @@ package struct Lexer {
             && (c == 'e' || c == 'E' || c == 'f' || c == 'F'));
     }
 
+    // Whether the wrong digits from the position on, of which the first is a
+    // letter, come before something that makes the literal a floating one. D
+    // then reads the literal again from its start, and that ends before the
+    // letter: `12abci` is `12` and `abci`.
+    private bool isFloatingAfterLetters(in Base base)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it moves over the digits.
+        auto lexer = this;
+        while (true) {
+            const c = lexer._text[lexer._position];
+            const isEnd = c != '_' && digitOf(c) >= Base.hexadecimal;
+            if (isEnd || lexer.isFloating(base))
+                return c == 'p' || c == 'P' || lexer.isFloating(base);
+            ++lexer._position;
+        }
+    }
+
     // A floating literal, whose value nothing reads yet. The position is after
     // the digits before its `.` or its exponent, or after the `.` that starts
     // it.
@@ -572,6 +631,11 @@ package struct Lexer {
     {
         import std.algorithm.comparison: max;
 
+        // For D, only the `0` of `0b1f` is the literal.
+        if (base == Base.binary) {
+            _position = start + 1;
+            return Token(Token.Kind.floating, start, _position);
+        }
         const isHexadecimal = base == Base.hexadecimal;
         // `08.5` is no octal literal.
         const digitBase = max(base, Base.decimal);

@@ -97,6 +97,9 @@ package Meaning convertedMeaning(Lookup)(
         );
     if (meaning.isRuntime || meaning.isFunction)
         stopAtRuntime(scope_, node);
+    // D calls a function that needs no argument.
+    if (meaning.isSymbol)
+        scope_.notImplemented(node, "a function or a template as a value");
     if (!meaning.isValue)
         return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)

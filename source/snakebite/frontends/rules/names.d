@@ -13,7 +13,8 @@ import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, MemberSlot, ModuleIndex, NameIndex,
     NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Condition, Declaration, Node, SlotUse, Visibility;
+    BasicType, Condition, Declaration, Node, SlotUse, TemplateName,
+    Visibility;
 
 
 // What the slot that the node `node` uses means.
@@ -87,6 +88,7 @@ private Meaning meaningOutside(Lookup)(
     // Not `auto`, which is `const` here: a mixin can be in another module than
     // its template.
     ModuleIndex module_ = scope_.module_;
+    bool isReadLater;
     while (!around.isNone) {
         const instance = elaboration.instance(around);
         const outer = elaboration.scopeOf(around);
@@ -97,8 +99,18 @@ private Meaning meaningOutside(Lookup)(
             identifier,
             position,
         );
-        if (meaning != Meaning.unset)
+        if (meaning != Meaning.unset) {
+            if (!isReadLater)
+                checkOrder(elaboration, outer, identifier, position);
             return meaning;
+        }
+        noteMissing(elaboration, outer, identifier);
+        isReadLater = isAfterDeclarations(
+            outer,
+            instance.template_,
+            position,
+            isReadLater,
+        );
         around = instance.outer;
         if (instance.mixin_.isNone)
             continue;
@@ -112,14 +124,185 @@ private Meaning meaningOutside(Lookup)(
         module_ = mixin_.module_;
         position = elaboration.scopeOf(module_).positionOf(mixin_.node);
     }
-    if (module_ == scope_.module_)
-        return moduleMeaning(elaboration, scope_, name, node);
-    return moduleMeaningAt(
-        elaboration,
-        elaboration.scopeOf(module_),
-        elaboration.nameIn(module_, identifier),
-        position,
-    );
+    const meaning = module_ == scope_.module_
+        ? moduleMeaning(elaboration, scope_, name, node)
+        : moduleMeaningAt(
+            elaboration,
+            elaboration.scopeOf(module_),
+            elaboration.nameIn(module_, identifier),
+            position,
+        );
+    if (!meaning.isValid)
+        stopAtLaterName(elaboration, scope_, scope_.positionOf(node));
+    return meaning;
+}
+
+
+// Whether D reads the part of the template of `scope_` at the byte `position`
+// after all the declarations around the template: the body of a function, and
+// what each instance of a template reads. What the header of a function has,
+// and the types and the specialisations of the parameters of a template, D
+// reads when it comes to the declaration. `isInsideLater` is the answer for the
+// template inside this one that has the use.
+private bool isAfterDeclarations(
+    in Scope scope_,
+    in TemplateIndex index,
+    in uint position,
+    in bool isInsideLater,
+) @safe {
+    import snakebite.frontends.syntax.representation:
+        ParameterUse, Template, TemplateParameterParts;
+    import std.algorithm.searching: any;
+
+    const template_ = scope_.template_(index);
+    final switch (template_.form) with (Template.Form) {
+        case literal, mixedStatements, mixedDeclarations:
+            return isInsideLater;
+        case function_:
+            return !template_.block.isNone
+                && position >= scope_.bodyStart(index);
+        case block, functionTemplate, constant, alias_, struct_, union_,
+                mixinTemplate: {
+            bool hasUse(in NodeIndex part) {
+                foreach (value; 0 .. cast(uint) scope_.tree(part).length)
+                    if (scope_.positionOf(NodeIndex(part.value + value))
+                            == position)
+                        return true;
+                return false;
+            }
+            return !scope_.parametersOf(index).any!((node) {
+                const parts = scope_.parts!TemplateParameterParts(node);
+                // Only an argument decides if a value matches.
+                const isValue = scope_.node(node).parameterUse.kind
+                    == ParameterUse.Kind.value;
+                return hasUse(isValue ? parts.type : parts.specialisation);
+            });
+        }
+    }
+}
+
+
+// Stops when `identifier`, which the text at the byte `position` uses and D
+// reads in the order of the text, has its meaning from a mixin or a `static if`
+// of the block of `scope_` that is after the use: D did not have the name yet.
+private void checkOrder(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+    in uint position,
+) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
+    import snakebite.frontends.rules.mixins: isMixedBefore;
+
+    const template_ = elaboration.instance(scope_.instance).template_;
+    // A name of a function is not known before its declaration.
+    if (scope_.template_(template_).isFunction)
+        return;
+    // D reads it now too. A loop can have given the name before.
+    if (elaboration.isReached(scope_, position))
+        return;
+    bool isAfter;
+    foreach (name; elaboration.namesWith(scope_, identifier)) {
+        if (name.isParameter
+                || elaboration.meaningIn(scope_, name.slot) == Meaning.unset)
+            continue;
+        const isLater = name.kind == TemplateName.Kind.conditional
+            && isDeclaredAfter(scope_, template_, name, position);
+        if (!isLater)
+            return;
+        isAfter = true;
+    }
+    if (isAfter || !isMixedBefore(elaboration, scope_, identifier, position))
+        scope_.notImplementedAt(
+            position,
+            "a use of a name that a later mixin or `static if` declares",
+        );
+}
+
+
+// Whether D can come to a declaration of `name`, which can be a mixin, in the
+// block of the template at `index` after the text at the byte `position`.
+package bool isDeclaredAfter(
+    in Scope scope_,
+    in TemplateIndex index,
+    in TemplateName name,
+    in uint position,
+) @safe {
+    // More than one `static if` can declare it, or each element of a loop.
+    if (name.start > position || !scope_.template_(index).canDeclareTwice)
+        return name.start > position;
+    const body_ = scope_.bodyOf(index);
+    // The end of the loop that has the text at `position`, or none.
+    NodeIndex endOfLoop;
+    const end = NodeIndex(body_.value + cast(uint) scope_.tree(body_).length);
+    foreach (value; body_.value .. end.value) {
+        const node = NodeIndex(value);
+        const item = scope_.node(node);
+        const isAfter = scope_.positionOf(node) > position;
+        const isInLoop = !endOfLoop.isNone && value < endOfLoop.value;
+        if (item.kind == Node.Kind.staticForeach && !isAfter && !isInLoop) {
+            const next =
+                NodeIndex(value + cast(uint) scope_.tree(node).length);
+            if (next == end || scope_.positionOf(next) > position)
+                endOfLoop = next;
+        }
+        const hasSlot = item.declaresMember || item.kind == Node.Kind.expansion
+            || item.kind == Node.Kind.templateMixin;
+        const isOther = hasSlot && item.memberSlot == name.slot;
+        if (isOther && (isAfter || isInLoop))
+            return true;
+    }
+    return false;
+}
+
+
+// Notes that a use of `identifier` that D does not make now did not find it in
+// the block of `scope_`, when the block can still get it.
+private void noteMissing(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+) {
+    if (!elaboration.readsInOrder && elaboration.hasLaterBlock(scope_))
+        elaboration.noteUse(scope_, identifier);
+}
+
+
+// Stops at a name that means nothing when something after it can declare it.
+//
+// For what D reads now it does not matter, but for a type D then runs each
+// mixin that is directly in the same block, in a manner that loses some errors,
+// and the text after the name sees their names. It does not do that for an
+// operand of `typeof` or of a trait. What D reads later sees each name.
+private void stopAtLaterName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in uint position,
+) {
+    import snakebite.frontends.rules.mixins: hasWaitingMixin;
+
+    const isInOrder = elaboration.readsInOrder;
+    if (isInOrder && elaboration.isInOperand)
+        return;
+    // Not `auto`, which is `const` here: they go out.
+    InstanceIndex around = scope_.instance;
+    ModuleIndex module_ = scope_.module_;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const outer = elaboration.scopeOf(around);
+        const canGet = isInOrder
+            ? elaboration.isOpen(around)
+                && hasWaitingMixin(elaboration, outer)
+            : elaboration.hasLaterBlock(outer);
+        if (canGet)
+            scope_.notImplementedAt(position, laterName);
+        if (!elaboration.instance(around).mixin_.isNone)
+            module_ = elaboration.mixinOf(around).module_;
+    }
+    const outermost = elaboration.scopeOf(module_);
+    if (isInOrder ? outermost.hasWaitingMixin : outermost.isWaiting)
+        scope_.notImplementedAt(position, laterName);
 }
 
 
@@ -332,6 +515,12 @@ package Meaning moduleMeaningAt(Lookup)(
         name,
         canChange ? Meaning.unset : meaning,
     );
+    if (canChange)
+        stopAtLaterName(
+            elaboration,
+            elaboration.scopeOf(scope_.module_),
+            position,
+        );
     return meaning;
 }
 
@@ -384,91 +573,12 @@ private Meaning found(Lookup)(
             position,
             "a name that the compiler can declare",
         );
-    // D reads most bodies after all the mixins, but not each one.
-    if (outermost.isWaiting && elaboration.numBodiesInProgress != 0)
-        scope_.notImplementedAt(position, laterName);
     return Meaning.invalid;
 }
 
 
-// Stops when the type at `node`, which is not valid, has a name that nothing
-// declares and a mixin after it can change what the rest of the program means:
-// D then runs each mixin that is directly in the same block, in a manner that
-// loses some errors, and the text after `node` sees their names. It does not do
-// that for an operand of `typeof` or of a trait.
-package void stopAtLaterMixin(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    // Most programs have no mixin.
-    const canHave = !elaboration.isInOperand
-        && (scope_.hasMixin || elaboration.hasMixins);
-    if (!canHave || !hasLaterMixin(elaboration, scope_))
-        return;
-    if (hasUnknownName(elaboration, scope_, node))
-        scope_.notImplemented(node, laterName);
-}
-
-
-// Whether D would run a mixin that comes later when it does not find a name in
-// `scope_`.
-private bool hasLaterMixin(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-) {
-    // The rules that call it for each node stay small without its code.
-    pragma(inline, false);
-
-    import snakebite.frontends.rules.mixins: hasWaitingMixin;
-
-    // Not `auto`, which is `const` here: they go out.
-    InstanceIndex around = scope_.instance;
-    ModuleIndex module_ = scope_.module_;
-    for (; !around.isNone; around = elaboration.instance(around).outer) {
-        const outer = elaboration.scopeOf(around);
-        // D takes one of the blocks around the name. Which one depends on how
-        // it reads the text with the name.
-        if (elaboration.isOpen(around) && hasWaitingMixin(elaboration, outer))
-            return true;
-        if (!elaboration.instance(around).mixin_.isNone)
-            module_ = elaboration.mixinOf(around).module_;
-    }
-    return elaboration.scopeOf(module_).hasWaitingMixin;
-}
-
-
-// Whether the type at `node` starts with a name that means nothing.
-private bool hasUnknownName(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.mixins: ofPart;
-    import std.algorithm.searching: any;
-
-    const item = scope_.node(node);
-    with (Node.Kind) switch (item.kind) {
-        case name, slot, lateName:
-            return !meaningOf(elaboration, scope_, node).isValid;
-        case mixedPart:
-            return ofPart!hasUnknownName(
-                elaboration,
-                scope_,
-                node,
-                /*invalid*/ false,
-            );
-        case dot, qualified, pointer, slice, index, vector:
-            return scope_.children(node)
-                .any!(child => hasUnknownName(elaboration, scope_, child));
-        default:
-            return false;
-    }
-}
-
-
-private enum laterName = "a name that only a later mixin can declare";
+private enum laterName =
+    "a name that only a later mixin or `static if` can declare";
 
 
 private enum hiddenName = "a name of a module that has a mixin of declarations";

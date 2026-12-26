@@ -85,6 +85,8 @@ package void bindLaterNames(
     in NodeIndex end,
     in uint depth,
 ) @safe {
+    // The end of the type whose declaration the node is in, or none.
+    NodeIndex endOfType;
     while (index != end) {
         const node = parser.node(index);
         if (node.kind == Node.Kind.template_) {
@@ -97,17 +99,60 @@ package void bindLaterNames(
             index = node.end;
             continue;
         }
-        if (node.kind == Node.Kind.name) {
-            const identifier = parser.identifierOf(node.name);
-            const slot = parser.ownSlotOf(identifier);
-            if (!slot.isNone)
-                parser.setNode(
-                    index,
-                    Node.ofSlot(SlotUse(depth, slot), node.name),
-                );
+        if (node.kind == Node.Kind.aggregate || node.kind == Node.Kind.enumType)
+            endOfType = node.end;
+        if (node.kind == Node.Kind.name || node.kind == Node.Kind.slot) {
+            const canRepeat = depth != 0
+                || (!endOfType.isNone && index.value < endOfType.value);
+            parser.setNode(index, boundUse(parser, index, depth, canRepeat));
         }
         index = NodeIndex(index.value + 1);
     }
+}
+
+
+// The use at `node` of a name in the block that the text is in, or in one of
+// the `depth` templates inside it, at the end of the block. `canRepeat` says if
+// the rules can read the use again after they gave it a meaning, as a default
+// argument for each call.
+private Node boundUse(
+    ref Parser parser,
+    in NodeIndex node,
+    in uint depth,
+    in bool canRepeat,
+) @safe {
+    const use = parser.node(node);
+    const isOther =
+        use.kind == Node.Kind.slot && (!canRepeat || use.slotUse.depth != depth);
+    if (isOther)
+        return use;
+    const identifier = parser.identifierOf(use.name);
+    const slot = parser.ownSlotOf(identifier);
+    if (slot.isNone)
+        return use;
+    if (use.kind == Node.Kind.name && !canRepeat)
+        return useOf(SlotUse(depth, slot), use.name);
+    // D may not have the declaration in a `static if` yet when it reads the
+    // use, and only the rules know.
+    const name = parser.templateNameOf(identifier).get;
+    const isAhead = name.kind == TemplateName.Kind.conditional
+        && !parser.templatePosition.isFunction
+        && (name.start > parser.syntax.positionOf(node)
+            || parser.ownTemplate.canDeclareTwice);
+    return isAhead
+        ? Node.ofLateName(use.name)
+        : useOf(SlotUse(depth, slot), use.name);
+}
+
+
+// The use `use` of `name`. The node has no place for a large depth: the rules
+// look for such a name.
+private Node useOf(in SlotUse use, in NameIndex name)
+    @safe @nogc nothrow pure
+{
+    return use.depth > SlotUse.maxDepth
+        ? Node.ofLateName(name)
+        : Node.ofSlot(use, name);
 }
 
 
@@ -159,8 +204,7 @@ package void addName(
         return;
     }
     const depth = parser.templatePosition.level - name.get.level;
-    const use = SlotUse(depth, name.get.slot);
-    parser.add(Node.ofSlot(use, nameIndex), position);
+    parser.add(useOf(SlotUse(depth, name.get.slot), nameIndex), position);
 }
 
 
@@ -179,7 +223,7 @@ package MemberSlot declaredSlot(
         if (isParameter(parser, own))
             parser.missing("a member with the name of a parameter");
         const template_ = parser.templatePosition.template_;
-        parser.syntax.setDeclaresTwice(template_);
+        parser.syntax.setCanDeclareTwice(template_);
         const isAfterConditional = !parser.isConditional
             && parser.templateNameOf(identifier).get.kind
                 == TemplateName.Kind.conditional;
@@ -214,7 +258,7 @@ private MemberSlot slotInFunction(
         parser.missing("a second declaration of this name in a function");
     // An instance that has both is not valid.
     const template_ = parser.templatePosition.template_;
-    parser.syntax.setDeclaresTwice(template_);
+    parser.syntax.setCanDeclareTwice(template_);
     parser.syntax.setCanHideRepeat(template_);
     return around.get.slot;
 }
@@ -303,7 +347,7 @@ private void hideInBlock(
         if (!isHidden)
             return node;
         const depth = node.slotUse.depth - numHidden;
-        return Node.ofSlot(SlotUse(depth, slot), node.name);
+        return useOf(SlotUse(depth, slot), node.name);
     });
 }
 
@@ -443,10 +487,6 @@ package TemplateIndex addTemplate(
         level: outer.level + 1,
         outer: outer.template_,
     );
-    if (record.level > SlotUse.maxDepth)
-        parser.missing(
-            text("a template in ", SlotUse.maxDepth, " other templates"),
-        );
     return parser.addTemplate(record);
 }
 

@@ -133,12 +133,9 @@ package Meaning aliasedMeaning(Lookup)(
     in NodeIndex written,
 ) {
     import snakebite.frontends.rules.mixins: unmixed;
-    import snakebite.frontends.rules.names: stopAtLaterMixin;
     import snakebite.frontends.rules.properties: isEnumMember;
 
     const meaning = meaningOf(elaboration, scope_, written);
-    if (!meaning.isValid)
-        stopAtLaterMixin(elaboration, scope_, written);
     if (!meaning.isValue)
         return meaning;
     const node = unmixed(elaboration, scope_, written);
@@ -242,9 +239,11 @@ private bool declare(Lookup)(
     in NodeIndex body_,
     in IsConditional isConditional,
 ) {
-    foreach (node; scope_.children(body_))
+    foreach (node; scope_.children(body_)) {
+        elaboration.reach(node);
         if (!declareOne(elaboration, scope_, node, isConditional))
             return false;
+    }
     return true;
 }
 
@@ -261,7 +260,7 @@ package bool declareOne(Lookup)(
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.mixins:
-        declareMixed, hasWaitingMixin, isSecondDeclaration;
+        declareMixed, isSecondDeclaration;
     import std.conv: text;
 
     if (isSecondDeclaration(elaboration, scope_, node))
@@ -308,11 +307,11 @@ package bool declareOne(Lookup)(
         case staticForeach:
             return declareEach(elaboration, scope_, node);
         case staticAssert: {
+            const later = elaboration.readLater;
             const condition = scope_.firstChild(node);
             const truth = staticCondition(elaboration, scope_, condition);
             const isTrue = !truth.isNull && truth.get;
-            // D reads it after all the declarations.
-            if (!isTrue && hasWaitingMixin(elaboration, scope_))
+            if (!isTrue && elaboration.hasLaterBlock(scope_))
                 scope_.notImplemented(
                     node,
                     "a `static assert` that a later mixin can change",
@@ -377,7 +376,7 @@ private bool declareMember(Lookup)(
     in NodeIndex node,
     in IsConditional isConditional,
 ) {
-    import snakebite.frontends.rules.mixins: secondDeclaration;
+    import snakebite.frontends.rules.mixins: checkUses, secondDeclaration;
     import snakebite.frontends.rules.names: checkMissingName;
 
     const item = scope_.node(node);
@@ -394,6 +393,8 @@ private bool declareMember(Lookup)(
         ? memberAt(elaboration, scope_, item.memberSlot)
         : node;
     const isSecond = isConditional ? isKnown || !first.isNone : first != node;
+    if (isConditional || elaboration.hasNotedUses)
+        checkUses(elaboration, scope_, node);
     if (!isSecond) {
         if (isKnown || declareName(elaboration, scope_, node).isValid)
             return true;
@@ -413,7 +414,33 @@ private bool declareMember(Lookup)(
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
         scope_.notImplemented(node, secondDeclaration);
-    return false;
+    return item.kind == Node.Kind.alias_
+        && isSameAlias(elaboration, scope_, node, first);
+}
+
+
+// Whether D permits the alias at `node` after another declaration of its name,
+// which is at `first`, or none for one in a `static if` or a loop. For D, an
+// alias of a function or of a template adds that to the ones with the name, so
+// it can add the same one again. An alias of another thing adds nothing.
+private bool isSameAlias(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in NodeIndex first,
+) {
+    const known = elaboration.meaningIn(scope_, scope_.node(node).memberSlot);
+    if (!known.isSymbol)
+        return false;
+    const value = scope_.parts!AliasParts(node).value;
+    const meaning = aliasedMeaning(elaboration, scope_, value);
+    if (!meaning.isSymbol)
+        return false;
+    const isOfAlias =
+        first.isNone || scope_.node(first).kind == Node.Kind.alias_;
+    if (meaning != known || !isOfAlias)
+        scope_.notImplemented(node, "overloads that an alias declares");
+    return true;
 }
 
 
@@ -489,7 +516,6 @@ private bool isValidParameter(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.names: stopAtLaterMixin;
 
     const scope_ = parameters.scope_;
     const parts = scope_.parts!TemplateParameterParts(node);
@@ -510,10 +536,7 @@ private bool isValidParameter(Lookup)(
             const pattern = parts.specialisation;
             if (scope_.isAbsent(pattern) || parameters.areIn(pattern))
                 return true;
-            if (meaningOf(elaboration, scope_, pattern).isValid)
-                return true;
-            stopAtLaterMixin(elaboration, scope_, pattern);
-            return false;
+            return meaningOf(elaboration, scope_, pattern).isValid;
         case sequence:
             return true;
     }
@@ -527,14 +550,11 @@ private bool isDependentOrType(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.names: stopAtLaterMixin;
 
     const scope_ = parameters.scope_;
     if (scope_.isAbsent(node) || parameters.areIn(node))
         return true;
     const meaning = meaningOf(elaboration, scope_, node);
-    if (!meaning.isValid)
-        stopAtLaterMixin(elaboration, scope_, node);
     return meaning.isType || meaning.isSequence;
 }
 

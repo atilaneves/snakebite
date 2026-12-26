@@ -73,6 +73,8 @@ package struct TemplateScope {
     private Column!VisibleMixin _mixins;
     private Column!Indexed _indexed;
     private Representation* _syntax;
+    // Whether the text is that of a mixin.
+    private bool _isMixedText;
 
     // The templates are those of `syntax`. `numIdentifiers` is an estimate of
     // the number of identifiers.
@@ -114,6 +116,7 @@ package struct TemplateScope {
     // template, so the time does not depend on how many names there are.
     package void moveAround(in TemplateIndex template_, in uint start) {
         moveOut;
+        _isMixedText = true;
         enter(template_, start);
     }
 
@@ -122,6 +125,7 @@ package struct TemplateScope {
         _mixins.truncate(0);
         _indexed.truncate(0);
         _position = Position.init;
+        _isMixedText = false;
     }
 
     private void goInto(in TemplateIndex template_, in uint numMixins) @nogc {
@@ -161,7 +165,7 @@ package struct TemplateScope {
                 if (name.end <= start || (isOnlyAfter && name.start > start))
                     continue;
                 // Not `auto`, which is `const` here: it gets another end.
-                TemplateName entered = name;
+                TemplateName entered = seenFrom(name, record, start);
                 entered.end = noEnd;
                 put(entered);
                 if (name.isMixin)
@@ -191,7 +195,27 @@ package struct TemplateScope {
             place = sorted.lastWithNoEnd(identifier);
         return place.isNone
             ? Nullable!TemplateName.init
-            : Nullable!TemplateName(names[place.value]);
+            : Nullable!TemplateName(
+                seenFrom(
+                    names[place.value],
+                    _syntax.template_(template_),
+                    indexed._position,
+                ),
+            );
+    }
+
+    // `name`, one of `template_`, as the text at the byte `position` sees it.
+    // The body of a template or a function in it needs no mark: the rules read
+    // that after the declarations.
+    private TemplateName seenFrom(
+        TemplateName name,
+        in Template template_,
+        in uint position,
+    ) const @nogc {
+        name.isAhead = name.kind == TemplateName.Kind.conditional
+            && !template_.isFunction && _isMixedText
+            && (name.start > position || template_.canDeclareTwice);
+        return name;
     }
 
     private void addMixin(
@@ -312,7 +336,7 @@ package struct TemplateScope {
     ) const @nogc {
         const isOutside = _position.mixinLevel != 0
             && (name.isNull || name.get.level < _position.mixinLevel);
-        if (isOutside)
+        if (isOutside || (!name.isNull && name.get.isAhead))
             return true;
         if (_mixins.length == 0)
             return false;

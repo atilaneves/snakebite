@@ -160,6 +160,9 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return foreachStatement(reading, node);
         case alias_, enumConstant, importedName, template_, aggregate,
                 staticAssert, enumType, aliasAssign:
+            // The block of a mixin of a template has an order in a function too.
+            if (reading.elaboration.isInnermost(reading.source.instance))
+                reading.elaboration.reach(node);
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
@@ -242,7 +245,8 @@ private Flow mixedStatements(Reading)(
     if (!hasBlock)
         return statement(reading, body_);
     // The mixin of a template has a block of declarations in a function too.
-    const open = elaboration.openBlock(instance);
+    const open = elaboration.openBlock(elaboration.scopeOf(instance));
+    elaboration.reach(body_);
     return statement(reading, body_);
 }
 
@@ -430,6 +434,7 @@ private void checkVisibleNames(Reading)(
             case no:
                 break;
             case name:
+                checkOverloadOfAlias(reading, child);
                 reading.invalid;
                 break;
             case ofSomeElements:
@@ -446,6 +451,25 @@ private void checkVisibleNames(Reading)(
                 );
         }
     }
+}
+
+
+// Stops at the alias at `node` of a function or a template in the block of a
+// mixin: for D, it adds to the overloads of its name, and the one for the next
+// element can do so too.
+private void checkOverloadOfAlias(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    const source = reading.source;
+    const item = reading.node(node);
+    if (item.kind != Node.Kind.alias_ || source.instance.isNone)
+        return;
+    const block = reading.elaboration.instance(source.instance).template_;
+    const isOverload = !source.template_(block).isFunction
+        && reading.elaboration.meaningIn(source, item.memberSlot).isSymbol;
+    if (isOverload)
+        reading.notImplemented(node, "overloads that a loop declares");
 }
 
 

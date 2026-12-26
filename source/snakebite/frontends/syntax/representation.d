@@ -540,6 +540,15 @@ package(snakebite.frontends) struct Node {
         return kind == Kind.name || kind == Kind.slot || kind == Kind.lateName;
     }
 
+    // Whether the node can add declarations to the scope that it is in when the
+    // rules come to it.
+    package(snakebite.frontends) bool addsNames() const
+        @safe @nogc nothrow pure
+    {
+        return kind == Kind.staticIf || kind == Kind.staticForeach
+            || kind == Kind.expansion || kind == Kind.templateMixin;
+    }
+
     // Whether the node is an expression that an operator makes from others and
     // that assigns nothing.
     package(snakebite.frontends) bool isOperator() const
@@ -1180,8 +1189,9 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) BlockIndex block;
     package(snakebite.frontends) uint numSlots;
     // Whether the text of the block, which is none of a function, declares a
-    // name two times. An instance can still be without one of them.
-    package bool declaresTwice;
+    // name two times or has a `static foreach`, which can. An instance can
+    // still be without one of them.
+    package(snakebite.frontends) bool canDeclareTwice;
     // Whether the rules for the members of that block do not see each second
     // declaration: it has a variable or a mixin with a name, or it declares a
     // name first in a `static if` and then outside it.
@@ -1192,7 +1202,7 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) bool hasHiddenRepeat() const
         @safe @nogc nothrow pure
     {
-        return declaresTwice && canHideRepeat;
+        return canDeclareTwice && canHideRepeat;
     }
     // The slot of the member that has the name of the template, or none.
     package(snakebite.frontends) MemberSlot eponymousSlot;
@@ -1254,6 +1264,9 @@ package(snakebite.frontends) struct TemplateName {
     package(snakebite.frontends) uint end = noEnd;
     // Whether another module cannot use it as a member of an instance.
     package(snakebite.frontends) bool isPrivate;
+    // Whether the text that sees the name can be before its declaration in a
+    // `static if`: D may not have the name yet there, and only the rules know.
+    package bool isAhead;
 
     // Whether the text at the byte `position` is after the declaration and can
     // use the name.
@@ -1798,10 +1811,10 @@ package(snakebite.frontends) struct Representation {
         _templates[index] = template_;
     }
 
-    package void setDeclaresTwice(in TemplateIndex index)
+    package void setCanDeclareTwice(in TemplateIndex index)
         @safe @nogc nothrow pure
     {
-        _templates[index].declaresTwice = true;
+        _templates[index].canDeclareTwice = true;
     }
 
     package void setCanHideRepeat(in TemplateIndex index)

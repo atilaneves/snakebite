@@ -74,6 +74,62 @@ private struct Lists(Key, Item) {
 }
 
 
+// The names that a use did not find in a scope that can still get them.
+package struct NotedUses {
+    @safe nothrow pure:
+
+    private static struct Use {
+        private InstanceIndex _instance;
+        private IdentifierNumber _identifier;
+    }
+
+    private alias UseIndex = Number!"noted use";
+
+    private Column!(Use, UseIndex) _uses;
+    private HashIndex!UseIndex _index;
+
+    @disable this(this);
+    // Such an object would have no table.
+    @disable this();
+
+    // `numExpected` is an estimate of the number of the uses.
+    package this(in size_t numExpected) {
+        _index = HashIndex!UseIndex(numExpected);
+    }
+
+    package bool empty() const @nogc {
+        return _uses.length == 0;
+    }
+
+    package bool has(
+        in InstanceIndex instance,
+        in IdentifierNumber identifier,
+    ) const @nogc {
+        import snakebite.frontends.rules.hashindex: hashOf;
+
+        // Most programs have none.
+        if (empty)
+            return false;
+        const use = Use(instance, identifier);
+        return !_index
+            .find(hashOf(use), (in UseIndex index) => _uses[index] == use)
+            .isNone;
+    }
+
+    package void add(
+        in InstanceIndex instance,
+        in IdentifierNumber identifier,
+    ) {
+        import snakebite.frontends.rules.hashindex: hashOf;
+
+        if (!has(instance, identifier)) {
+            const use = Use(instance, identifier);
+            _index.add(hashOf(use), _uses.put(use));
+        }
+    }
+}
+
+
 // The names that the mixins declare.
 package struct MixedNames {
     @safe nothrow pure:
