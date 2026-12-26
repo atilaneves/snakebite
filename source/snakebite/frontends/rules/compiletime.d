@@ -15,8 +15,32 @@ import snakebite.frontends.syntax.representation:
 import std.typecons: nullable, Nullable;
 
 
-// What the type or the expression at `node` means at compile time.
+// What the type or the expression at `node` means at compile time. Most nodes
+// that the rules ask about are a basic type or a name of the function or the
+// template that they are in, so these cases have no call.
+pragma(inline, true)
 package(snakebite.frontends) Meaning meaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.basicType)
+        return Meaning(Type(scope_.node(node).type));
+    const isOwnSlot = kind == Node.Kind.slot && !elaboration.isInWith
+        && scope_.node(node).slotUse.depth == 0;
+    if (isOwnSlot) {
+        const slot = scope_.node(node).slotUse.slot;
+        const known = elaboration.meaningIn(scope_, slot);
+        if (known.isValid)
+            return known;
+    }
+    return anyMeaningOf(elaboration, scope_, node);
+}
+
+
+// As `meaningOf`, for each expression.
+private Meaning anyMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -27,9 +51,13 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
+    import snakebite.frontends.rules.withs: memberOfWith;
     import std.conv: text;
 
     const item = scope_.node(node);
+    const member = memberOfWith(elaboration, scope_, node);
+    if (member != Meaning.unset)
+        return member;
     final switch (item.kind) with (Node.Kind) {
         case slot:
             return slotMeaning(elaboration, scope_, node);
@@ -116,6 +144,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             return checkedMeaning(elaboration, scope_, node);
         case functionLiteral:
             return literalMeaning(elaboration, scope_, node);
+        case namedArgument:
+            scope_.notImplemented(node, "a named argument");
         case arrayLiteral:
             scope_.notImplemented(node, "an array literal at compile time");
         case comma:
@@ -126,7 +156,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case parameter, plainName, absent, break_, continue_, typeKeyword,
                 templateRecord, importedName, foreachForm, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
-                return_, alias_, enumConstant, enumType, enumMember,
+                with_, return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
@@ -172,7 +202,7 @@ package Meaning oneMeaningOf(Lookup)(
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
-    if (meaning.isRuntime)
+    if (meaning.isRuntime || meaning.isField)
         scope_.notImplemented(
             node,
             "a value at compile time that a function gives",
@@ -201,7 +231,10 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.checking: stopAtFunction;
+
     const meaning = oneMeaningOf(elaboration, scope_, node);
+    stopAtFunction(elaboration, scope_, meaning, node);
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
@@ -377,7 +410,7 @@ private Meaning typeOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.checking: checkedType, uncalledMeaning;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D does not check the attributes of what a `typeof` calls.
@@ -402,6 +435,8 @@ private Meaning typeOf(Lookup)(
                 : Meaning(next);
         }
     }
+    if (uncalledMeaning(elaboration, inside, child) != Meaning.unset)
+        scope_.notImplemented(node, "the type of a function");
     const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type:
@@ -414,19 +449,50 @@ private Meaning typeOf(Lookup)(
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
         case sequence:
-            scope_.notImplemented(node, "the types of a sequence");
+            return typesOf(elaboration, scope_, node, meaning);
         case function_:
             return Meaning(functionType(elaboration, scope_, node));
         case local:
             return Meaning(elaboration.locals[meaning.local].type);
         case runtime:
             return Meaning(meaning.runtimeType);
+        case field: {
+            // `S.a` has the type of the field.
+            if (scope_.node(child).kind == Node.Kind.dot)
+                return Meaning(elaboration.field(meaning.field).type);
+            const type = checkedType(elaboration, scope_, child);
+            return type.isNull ? Meaning.invalid : Meaning(type.get);
+        }
     }
 }
 
 
+// The types of the items of the sequence `items`, which the expression at
+// `node` has.
+private Meaning typesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning items,
+) {
+    const numItems = elaboration.itemsOf(items).length;
+    scope held = elaboration.startHolding;
+    const first = held.first;
+    foreach (i; 0 .. numItems) {
+        const item = elaboration.itemsOf(items)[i];
+        if (!item.isField && !item.isValue)
+            scope_.notImplemented(node, "the types of a sequence");
+        const type = item.isField
+            ? elaboration.field(item.field).type
+            : elaboration.valueOf(item).type;
+        elaboration.hold(Meaning(type));
+    }
+    return elaboration.ofSequence(elaboration.heldFrom(first)[0 .. numItems]);
+}
+
+
 // Whether `meaning` is a function that is no template.
-private bool isPlainFunction(Lookup)(
+package bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {

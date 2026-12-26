@@ -13,6 +13,9 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 // the worst to the best.
 package enum Match : ubyte {
     none,
+    // An implicit conversion or none: the value of the argument decides, and
+    // not only its type.
+    possible,
     // An implicit conversion.
     converts,
     // The same type but for its qualifiers.
@@ -211,6 +214,9 @@ private Match ofAggregate(Lookup)(
     const aggregate = demandFields(elaboration, from);
     if (measure(elaboration, from) == Aggregate.LayoutState.endless)
         return Match.none;
+    // The context is a pointer to what is not `const`.
+    if (!aggregate.contextFunction.isNone)
+        return Match.none;
     const isUnion = elaboration.kindOf(from) == TypeTable.Kind.union_;
     // `auto`: each field can make it worse.
     auto result = Match.qualifies;
@@ -284,7 +290,7 @@ private Match constantConversion(
 
 // Whether D converts a pointer to something with the qualifiers `from` to a
 // pointer to something with `to`.
-private bool canQualify(in Qualifiers from, in Qualifiers to)
+package bool canQualify(in Qualifiers from, in Qualifiers to)
     @safe @nogc nothrow pure
 {
     with (Qualifiers) {

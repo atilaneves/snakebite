@@ -174,9 +174,11 @@ private Nullable!Match valueMatch(Lookup)(
     in NodeIndex node,
     in Argument argument,
 ) {
-    import snakebite.frontends.rules.checking: convertedMeaning;
+    import snakebite.frontends.rules.checking:
+        convertedMeaning, stopAtFunction;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
+    stopAtFunction(elaboration, scope_, argument.meaning, node);
     if (!argument.meaning.isValue)
         return Match.none.nullable;
     const parts = scope_.parts!TemplateParameterParts(node);

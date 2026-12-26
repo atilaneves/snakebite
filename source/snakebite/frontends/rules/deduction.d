@@ -347,11 +347,11 @@ private Match deduced(Lookup)(
                 templateRecord, importedName, functionLiteral, foreachForm,
                 missing, variable, uninitialized, compound, expression, if_,
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                call, addressOf, dereference, arrayLiteral, is_, traits, alias_,
+                namedArgument, enumConstant, enumType, enumMember, aggregate,
+                field, template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -703,11 +703,11 @@ private bool isTable(in Scope scope_, in NodeIndex node)
                 templateRecord, importedName, functionLiteral, foreachForm,
                 missing, variable, uninitialized, compound, expression, if_,
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                call, addressOf, dereference, arrayLiteral, is_, traits, alias_,
+                namedArgument, enumConstant, enumType, enumMember, aggregate,
+                field, template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             return false;
     }
 }

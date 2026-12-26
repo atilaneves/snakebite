@@ -1,0 +1,540 @@
+module snakebite.frontends.rules.lifetimes;
+
+
+// When the code copies a value of a struct and when it destroys one. The owner
+// of a value destroys it: a variable at the end of its scope, a parameter at
+// the end of the function that has it, and a value that no variable gets at the
+// end of the full expression that makes it.
+private:
+
+
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.value: Addressable, Value;
+import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.representation: Node;
+import snakebite.language.traversal.expressionend: FullExpressionEnd;
+import std.typecons: Nullable;
+
+
+// A value in storage. `node` is of the code that makes it, for an error.
+package struct StoredValue {
+    package Type type;
+    package size_t place;
+    package NodeIndex node;
+
+    // The value of the field `field` of this struct.
+    package StoredValue ofField(Field)(in Field field) const
+        @safe @nogc nothrow pure
+    {
+        const offset = cast(size_t) field.offset;
+        return StoredValue(
+            field.type,
+            CodeWriter.placeAfter(place, offset),
+            node,
+        );
+    }
+}
+
+
+// A value that the function has to destroy.
+package struct Live {
+    package enum State : ubyte {
+        // It ends with the scope or with the full expression that has it.
+        owned,
+        // The full expression made it, and nothing took it yet.
+        unowned,
+        // What took it destroys it: a variable, or a function that got it as
+        // an argument.
+        moved,
+    }
+
+    package StoredValue value;
+    package State state;
+    // The instruction that makes the value while it has no place.
+    private Nullable!size_t _instruction;
+
+    // Whether this is `other`, a value that nothing took yet.
+    package bool isNewOne(in Value other) const @safe @nogc nothrow pure {
+        if (state != State.unowned)
+            return false;
+        return _instruction.isNull
+            ? other.isAt(value.place)
+            : other.isResult && other.instruction == _instruction.get;
+    }
+
+    // The value gets the place `place`.
+    package void moveTo(in size_t place) @safe @nogc nothrow pure {
+        value.place = place;
+        _instruction.nullify;
+    }
+}
+
+
+// What the values of a type do when they are copied and when they end.
+private struct Lifetime {
+    private bool isCopied;
+    private bool isDestroyed;
+
+    private bool isPlain() const @safe @nogc nothrow pure {
+        return !isCopied && !isDestroyed;
+    }
+}
+
+
+private Lifetime lifetimeOf(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.layouts: aggregateIn;
+
+    const aggregate = aggregateIn(*reading.elaboration, type);
+    return aggregate is null
+        ? Lifetime.init
+        : Lifetime(aggregate.hasPostblit, aggregate.hasDestructor);
+}
+
+
+// Whether a copy or the end of a value of `type` runs code.
+package bool hasLifetime(Reading)(ref Reading reading, in Type type) {
+    return !lifetimeOf(reading, type).isPlain;
+}
+
+
+// Whether a copy of a value of `type` runs code.
+package bool isCopied(Reading)(ref Reading reading, in Type type) {
+    return lifetimeOf(reading, type).isCopied;
+}
+
+
+// Whether `value` is a literal that D gives no address: dmd gives a variable to
+// one with a destructor.
+package bool isPlainLiteral(Reading)(ref Reading reading, in Value value) {
+    return value.isLiteral && !isDestroyed(reading, value.type);
+}
+
+
+// Whether the end of a value of `type` runs code.
+package bool isDestroyed(Reading)(ref Reading reading, in Type type) {
+    return lifetimeOf(reading, type).isDestroyed;
+}
+
+
+// The code at `node` made `value`, which nothing has yet. dmd destroys the
+// values of a full expression in the opposite order of these calls. Its
+// semantic pass (`addDtorHook` in `expressionsem.d`) gives each value a
+// temporary, and its glue code (`Dsymbol_toElem` in `e2ir.d`) adds the
+// temporary to the values to destroy after the code of its initial value. So a
+// literal comes after what is in it. The temporary for a constructor starts
+// with the initial value of the type, so it comes before the arguments of the
+// constructor.
+package void addUnowned(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    if (reading.isInvalid || value.isShared || value.isConstant
+            || !isDestroyed(reading, value.type))
+        return;
+    // `auto`: it can get an instruction.
+    auto live = Live(
+        StoredValue(value.type, /*place*/ 0, node),
+        Live.State.unowned,
+    );
+    if (value.isResult)
+        live._instruction = value.instruction;
+    else
+        live.value.place = value.place;
+    reading.addLive(live);
+}
+
+
+// `value`, which the full expression made, gets the state `state`.
+private void take(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Live.State state,
+    in NodeIndex node,
+) {
+    if (!reading.setState(value, state))
+        stopAtUse(reading, node);
+}
+
+
+private noreturn stopAtUse(Reading)(ref Reading reading, in NodeIndex node) {
+    reading.notImplemented(
+        node,
+        "a value with a destructor or a postblit in this place",
+    );
+}
+
+
+// Makes the value at `place`, which gets an owner, from `value`: a copy when
+// `value` is one of a variable, and `value` itself when it has no owner.
+package void construct(Reading)(
+    ref Reading reading,
+    in Value value,
+    in size_t place,
+    in NodeIndex node,
+) {
+    if (reading.isInvalid)
+        return;
+    if (!value.isAt(place))
+        reading.store(value, place);
+    const lifetime = lifetimeOf(reading, value.type);
+    if (lifetime.isPlain || value.isConstant)
+        return;
+    if (value.isShared) {
+        if (lifetime.isCopied)
+            finishCopy(reading, StoredValue(value.type, place, node));
+    } else if (lifetime.isDestroyed)
+        take(reading, value, Live.State.moved, node);
+}
+
+
+// As `construct`, for a field or an element of a new value.
+package void constructPart(Reading)(
+    ref Reading reading,
+    in Value value,
+    in size_t place,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.returns: isReturnedInMemory;
+
+    // dmd copies what a function made in the storage of its caller.
+    const isCopy = value.isResult && isReturnedInMemory(reading, value.type);
+    const part = isCopy ? reading.settled(value) : value;
+    // D gives a copy that runs code a variable, and moves that to its place
+    // (`callCpCtor` in `expressionsem.d` of dmd): the postblit has the address
+    // of the variable.
+    const hasVariable =
+        !reading.isInvalid && value.isShared && isCopied(reading, value.type);
+    if (!hasVariable)
+        return construct(reading, part, place, node);
+    const variable = reading.temporary(value.type);
+    construct(reading, part, variable, node);
+    reading.copyValue(place, variable, reading.factsOf(value.type).size);
+}
+
+
+// `value` as the argument of a parameter that the function gets by value. The
+// function destroys it.
+package Value argumentOf(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    if (reading.isInvalid || value.isConstant
+            || !hasLifetime(reading, value.type))
+        return value;
+    if (value.isShared) {
+        const place = reading.temporary(value.type);
+        construct(reading, value, place, node);
+        return Value.ofPlace(place, value.type);
+    }
+    const settled = reading.settled(value);
+    if (isDestroyed(reading, value.type))
+        take(reading, settled, Live.State.moved, node);
+    return Value.ofPlace(settled.place, value.type);
+}
+
+
+// `value`, in a place that stays until the end of the full expression. The
+// function destroys it there if it has no owner.
+package Value kept(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    if (reading.isInvalid || value.isShared || !value.isUsable)
+        return value;
+    const lifetime = lifetimeOf(reading, value.type);
+    if (lifetime.isPlain)
+        return value;
+    if (value.isConstant)
+        reading.notImplemented(node, "a temporary with the initial value");
+    if (reading.isConditional)
+        reading.notImplemented(
+            node,
+            "a value to destroy in a part of an expression that can be skipped",
+        );
+    const settled = reading.settled(value);
+    if (lifetime.isDestroyed)
+        take(reading, settled, Live.State.owned, node);
+    // `auto`: something has the storage now, but the value has no address.
+    auto result = Value.ofStorage(settled.place, value.type);
+    result.addressable = Addressable.no;
+    result.points = value.points;
+    return result;
+}
+
+
+// Gives the variable at `target` the new value `value`. D makes the new value,
+// then puts it in the place of the old one, and then destroys the old one.
+package void replace(Reading)(
+    ref Reading reading,
+    in Value target,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.returns: isReturnedInMemory;
+
+    const lifetime = lifetimeOf(reading, target.type);
+    if (lifetime.isPlain) {
+        // The function that makes the value can read the old one while it
+        // writes the place of its result.
+        const isInMemory =
+            value.isResult && isReturnedInMemory(reading, value.type);
+        return isInMemory
+            ? reading.store(reading.settled(value), target.place)
+            : reading.store(value, target.place);
+    }
+    if (reading.elaboration.kindOf(target.type) == TypeTable.Kind.staticArray)
+        reading.notImplemented(
+            node,
+            "an assignment of an array whose elements have a destructor",
+        );
+    const width = reading.factsOf(target.type).size;
+    const next = reading.temporary(target.type);
+    construct(reading, value, next, node);
+    if (reading.isInvalid)
+        return;
+    const old = reading.temporary(target.type);
+    reading.copyValue(old, target.place, width);
+    reading.copyValue(target.place, next, width);
+    if (lifetime.isDestroyed)
+        destroy(reading, StoredValue(target.type, old, node));
+}
+
+
+// A full expression starts: what it makes and has to destroy comes after what
+// the function has to destroy now.
+package void beginExpression(Reading)(ref Reading reading) {
+    reading.firstTemporary = reading.numLives;
+}
+
+
+// The full expression ends whose first value to destroy has the number `first`.
+package void endExpression(Reading)(
+    ref Reading reading,
+    in uint first,
+    in NodeIndex node,
+) {
+    // Most expressions make nothing that has a destructor.
+    if (reading.isInvalid || reading.numLives == first)
+        return;
+    foreach (i; first .. reading.numLives)
+        if (reading.live(i).state == Live.State.unowned)
+            stopAtUse(reading, node);
+    endScope(reading, first, /*isReached*/ true);
+}
+
+
+// Ends the full expression whose result, at `node`, is `value`. The result is
+// the value as it is after that: D reads some results after the destructors.
+package Value resultAtEnd(Reading)(
+    ref Reading reading,
+    in Value value,
+    in FullExpressionEnd.Position position,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.order: withOwnPlace;
+
+    if (reading.isInvalid)
+        return value;
+    const hasDestructors = reading.hasTemporaries;
+    const facts = FullExpressionEnd.Result(
+        isLvalue: value.isShared && !value.isOfCall,
+        hasDestructors: hasDestructors,
+    );
+    if (hasDestructors && reading.node(node).kind == Node.Kind.conditional)
+        reading.notImplemented(
+            node,
+            "a `?:` with values to destroy as the result of an expression",
+        );
+    // Not `auto`, which is `const` here: it can get another place.
+    Value result = value;
+    if (FullExpressionEnd.readsResultAfter(position, facts))
+        result = withOwnPlace(reading, value);
+    else if (hasDestructors && !value.isConstant)
+        result = reading.owned(value);
+    endExpression(reading, reading.firstTemporary, node);
+    return result;
+}
+
+
+// The scope ends whose first value to destroy has the number `first`.
+// `isReached` says whether control gets there.
+package void endScope(Reading)(
+    ref Reading reading,
+    in uint first,
+    in bool isReached,
+) {
+    if (isReached)
+        leave(reading, first);
+    reading.dropLives(first);
+}
+
+
+// Control leaves each scope whose values to destroy have the numbers from
+// `first` on: the code destroys them, the last one first. They stay for the
+// code after it.
+package void leave(Reading)(ref Reading reading, in uint first) {
+    foreach_reverse (i; first .. reading.numLives) {
+        if (reading.isInvalid)
+            return;
+        const live = reading.live(i);
+        if (live.state != Live.State.moved)
+            destroy(reading, live.value);
+    }
+}
+
+
+// The function has the parameter or the variable `value` from here on.
+package void begin(Reading)(ref Reading reading, in StoredValue value) {
+    if (!reading.isInvalid && isDestroyed(reading, value.type))
+        reading.addLive(Live(value));
+}
+
+
+// After the bytes of a copy are in `copy`, runs what D runs for a copy: the
+// postblits of the fields, the first one first, and then the one of the struct
+// itself.
+package void finishCopy(Reading)(ref Reading reading, in StoredValue copy) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(copy.type) == TypeTable.Kind.staticArray)
+        return eachElement!finishCopy(reading, copy, Order.first);
+    foreach (index; elaboration.aggregateOf(copy.type).indices) {
+        const field = elaboration.field(index);
+        if (lifetimeOf(reading, field.type).isCopied)
+            finishCopy(reading, copy.ofField(field));
+    }
+    callOwn(reading, copy, Identifiers.WellKnown.__postblit_);
+}
+
+
+// Runs the destructor of the struct `value`, and then those of its fields, the
+// last one first.
+private void destroy(Reading)(ref Reading reading, in StoredValue value) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(value.type) == TypeTable.Kind.staticArray)
+        return eachElement!destroy(reading, value, Order.last);
+    callOwn(reading, value, Identifiers.WellKnown.__dtor_);
+    foreach_reverse (index; elaboration.aggregateOf(value.type).indices) {
+        const field = elaboration.field(index);
+        if (isDestroyed(reading, field.type))
+            destroy(reading, value.ofField(field));
+    }
+}
+
+
+// Whether dmd takes the end of `value` as code that can throw.
+package bool canEndThrow(Reading)(ref Reading reading, in StoredValue value) {
+    bool result;
+    const start = reading.mark;
+    // Only the question whether it can throw counts here.
+    const findings = reading.findings;
+    reading.readUnreachable({
+        destroy(reading, value);
+        result = reading.canThrowSince(start);
+    });
+    reading.findings = findings;
+    return result;
+}
+
+
+// The code has the end of `value` on a path that the rules know the program
+// never takes: dmd checks the attributes of the function for it also then.
+package void checkEnd(Reading)(ref Reading reading, in StoredValue value) {
+    if (!reading.isInvalid && isDestroyed(reading, value.type))
+        reading.readUnreachable({ destroy(reading, value); });
+}
+
+
+// Calls the function `name`, which has no parameters, on the struct `value`, if
+// the struct itself has such a function.
+private void callOwn(Reading)(
+    ref Reading reading,
+    in StoredValue value,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.calls: callWithoutParentheses;
+    import snakebite.frontends.rules.meanings: Meaning;
+    import snakebite.frontends.rules.overloads: HasReceiver;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // D runs it whatever module the code is in, also for a `const` value.
+    const own = elaboration.scopeOfMembers(value.type);
+    const function_ = memberOf(*elaboration, value.type, name, own, value.node);
+    if (function_ == Meaning.unset)
+        return;
+    const receiver = Value.ofStorage(value.place, value.type.unqualified);
+    callWithoutParentheses(
+        reading,
+        value.node,
+        function_,
+        Nullable!Value(receiver),
+        HasReceiver.yes,
+    );
+}
+
+
+// Which element of an array is the first one that something is done to.
+package enum Order {
+    first,
+    last,
+}
+
+
+// Does `each` to each element of the static array `array`.
+package void eachElement(alias each, Reading)(
+    ref Reading reading,
+    in StoredValue array,
+    in Order order,
+) {
+    import snakebite.backends.bytecode.writer:
+        Arithmetic, arithmeticHandler, threeAddress;
+    import snakebite.frontends.syntax.representation: BasicType;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const element = elaboration.nextOf(array.type);
+    const numElements = cast(size_t) elaboration.lengthOf(array.type);
+    const size = reading.factsOf(element).size;
+    // Changes the word at `counter`.
+    void change(in Arithmetic operation, in size_t counter, in size_t amount) {
+        const by = Value.ofConstant(amount, BasicType.ulong_);
+        reading.combine(
+            threeAddress(arithmeticHandler(operation, /*unsigned*/ true)),
+            counter,
+            counter,
+            reading.constantOf(by),
+            size_t.sizeof,
+        );
+    }
+
+    const address = reading.temporary(BasicType.ulong_);
+    const start = order == Order.first ? 0 : numElements * size;
+    reading.loadAddress(address, CodeWriter.placeAfter(array.place, start));
+    const numLeft = reading.temporary(BasicType.ulong_);
+    reading.loadWord(numLeft, numElements);
+    const again = reading.numInstructions;
+    if (order == Order.last)
+        change(Arithmetic.subtract, address, size);
+    const value =
+        StoredValue(element, CodeWriter.placeBehind(address), array.node);
+    each(reading, value);
+    if (order == Order.first)
+        change(Arithmetic.add, address, size);
+    change(Arithmetic.subtract, numLeft, /*amount*/ 1);
+    CodeWriter.PendingJumps toNext;
+    const whileSomeLeft = true;
+    reading.addPending(
+        toNext,
+        reading.branch(whileSomeLeft, numLeft, size_t.sizeof),
+    );
+    reading.resolve(toNext, again);
+}

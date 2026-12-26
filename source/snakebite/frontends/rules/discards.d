@@ -43,12 +43,13 @@ package struct Discarded {
 package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.lifetimes: kept;
     import std.conv: text;
 
     // Reads the expression as one whose value something uses.
     Discarded dropped(in Use use) {
         const value = expression(reading, node);
-        reading.drop(value);
+        reading.drop(kept(reading, value, node));
         return Discarded(value.withNoUse, use);
     }
 
@@ -61,17 +62,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             reading.drop(value);
             return Discarded(value.withNoUse, Use.effect);
         }
-        case call, name, slot, dot, moduleScope, instance: {
-            // A name can be a call of a function, and a call the literal of a
-            // struct.
-            const start = reading.mark;
-            const result = dropped(Use.useless);
-            if (reading.isPureCall(node))
-                return Discarded(result.value, Use.call);
-            return reading.hasEffectSince(start)
-                ? Discarded(result.value, Use.effect)
-                : result;
-        }
+        case call, name, slot, dot, moduleScope, instance:
+            return discardedValue(reading, node);
         case prefixStep, postfixStep:
             return Discarded(
                 step(reading, node, Kept.none).withNoUse,
@@ -117,17 +109,50 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case integer, boolean, binary, not:
         case null_, otherLiteral, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
-                basicType, obsoleteType, qualified, pointer, typeof_, vector:
+                namedArgument, basicType, obsoleteType, qualified, pointer,
+                typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                compound, if_, while_, do_, for_, return_, plainName, with_,
+                typeKeyword, templateRecord, importedName, foreachForm, alias_,
+                enumConstant, enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// As `discarded`, for a name, or an expression that has one. A name can be a
+// call of a function, and a call the literal of a struct.
+private Discarded discardedValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: isDestroyed, kept;
+
+    const start = reading.mark;
+    const value = expression(reading, node);
+    if (reading.isInvalid)
+        return Discarded.init;
+    const unused = value.withNoUse;
+    const isNew = !value.isShared && value.isUsable;
+    // dmd gives a new value with a destructor a variable, and that has an
+    // effect.
+    const isVariable = isNew && isDestroyed(reading, value.type);
+    reading.drop(kept(reading, value, node));
+    if (isVariable)
+        return Discarded(unused, Use.effect);
+    // A part of a value and a literal have none, whatever the code for them
+    // does.
+    const isPart = value.isShared && !value.isOfCall;
+    if (isPart || value.isLiteral)
+        return Discarded(unused, Use.useless);
+    if (reading.isPureCall(node))
+        return Discarded(unused, Use.call);
+    const hasEffect = reading.hasEffectSince(start);
+    return Discarded(unused, hasEffect ? Use.effect : Use.useless);
 }
 
 
@@ -187,17 +212,23 @@ private Discarded discardedLogical(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.constructors: joinRight;
+
+    scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
 
     const start = logicalStart(reading);
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
+    const isRead = left.truth != truthOf(deciding);
+    const before = reading.fieldsSet;
     Discarded right;
-    if (left.truth == truthOf(deciding))
+    if (!isRead)
         reading.readDropped({ right = discarded(reading, rightNode); });
     else
         right = discarded(reading, rightNode);
+    joinRight(reading, before, isRead);
     checkCondition(reading, right.value);
     if (reading.isInvalid)
         return Discarded.init;
@@ -227,6 +258,9 @@ private Discarded discardedConditional(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.constructors: joinPaths;
+
+    scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
     const start = reading.mark;
@@ -251,12 +285,16 @@ private Discarded discardedConditional(Reading)(
         reading.discardSince(start);
         toSecond = CodeWriter.PendingJumps.init;
     }
+    const beforeArms = reading.fieldsSet;
     const first = readArm(parts.first, Truth.alwaysTrue);
     CodeWriter.PendingJumps end;
     if (truth == Truth.unknown)
         reading.addPending(end, reading.jump);
     reading.resolveHere(toSecond);
+    const setInFirst = reading.fieldsSet;
+    reading.fieldsSet = beforeArms;
     const second = readArm(parts.second, Truth.alwaysFalse);
+    joinPaths(reading, setInFirst);
     reading.resolveHere(end);
 
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))

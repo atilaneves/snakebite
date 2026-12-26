@@ -8,23 +8,37 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration:
     CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
-import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
+import snakebite.frontends.rules.lifetimes:
+    addUnowned, argumentOf, hasLifetime, kept;
+import snakebite.frontends.rules.meanings:
+    FunctionIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.overloads: HasReceiver;
+import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
-import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Access, Owner, Value;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Access, joined, Owner, Value;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
+import snakebite.frontends.syntax.representation:
+    BasicType, Node, Qualifiers, Safety;
 import std.typecons: nullable, Nullable;
 
 
-// The value of the call at `node`.
-//
-// A literal of a struct is made at `wanted` if that is a place.
+// What a call calls.
+private struct Callee {
+    private Meaning meaning;
+    private HasReceiver hasReceiver;
+}
+
+
+// The value of the call at `node`. `wanted` says where a new value of a struct
+// goes.
 package Value callValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in CodeWriter.Destination wanted,
+    in Wanted wanted,
 ) {
+    import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.literals: structLiteral;
     import snakebite.frontends.rules.typetable: isAggregate;
@@ -39,18 +53,178 @@ package Value callValue(Reading)(
 
     if (reading.node(calleeNode).kind == Node.Kind.functionLiteral)
         return callOfLiteral(reading, node, calleeNode);
-    // `auto`: an instance of a struct takes the place of the template.
-    auto callee = calleeOf(reading, calleeNode);
+    const start = reading.mark;
+    const callee = calleeOf(reading, calleeNode);
     if (reading.isInvalid)
         return Value.init;
-    if (reading.node(calleeNode).kind == Node.Kind.instance
-            && isAggregateTemplate(*elaboration, callee))
-        callee = meaningOf(*elaboration, reading.source, calleeNode);
-    if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
-        return structLiteral(reading, node, calleeNode, callee.type, wanted);
-    if (!readArguments(reading, node, calleeNode, callee, firstCalled))
+    // An instance of a struct takes the place of the template.
+    const isInstance = reading.node(calleeNode).kind == Node.Kind.instance
+        && isAggregateTemplate(*elaboration, callee.meaning);
+    const named = isInstance
+        ? meaningOf(*elaboration, reading.source, calleeNode)
+        : callee.meaning;
+    if (named.isType && elaboration.kindOf(named.type).isAggregate) {
+        const constructor = memberOf(
+            *elaboration,
+            named.type,
+            Identifiers.WellKnown.__ctor_,
+            reading.source,
+            node,
+        );
+        if (constructor != Meaning.unset)
+            return constructed(
+                reading,
+                node,
+                calleeNode,
+                named.type,
+                constructor,
+                wanted,
+            );
+        const literal =
+            structLiteral(reading, node, calleeNode, named.type, wanted);
+        addUnowned(reading, literal, node);
+        return literal;
+    }
+    if (!readArguments(reading, node, calleeNode, firstCalled, callee, start))
         return Value.init;
     return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
+// The value of `S(a, b)` at `node`, where `S`, the struct `type`, has the
+// constructor `constructor`. `wanted` says where the value goes.
+private Value constructed(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex calleeNode,
+    in Type type,
+    in Meaning constructor,
+    in Wanted wanted,
+) {
+    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.contexts: hasContext;
+    import snakebite.frontends.rules.expressions: checkRunnable;
+
+    checkRunnable(reading, Value.ofInitial(type), node);
+    if (reading.source.childrenAfter(node, calleeNode).empty) {
+        if (hasContext(reading, type))
+            reading.notImplemented(
+                node,
+                "`S()` of a struct in a function that uses its variables",
+            );
+        return hasDefault(*reading.elaboration, type)
+            ? Value.ofInitial(type)
+            : reading.invalid;
+    }
+    return constructedWith(
+        reading,
+        node,
+        type,
+        constructor,
+        wanted,
+        (in uint firstCalled, in Callee called, in Reading.Mark start) =>
+            readArguments(
+                reading,
+                node,
+                calleeNode,
+                firstCalled,
+                called,
+                start,
+            ),
+    );
+}
+
+
+// The value of `S s = a;`, where `a`, at `node`, is `value` and `S`, the struct
+// `type`, has the constructor `constructor`. `wanted` says where it goes.
+package Value constructedFrom(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    in Meaning constructor,
+    in Value value,
+    in Wanted wanted,
+) {
+    const argument = reading.settled(value);
+    return constructedWith(
+        reading,
+        node,
+        type,
+        constructor,
+        wanted,
+        (in uint firstCalled, in Callee called, in Reading.Mark start) {
+            reading.elaboration.addCallArgument(CallArgument(argument, node));
+            return true;
+        },
+    );
+}
+
+
+// A new value of the struct `type` that `constructor` makes, with the arguments
+// that `putArguments` adds to `Elaboration.callArguments`. `wanted` says where
+// the value goes.
+private Value constructedWith(Reading, PutArguments)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    in Meaning constructor,
+    in Wanted wanted,
+    scope PutArguments putArguments,
+) {
+    import snakebite.frontends.rules.contexts: giveContexts;
+    import snakebite.frontends.rules.lifetimes: StoredValue;
+    import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const receiverType = typeOfConstructed(reading, node, type, constructor);
+    const start = reading.mark;
+    const place = placeForNew(reading, wanted, type, IsConstructed.yes);
+    reading.store(Value.ofInitial(type), place);
+    giveContexts(reading, StoredValue(type, place, node));
+    // `auto`: it gets the owner of what the arguments refer to.
+    auto result = Value.ofNew(place, type);
+    addUnowned(reading, result, node);
+    const firstCalled = elaboration.callArguments.length;
+    const called = Callee(constructor, HasReceiver.yes);
+    const truncated = elaboration.startCallArguments;
+    elaboration.addCallArgument(
+        CallArgument(Value.ofStorage(place, receiverType), node),
+    );
+    if (!putArguments(firstCalled, called, start))
+        return Value.init;
+    foreach (argument; elaboration.callArguments.items[firstCalled + 1 .. $])
+        if (argument.value.points != Owner.other)
+            result.points = Owner.unknown;
+    callOf(reading, node, called, elaboration.numHeld, firstCalled);
+    return reading.isInvalid ? Value.init : result;
+}
+
+
+// The type of `this` in the call of `constructor` that makes a value of the
+// struct `type`. A constructor with no qualifier can make a `const` value.
+private Type typeOfConstructed(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    in Meaning constructor,
+) {
+    import std.algorithm.searching: all;
+
+    if (type.qualifiers == Qualifiers.none)
+        return type;
+    // An `immutable` value needs a constructor that keeps no other pointer to
+    // what the value has.
+    const symbol = reading.elaboration.symbolOf(constructor);
+    const module_ = reading.elaboration.scopeOf(symbol.module_);
+    const isKnown = type.qualifiers == Qualifiers.const_
+        && reading.elaboration.overloadsOf(symbol).all!(
+            index => module_.template_(index).attributes.qualifiers
+                == Qualifiers.none,
+        );
+    if (!isKnown)
+        reading.notImplemented(node, "a constructor of a qualified struct");
+    return type.unqualified;
 }
 
 
@@ -67,9 +241,12 @@ private bool isAggregateTemplate(Lookup)(
 
 
 // What the callee at `node` of a call means. Holds its arguments when it is a
-// template with arguments.
-private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.entities: entityOf;
+// template with arguments. The value that a member is called on becomes the
+// first argument.
+private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.constructors: constructorOfThis;
+    import snakebite.frontends.rules.entities: entityOf, thisValue;
     import snakebite.frontends.rules.plainfunctions: areFunctions;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
 
@@ -78,71 +255,351 @@ private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
         return calledMember(reading, node);
     if (kind == Node.Kind.instance) {
         const template_ = reading.firstChild(node);
-        const callee = reading.node(template_).kind == Node.Kind.dot
-            ? holdArguments(
+        // `auto`: it gets the meaning with the arguments.
+        auto callee = Callee.init;
+        if (reading.node(template_).kind == Node.Kind.dot) {
+            callee = calledMember(reading, template_);
+            callee.meaning = holdArguments(
                 *reading.elaboration,
                 reading.source,
                 node,
-                calledMember(reading, template_),
-            )
-            : holdRequest(*reading.elaboration, reading.source, node);
+                callee.meaning,
+            );
+        } else
+            callee = ofThis(
+                reading,
+                holdRequest(*reading.elaboration, reading.source, node),
+                node,
+            );
         // Such a function takes no arguments of a template.
-        const isPlain =
-            callee.isSymbol && areFunctions(*reading.elaboration, callee);
-        return isPlain ? Meaning.invalid : callee;
+        const isPlain = callee.meaning.isSymbol
+            && areFunctions(*reading.elaboration, callee.meaning);
+        return isPlain ? Callee(Meaning.invalid) : callee;
+    }
+    // Most callees are a function of a module, and no value.
+    if (kind == Node.Kind.name) {
+        const meaning = meaningOf(*reading.elaboration, reading.source, node);
+        if (meaning.isSymbol || meaning.isFunction)
+            return ofThis(reading, meaning, node);
+    }
+    const constructor = constructorOfThis(reading, node);
+    if (constructor != Meaning.unset) {
+        reading.elaboration
+            .addCallArgument(CallArgument(thisValue(reading).get, node));
+        return Callee(constructor, HasReceiver.yes);
     }
     const entity = entityOf(reading, node);
     if (reading.isInvalid)
-        return Meaning.invalid;
+        return Callee(Meaning.invalid);
     if (entity.isValue)
         reading.notImplemented(node, "a call of a value");
-    return entity.meaning;
+    return ofThis(reading, entity.meaning, node);
+}
+
+
+// The callee `meaning`, which the source at `node` names with no value before
+// it: a member of the struct that the source is in is called on `this`.
+private Callee ofThis(Reading)(
+    ref Reading reading,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    const scope_ = scopeOfCallee(*reading.elaboration, meaning);
+    if (scope_.isNone)
+        return Callee(meaning);
+    const receiver = receiverFor(reading, scope_, node);
+    if (receiver.isNull)
+        return Callee(meaning);
+    reading.elaboration.addCallArgument(CallArgument(receiver.get, node));
+    return Callee(meaning, HasReceiver.yes);
+}
+
+
+// The instance that the declaration of `callee` is in, or none for a
+// declaration of a module and for what is no function.
+private InstanceIndex scopeOfCallee(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning callee,
+) {
+    if (callee.isSymbol)
+        return elaboration.symbolOf(callee).instance;
+    if (!callee.isFunction)
+        return InstanceIndex.init;
+    const instance = elaboration.functionAt(callee.function_).instance;
+    return elaboration.instance(instance).outer;
+}
+
+
+// The value that a function, whose declaration is in the instance `scope_` and
+// whose name is at `node`, is called on when the source names none, or null.
+private Nullable!Value receiverFor(Reading)(
+    ref Reading reading,
+    in InstanceIndex scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
+    import snakebite.frontends.rules.entities: isInContext, thisValue;
+    import snakebite.frontends.rules.withs: subjectFor;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const type = aggregateOfMembers(*elaboration, scope_);
+    if (type.isNull)
+        return Nullable!Value.init;
+    const name = reading.node(node).kind == Node.Kind.instance
+        ? reading.firstChild(node)
+        : node;
+    const subject = subjectFor(
+        reading,
+        name,
+        (in Type subject) => subject.unqualified == type.get,
+    );
+    if (!subject.isNull)
+        return subject;
+    const this_ = thisValue(reading);
+    const isOwn = !this_.isNull && this_.get.type.unqualified == type.get;
+    const isPlainName = reading.node(name).kind != Node.Kind.dot;
+    if (!isOwn && isPlainName && isInContext(reading))
+        reading.notImplemented(
+            node,
+            "a member of the struct around a function in a struct",
+        );
+    return isOwn ? this_ : Nullable!Value.init;
+}
+
+
+// The value of the template with arguments at `node` when it is a function
+// that is called with no parentheses on a value, as in `a.b!int`, or null.
+package Nullable!Value calledInstance(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const firstCalled = elaboration.callArguments.length;
+    const truncated = elaboration.startCallArguments;
+    scope held = elaboration.startHolding;
+    const firstHeld = held.first;
+    const callee = calleeOf(reading, node);
+    if (reading.isInvalid)
+        return Value.init.nullable;
+    return elaboration.callArguments.length == firstCalled
+        ? Nullable!Value.init
+        : callOf(reading, node, callee, firstHeld, firstCalled).nullable;
 }
 
 
 // What the callee `a.b` at `node` means. When `a` is a value, it becomes the
 // first argument of the call.
-private Meaning calledMember(Reading)(ref Reading reading, in NodeIndex node) {
+private Callee calledMember(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.entities: receiverOf;
 
     const receiver = receiverOf(reading, node);
-    if (!receiver.value.isNull)
-        reading.elaboration.addCallArgument(CallArgument(
-            receiver.value.get,
-            reading.firstChild(node),
-        ));
-    return receiver.callee;
+    if (receiver.value.isNull)
+        return ofThis(reading, receiver.callee, node);
+    reading.elaboration.addCallArgument(CallArgument(
+        receiver.value.get,
+        reading.firstChild(node),
+    ));
+    return Callee(receiver.callee, receiver.isMember);
 }
 
 
 // Reads the arguments of the call at `node`, which come after the callee.
 // The result of an instruction gets its place when the call is written.
 // `Elaboration.callArguments` has the arguments of the call from `firstCalled`
-// on.
+// on. `callee` is what the call calls, or none. The code of what comes before
+// the arguments starts at `start`.
 private bool readArguments(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in NodeIndex calleeNode,
-    in Meaning callee,
     in uint firstCalled,
+    in Callee callee,
+    in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
+    import snakebite.frontends.rules.order: canAssign;
+    import snakebite.frontends.rules.typetable: isAggregate;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    // `auto`: each argument makes it greater.
+    auto number = elaboration.callArguments.length - firstCalled
+        - callee.hasReceiver;
+    // The code of a receiver, or null.
+    Nullable!CodeBefore codeBefore;
+    if (callee.hasReceiver)
+        codeBefore = CodeBefore.since(reading, start, firstCalled);
+    // What `functionParameters` in `expressionsem.d` of dmd finds: after a
+    // value that the function destroys, an argument comes that can throw. The
+    // code for the arguments up to that one then comes before all other code of
+    // the call.
+    // `a.f(b)` can have the first argument before the callee.
+    const hasFirst = !callee.hasReceiver && number != 0;
+    // `auto`: each argument can change it.
+    auto hasDestroyed = hasFirst
+        && isDestroyedByCall(
+            reading,
+            callee.meaning,
+            /*number*/ 0,
+            elaboration.callArguments[firstCalled].value,
+        );
     foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
-        foreach (i; firstCalled .. elaboration.callArguments.length)
-            if (elaboration.callArguments[i].value.isShared)
+        const before = reading.mark;
+        const numBefore = elaboration.callArguments.length;
+        const canChange =
+            numBefore != firstCalled && canAssign(reading, argument);
+        foreach (i; firstCalled .. numBefore) {
+            const earlier = &elaboration.callArguments[i].value;
+            const isAffected = canChange || earlier.access != Access.direct;
+            if (earlier.isShared && isAffected)
                 keepBefore(reading, callee, firstCalled, i, argument);
-        const value =
+        }
+        // `auto`: the call can get a copy.
+        auto value =
             reading.readFolded(argument, () => anyOperand(reading, argument));
         if (reading.isInvalid)
             return false;
         if (value.isAddressUnknown)
             reading.notImplemented(argument, "this argument of a call");
+        // An array can become a slice of itself, which is no copy.
+        const isInPrefix =
+            hasDestroyed && canThrowSince(reading, before, value);
+        const isCopied = value.isShared
+            && elaboration.kindOf(value.type).isAggregate
+            && hasLifetime(reading, value.type)
+            && takenBy(*elaboration, callee.meaning, number, value)
+                == Taken.value;
+        hasDestroyed = hasDestroyed
+            || isDestroyedByCall(reading, callee.meaning, number, value);
+        ++number;
+        // D copies it before it evaluates the next one.
+        if (isCopied) {
+            value = argumentOf(reading, value, argument);
+            addUnowned(reading, value, argument);
+        }
         elaboration.addCallArgument(CallArgument(value, argument));
+        if (!isInPrefix)
+            continue;
+        const firstArgument = firstCalled + callee.hasReceiver;
+        foreach (i; firstArgument .. elaboration.callArguments.length)
+            elaboration.callArguments[i].isInPrefix = true;
+        // The last one has a variable that dmd never destroys.
+        foreach (i; firstArgument .. elaboration.callArguments.length - 1) {
+            const earlier = elaboration.callArguments[i];
+            const index = i - firstArgument;
+            if (isDestroyedByCall(
+                    reading, callee.meaning, index, earlier.value))
+                checkEnd(
+                    reading,
+                    StoredValue(earlier.value.type, /*place*/ 0, argument),
+                );
+        }
+        if (!codeBefore.isNull)
+            codeBefore.get.moveToEnd(reading, node, firstCalled);
     }
     return true;
+}
+
+
+// Whether a call of `callee` can destroy `argument`, its argument `index`
+// without the value that a member is called on.
+private bool isDestroyedByCall(Reading)(
+    ref Reading reading,
+    in Meaning callee,
+    in uint index,
+    in Value argument,
+) {
+    import snakebite.frontends.rules.lifetimes: isDestroyed;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    return elaboration.kindOf(argument.type).isAggregate
+        && isDestroyed(reading, argument.type)
+        && takenBy(*elaboration, callee, index, argument) != Taken.place;
+}
+
+
+// Whether dmd takes `argument`, whose code came since `before`, as one that can
+// throw. dmd gives a value with a destructor a variable, whose end can throw
+// too, but not a value that something takes, and not an argument that is itself
+// a literal or the result of a function (`addDtorHook` in `expressionsem.d`).
+private bool canThrowSince(Reading)(
+    ref Reading reading,
+    in Reading.Mark before,
+    in Value argument,
+) {
+    import snakebite.frontends.rules.lifetimes: canEndThrow, Live;
+
+    if (reading.canThrowSince(before))
+        return true;
+    const hasNoVariable = argument.isLiteral || argument.isResult;
+    foreach (i; reading.numLivesAt(before) .. reading.numLives) {
+        const live = reading.live(i);
+        const isCounted = live.state != Live.State.moved
+            && !(hasNoVariable && live.isNewOne(argument));
+        if (isCounted && canEndThrow(reading, live.value))
+            return true;
+    }
+    return false;
+}
+
+
+// The code of the receiver of a call: the value that a member is called on. dmd
+// evaluates some arguments before it.
+private struct CodeBefore {
+    private CodeWriter.Part _code;
+    private Value _receiver;
+    // The values that it has to destroy.
+    private uint _firstLive;
+    private uint _numLives;
+
+    // The code since `start`, which gives the receiver: the one at
+    // `firstCalled` in `Elaboration.callArguments`.
+    private static CodeBefore since(Reading)(
+        ref Reading reading,
+        in Reading.Mark start,
+        in uint firstCalled,
+    ) {
+        const firstLive = reading.numLivesAt(start);
+        return CodeBefore(
+            reading.codeSince(start),
+            reading.elaboration.callArguments[firstCalled].value,
+            firstLive,
+            reading.numLives - firstLive,
+        );
+    }
+
+    // Moves the code after the one of the arguments, which are those after the
+    // receiver, at `firstCalled` in `Elaboration.callArguments`. The full
+    // expression then destroys the values of the two in the other order. The
+    // call is at `node`.
+    private void moveToEnd(Reading)(
+        ref Reading reading,
+        in NodeIndex node,
+        in uint firstCalled,
+    ) {
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        // An argument before the last one could change where the receiver is.
+        if (!elaboration.callArguments[firstCalled].value.hasPlaceOf(_receiver))
+            reading.notImplemented(
+                node,
+                "a call with arguments that dmd evaluates before its receiver",
+            );
+        foreach (i; firstCalled + 1 .. elaboration.callArguments.length)
+            elaboration.callArguments[i].value =
+                reading.settled(elaboration.callArguments[i].value);
+        static if (Reading.hasCode)
+            _code = CodeWriter.Part(
+                reading.exchange(_code.first, _code.end),
+                reading.position,
+            );
+        _firstLive = reading.exchangeLives(_firstLive, _numLives);
+    }
 }
 
 
@@ -150,22 +607,32 @@ private bool readArguments(Reading)(
 // `firstCalled`, one that the code of the argument at `later` cannot change.
 private void keepBefore(Reading)(
     ref Reading reading,
-    in Meaning callee,
+    in Callee callee,
     in uint firstCalled,
     in uint index,
     in NodeIndex later,
 ) {
-    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+    import snakebite.frontends.rules.order:
+        canAssign, heldBefore, placedBefore;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const argument = elaboration.callArguments[index];
-    const taken = takenBy(
-        *elaboration,
-        callee,
-        index - firstCalled,
-        argument.value,
-    );
+    const argument = &elaboration.callArguments[index];
+    // The function takes the place of the value that it is called on.
+    const isReceiver = callee.hasReceiver && index == firstCalled;
+    const number = index - firstCalled - callee.hasReceiver;
+    const taken = isReceiver
+        ? Taken.place
+        : takenBy(*elaboration, callee.meaning, number, argument.value);
+    if (taken != Taken.place && hasLifetime(reading, argument.value.type)) {
+        // Only the call copies it.
+        if (canAssign(reading, later))
+            reading.notImplemented(
+                later,
+                "a change after an argument that is copied",
+            );
+        return;
+    }
     final switch (taken) with (Taken) {
         case value:
             elaboration.callArguments[index].value =
@@ -204,23 +671,24 @@ private enum Taken {
 }
 
 
-// What a call of `callee` takes of `argument`, its argument `index`.
+// What a call of `callee` takes of `argument`, its argument `index` without the
+// value that a member is called on.
 private Taken takenBy(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning callee,
     in uint index,
     in Value argument,
 ) {
-    import snakebite.frontends.rules.typetable: TypeTable;
     import std.range: dropExactly, walkLength;
 
     const isArray =
         elaboration.kindOf(argument.type) == TypeTable.Kind.staticArray;
     if (callee.isFunction) {
         const function_ = elaboration.functionAt(callee.function_);
-        if (index >= function_.numParameters)
+        const number = index + function_.hasThis;
+        if (number >= function_.numParameters)
             return Taken.value;
-        const parameter = elaboration.parametersOf(function_)[index];
+        const parameter = elaboration.parametersOf(function_)[number];
         const isSliced = isArray && elaboration.kindOf(parameter.type)
             == TypeTable.Kind.dynamicArray;
         return parameter.isRef || isSliced ? Taken.place : Taken.value;
@@ -249,31 +717,40 @@ private Taken takenBy(Lookup)(
 
 
 // The value of a call with no parentheses at `node` of `callee`, which is a
-// symbol or a function.
+// symbol or a function. `first` is the first argument, or null when the source
+// has none.
 package Value callWithoutParentheses(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Meaning callee,
-    in Nullable!Value receiver = Nullable!Value.init,
+    in Nullable!Value first = Nullable!Value.init,
+    in HasReceiver isReceiver = HasReceiver.no,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
     const truncated = elaboration.startCallArguments;
-    const numArguments = receiver.isNull ? 0 : 1;
-    if (!receiver.isNull) {
-        const argument = CallArgument(receiver.get, reading.firstChild(node));
-        elaboration.addCallArgument(argument);
+    // `auto`: `this` can take the place of a missing value.
+    auto called = Callee(callee, isReceiver);
+    if (first.isNull)
+        called = ofThis(reading, callee, node);
+    else {
+        // The code that copies or destroys a value is at any node.
+        const isWritten = reading.node(node).kind == Node.Kind.dot;
+        const valueNode = isWritten ? reading.firstChild(node) : node;
+        elaboration.addCallArgument(CallArgument(first.get, valueNode));
     }
+    const numArguments =
+        elaboration.callArguments.length - firstCalled - called.hasReceiver;
     if (node == reading.target
             && canTakeMore(*elaboration, callee, numArguments))
         reading.notImplemented(node, "an assignment that calls a function");
-    return callOf(reading, node, callee, elaboration.numHeld, firstCalled);
+    return callOf(reading, node, called, elaboration.numHeld, firstCalled);
 }
 
 
 // Whether a function that `callee` can mean has more than `numArguments`
-// parameters.
+// parameters, without `this`.
 private bool canTakeMore(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning callee,
@@ -283,7 +760,7 @@ private bool canTakeMore(Lookup)(
 
     if (callee.isFunction) {
         const function_ = elaboration.functionAt(callee.function_);
-        return function_.numParameters > numArguments;
+        return function_.numParameters - function_.hasThis > numArguments;
     }
     if (!callee.isSymbol)
         return false;
@@ -301,7 +778,7 @@ private bool canTakeMore(Lookup)(
 private Value callOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Meaning callee,
+    in Callee callee,
     in uint firstHeld,
     in uint firstCalled,
 ) {
@@ -309,25 +786,39 @@ private Value callOf(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (callee.isType || callee.isSequence || callee.isValue)
+    const meaning = callee.meaning;
+    if (meaning.isType || meaning.isSequence || meaning.isValue)
         reading.notImplemented(node, "a call of this callee");
-    if (callee.isFunction)
-        return invoked(reading, node, callee.function_, firstCalled);
-    if (!callee.isSymbol)
+    if (meaning.isFunction)
+        return invoked(
+            reading,
+            node,
+            meaning.function_,
+            firstCalled,
+            callee.hasReceiver,
+        );
+    if (!meaning.isSymbol)
         return reading.invalid;
     const called = calledMeaning(
         *elaboration,
         reading.source,
         node,
-        callee,
+        meaning,
         firstHeld,
         firstCalled,
+        callee.hasReceiver,
     );
     if (called.isValid && !called.isFunction)
         reading.notImplemented(node, "a call of this template");
-    return called.isValid
-        ? invoked(reading, node, called.function_, firstCalled)
-        : reading.invalid;
+    if (!called.isValid)
+        return reading.invalid;
+    return invoked(
+        reading,
+        node,
+        called.function_,
+        firstCalled,
+        callee.hasReceiver,
+    );
 }
 
 
@@ -338,6 +829,7 @@ private Value invoked(Reading)(
     in NodeIndex node,
     in FunctionIndex index,
     in uint firstCalled,
+    in HasReceiver hasReceiver,
 ) {
     import snakebite.frontends.rules.functions: isInferred;
 
@@ -346,11 +838,30 @@ private Value invoked(Reading)(
     if (!isReady(reading, node, index))
         return reading.invalid;
     const function_ = elaboration.functionAt(index);
+    const template_ = &elaboration.templateOf(function_.instance);
+    if (template_.attributes.isDisabled)
+        return reading.invalid;
+    if (function_.hasThis && !hasReceiver) {
+        // The type of such a call needs no value in D. A default argument of a
+        // static member is an error for D only when a call uses it.
+        if (elaboration.isInTypeof || isOfStaticDeclaration(reading))
+            reading.notImplemented(
+                node,
+                "a call of a member with no value",
+            );
+        return reading.invalid;
+    }
+    if (function_.hasThis && keepsPlace(*elaboration, function_))
+        reading.notImplemented(
+            node,
+            "a constructor that is `return` or has such a `ref` parameter",
+        );
+    if (hasReceiver && !function_.hasThis)
+        dropReceiver(reading, node, firstCalled);
     const numGiven = elaboration.callArguments.length - firstCalled;
     if (function_.numParameters < numGiven)
         return reading.invalid;
     static if (Reading.hasCode) {
-        const template_ = elaboration.templateOf(function_.instance);
         if (!function_.notRunnable.isNone || template_.block.isNone)
             reading.notImplemented(
                 node,
@@ -365,7 +876,7 @@ private Value invoked(Reading)(
         elaboration.addCallArgument(default_);
     }
 
-    const isOfOwn = passArguments(reading, function_, actual, firstCalled);
+    const owners = passArguments(reading, function_, actual, firstCalled);
     if (reading.isInvalid)
         return Value.init;
     const canBePure = isInferred(*elaboration, index)
@@ -382,22 +893,119 @@ private Value invoked(Reading)(
     const place = writeCall(reading, function_, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;
-    return function_.returnsPlace
-        ? ofPlaceReturned(place, type, isOfOwn)
-        : reading.lastResult(type);
+    if (function_.returnsPlace)
+        return ofPlaceReturned(place, type, owners.ofAll);
+    // `auto`: it gets the owner of what it refers to.
+    auto result = reading.lastResult(type);
+    // Outside a `@safe` function, D lets a function return what a parameter
+    // that takes a value refers to.
+    const isInSafe = reading.promises.safety == Safety.safe;
+    const owner = isInSafe ? owners.ofAll : owners.ofPlaces;
+    if (owner != Owner.other && canReturnAddress(*elaboration, index, type)) {
+        // What the caller has can go back to it, but not from a `@safe`
+        // function.
+        if (owner == Owner.caller && !isInSafe)
+            reading.findings.givesAddress = true;
+        else
+            result.points = Owner.unknown;
+    }
+    addUnowned(reading, result, node);
+    return result;
 }
 
 
-// What a function that returns `ref` gives. `isOfOwn` says that the place can
-// be one of a variable of the function that has the call.
+// Whether the expression is in the declaration of a static function, as a
+// default argument is, and not in its body.
+private bool isOfStaticDeclaration(Reading)(ref Reading reading) {
+    const instance = reading.source.instance;
+    if (instance.isNone)
+        return false;
+    // `auto`: the elaboration gives no `const` access to it.
+    auto elaboration = reading.elaboration;
+    return elaboration.instance(instance).result == Meaning.inProgress
+        && elaboration.templateOf(instance).attributes.isStatic;
+}
+
+
+// Whether `function_` is a constructor whose value can have the address of its
+// own place or of an argument. D says so with `return`.
+private bool keepsPlace(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref const(DeclaredFunction) function_,
+) {
+    import snakebite.frontends.rules.constructors: isConstructor;
+    import std.algorithm.searching: any;
+    import std.range: dropOne;
+
+    const attributes =
+        &elaboration.templateOf(function_.instance).attributes;
+    if (!attributes.givesObject && !attributes.saysWhere)
+        return false;
+    const isOne = isConstructor(
+        elaboration.scopeOf(function_.instance),
+        elaboration.instance(function_.instance).template_,
+    );
+    return isOne && (attributes.givesObject || elaboration
+        .parametersOf(function_).dropOne.any!(each => each.isRef));
+}
+
+
+// Whether the result of the function `index`, which has the type `type`, can
+// have the address of an argument. The body says it when D infers the
+// attributes of the function.
+private bool canReturnAddress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+    in Type type,
+) {
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+    import snakebite.frontends.rules.layouts: canHoldAddress, innermost;
+
+    if (!canHoldAddress(elaboration, innermost(elaboration.types, type)))
+        return false;
+    const attributes = &elaboration
+        .templateOf(elaboration.functionAt(index).instance).attributes;
+    if (attributes.givesObject || attributes.saysWhere)
+        return true;
+    if (!isInferred(elaboration, index))
+        return false;
+    // A body that is not complete does not say it yet.
+    if (elaboration.functionAt(index).state
+            == DeclaredFunction.State.inProgress)
+        return true;
+    return readNow(elaboration, index)
+        && elaboration.functionAt(index).findings.givesAddress;
+}
+
+
+// Takes the first argument from `firstCalled` on out of the arguments of the
+// innermost call: a `static` function gets no value that it is called on.
+private void dropReceiver(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in uint firstCalled,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    kept(reading, elaboration.callArguments[firstCalled].value, node);
+    const last = elaboration.callArguments.length - 1;
+    foreach (i; firstCalled .. last)
+        elaboration.callArguments[i] = elaboration.callArguments[i + 1];
+    elaboration.callArguments.truncate(last);
+}
+
+
+// What a function that returns `ref` gives. `owner` is that
+// of the storage that the function can get the address of.
 private Value ofPlaceReturned(
     in size_t place,
     in Type type,
-    in bool isOfOwn,
+    in Owner owner,
 ) @safe @nogc nothrow pure {
     // `auto`: it gets the owner.
     auto value = Value.ofStorage(place, type);
-    value.owner = isOfOwn ? Owner.unknown : Owner.other;
+    value.owner = owner == Owner.other ? Owner.other : Owner.unknown;
+    value.isOfCall = true;
     return value;
 }
 
@@ -407,7 +1015,7 @@ private Value ofPlaceReturned(
 private Nullable!Qualifiers inoutOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in DeclaredFunction function_,
+    ref const(DeclaredFunction) function_,
     in uint firstCalled,
 ) {
     // `auto`: the rules change it.
@@ -438,32 +1046,64 @@ private Type withActual(Lookup)(
 }
 
 
+// Whose storage a function can get the address of from its arguments.
+private struct ArgumentOwners {
+    private Owner ofAll;
+    // Only from the `ref` parameters and `this`.
+    private Owner ofPlaces;
+}
+
+
 // Makes each argument of the call the value that the parameter of `function_`
-// gets. The result says whether the function can get the address of a variable
-// of the function that has the call.
-private bool passArguments(Reading)(
+// gets.
+private ArgumentOwners passArguments(Reading)(
     ref Reading reading,
-    in DeclaredFunction function_,
+    ref const(DeclaredFunction) function_,
     in Nullable!Qualifiers actual,
     in uint firstCalled,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    bool isOfOwn;
-    foreach (i, parameter; elaboration.parametersOf(function_)) {
+    ArgumentOwners owners;
+    foreach (i, ref parameter; elaboration.parametersOf(function_)) {
         const type = withActual(*elaboration, parameter.type, actual);
         const place = firstCalled + cast(uint) i;
-        const argument = elaboration.callArguments[place];
+        const argument = &elaboration.callArguments[place];
         // An array becomes a slice of itself for a parameter that is a slice.
-        const isOwn = argument.value.owner != Owner.other
-            && (parameter.isRef || argument.value.type != type);
-        isOfOwn = isOfOwn || isOwn || argument.value.points != Owner.other;
-        const value = passed(reading, argument, type, parameter.isRef);
+        const isSliced = argument.value.type != type && elaboration
+            .kindOf(argument.value.type) == TypeTable.Kind.staticArray;
+        if (parameter.isRef || isSliced) {
+            const isNew = !argument.value.hasAddress;
+            const ofPlace = isNew ? Owner.function_ : argument.value.owner;
+            owners.ofAll = owners.ofAll.joined(ofPlace);
+            if (parameter.isRef)
+                owners.ofPlaces = owners.ofPlaces.joined(ofPlace);
+        }
+        owners.ofAll = owners.ofAll.joined(argument.value.points);
+        const isThis = function_.hasThis && i == 0;
+        const value = passed(reading, *argument, type, parameter.isRef, isThis);
         if (reading.isInvalid)
-            return false;
-        elaboration.callArguments[place].value = value;
+            return ArgumentOwners.init;
+        elaboration.callArguments[place].value = parameter.isInCaller
+            ? inCaller(reading, value, argument.isInPrefix)
+            : value;
     }
-    return isOfOwn;
+    return owners;
+}
+
+
+// `value` in storage of the caller that only the function uses from now on.
+private Value inCaller(Reading)(
+    ref Reading reading,
+    in Value value,
+    in bool isInPrefix,
+) {
+    const own = reading.owned(value);
+    if (!isInPrefix)
+        return own;
+    const place = reading.temporary(own.type);
+    reading.store(own, place);
+    return Value.ofPlace(place, own.type);
 }
 
 
@@ -472,7 +1112,7 @@ private bool passArguments(Reading)(
 // returns one.
 private size_t writeCall(Reading)(
     ref Reading reading,
-    in DeclaredFunction function_,
+    ref const(DeclaredFunction) function_,
     in Type type,
     in uint firstCalled,
 ) {
@@ -494,15 +1134,15 @@ private size_t writeCall(Reading)(
         const window = reading.windowOf(function_.frame, facts);
         // `auto`: the loop sets them.
         auto arguments = elaboration.arguments(function_.numParameters);
-        foreach (i, parameter; elaboration.parametersOf(function_)) {
+        foreach (i, ref parameter; elaboration.parametersOf(function_)) {
             const value =
-                elaboration.callArguments.items[firstCalled + i].value;
+                &elaboration.callArguments.items[firstCalled + i].value;
             const operand = inWindow(window, parameter.offset);
             const width = reading.factsOf(parameter).size;
-            if (parameter.isRef)
+            if (parameter.hasAddress)
                 reading.storeAddress(value.place, operand);
             else
-                reading.store(reading.settledForWindow(value), operand);
+                reading.store(reading.settledForWindow(*value), operand);
             arguments[i] = Arg(operand, parameter.offset, width);
         }
         // `auto`: the code that is written keeps it.
@@ -526,11 +1166,9 @@ private size_t writeCall(Reading)(
 private CallArgument defaultArgument(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in DeclaredFunction function_,
+    ref const(DeclaredFunction) function_,
     in uint index,
 ) {
-    import snakebite.frontends.rules.functions: defaultValue;
-
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const parameter = elaboration.parametersOf(function_)[index];
@@ -539,17 +1177,13 @@ private CallArgument defaultArgument(Reading)(
         reading.invalid;
         return CallArgument.init;
     }
-    const value = defaultValue(*elaboration, scope_, parameter);
-    if (value.isNull) {
-        reading.invalid;
-        return CallArgument.init;
-    }
-    if (!value.get.isConstant)
+    const value = elaboration.defaultOf(parameter);
+    if (!value.isConstant)
         scope_.notImplemented(
             parameter.default_,
             "a default argument that is known only when the program runs",
         );
-    return CallArgument(value.get, node);
+    return CallArgument(value, node);
 }
 
 
@@ -593,8 +1227,6 @@ private Qualifiers qualifiersFor(Lookup)(
     in Type parameter,
     in Type argument,
 ) {
-    import snakebite.frontends.rules.typetable: TypeTable;
-
     if (parameter.qualifiers & Qualifiers.inout_)
         return argument.qualifiers;
     const kind = elaboration.kindOf(argument);
@@ -612,15 +1244,17 @@ private Qualifiers qualifiersFor(Lookup)(
 
 
 // The value that a parameter of `type` gets for `argument`. When `isRef`, the
-// parameter gets the address of the place of that value.
+// parameter gets the address of the place of that value. A function can be
+// called on a value with no address: `isThis` says that this is the value.
 private Value passed(Reading)(
     ref Reading reading,
-    in CallArgument argument,
+    ref const(CallArgument) argument,
     in Type type,
     in bool isRef,
+    in bool isThis = false,
 ) {
+    import snakebite.frontends.rules.constructors: addAddressed;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
-    import snakebite.frontends.rules.typetable: TypeTable;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -632,8 +1266,12 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
-        return implicitlyConverted(reading, value, type, argument.node);
+        const converted =
+            implicitlyConverted(reading, value, type, argument.node);
+        return argumentOf(reading, converted, argument.node);
     }
+    if (!isThis)
+        addAddressed(reading, argument.node);
     const match =
         matchOf(*elaboration, argument.value.type, type, /*isRef*/ true);
     if (match.isNull)
@@ -641,10 +1279,16 @@ private Value passed(Reading)(
             argument.node,
             "an argument of a `ref` parameter that has another type",
         );
-    if (!argument.value.hasAddress || match.get == Match.none)
+    const canPass = argument.value.hasAddress || isThis;
+    const place = canPass
+        ? kept(reading, argument.value, argument.node)
+        : argument.value;
+    if (reading.isInvalid)
+        return Value.init;
+    if (!canPass || match.get == Match.none)
         return reading.invalid;
     // A variable with a constant cannot change, so a copy of it is as good.
-    return Value.ofPlace(reading.placeOf(argument.value), type);
+    return Value.ofPlace(reading.placeOf(place), type);
 }
 
 
@@ -658,7 +1302,6 @@ package Nullable!Match matchOf(Lookup)(
 ) {
     import snakebite.frontends.rules.strings: isCharacter;
     import snakebite.frontends.rules.typeconversions: conversionOf;
-    import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.comparison: min;
 
     if (from == to)
@@ -673,6 +1316,12 @@ package Nullable!Match matchOf(Lookup)(
             : Nullable!Match(min(match.get, Match.qualifies));
     }
     const match = conversionOf(elaboration, from, to);
+    if (isRef && from.unqualified == to.unqualified)
+        return conversionOf(
+            elaboration,
+            elaboration.pointerTo(from),
+            elaboration.pointerTo(to),
+        ).nullable;
     if (isRef) {
         // Another type but for the qualifiers has another storage.
         return match < Match.qualifies
@@ -723,10 +1372,12 @@ private Value callOfLiteral(Reading)(
 
     if (Reading.hasCode)
         reading.notImplemented(literal, "a function literal that runs");
+    const start = reading.mark;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
-    if (!readArguments(reading, node, literal, Meaning.init, firstCalled))
+    const callee = Callee.init;
+    if (!readArguments(reading, node, literal, firstCalled, callee, start))
         return Value.init;
     const result = checkedLiteral(
         *elaboration,
@@ -744,6 +1395,6 @@ private Value callOfLiteral(Reading)(
     if (called.type.isAny(BasicType.void_))
         return Value.init;
     return called.returnsPlace
-        ? ofPlaceReturned(/*place*/ 0, called.type, /*isOfOwn*/ true)
+        ? ofPlaceReturned(/*place*/ 0, called.type, Owner.unknown)
         : reading.lastResult(called.type);
 }

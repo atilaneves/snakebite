@@ -69,9 +69,14 @@ private Nullable!Named namedAt(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.meanings: Meaning;
+    import snakebite.frontends.rules.withs: memberOfWith;
+
     const item = scope_.node(node);
     if (item.isOperator)
         return Named.nothing.nullable;
+    if (memberOfWith(elaboration, scope_, node) != Meaning.unset)
+        return Nullable!Named.init;
     // Another expression that has a value can name something.
     final switch (item.kind) with (Node.Kind) {
         case integer, boolean, null_, is_, traits:
@@ -89,10 +94,10 @@ private Nullable!Named namedAt(Lookup)(
                 templateRecord, importedName, functionLiteral, foreachForm,
                 missing, variable, uninitialized, compound, expression, if_,
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, dot, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                call, addressOf, dereference, dot, index, slice, arrayLiteral,
+                namedArgument, qualified, pointer, typeof_, vector, alias_,
+                enumConstant, enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_:
             return Nullable!Named.init;
@@ -181,7 +186,7 @@ private Nullable!Named namedByInstance(Lookup)(
             return Named(instance.module_, index).nullable;
         case alias_:
             return namedAt(elaboration, instance, template_.value);
-        case functionTemplate, function_, literal:
+        case functionTemplate, function_, literal, members:
             return Nullable!Named.init;
         case block, struct_, union_:
             return template_.eponymousSlot.isNone

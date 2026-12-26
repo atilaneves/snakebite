@@ -54,6 +54,13 @@ package struct Lexer {
         return index < _text.length ? _text[index] : Source.end;
     }
 
+    // Whether the next byte ends an argument, so that no `:` comes next. It
+    // costs less than to read the next token.
+    package bool isAtEndOfArgument() const @safe @nogc nothrow pure {
+        const c = at(0);
+        return c == ',' || c == ')';
+    }
+
     package Token next() @safe nothrow pure {
         while (true) {
             const c = _text[_position];

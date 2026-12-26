@@ -280,7 +280,10 @@ private struct Compilation {
         auto function_ = &elaboration.functionAt(index);
         const type = function_.returnType;
         const isVoid = type.isAny(BasicType.void_);
-        if (function_.numParameters != 0 || function_.returnsPlace
+        if (function_.numParameters != 0)
+            modules.syntaxOf(Modules.root)
+                .notImplementedAt(/*position*/ 0, "`main` with parameters");
+        if (function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
         _module.start.main = MainStart(

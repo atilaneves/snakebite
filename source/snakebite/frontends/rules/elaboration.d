@@ -4,12 +4,15 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
-import snakebite.frontends.rules.aggregates: Aggregate, Field, FieldIndex;
+import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
-    FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings, Symbol;
+    DefaultIndex, FieldIndex, FunctionIndex, InstanceIndex, LocalIndex,
+    Meaning, Meanings,
+    Symbol;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -20,6 +23,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Representation, SlotUse, Template;
 import snakebite.language.call.druntimehook: DruntimeHook;
+import std.bitmanip: bitfields;
 import std.typecons: Nullable;
 
 
@@ -43,10 +47,40 @@ package(snakebite.frontends) struct Scope {
     package const(Representation)* syntax;
     // The rules read the source through the scope.
     alias syntax this;
-    package ModuleIndex module_;
     // None at the level of the module.
     package InstanceIndex instance;
-    package Reads reads;
+    // Each rule takes a scope by value. With the two things in one number it
+    // has 16 bytes, so it is in registers and not a copy in memory.
+    mixin(bitfields!(
+        uint, "_module", 31,
+        bool, "_readsWhatDecides", 1,
+    ));
+
+    // The rules make and read a scope at each step, so there is no call for it.
+    pragma(inline, true)
+    package this(
+        const(Representation)* syntax,
+        in ModuleIndex module_,
+        in InstanceIndex instance = InstanceIndex.init,
+        in Reads reads = Reads.all,
+    ) @safe @nogc nothrow pure
+    in (!module_.isNone)
+    {
+        this.syntax = syntax;
+        this.instance = instance;
+        _module = module_.value;
+        _readsWhatDecides = reads == Reads.whatDecides;
+    }
+
+    pragma(inline, true)
+    package ModuleIndex module_() const @safe @nogc nothrow pure {
+        return ModuleIndex(_module);
+    }
+
+    pragma(inline, true)
+    package Reads reads() const @safe @nogc nothrow pure {
+        return _readsWhatDecides ? Reads.whatDecides : Reads.all;
+    }
 
     // The same place, in a part of the source where D reads what `reads` says.
     package Scope reading(in Reads reads) const @safe @nogc nothrow pure {
@@ -115,6 +149,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `DeclaredFunction.firstParameter`.
     private Column!(DeclaredFunction.Parameter) _parameters;
+    // The values of the default arguments of those parameters.
+    private Column!(Value, DefaultIndex) _defaults;
     // The functions whose body D checks after what asked for them.
     private Column!FunctionIndex _queue;
     private uint _numDone;
@@ -124,11 +160,31 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // What the functions that the rules are reading have to destroy, the
+    // innermost last.
+    package Column!Live lives;
+    // The `with` statements that the rules are reading, the innermost last.
+    package Column!With withs;
+
+    // The rules read the body of `with_` until the result goes.
+    package auto startWith(in With with_) return @safe nothrow pure {
+        // `auto`: the result moves out.
+        auto truncated = withs.truncatedAtEnd;
+        withs.put(with_);
+        return truncated;
+    }
+
+    package bool isInWith() const @safe @nogc nothrow pure {
+        return withs.length != 0;
+    }
     // The attributes of the function or the function literal that the rules are
     // reading, or none for an instance that is not in it. An expression that
     // only a test reads has to keep them, but not in a `typeof`.
     package FunctionAttributes promises;
     package bool isInTypeof;
+    // Whether the rules are reading a default argument of a function, or what
+    // one asks for.
+    package bool isInDefault;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
@@ -237,7 +293,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The address of the text of the string constant `value`.
     package auto addressOfText(
-        in imported!"snakebite.frontends.rules.value".Value value,
+        in Value value,
     ) {
         return _lookup.textAddress(value.text, textAt(value.text));
     }
@@ -278,6 +334,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _parameters.items[first .. first + function_.numParameters];
     }
 
+    package DefaultIndex addDefault(in Value value) @safe nothrow pure {
+        return _defaults.put(value);
+    }
+
+    package Value defaultOf(in DeclaredFunction.Parameter parameter) const
+        @safe @nogc nothrow pure
+    {
+        return _defaults[parameter.defaultValue];
+    }
+
     package void enqueue(in FunctionIndex index) @safe nothrow pure {
         _queue.put(index);
     }
@@ -295,20 +361,25 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
 
+    // The rules make a scope for each member that they look up.
+    pragma(inline, true)
     package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }
 
-    package(snakebite.frontends) Instance instance(in InstanceIndex index) const
-        @safe @nogc nothrow pure
+    package(snakebite.frontends) ref const(Instance) instance(
+        in InstanceIndex index,
+    ) const return @safe @nogc nothrow pure
     {
         return _instances.instance(index);
     }
 
     // The template of the instance `index`.
+    // It is two reads, so there is no call for it.
+    pragma(inline, true)
     package ref const(Template) templateOf(in InstanceIndex index) {
-        const item = _instances.instance(index);
+        const item = &_instances.instance(index);
         return scopeOf(item.module_).template_(item.template_);
     }
 
@@ -463,8 +534,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The functions that the rules are reading.
 
     // The locals from now on are there until the result goes.
-    package auto startLocals() return @safe @nogc nothrow pure {
-        return locals.truncatedAtEnd;
+    package Locals!Lookup startLocals() return {
+        return Locals!Lookup(&this, locals.length);
+    }
+
+    private void dropLocals(in uint first) @safe @nogc nothrow pure {
+        foreach (ref local; locals.items[first .. $])
+            _instances.bind(local._instance, local._slot, Meaning.unset);
+        locals.truncate(first);
     }
 
     // The fields of the structs and the unions.
@@ -497,8 +574,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return callArguments.truncatedAtEnd;
     }
 
-    package LocalIndex addLocal(in Local local) @safe nothrow pure {
-        return locals.put(local);
+    // The slot `slot` of the instance `scope_` means `local` for as long as
+    // the local is there.
+    package void addLocal(in Scope scope_, in MemberSlot slot, Local local)
+        @safe nothrow pure
+    {
+        local._instance = scope_.instance;
+        local._slot = slot;
+        bind(scope_, slot, Meaning(locals.put(local)));
     }
 
     package void addCallArgument(in CallArgument argument) @safe nothrow pure {
@@ -561,12 +644,19 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // Where the names in the declaration of `type` mean what they mean.
     package Scope scopeOfDeclared(in Type type) {
-        const declared = declaredType(type);
+        const declared = &declaredType(type);
         return Scope(
             _lookup.syntaxOf(declared.module_),
             declared.module_,
             declared.instance,
         );
+    }
+
+    // The scope of the members of the struct or the union `type`: the one that
+    // the declaration is in when they have none of their own.
+    package Scope scopeOfMembers(in Type type) {
+        const members = aggregateOf(type).members;
+        return members.isNone ? scopeOfDeclared(type) : scopeOf(members);
     }
 
     // What the rules know of the struct or the union `type`.
@@ -711,6 +801,21 @@ package struct Local {
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;
+    // The slot that means it.
+    private InstanceIndex _instance;
+    private MemberSlot _slot;
+}
+
+
+// A `with` statement whose body the rules are reading.
+package struct With {
+    // The function that has it.
+    package InstanceIndex instance;
+    // The first slot that a declaration in the body can have.
+    package MemberSlot firstSlot;
+    package Type type;
+    // The subject, or null when it is a type.
+    package Nullable!Value value;
 }
 
 
@@ -722,6 +827,24 @@ package struct CallArgument {
     // change `value` and the rules do not know yet which of the two the
     // function takes.
     package Nullable!Value kept;
+    // Whether the code evaluates it before the other code of the call, because
+    // an argument after it can throw: dmd gives such a value a variable, and
+    // the function gets a copy of the bytes.
+    package bool isInPrefix;
+}
+
+
+// The locals of what the rules are reading. At the end of this object they go,
+// and no name means one of them any more.
+private struct Locals(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    private uint _first;
+
+    @disable this(this);
+
+    package ~this() @safe @nogc nothrow pure {
+        _elaboration.dropLocals(_first);
+    }
 }
 
 

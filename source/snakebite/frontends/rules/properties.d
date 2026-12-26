@@ -22,7 +22,6 @@ package Meaning memberMeaning(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
-    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.syntax.representation: DotParts;
 
@@ -51,9 +50,26 @@ package Meaning memberMeaning(Lookup)(
         }
         case symbol:
             scope_.notImplemented(node, "a member of a template");
+        case field: {
+            // `S.a`, with no value that has the field: only its type counts.
+            const type = elaboration.field(base.field).type;
+            if (isOfType(name))
+                return ofType(elaboration, scope_, node, type, name);
+            const member = ofType(elaboration, scope_, node, type, name);
+            const isKnown = member.isField
+                || (member.isValue && name == WellKnown.length_);
+            if (!isKnown)
+                scope_.notImplemented(
+                    node,
+                    "a member of a field with no `this`",
+                );
+            return member;
+        }
         case function_, local, runtime:
-            internalFailure("a value has no member at compile time");
-            return Meaning.invalid;
+            scope_.notImplemented(
+                node,
+                "a member of a value that only the program knows",
+            );
     }
 }
 
@@ -66,25 +82,6 @@ package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
 }
 
 
-// Whether `a.b` at `node` is a member of an enum, and not a property.
-package bool isEnumMember(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.enums: memberOf;
-    import snakebite.frontends.syntax.representation: DotParts;
-
-    const parts = scope_.parts!DotParts(node);
-    const base = meaningOf(elaboration, scope_, parts.base);
-    if (!base.isType || elaboration.kindOf(base.type) != TypeTable.Kind.enum_)
-        return false;
-    const name = scope_.identifierAt(parts.name);
-    return memberOf(elaboration, base.type, name) != Meaning.unset;
-}
-
-
 package Meaning ofType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -92,20 +89,24 @@ package Meaning ofType(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldNamed;
     import snakebite.frontends.rules.compiletime: ofSize;
-    import snakebite.frontends.rules.enums: memberOf;
+    import snakebite.frontends.rules.aggregates: demandFields, memberOf;
+    static import snakebite.frontends.rules.enums;
     import snakebite.frontends.rules.layouts: layoutOf;
     import snakebite.frontends.rules.typeconversions: isFloating;
 
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.enum_) {
-        const member = memberOf(elaboration, type, name);
+        const member = snakebite.frontends.rules.enums
+            .memberOf(elaboration, type, name);
         if (member != Meaning.unset)
             return member;
     }
-    if (kind.isAggregate && !fieldNamed(elaboration, type, name).isNone)
-        scope_.notImplemented(node, "a member of a struct");
+    if (kind.isAggregate) {
+        const member = memberOf(elaboration, type, name, scope_, node);
+        if (member != Meaning.unset)
+            return member;
+    }
     if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
         const next = elaboration.nextOf(type);
         if (mayHaveMember(elaboration, scope_, node, next, name))
@@ -151,7 +152,22 @@ package Meaning ofType(Lookup)(
             if (type.isBasic)
                 return Meaning.invalid;
             break;
-        case mangleof_.value, stringof_.value, tupleof_.value,
+        case tupleof_.value:
+            if (!kind.isAggregate)
+                break;
+            // dmd has the context as a field here.
+            if (!demandFields(elaboration, type).contextFunction.isNone)
+                scope_.notImplemented(
+                    node,
+                    "`.tupleof` of a struct with a function in a function",
+                );
+            {
+                scope held = elaboration.startHolding;
+                foreach (index; elaboration.aggregateOf(type).indices)
+                    elaboration.hold(Meaning(index));
+                return elaboration.ofSequence(elaboration.heldFrom(held.first));
+            }
+        case mangleof_.value, stringof_.value,
                 offsetof_.value, classinfo_.value:
             break;
         default:
@@ -193,7 +209,7 @@ private bool mayHaveMember(Lookup)(
 
 
 // Whether each type has a property with the name `name`, or none has.
-private bool isOfEachType(in IdentifierNumber name)
+package bool isOfEachType(in IdentifierNumber name)
     @safe @nogc nothrow pure
 {
     return name == WellKnown.init_ || name == WellKnown.sizeof_

@@ -20,8 +20,17 @@ package(snakebite.frontends) alias InstanceIndex = Number!"instance";
 package(snakebite.frontends) alias FunctionIndex = Number!"function";
 
 
+// The place of a field in `Elaboration.fields`. The fields of an aggregate
+// follow each other there.
+package alias FieldIndex = Number!"field";
+
+
 // The place in `Elaboration` of a parameter or a variable of a function.
 package alias LocalIndex = Number!"local";
+
+
+// The place in `Elaboration` of the value of a default argument.
+package alias DefaultIndex = Number!"default";
 
 
 // What a name or an expression stands for: see `Kind`. Two meanings are the
@@ -42,6 +51,8 @@ package(snakebite.frontends) struct Meaning {
         // An expression whose value is known only when the program runs. All
         // that is known of it is its type and whether it has an address.
         runtime,
+        // A field of a struct or a union.
+        field,
     }
 
     private enum Absence : uint {
@@ -51,7 +62,7 @@ package(snakebite.frontends) struct Meaning {
         inProgress,
     }
 
-    private enum uint numIndexBits = 29;
+    private enum uint numIndexBits = 28;
     // The kind, and then the `Absence`, the number of the type, or the place
     // of the item in `Meanings`.
     private uint _bits;
@@ -107,6 +118,20 @@ package(snakebite.frontends) struct Meaning {
 
     package this(in LocalIndex local) @safe @nogc nothrow pure {
         this(Kind.local, local.value);
+    }
+
+    package this(in FieldIndex field) @safe @nogc nothrow pure {
+        this(Kind.field, field.value);
+    }
+
+    package bool isField() const @safe @nogc nothrow pure {
+        return kind == Kind.field;
+    }
+
+    package FieldIndex field() const @safe @nogc nothrow pure
+    in (isField)
+    {
+        return FieldIndex(index);
     }
 
     package static Meaning ofRuntime(in Type type, in bool hasAddress)
