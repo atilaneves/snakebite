@@ -12,8 +12,8 @@ import snakebite.frontends.syntax.numbers:
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Condition, ConditionalNode, Declaration, EnumConstantParts, ForeachUse, FunctionAttributes,
-    Node, StaticVariableParts, Template, TemplateParts,
+    Condition, ConditionalNode, Declaration, EnumConstantParts, ForeachUse,
+    FunctionAttributes, Node, StaticVariableParts, Template, TemplateParts,
     TypeKeyword, Visibility;
 import snakebite.frontends.syntax.templates:
     declaredSlot, endOfDeclaration, newSlot, templateDeclaration;

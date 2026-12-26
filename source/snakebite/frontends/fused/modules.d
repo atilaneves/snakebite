@@ -394,9 +394,11 @@ package(snakebite.frontends) struct Modules {
         return null;
     }
 
-    // Whether the module is the `package.d` of a package: it has the name of the
-    // package.
-    package(snakebite.frontends) bool isPackage(in ModuleIndex module_) const @safe nothrow pure {
+    // Whether the module is the `package.d` of a package: it has the name
+    // of the package.
+    package(snakebite.frontends) bool isPackage(in ModuleIndex module_) const
+        @safe nothrow pure
+    {
         import std.path: baseName, stripExtension;
 
         return syntaxOf(module_).fileName.baseName.stripExtension == "package";

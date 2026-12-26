@@ -468,8 +468,8 @@ package Meaning boundMeaning(Lookup)(
 
 
 // Whether the module `from` imports the root module `wanted`, itself or through
-// the root modules that it imports. `searched` has the modules that need no other
-// search.
+// the root modules that it imports. `searched` has the modules that need no
+// other search.
 private bool imports(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex from,
