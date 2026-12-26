@@ -13,7 +13,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, ModuleIndex, NodeIndex, Number,
     TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Declaration, Extent, Node, TemplateName;
+    BasicType, Declaration, Extent, noEnd, Node, TemplateName;
 import std.typecons: Nullable;
 
 
@@ -194,23 +194,27 @@ private void addNames(Lookup)(
 
     const inner = elaboration.scopeOf(instance);
     const template_ = elaboration.instance(instance).template_;
-    foreach (name; inner.namesOf(template_)) {
-        if (name.identifier.isNone || name.isParameter || name.end != uint.max)
-            continue;
-        // Not `auto`, which is `const` here: they go out of each mixin.
-        InstanceIndex around = instance;
-        bool isOfTexts = true;
-        while (!around.isNone && !elaboration.instance(around).mixin_.isNone) {
-            isOfTexts &= elaboration.templateOf(around).isMixedText;
-            const outer = elaboration.instance(around).outer;
-            elaboration.mixedNames.add(
-                elaboration.mixinOf(around).module_,
-                outer,
-                name.identifier,
-                MixedNames.Place(instance, around, isOfTexts),
-            );
-            around = outer;
-        }
+    // Not `auto`, which is `const` here: they go out of each mixin.
+    InstanceIndex around = instance;
+    InstanceIndex member = instance;
+    while (!around.isNone && !elaboration.instance(around).mixin_.isNone) {
+        if (!elaboration.templateOf(around).isMixedText)
+            member = around;
+        const outer = elaboration.instance(around).outer;
+        const place = MixedNames.Place(around, member);
+        const module_ = elaboration.mixinOf(around).module_;
+        foreach (name; inner.namesOf(template_))
+            if (name.isGivenByMixin)
+                elaboration
+                    .addMixedName(module_, outer, name.identifier, place);
+        // The mixin can be in a block of a function, inside the text of
+        // another mixin.
+        const isInBlock = !outer.isNone
+            && !slotOf(elaboration, elaboration.scopeOf(outer), around)
+                .isVisibleAfter;
+        if (isInBlock)
+            return;
+        around = outer;
     }
 }
 
@@ -420,7 +424,7 @@ private MixedText mixedAt(Lookup)(
             return MixedText.init;
     }
     const place = MixedTexts.Place(scope_.module_, node, text);
-    const known = elaboration.mixedTexts.find(place);
+    const known = elaboration.mixedTextAt(place);
     if (known !is null)
         return *known;
     const around = scope_.instance.isNone
@@ -435,7 +439,7 @@ private MixedText mixedAt(Lookup)(
             ? scope_.stringOf(scope_.node(scope_.firstChild(node)))
             : elaboration.textAt(text),
     );
-    elaboration.mixedTexts.add(place, read);
+    elaboration.addMixedText(place, read);
     return read;
 }
 
@@ -635,15 +639,15 @@ package Meaning mixedMeaning(Lookup)(
             scope_.bodyOf(instance.template_),
             "a test of a function in a block with a mixin",
         );
-    return foundIn!(slot => isFunction
+    return foundIn!((slot, member) => isFunction
         ? slot.isVisibleAt(position)
         : position < slot.end)(elaboration, scope_, identifier);
 }
 
 
 // What `identifier` means as a name that the mixins of the instance of
-// `scope_` declare, or `Meaning.unset`. `canUse` says if the slot of a mixin
-// counts.
+// `scope_` declare, or `Meaning.unset`. `canUse` says if a mixin counts: it
+// gets the slot of the mixin, and `MixedNames.Place.member`.
 private Meaning foundIn(alias canUse, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -653,11 +657,12 @@ private Meaning foundIn(alias canUse, Lookup)(
     auto found = Found!Lookup(&elaboration, identifier);
     // `auto`: a range.
     auto places =
-        elaboration.mixedNames.of(scope_.module_, scope_.instance, identifier);
+        elaboration.mixinsWith(scope_.module_, scope_.instance, identifier);
     foreach (place; places) {
         const slot = slotOf(elaboration, scope_, place.mixin_);
-        if (canUse(slot) && isOf(elaboration, scope_, slot, place.mixin_))
-            found.add(place.mixin_, slot);
+        if (canUse(slot, place.member)
+                && isOf(elaboration, scope_, slot, place.mixin_))
+            found.add(place.member, slot.end);
     }
     return found._meaning;
 }
@@ -694,30 +699,33 @@ private struct Found(Lookup) {
     private Elaboration!Lookup* _elaboration;
     private IdentifierNumber _identifier;
     private Meaning _meaning = Meaning.unset;
-    // The mixin that has the name, or none. One can have more than one
-    // declaration of it.
+    // The instance that has the name as a member, or none. It can have more
+    // than one declaration of the name.
     private InstanceIndex _instance;
-    // The end of the block of the mixin that has the name, and the kind of it.
+    // The end of the block of the mixin that has the name.
     private uint _end;
-    private TemplateName.Mixin _mixin;
+    // Whether the instance is of the text of a mixin: what a text declares is
+    // in the scope, and hides the names of the mixin of a template there.
+    private bool _isOfText;
 
-    // Searches `instance`, which a mixin with the slot `slot` made.
-    private void add(in InstanceIndex instance, in TemplateName slot) {
+    // Searches the members of `instance`, which a mixin in a block that ends at
+    // the byte `end` gives to the scope.
+    private void add(in InstanceIndex instance, in uint end) {
         if (instance == _instance)
             return;
         const meaning = memberOf(*_elaboration, instance, _identifier);
         if (meaning == Meaning.unset)
             return;
-        const isFirst = _meaning == Meaning.unset || slot.end < _end
-            || (slot.end == _end && slot.mixin_ < _mixin);
-        const isHidden =
-            !isFirst && (slot.end > _end || slot.mixin_ != _mixin);
+        const isOfText = _elaboration.templateOf(instance).isMixedText;
+        const isFirst = _meaning == Meaning.unset || end < _end
+            || (end == _end && isOfText && !_isOfText);
+        const isHidden = !isFirst && (end > _end || isOfText != _isOfText);
         if (isHidden)
             return;
         _meaning = isFirst ? meaning : ofBoth(instance, meaning);
         _instance = instance;
-        _end = slot.end;
-        _mixin = slot.mixin_;
+        _end = end;
+        _isOfText = isOfText;
     }
 
     // What the name means when `instance` gives it `meaning` and another mixin
@@ -741,11 +749,12 @@ package Meaning textMeaning(Lookup)(
     in Scope scope_,
     in IdentifierNumber identifier,
 ) {
-    return foundIn!(slot => slot.mixin_ == TemplateName.Mixin.text)(
-        elaboration,
-        scope_,
-        identifier,
-    );
+    return foundIn!((slot, member) =>
+        elaboration.templateOf(member).isMixedText)(
+            elaboration,
+            scope_,
+            identifier,
+        );
 }
 
 
@@ -759,17 +768,13 @@ package Meaning mixedInModule(Lookup)(
     // `auto`: the mixins change it.
     auto found = Found!Lookup(&elaboration, identifier);
     // `auto`: a range.
-    auto places = elaboration.mixedNames
-        .of(scope_.module_, /*instance*/ InstanceIndex.init, identifier);
-    foreach (place; places) {
-        const isOfText = elaboration.templateOf(place.mixin_).isMixedText;
-        const TemplateName slot = {
-            mixin_: isOfText
-                ? TemplateName.Mixin.text
-                : TemplateName.Mixin.template_,
-        };
-        found.add(place.mixin_, slot);
-    }
+    auto places = elaboration.mixinsWith(
+        scope_.module_,
+        /*outer*/ InstanceIndex.init,
+        identifier,
+    );
+    foreach (place; places)
+        found.add(place.member, noEnd);
     return found._meaning;
 }
 
@@ -788,7 +793,8 @@ package Meaning hidingMeaning(Lookup)(
     // The body of a function is a block inside the one of its parameters.
     const isParameter =
         own.slot.value < record.numParameters + record.numCalledWith;
-    return foundIn!(slot => slot.mixin_ == TemplateName.Mixin.template_
+    return foundIn!((slot, member) =>
+        !elaboration.templateOf(member).isMixedText
         && slot.isVisibleAt(position) && own.start < slot.start
         && (slot.end < own.end || isParameter))(
             elaboration,
@@ -807,8 +813,8 @@ package Meaning memberOf(Lookup)(
 ) {
     import snakebite.frontends.rules.names: ownMeaning;
 
-    // The text after the last byte.
-    enum afterText = uint.max - 1;
+    // The byte after each text.
+    enum afterText = noEnd - 1;
 
     const scope_ = elaboration.scopeOf(instance);
     const own = ownMeaning(elaboration, scope_, identifier, afterText);
@@ -828,7 +834,7 @@ package bool hasWaitingMixin(Lookup)(
 
     return scope_
         .namesOf(elaboration.instance(scope_.instance).template_)
-        .any!(name => name.mixin_ != TemplateName.Mixin.none
+        .any!(name => name.isMixin
             && elaboration.meaningIn(scope_, name.slot) == Meaning.unset);
 }
 
@@ -846,6 +852,8 @@ package bool declareMixed(Lookup)(
 }
 
 
+// Reads the declarations of `instance`, what a mixin made. The result says
+// whether they are valid.
 private bool declareIn(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
@@ -853,6 +861,7 @@ private bool declareIn(Lookup)(
     import snakebite.frontends.rules.declarations: declare;
 
     const inner = elaboration.scopeOf(instance);
+    const open = elaboration.openBlock(instance);
     return declare(
         elaboration,
         inner,
@@ -868,12 +877,20 @@ package bool declareTemplate(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
     const instance =
         newInstance(elaboration, scope_, node, /*previous*/ InstanceIndex.init);
     if (instance.isNone)
         return false;
     checkUses(elaboration, scope_, node, instance);
     elaboration.addModuleMixin(instance);
+    elaboration.endWaiting(
+        scope_.module_,
+        /*isMixin*/ scope_.node(node).kind == Node.Kind.templateMixin,
+    );
+    const inProgress = elaboration.numModuleMixinsInProgress
+        .setUntilEnd(elaboration.numModuleMixinsInProgress + 1);
     return hasOwnNames(elaboration, instance)
         && declareIn(elaboration, instance);
 }
@@ -889,12 +906,12 @@ private void checkUses(Lookup)(
 ) {
     const inner = elaboration.scopeOf(instance);
     foreach (own; inner.namesOf(elaboration.instance(instance).template_)) {
-        if (own.identifier.isNone || own.isParameter || own.end != uint.max)
+        if (!own.isGivenByMixin)
             continue;
         const name = elaboration.nameIn(scope_.module_, own.identifier);
         const isUsed =
             elaboration.meaningOfName(scope_.module_, name) != Meaning.unset
-            && scope_.declarationOf(name).isNone;
+            && elaboration.firstDeclaration(scope_, name).isNone;
         if (isUsed)
             scope_.notImplemented(
                 node,
@@ -914,7 +931,7 @@ package bool hasOwnNames(Lookup)(
     const inner = elaboration.scopeOf(instance);
     const template_ = elaboration.instance(instance).template_;
     foreach (name; inner.namesOf(template_)) {
-        if (name.identifier.isNone || name.end != uint.max)
+        if (name.identifier.isNone || !name.isVisibleAfter)
             continue;
         // Not `auto`, which is `const` here: it goes out of each mixin.
         InstanceIndex around = instance;
@@ -948,33 +965,34 @@ private bool isAlone(Lookup)(
         return !isFunction || other.isVisibleAt(own.start)
             || own.isVisibleAt(other.start);
     }
-    foreach (other; elaboration.namesWith(outer, name.identifier)) {
-        const isPermitted = other.isParameter || !isTogether(other)
-            || isPermittedWith(elaboration, instance, name, outer, other);
-        if (!isPermitted)
+    foreach (other; elaboration.namesWith(outer, name.identifier))
+        if (!other.isParameter && isTogether(other)) {
+            stopUnlessInvalid(elaboration, instance, name, outer, other);
             return false;
-    }
+        }
     // `auto`: a range.
-    auto places = elaboration.mixedNames
-        .of(outer.module_, outer.instance, name.identifier);
+    auto places =
+        elaboration.mixinsWith(outer.module_, outer.instance, name.identifier);
     foreach (place; places) {
-        if (!place.isOfTexts || place.mixin_ == around)
+        const canConflict = place.mixin_ != around
+            && elaboration.templateOf(place.member).isMixedText;
+        if (!canConflict)
             continue;
         const slot = slotOf(elaboration, outer, place.mixin_);
         if (!isTogether(slot) || !isOf(elaboration, outer, slot, place.mixin_))
             continue;
-        const declaring = elaboration.scopeOf(place.declaring);
-        foreach (other; elaboration.namesWith(declaring, name.identifier)) {
-            const isPermitted = other.end != uint.max || isPermittedWith(
-                elaboration,
-                instance,
-                name,
-                declaring,
-                other,
-            );
-            if (!isPermitted)
+        const declaring = elaboration.scopeOf(place.member);
+        foreach (other; elaboration.namesWith(declaring, name.identifier))
+            if (other.isVisibleAfter) {
+                stopUnlessInvalid(
+                    elaboration,
+                    instance,
+                    name,
+                    declaring,
+                    other,
+                );
                 return false;
-        }
+            }
     }
     return true;
 }
@@ -998,7 +1016,7 @@ private bool isAloneInModule(Lookup)(
         node: node,
     );
     // `auto`: it goes to each declaration.
-    auto other = outer.declarationOf(declaration.name);
+    auto other = elaboration.firstDeclaration(outer, declaration.name);
     if (!other.isNone) {
         const otherNode = outer.declaration(other).node;
         // Not each declaration of a loop is there for each element.
@@ -1024,13 +1042,14 @@ package bool isAloneInModule(Lookup)(
     in InstanceIndex own = InstanceIndex.init,
 ) {
     // `auto`: a range.
-    auto places = elaboration.mixedNames.of(
+    auto places = elaboration.mixinsWith(
         scope_.module_,
-        /*instance*/ InstanceIndex.init,
+        /*outer*/ InstanceIndex.init,
         scope_.identifierOf(declaration.name),
     );
     foreach (place; places)
-        if (place.isOfTexts && place.mixin_ != own)
+        if (place.mixin_ != own
+                && elaboration.templateOf(place.member).isMixedText)
             return stopAtSecond(scope_, node);
     return true;
 }
@@ -1044,9 +1063,9 @@ private noreturn stopAtSecond(in Scope scope_, in NodeIndex node) @safe {
 }
 
 
-// Whether D permits `name`, one of the names of `instance`, with `other`, the
-// same name of the text of `outer`.
-private bool isPermittedWith(Lookup)(
+// Stops unless it is an error that `instance` has `name` and that the text of
+// `outer` has `other`, the same name.
+private void stopUnlessInvalid(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
     in TemplateName name,
@@ -1064,10 +1083,39 @@ private bool isPermittedWith(Lookup)(
         ? !isAlternative
         : !first.isNone && !second.isNone
             && areInConflict(inner.node(first).kind, outer.node(second).kind);
-    if (isInvalid)
-        return false;
-    stopAtSecond(inner, elaboration.mixinOf(instance).node);
+    if (!isInvalid)
+        stopAtSecond(inner, elaboration.mixinOf(instance).node);
 }
+
+
+// Whether the block of the instance of `scope_` declares the name of the
+// declaration at `node` a second time, which is an error. The rules come to
+// each declaration one time, in the order of the text.
+package bool isSecondDeclaration(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    if (scope_.instance.isNone
+            || !elaboration.templateOf(scope_.instance).declaresTwice)
+        return false;
+    const item = scope_.node(node);
+    if (!item.declaresName)
+        return false;
+    const before = elaboration.declareNode(scope_, item.memberSlot, node);
+    if (before.isNone || before == node)
+        return false;
+    const kind = scope_.node(before).kind;
+    // They are overloads.
+    if (kind == Node.Kind.template_ && item.kind == kind)
+        return false;
+    if (!areInConflict(kind, item.kind))
+        scope_.notImplemented(node, secondDeclaration);
+    return true;
+}
+
+
+package enum secondDeclaration = "a second declaration of this name";
 
 
 // Whether two declarations of one name, with the kinds `first` and `second`,
@@ -1079,7 +1127,8 @@ package bool areInConflict(in Node.Kind first, in Node.Kind second)
     static bool isAlone(in Node.Kind kind) {
         with (Node.Kind)
             return kind == enumConstant || kind == enumType
-                || kind == aggregate;
+                || kind == aggregate || kind == variable
+                || kind == uninitialized || kind == templateMixin;
     }
 
     return first != Node.Kind.alias_ && second != Node.Kind.alias_

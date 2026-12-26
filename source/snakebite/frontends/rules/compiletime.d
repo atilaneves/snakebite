@@ -241,8 +241,14 @@ package Nullable!Type typeAt(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
+
     const meaning = oneMeaningOf(elaboration, scope_, node);
-    return meaning.isType ? meaning.type.nullable : Nullable!Type.init;
+    if (meaning.isType)
+        return meaning.type.nullable;
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, node);
+    return Nullable!Type.init;
 }
 
 
@@ -447,6 +453,7 @@ private Meaning typeOf(Lookup)(
 
     // D does not check the attributes of what a `typeof` calls.
     const outer = elaboration.isInTypeof.setUntilEnd(true);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(true);
     const inside = scope_.reading(Reads.all);
     const child = unmixed(elaboration, inside, scope_.firstChild(node));
     if (child.isNone)

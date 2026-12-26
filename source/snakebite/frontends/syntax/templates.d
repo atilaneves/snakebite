@@ -150,7 +150,7 @@ package void addName(
 ) @safe {
     const nameIndex = parser.nameOf(identifier);
     const name = parser.templateNameOf(identifier);
-    if (parser.isLate(name)) {
+    if (parser.isLate(identifier, name)) {
         parser.add(Node.ofLateName(nameIndex), position);
         return;
     }
@@ -178,6 +178,7 @@ package MemberSlot declaredSlot(
         // In the block it hides the parameter.
         if (isParameter(parser, own))
             parser.missing("a member with the name of a parameter");
+        parser.syntax.setDeclaresTwice(parser.templatePosition.template_);
         return own;
     }
     const around = parser.templateNameOf(identifier);

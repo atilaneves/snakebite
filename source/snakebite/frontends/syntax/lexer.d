@@ -188,9 +188,10 @@ package struct Lexer {
             return malformedToken(start);
         }
         if (spelling == "q" && next == '{') {
-            if (!skipBlock(_position + 1))
-                return malformedToken(start);
-            return stringToken(start);
+            ++_position;
+            return skipTokens
+                ? stringToken(start)
+                : malformedToken(start);
         }
         // `__EOF__` ends the text.
         if (spelling == "__EOF__")
@@ -203,6 +204,26 @@ package struct Lexer {
             _position,
             _identifiers.numberOf(spelling, hash),
         );
+    }
+
+    // Moves from the byte after the `{` of a literal of tokens to the byte
+    // after its `}`. False if the text between them is not of tokens.
+    private bool skipTokens() @safe nothrow pure {
+        // `auto`: each start and each end of a block changes it.
+        auto depth = size_t(1);
+        while (depth != 0)
+            with (Token.Kind) switch (next.kind) {
+                case braceOpen:
+                    ++depth;
+                    break;
+                case braceClose:
+                    --depth;
+                    break;
+                case end, malformed:
+                    return false;
+                default:
+            }
+        return true;
     }
 
     private enum interpolatedString = "an interpolated string";
@@ -437,15 +458,26 @@ package struct Lexer {
             }
             const digit = digitOf(c);
             // `9` is a digit after `0b` too, and then a wrong one.
-            if (digit >= max(base, Base.decimal))
+            if (digit >= max(base, Base.decimal)) {
+                // A letter of a hexadecimal digit is a wrong digit too, but
+                // not the first one after a single digit.
+                isWrong = isWrong || (digit < Base.hexadecimal
+                    && _position != start + 1 && !isFloating(base));
                 break;
+            }
             isWrong = isWrong || digit >= base;
             value = addu(mulu(value, base, isWrong), digit, isWrong);
             hasDigits = true;
             ++_position;
         }
-        if (isFloating(base))
+        if (isFloating(base)) {
+            // For D, only the `0` of `0b1f` is the literal.
+            if (base == Base.binary) {
+                _position = start + 1;
+                return Token(Token.Kind.floating, start, _position);
+            }
             return floatingLiteral(start, base);
+        }
 
         bool isUnsigned, isLong;
         while (true) {
@@ -535,7 +567,7 @@ package struct Lexer {
             ? c == 'p' || c == 'P'
             : c == 'e' || c == 'E';
         // `auto`: the exponent changes both.
-        auto isWrong = base == Base.binary || (isHexadecimal && !hasExponent);
+        auto isWrong = isHexadecimal && !hasExponent;
         auto exponent = uint(0);
         if (hasExponent) {
             ++_position;

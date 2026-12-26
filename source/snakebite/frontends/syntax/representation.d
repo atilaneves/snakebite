@@ -11,9 +11,10 @@ import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, DeclarationIndex, IdentifierNumber,
-    ImportIndex, LiteralIndex, MemberSlot, NameIndex, NodeIndex,
+    ImportIndex, LiteralIndex, MemberSlot, NameIndex, NodeIndex, Number,
     StringIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
+import snakebite.frontends.syntax.sortednames: NamesWith, SortedNames;
 import snakebite.frontends.syntax.source: Source;
 import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
@@ -668,6 +669,15 @@ package(snakebite.frontends) struct Node {
             || kind == Kind.mixinDeclaration || kind == Kind.templateMixin;
     }
 
+    // Whether the node declares a name, if it has one, in the block that it is
+    // in.
+    package(snakebite.frontends) bool declaresName() const
+        @safe @nogc nothrow pure
+    {
+        return declaresMember || kind == Kind.variable
+            || kind == Kind.uninitialized || kind == Kind.templateMixin;
+    }
+
     // Whether the node declares a name of the template that it is in. An
     // instance has the name one time.
     package(snakebite.frontends) bool declaresMember() const
@@ -1157,6 +1167,9 @@ package(snakebite.frontends) struct Template {
     // no body.
     package(snakebite.frontends) BlockIndex block;
     package(snakebite.frontends) uint numSlots;
+    // Whether the text of the block, which is none of a function, declares a
+    // name two times. An instance can still be without one of them.
+    package(snakebite.frontends) bool declaresTwice;
     // The slot of the member that has the name of the template, or none.
     package(snakebite.frontends) MemberSlot eponymousSlot;
     // The value of the member that has the name of the template, when it is
@@ -1202,13 +1215,6 @@ package(snakebite.frontends) struct TemplateName {
         other,
     }
 
-    // Which mixin the slot is of. Such a mixin can declare names.
-    package(snakebite.frontends) enum Mixin : ubyte {
-        none,
-        text,
-        // Another declaration at the same level hides the names of it.
-        template_,
-    }
 
     // None for a parameter with no name, and for a mixin with no name.
     package(snakebite.frontends) IdentifierNumber identifier;
@@ -1216,11 +1222,12 @@ package(snakebite.frontends) struct TemplateName {
     // The level of the template.
     package uint level;
     package(snakebite.frontends) Kind kind;
-    package(snakebite.frontends) Mixin mixin_;
+    // Whether the slot is that of a mixin, which can declare names.
+    package(snakebite.frontends) bool isMixin;
     // The part of the text that can use the name: from the byte `start` up to
     // the byte `end`.
     package(snakebite.frontends) uint start;
-    package(snakebite.frontends) uint end = uint.max;
+    package(snakebite.frontends) uint end = noEnd;
     // Whether another module cannot use it as a member of an instance.
     package(snakebite.frontends) bool isPrivate;
 
@@ -1238,14 +1245,34 @@ package(snakebite.frontends) struct TemplateName {
         return kind == Kind.parameter;
     }
 
+    // Whether the text after the template's own text sees the name.
+    package(snakebite.frontends) bool isVisibleAfter() const
+        @safe @nogc nothrow pure
+    {
+        return end == noEnd;
+    }
+
+    // Whether a mixin of the template gives the name to the scope that it is
+    // in.
+    package(snakebite.frontends) bool isGivenByMixin() const
+        @safe @nogc nothrow pure
+    {
+        return !identifier.isNone && !isParameter && isVisibleAfter;
+    }
+
     // Whether the text after the template's own text sees the name, and it is
     // `identifier`.
     package(snakebite.frontends) bool isVisibleAs(
         in IdentifierNumber identifier,
     ) const @safe @nogc nothrow pure {
-        return this.identifier == identifier && end == uint.max;
+        return this.identifier == identifier && isVisibleAfter;
     }
 }
+
+
+// The end of the part of a text that can use a name when all of the text after
+// the declaration can.
+package(snakebite.frontends) enum uint noEnd = uint.max;
 
 
 package(snakebite.frontends) enum Visibility : ubyte {
@@ -1280,14 +1307,31 @@ package(snakebite.frontends) struct Declaration {
 }
 
 
-// The condition of a `static if` of a module, for one of its branches.
+// The condition of a `static if` or a `version` of a module, for one of its
+// branches.
 package(snakebite.frontends) struct Condition {
+    // Whether the module has the declarations in the branch.
+    package(snakebite.frontends) enum State : ubyte {
+        // The first use of one of them asks for the condition.
+        unknown,
+        // The rules did not come to the condition: the module does not have
+        // them yet.
+        waiting,
+        left,
+        taken,
+    }
+
     package(snakebite.frontends) uint start;
     package(snakebite.frontends) bool isElse;
+    package(snakebite.frontends) State state;
     // The condition around it, or none.
     package(snakebite.frontends) ConditionIndex outer;
     // None until something demands the condition.
     package(snakebite.frontends) NodeIndex node;
+    // The first declaration in the branch, and the one after the last one. Not
+    // known for a module that was skimmed.
+    private DeclarationIndex _firstDeclaration;
+    private DeclarationIndex _declarationsEnd;
 }
 
 
@@ -1340,6 +1384,11 @@ package(snakebite.frontends) struct Extent {
     private DeclarationIndex _declaration = DeclarationIndex(0);
     private ImportIndex _import = ImportIndex(0);
 
+    // The first node after the place.
+    package NodeIndex node() const {
+        return _node;
+    }
+
     package(snakebite.frontends) auto templatesTo(in Extent end) const {
         return indices(_template, end._template);
     }
@@ -1362,6 +1411,17 @@ package(snakebite.frontends) struct Extent {
 
         return iota(first.value, end.value).map!(value => Index(value));
     }
+}
+
+
+private alias IndexedIndex = Number!"indexed names";
+
+
+// The names of a template that has many.
+private struct IndexedNames {
+    // The place of the first one: see `Template._firstName`.
+    private uint _firstName = uint.max;
+    private SortedNames _names;
 }
 
 
@@ -1388,13 +1448,17 @@ package(snakebite.frontends) struct Representation {
     private Column!(Template, TemplateIndex) _templates;
     // The names that the templates declare.
     private Column!TemplateName _templateNames;
+    // Of the templates with many names, the ones in which something searched.
+    private Column!(IndexedNames, IndexedIndex) _indexedNames;
+    private NumberTable!(TemplateIndex, IndexedIndex) _indexedOf;
     private Versions _versions;
     // Whether the module has a mixin, or a declaration that is repeated: it
     // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
-    // How many mixins, `static if` and `static foreach` the module has whose
-    // declarations it does not have yet.
-    package(snakebite.frontends) uint numWaitingMixins;
+    // How many parts of the module can declare names and still wait: the rules
+    // did not come to them. The first number is that of the mixins.
+    private uint _numWaitingMixins;
+    private uint _numWaitingBlocks;
 
     // The representation of `source`, with nothing read. `versions` are the
     // version identifiers of the compile.
@@ -1403,6 +1467,34 @@ package(snakebite.frontends) struct Representation {
     {
         this.source = source;
         _versions = versions;
+    }
+
+    // A mixin of the module, or a block of it such as a `static if`, waits for
+    // the rules.
+    package(snakebite.frontends) void startWaiting(in bool isMixin)
+        @safe @nogc nothrow pure
+    {
+        ++(isMixin ? _numWaitingMixins : _numWaitingBlocks);
+    }
+
+    // The rules came to one.
+    package(snakebite.frontends) void endWaiting(in bool isMixin)
+        @safe @nogc nothrow pure
+    {
+        --(isMixin ? _numWaitingMixins : _numWaitingBlocks);
+    }
+
+    // Whether a part of the module that can declare names waits.
+    package(snakebite.frontends) bool isWaiting() const
+        @safe @nogc nothrow pure
+    {
+        return _numWaitingMixins != 0 || _numWaitingBlocks != 0;
+    }
+
+    package(snakebite.frontends) bool hasWaitingMixin() const
+        @safe @nogc nothrow pure
+    {
+        return _numWaitingMixins != 0;
     }
 
     // Adds the text of the mixin at the node `place`. Returns its first byte.
@@ -1490,7 +1582,8 @@ package(snakebite.frontends) struct Representation {
         _declarations[last].next = index;
     }
 
-    // The first declaration of `name` in the module, or none.
+    // The first declaration of `name` in the module, or none. The module does
+    // not have each declaration that has a condition.
     package(snakebite.frontends) DeclarationIndex declarationOf(
         in NameIndex name,
     ) const @safe @nogc nothrow pure {
@@ -1526,6 +1619,70 @@ package(snakebite.frontends) struct Representation {
         @safe nothrow pure
     {
         return _conditions.put(condition);
+    }
+
+    // The declarations of the module from now on are in the branch of the
+    // condition `index`, up to `endBranch`.
+    package void startBranch(in ConditionIndex index) @safe @nogc nothrow pure {
+        _conditions[index]._firstDeclaration = nextDeclaration;
+    }
+
+    package void endBranch(in ConditionIndex index) @safe @nogc nothrow pure {
+        _conditions[index]._declarationsEnd = nextDeclaration;
+    }
+
+    // The condition of the first branch of the `static if` at `staticIf`, one
+    // of a module that was parsed. The one after it is that of the `else`.
+    package(snakebite.frontends) ConditionIndex conditionAt(
+        in NodeIndex staticIf,
+    ) const @safe @nogc nothrow pure {
+        import std.algorithm.iteration: map;
+        import std.range: assumeSorted;
+
+        // `auto`: such a range has no length when it is `const`.
+        auto before = _conditions.items
+            .map!(condition => condition.node.value)
+            .assumeSorted
+            .lowerBound(firstChild(staticIf).value);
+        return ConditionIndex(cast(uint) before.length);
+    }
+
+    // The rules know the condition of the `static if` whose first branch has
+    // the condition `index`.
+    package(snakebite.frontends) void setTruth(
+        in ConditionIndex index,
+        in bool truth,
+    ) @safe @nogc nothrow pure {
+        with (Condition.State) {
+            _conditions[index].state = truth ? taken : left;
+            const other = ConditionIndex(index.value + 1);
+            _conditions[other].state = truth ? left : taken;
+        }
+    }
+
+    // As `setTruth`, for one branch of a module that was skimmed.
+    package(snakebite.frontends) void setState(
+        in ConditionIndex index,
+        in Condition.State state,
+    ) @safe @nogc nothrow pure {
+        _conditions[index].state = state;
+    }
+
+    // The declarations in the branch of `index`, but not the ones that have a
+    // condition inside it.
+    package(snakebite.frontends) OwnDeclarations ownDeclarations(
+        in ConditionIndex index,
+    ) const return @safe @nogc nothrow pure {
+        const branch = _conditions[index];
+        // `auto`: a range.
+        auto result = OwnDeclarations(
+            &this,
+            index,
+            branch._firstDeclaration,
+            branch._declarationsEnd,
+        );
+        result.goToOwn;
+        return result;
     }
 
     // Records that the condition `index` is parsed: its node is `node`.
@@ -1603,6 +1760,12 @@ package(snakebite.frontends) struct Representation {
         _templates[index] = template_;
     }
 
+    package void setDeclaresTwice(in TemplateIndex index)
+        @safe @nogc nothrow pure
+    {
+        _templates[index].declaresTwice = true;
+    }
+
     package void setArgumentAlias(in TemplateIndex index, in NodeIndex value)
         @safe @nogc nothrow pure
     {
@@ -1673,6 +1836,46 @@ package(snakebite.frontends) struct Representation {
         const own = slotOf(index, identifierOf(template_.name));
         if (!own.isNone && own.value >= template_.numParameters)
             template_.eponymousSlot = own;
+    }
+
+    // The names of the template that are `identifier`, the last one first.
+    package(snakebite.frontends) NamesWith namesWith(
+        in TemplateIndex index,
+        in IdentifierNumber identifier,
+    ) return @safe nothrow pure {
+        const names = namesOf(index);
+        return hasManyNames(index)
+            ? NamesWith(names, sortedNamesOf(index).all(identifier))
+            : NamesWith(names, identifier);
+    }
+
+    // Whether to look at each name of the template takes longer than to find
+    // one in `sortedNamesOf`.
+    package bool hasManyNames(in TemplateIndex index) const
+        @safe @nogc nothrow pure
+    {
+        enum maxFew = 8;
+
+        return _templates[index]._numNames > maxFew;
+    }
+
+    package ref const(SortedNames) sortedNamesOf(in TemplateIndex index)
+        return @safe nothrow pure
+    {
+        // A function gets more names when something reads its body.
+        const first = _templates[index]._firstName;
+        // Not `auto`, which is `const` here: the template can be new.
+        IndexedIndex known = _indexedOf.find(index);
+        if (known.isNone) {
+            known = _indexedNames.next;
+            _indexedNames.put(IndexedNames.init);
+            _indexedOf.add(index, known);
+        }
+        // `auto`: it can get the names.
+        auto indexed = &_indexedNames[known];
+        if (indexed._firstName != first)
+            *indexed = IndexedNames(first, SortedNames(namesOf(index)));
+        return indexed._names;
     }
 
     // The slot that the template has for `identifier`, or none.
@@ -1784,6 +1987,13 @@ package(snakebite.frontends) struct Representation {
             if ((node.kind == Node.Kind.slot || node.kind == Node.Kind.name)
                     && identifierOf(node.name) == identifier)
                 node = newUse(node);
+    }
+
+    // Takes back the templates from `start` on.
+    package void takeBackTemplates(in Extent start)
+        @safe @nogc nothrow pure
+    {
+        _templates.truncate(start._template.value);
     }
 
     // Takes back the nodes from `first` on.
@@ -2045,6 +2255,43 @@ package(snakebite.frontends) struct Children {
 
     public void popFront() @safe @nogc nothrow pure {
         _child = _syntax.after(_child);
+    }
+}
+
+
+// The range of `Representation.ownDeclarations`. Phobos uses its functions, so
+// they are `public`.
+package(snakebite.frontends) struct OwnDeclarations {
+    private const(Representation)* _syntax;
+    private ConditionIndex _condition;
+    private DeclarationIndex _next;
+    private DeclarationIndex _end;
+
+    public bool empty() const @safe @nogc nothrow pure {
+        return _next == _end;
+    }
+
+    public DeclarationIndex front() const @safe @nogc nothrow pure {
+        return _next;
+    }
+
+    public void popFront() @safe @nogc nothrow pure {
+        ++_next.value;
+        goToOwn;
+    }
+
+    // Goes over the branches inside the branch.
+    private void goToOwn() @safe @nogc nothrow pure {
+        while (!empty) {
+            // Not `auto`, which is `const` here: it goes out to the outermost
+            // one that is inside the branch.
+            ConditionIndex inner = _syntax.declaration(_next).condition;
+            if (inner == _condition)
+                return;
+            while (_syntax.condition(inner).outer != _condition)
+                inner = _syntax.condition(inner).outer;
+            _next = _syntax._conditions[inner]._declarationsEnd;
+        }
     }
 }
 

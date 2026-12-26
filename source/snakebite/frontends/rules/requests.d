@@ -309,11 +309,14 @@ private Meaning argumentMeaning(Lookup)(
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
 
     const node = unmixed(elaboration, scope_, written);
     if (node.isNone)
         return Meaning.invalid;
     const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, node);
     if (!meaning.isRuntime)
         return meaning;
     const item = scope_.node(node);
@@ -443,6 +446,7 @@ private Meaning newMeaning(Lookup)(
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const chosen = choose(elaboration, symbol, arguments);
     if (!chosen.isNone)
         elaboration.checkDepth(scope_, node, symbol);
@@ -583,6 +587,7 @@ private Meaning resultOf(Lookup)(
         aliasedMeaning, constantMeaning;
     import snakebite.frontends.rules.functions: functionMeaning;
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
@@ -604,7 +609,7 @@ private Meaning resultOf(Lookup)(
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
         case literal, mixedStatements, mixedDeclarations:
-            internalFailure("this has no name");
+            internalFailure(text(template_.form, " has no name"));
             return Meaning.invalid;
     }
 }
@@ -665,5 +670,6 @@ private bool declaresBlock(Lookup)(
     import snakebite.frontends.rules.declarations: declare;
 
     const index = elaboration.instance(scope_.instance).template_;
+    const open = elaboration.openBlock(scope_.instance);
     return declare(elaboration, scope_, scope_.bodyOf(index));
 }

@@ -9,8 +9,7 @@ import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, ModuleIndex, Number, TemplateIndex;
-import snakebite.frontends.syntax.representation: TemplateName;
+    IdentifierNumber, MemberSlot, ModuleIndex, NodeIndex, Number;
 
 
 // A list of items for each key: a mixin adds an item to a list, so the time
@@ -81,13 +80,13 @@ package struct MixedNames {
 
     // Where a mixin declares a name.
     package static struct Place {
-        // The instance of a mixin that has the declaration.
-        package InstanceIndex declaring;
-        // The mixin that is directly in the scope: `declaring`, or one that has
-        // it.
+        // The mixin that is directly in the scope.
         package InstanceIndex mixin_;
-        // Whether each mixin from `declaring` up to the scope is one of a text.
-        package bool isOfTexts;
+        // The one whose member the name is: `mixin_`, or one that is in it with
+        // only mixins of texts around it. What these declare is as what is in
+        // the scope. So this is what a text made that has the declaration, or
+        // the first one of a template on the way from the scope to it.
+        package InstanceIndex member;
     }
 
     private static struct Key {
@@ -149,23 +148,17 @@ package struct MixedNames {
 }
 
 
-// The names that the templates themselves declare, by identifier.
-package struct OwnNames {
+// The declarations of the instances of the templates whose text declares a name
+// two times.
+package struct DeclaredNodes {
     @safe nothrow pure:
 
     private static struct Key {
-        private ModuleIndex _module;
-        private TemplateIndex _template;
-        // The rules can read a function before its body has names.
-        private uint _numNames;
-        // None for the list that says that the template has its lists.
-        private IdentifierNumber _identifier;
+        private InstanceIndex _instance;
+        private MemberSlot _slot;
     }
 
-    // An item is the place of a name in the names of the template.
-    private alias Names = Lists!(Key, uint);
-
-    private Names _names;
+    private Lists!(Key, NodeIndex) _nodes;
 
     @disable this(this);
     // Such an object would have no table.
@@ -173,94 +166,22 @@ package struct OwnNames {
 
     // `numExpected` is an estimate of the number of the names.
     package this(in size_t numExpected) {
-        _names = Names(numExpected);
+        _nodes = typeof(_nodes)(numExpected);
     }
 
-    // Those of `names`, the names of the template, that are `identifier`, the
-    // last one first.
-    package auto of(
-        in ModuleIndex module_,
-        in TemplateIndex template_,
-        return const(TemplateName)[] names,
-        in IdentifierNumber identifier,
-    ) return {
-        // To look at so many names is faster than to find a list.
-        enum maxWithNoList = 8;
-
-        if (names.length <= maxWithNoList)
-            return Matches(names, identifier);
-        const numNames = cast(uint) names.length;
-        const all = Key(module_, template_, numNames);
-        if (_names.find(all).isNone) {
-            _names.add(all, /*item*/ 0);
-            foreach (i, name; names) {
-                if (name.identifier.isNone)
-                    continue;
-                const key = Key(module_, template_, numNames, name.identifier);
-                _names.add(key, cast(uint) i);
-            }
-        }
-        const key = Key(module_, template_, numNames, identifier);
-        return Matches(names, identifier, &_names, _names.lastOf(key));
-    }
-
-    package static struct Matches {
-        @safe @nogc nothrow pure:
-
-        // The names that can come, up to the present one, when there is no
-        // list, and all the names when there is one.
-        private const(TemplateName)[] _names;
-        private IdentifierNumber _identifier;
-        // Null when there is no list.
-        private const(Names)* _lists;
-        private Names.Place _place;
-
-        private this(
-            return const(TemplateName)[] names,
-            in IdentifierNumber identifier,
-        ) {
-            _names = upToLast(names, identifier);
-            _identifier = identifier;
-        }
-
-        private this(
-            return const(TemplateName)[] names,
-            in IdentifierNumber identifier,
-            return const(Names)* lists,
-            in Names.Place place,
-        ) {
-            _names = names;
-            _identifier = identifier;
-            _lists = lists;
-            _place = place;
-        }
-
-        // `names` up to the last one that is `identifier`.
-        private static const(TemplateName)[] upToLast(
-            return scope const(TemplateName)[] names,
-            in IdentifierNumber identifier,
-        ) {
-            while (names.length != 0 && names[$ - 1].identifier != identifier)
-                names = names[0 .. $ - 1];
-            return names;
-        }
-
-        public bool empty() const scope {
-            return _lists is null ? _names.length == 0 : _place.isNone;
-        }
-
-        public TemplateName front() const scope {
-            return _lists is null
-                ? _names[$ - 1]
-                : _names[_lists._entries[_place]._item];
-        }
-
-        public void popFront() scope {
-            if (_lists !is null) {
-                _place = _lists._entries[_place]._before;
-                return;
-            }
-            _names = upToLast(_names[0 .. $ - 1], _identifier);
-        }
+    // Adds the declaration at `node`, which gives `slot` of `instance` its
+    // meaning. Returns the last one before it for the slot, or none.
+    package NodeIndex add(
+        in InstanceIndex instance,
+        in MemberSlot slot,
+        in NodeIndex node,
+    ) {
+        const key = Key(instance, slot);
+        const last = _nodes.lastOf(key);
+        const before = last.isNone
+            ? NodeIndex.init
+            : _nodes._entries[last]._item;
+        _nodes.add(key, node);
+        return before;
     }
 }

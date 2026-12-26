@@ -6,7 +6,8 @@ private:
 
 import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
-import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
@@ -57,8 +58,6 @@ private Meaning namedMixin(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
-
     foreach (index; elaboration.moduleMixins) {
         const mixin_ = elaboration.mixinOf(index);
         if (mixin_.module_ == scope_.module_ && mixin_.node == node)
@@ -134,12 +133,15 @@ package Meaning aliasedMeaning(Lookup)(
     in NodeIndex written,
 ) {
     import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
     import snakebite.frontends.rules.properties: isEnumMember;
 
     const node = unmixed(elaboration, scope_, written);
     if (node.isNone)
         return Meaning.invalid;
     const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, node);
     if (!meaning.isValue)
         return meaning;
     const kind = scope_.node(node).kind;
@@ -261,9 +263,12 @@ package bool declareOne(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.enums: hasValidMembers;
-    import snakebite.frontends.rules.mixins: declareMixed, hasWaitingMixin;
+    import snakebite.frontends.rules.mixins:
+        declareMixed, hasWaitingMixin, isSecondDeclaration;
     import std.conv: text;
 
+    if (isSecondDeclaration(elaboration, scope_, node))
+        return false;
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
         case alias_, enumConstant, importedName:
@@ -375,6 +380,7 @@ private bool declareMember(Lookup)(
     in NodeIndex node,
     in IsConditional isConditional,
 ) {
+    import snakebite.frontends.rules.mixins: secondDeclaration;
     import snakebite.frontends.rules.names: checkMissingName;
 
     const item = scope_.node(node);
@@ -412,9 +418,6 @@ private bool declareMember(Lookup)(
         scope_.notImplemented(node, secondDeclaration);
     return false;
 }
-
-
-package enum secondDeclaration = "a second declaration of this name";
 
 
 // Stops when an instance can be without one of the overloads of the template
@@ -585,7 +588,11 @@ package Meaning demandMember(Lookup)(
     in MemberSlot slot,
 ) {
     const node = memberAt(elaboration, scope_, slot);
-    return node.isNone ? Meaning.unset : declareName(elaboration, scope_, node);
+    if (node.isNone)
+        return Meaning.unset;
+    if (scope_.node(node).kind == Node.Kind.templateMixin)
+        scope_.notImplemented(node, orderOfAnalysis);
+    return declareName(elaboration, scope_, node);
 }
 
 
@@ -612,7 +619,10 @@ package NodeIndex memberAt(Lookup)(
         return NodeIndex.init;
     foreach (node; scope_.children(body_)) {
         const item = scope_.node(node);
-        if (item.declaresMember && item.memberSlot == slot)
+        const isOwn = (item.declaresMember
+            || item.kind == Node.Kind.templateMixin)
+            && item.memberSlot == slot;
+        if (isOwn)
             return node;
     }
     return NodeIndex.init;

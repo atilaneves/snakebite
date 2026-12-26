@@ -24,8 +24,10 @@ package Meaning traitsMeaning(Lookup)(
     import snakebite.frontends.rules.membertraits:
         declaredName, memberNames, parentOf;
     import snakebite.frontends.rules.checking: readMeaning;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import std.conv: text;
 
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(true);
     const nameNode = scope_.firstChild(node);
     const name = scope_.identifierAt(nameNode);
     const arguments = scope_.childrenAfter(node, nameNode);

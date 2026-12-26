@@ -8,7 +8,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Block, Node, Template, TemplateName;
+    Block, Extent, Node, Template;
 import snakebite.frontends.syntax.templates: newSlot;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
@@ -26,47 +26,51 @@ package void mixedPart(ref Parser parser, in bool canBeType) @safe {
 }
 
 
-// Whether a `mixin(...);` is at the position: its text has statements or
-// declarations.
-package bool startsMixedText(ref Parser parser) @safe {
-    if (parser.token != Keyword.mixin_)
+// Reads the `mixin(...);` at the position, whose text has statements or
+// declarations. The text after it can use the names that it declares. False,
+// with nothing read, when something else than a `;` comes after the `)`: a
+// program has few of these, so the caller can read the arguments again.
+package bool readsMixedText(ref Parser parser) @safe {
+    if (parser.token != Keyword.mixin_
+            || parser.peek != Token.Kind.parenOpen)
         return false;
-    // `auto`: `next` moves it.
-    auto lexer = parser.lexerAfterToken;
-    return lexer.next == Token.Kind.parenOpen && lexer.skipGroup
-        && lexer.next == Token.Kind.semicolon;
-}
-
-
-// The `mixin(...);` at the position. The text after it can use the names that
-// it declares.
-package void mixinDeclaration(ref Parser parser) @safe {
-    const mixin_ = moduleMixin(parser);
-    if (parser.isInvalid)
-        return;
-    const slot = newSlot(parser, IdentifierNumber.init);
-    parser.setMixin(slot, TemplateName.Mixin.text);
-    parser.setMemberSlot(mixin_, slot);
-}
-
-
-// As `mixinDeclaration`, at the level of the module, which has no slots.
-// Returns its node.
-package NodeIndex moduleMixin(ref Parser parser) @safe {
+    const start = parser.syntax.end;
+    const position = parser.token.start;
     const mixin_ = parser.open(Node.Kind.mixinDeclaration);
     parser.advance;
-    parser.expect(Token.Kind.parenOpen);
+    parser.advance;
     while (!parser.isInvalid && parser.token != Token.Kind.parenClose) {
         parser.wholeAssignment;
         if (parser.token != Token.Kind.parenClose)
             parser.expect(Token.Kind.comma);
     }
     parser.expect(Token.Kind.parenClose);
-    parser.expect(Token.Kind.semicolon);
+    if (parser.isInvalid)
+        return true;
+    if (!parser.accept(Token.Kind.semicolon)) {
+        parser.takeBack(start);
+        parser.moveTo(position);
+        return false;
+    }
     parser.close(mixin_);
-    if (!parser.isInTemplate)
-        parser.addWaitingMixin;
-    return mixin_;
+    if (!parser.isInTemplate) {
+        startWaiting(parser, /*isMixin*/ true);
+        return true;
+    }
+    const slot = newSlot(parser, IdentifierNumber.init);
+    if (parser.isInvalid)
+        return true;
+    parser.setMixin(slot);
+    parser.setMemberSlot(mixin_, slot);
+    return true;
+}
+
+
+// The module has a mixin, or a block, that can declare names. The one in a
+// branch of a condition waits only when the rules come to the branch.
+package void startWaiting(ref Parser parser, in bool isMixin) @safe {
+    if (parser.moduleCondition.isNone)
+        parser.syntax.startWaiting(isMixin);
 }
 
 
@@ -102,15 +106,36 @@ package NameIndex templateMixin(ref Parser parser) @safe {
     if (parser.isInvalid)
         return name;
     if (!parser.isInTemplate) {
-        parser.addWaitingMixin;
+        startWaiting(parser, /*isMixin*/ true);
         return name;
     }
+    // For D, the name is that of the mixin in the arguments too.
+    if (parser.templatePosition.isFunction && !name.isNone
+            && hasName(parser, template_, parser.identifierOf(name)))
+        parser.missing("a mixin whose arguments have its name");
     const slot = name.isNone
         ? newSlot(parser, IdentifierNumber.init)
         : declaredSlot(parser, parser.identifierOf(name));
-    parser.setMixin(slot, TemplateName.Mixin.template_);
+    parser.setMixin(slot);
     parser.setMemberSlot(mixin_, slot);
     return name;
+}
+
+
+// Whether a node from `first` on is a use of `identifier`.
+private bool hasName(
+    ref Parser parser,
+    in NodeIndex first,
+    in IdentifierNumber identifier,
+) @safe {
+    foreach (value; first.value .. parser.nextNode.value) {
+        const node = parser.node(NodeIndex(value));
+        const isName = node.kind == Node.Kind.name
+            || node.kind == Node.Kind.lateName || node.kind == Node.Kind.slot;
+        if (isName && parser.identifierOf(node.name) == identifier)
+            return true;
+    }
+    return false;
 }
 
 
@@ -132,6 +157,7 @@ package(snakebite.frontends) MixedText parseMixedPart(
     in TemplateIndex around,
     in char[] text,
 ) @safe {
+    const start = parser.syntax.end;
     startMixed(parser, mixin_, around, text);
     const numSlots = parser.templatePosition.numSlots;
     const node = parser.nextNode;
@@ -141,7 +167,7 @@ package(snakebite.frontends) MixedText parseMixedPart(
         parser.wholeExpression;
     if (parser.templatePosition.numSlots != numSlots)
         parser.missing("a mixin in an expression that declares a name");
-    return endMixed(parser)
+    return endMixed(parser, start)
         ? MixedText(node)
         : MixedText.init;
 }
@@ -159,12 +185,13 @@ package(snakebite.frontends) MixedText parseMixedDeclarations(
     import snakebite.frontends.syntax.declarations: declarationsUntilEnd;
     import snakebite.frontends.syntax.templates: addTemplate;
 
+    const start = parser.syntax.end;
     startMixed(parser, mixin_, around, text);
     if (around.isNone) {
         const first = parser.nextNode;
-        parser.removeWaitingMixin;
+        parser.syntax.endWaiting(/*isMixin*/ true);
         parser.declarationsOfModule;
-        return endMixed(parser) ? MixedText(first) : MixedText.init;
+        return endMixed(parser, start) ? MixedText(first) : MixedText.init;
     }
     const isInFunction = parser.template_(around).isFunction;
     const form = isInFunction
@@ -174,7 +201,7 @@ package(snakebite.frontends) MixedText parseMixedDeclarations(
     const body_ = isInFunction
         ? blockOf!statementsUntilEnd(parser, template_)
         : blockOf!declarationsUntilEnd(parser, template_);
-    return endMixed(parser)
+    return endMixed(parser, start)
         ? MixedText(body_, template_)
         : MixedText.init;
 }
@@ -223,16 +250,23 @@ private void startMixed(
     if (Parser.hasForeignEnds(text))
         parser.notImplementedAt(place, "a mixin of a text with a Unicode end");
     const start = parser.addMixedText(text, mixin_);
-    parser.moveIntoTemplate(around, place);
+    parser.moveAroundMixin(around, place);
     parser.startAt(start);
 }
 
 
 // Ends the text of a mixin, whose last token has to be before the position.
-// Returns whether the text is valid.
-private bool endMixed(ref Parser parser) @safe {
+// Returns whether the text is valid. If it is not, what it added from `start`
+// on goes away: the program can go on, because the error can be the answer of
+// a test.
+private bool endMixed(ref Parser parser, in Extent start) @safe {
     if (parser.token != Token.Kind.end)
         parser.fail;
     parser.moveIntoTemplate(TemplateIndex.init, /*start*/ 0);
-    return !parser.isInvalid;
+    const isValid = !parser.isInvalid;
+    if (!isValid) {
+        parser.takeBack(start);
+        parser.forgetError;
+    }
+    return isValid;
 }

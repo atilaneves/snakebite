@@ -132,6 +132,7 @@ private Flow flowSince(Reading)(
 package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.declarations: declareOne;
+    import snakebite.frontends.rules.mixins: isSecondDeclaration;
     import std.conv: text;
 
     if (reading.isInvalid)
@@ -142,7 +143,14 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case compound:
             return compoundStatement(reading, node);
         case variable, uninitialized:
-            declareVariable(reading, node);
+            if (isSecondDeclaration(
+                *reading.elaboration,
+                reading.source,
+                node,
+            ))
+                reading.invalid;
+            else
+                declareVariable(reading, node);
             return flowSince(reading, start);
         case assert_:
             return assertStatement(reading, node);
@@ -155,8 +163,17 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
-        case mixinDeclaration, templateMixin:
+        case mixinDeclaration:
             return mixedStatements(reading, node);
+        case templateMixin:
+            if (!isSecondDeclaration(
+                *reading.elaboration,
+                reading.source,
+                node,
+            ))
+                return mixedStatements(reading, node);
+            reading.invalid;
+            return Flow.init;
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:

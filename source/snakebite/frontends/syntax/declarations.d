@@ -55,15 +55,14 @@ package void conditionInParentheses(ref Parser parser) @safe {
 // Reads a declaration of the module of the program.
 package void moduleDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.mixins:
-        moduleMixin, startsMixedText, templateMixin;
+        readsMixedText, templateMixin;
     import snakebite.frontends.syntax.moduleblocks:
-        moduleStaticForeach, moduleStaticIf;
-    import snakebite.frontends.syntax.skimmer: readImport;
+        moduleImport, moduleStaticForeach, moduleStaticIf, moduleVersion;
 
-    if (parser.token == Keyword.import_) {
-        parser.readWith!readImport;
-        return;
-    }
+    if (parser.token == Keyword.import_)
+        return moduleImport(parser);
+    if (parser.token == Keyword.version_)
+        return moduleVersion(parser);
     if (parser.token == Keyword.static_ && parser.peek == Keyword.assert_) {
         staticAssert(parser);
         return;
@@ -73,27 +72,38 @@ package void moduleDeclaration(ref Parser parser) @safe {
     if (parser.token == Keyword.static_ && (parser.peek == Keyword.foreach_
             || parser.peek == Keyword.foreach_reverse_))
         return moduleStaticForeach(parser);
-    if (startsMixedText(parser)) {
-        moduleMixin(parser);
+    if (readsMixedText(parser))
         return;
-    }
     const start = parser.token.start;
     const node = parser.nextNode;
     if (startsTemplateMixin(parser)) {
         const name = templateMixin(parser);
         if (!parser.isInvalid && !name.isNone)
-            parser.declare(Declaration(name: name, start: start, node: node));
+            declare(parser, name, start, node);
         return;
     }
     moduleMember(parser);
     if (parser.isInvalid)
         return;
+    declare(parser, nameAt(parser, node), start, node);
+}
+
+
+// Adds the declaration at `node`, whose text starts at the byte `start`, to the
+// module.
+private void declare(
+    ref Parser parser,
+    in NameIndex name,
+    in uint start,
+    in NodeIndex node,
+) @safe {
     const declaration = Declaration(
-        name: nameAt(parser, node),
+        name: name,
         start: start,
         node: node,
+        condition: parser.moduleCondition,
     );
-    parser.declare(declaration);
+    parser.syntax.declare(declaration);
 }
 
 
@@ -171,7 +181,7 @@ package void declarationsUntilEnd(ref Parser parser) @safe {
 package void declaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: startsFunction;
     import snakebite.frontends.syntax.mixins:
-        mixinDeclaration, startsMixedText, templateMixin;
+        readsMixedText, templateMixin;
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     if (isVisibility(parser.token)) {
@@ -210,8 +220,8 @@ package void declaration(ref Parser parser) @safe {
         && startsEnumType(parser);
     if (!isLocalEnum && knownDeclaration(parser))
         return;
-    if (!isInFunction && startsMixedText(parser))
-        return mixinDeclaration(parser);
+    if (!isInFunction && readsMixedText(parser))
+        return;
     if (startsTemplateMixin(parser)) {
         templateMixin(parser);
         return;
@@ -267,9 +277,10 @@ private void blockOrDeclaration(ref Parser parser) @safe {
     if (parser.templatePosition.isFunction)
         return parser.branchOfStaticIf;
     const block = parser.open(Node.Kind.compound);
-    if (parser.accept(Token.Kind.braceOpen))
+    if (parser.accept(Token.Kind.braceOpen)) {
+        const braces = parser.enterBraces;
         declarationsUntilClose(parser);
-    else
+    } else
         someDeclaration(parser);
     parser.close(block);
 }
@@ -291,11 +302,7 @@ package NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
-    blockOrDeclaration(parser);
-    if (parser.accept(Keyword.else_))
-        blockOrDeclaration(parser);
-    else
-        parser.absent;
+    parser.branches((in isElse) { blockOrDeclaration(parser); });
     parser.close(staticIf);
 }
 

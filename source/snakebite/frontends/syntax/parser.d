@@ -8,10 +8,11 @@ import snakebite.frontends.syntax.functions: bitField;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, IdentifierNumber, MemberSlot, NameIndex, NodeIndex,
-    TemplateIndex;
+    BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot, NameIndex,
+    NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Block, Node, Operator, Qualifiers, Representation, Template, TemplateName;
+    Block, Extent, Node, Operator, Qualifiers, Representation, Template,
+    TemplateName;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -60,8 +61,7 @@ package(snakebite.frontends) struct Parser {
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
         functionLiteral, startsLiteral;
-    import snakebite.frontends.syntax.mixins:
-        mixedPart, mixinDeclaration, startsMixedText;
+    import snakebite.frontends.syntax.mixins: mixedPart, readsMixedText;
     import snakebite.frontends.syntax.templates: addName;
     import snakebite.frontends.syntax.types:
         basicPart, basicSuffixes, basicTypeOf, bracketSuffix, dotSuffix,
@@ -83,9 +83,12 @@ package(snakebite.frontends) struct Parser {
     // no block of that branch.
     private bool _isConditional;
 
-    // Whether the statement is the first part of an `if` whose `else` could
+    // Whether the text is in the first branch of a condition whose `else` could
     // come next, with no `{` between them.
     private bool _isElseAwaited;
+
+    // The condition of the module that the text is in, or none.
+    private ConditionIndex _moduleCondition;
 
     // How many statements and expressions are around the token, each inside the
     // one before it: see `nested`.
@@ -109,7 +112,7 @@ package(snakebite.frontends) struct Parser {
         _syntax = syntax;
         _identifiers = identifiers;
         _nodes = NodeWriter(syntax);
-        _templates = TemplateScope(identifiers.capacity);
+        _templates = TemplateScope(syntax, identifiers.capacity);
         _tokens = TokenReader(syntax, identifiers);
     }
 
@@ -139,7 +142,13 @@ package(snakebite.frontends) struct Parser {
     // Goes out of each template, and into `template_` if it is not none, to
     // read its text from the byte `start` on.
     package void moveIntoTemplate(in TemplateIndex template_, in uint start) {
-        _templates.moveInto(_syntax, template_, start);
+        _templates.moveInto(template_, start);
+    }
+
+    // As above, to read the text of a mixin at the byte `start`, which declares
+    // no names of the template.
+    package void moveAroundMixin(in TemplateIndex template_, in uint start) {
+        _templates.moveAround(template_, start);
     }
 
     package TemplateScope.Position enterTemplate(in TemplateIndex template_) {
@@ -167,12 +176,15 @@ package(snakebite.frontends) struct Parser {
 
     package Nullable!TemplateName templateNameOf(
         in IdentifierNumber identifier,
-    ) const {
+    ) {
         return _templates.find(identifier);
     }
 
-    package bool isLate(in Nullable!TemplateName name) const {
-        return _templates.isLate(name);
+    package bool isLate(
+        in IdentifierNumber identifier,
+        in Nullable!TemplateName name,
+    ) const {
+        return _templates.isLate(identifier, name);
     }
 
     package bool hasOwnMixin() const {
@@ -194,8 +206,8 @@ package(snakebite.frontends) struct Parser {
         return _templates.add(identifier, kind, token.start);
     }
 
-    package void setMixin(in MemberSlot slot, in TemplateName.Mixin mixin_) {
-        _templates.setMixin(slot, mixin_);
+    package void setMixin(in MemberSlot slot) {
+        _templates.setMixin(slot);
     }
 
     // Lets the text from the position on use the name with `slot`, which was
@@ -250,12 +262,12 @@ package(snakebite.frontends) struct Parser {
     }
 
     // Reads the declaration that starts with the token with `read`, which has a
-    // lexer of its own.
-    package void readWith(alias read)() {
+    // lexer of its own and gets `arguments` too.
+    package void readWith(alias read, Arguments...)(in Arguments arguments) {
         // `auto`: `read` moves it.
         auto lexer = lexerAfterToken;
         lexer.moveTo(token.start);
-        if (read(_syntax, lexer) == Validity.invalid)
+        if (read(_syntax, lexer, arguments) == Validity.invalid)
             return fail;
         moveTo(lexer.position);
     }
@@ -312,6 +324,13 @@ package(snakebite.frontends) struct Parser {
     // Takes back the nodes from `first` on, which are not in an expression.
     package void takeBack(in NodeIndex first) {
         _nodes.takeBack(first);
+    }
+
+    // Takes back the nodes and the templates from `start` on, which are not in
+    // an expression.
+    package void takeBack(in Extent start) {
+        takeBack(start.node);
+        _syntax.takeBackTemplates(start);
     }
 
     // Adds a node for `construct`, which this frontend does not have. The
@@ -428,13 +447,37 @@ package(snakebite.frontends) struct Parser {
                 declaration;
     }
 
-    // See `Representation.numWaitingMixins`.
-    package void addWaitingMixin() @nogc {
-        ++_syntax.numWaitingMixins;
+    // The condition of the module that the text is in, or none.
+    package ConditionIndex moduleCondition() const @nogc {
+        return _moduleCondition;
     }
 
-    package void removeWaitingMixin() @nogc {
-        --_syntax.numWaitingMixins;
+    // The text is in `condition` until the result goes.
+    package auto enterCondition(in ConditionIndex condition) return @nogc {
+        return _moduleCondition.setUntilEnd(condition);
+    }
+
+    // The branches after the `)` of a condition. `read` reads each of them, and
+    // gets whether it is the one after `else`. D refuses an `else` that a
+    // reader could give to another condition than D does.
+    package void branches(scope void delegate(in bool isElse) @safe read) {
+        {
+            const awaited = _isElseAwaited.setUntilEnd(true);
+            read(/*isElse*/ false);
+        }
+        if (!accept(Keyword.else_))
+            return absent;
+        read(/*isElse*/ true);
+        const isPaired = token == Keyword.else_ || token == Keyword.catch_
+            || token == Keyword.finally_;
+        if (_isElseAwaited && !isPaired)
+            fail;
+    }
+
+    // The text is in a `{}` until the result goes: an `else` in it is of no
+    // condition around it.
+    package auto enterBraces() return @nogc {
+        return _isElseAwaited.setUntilEnd(false);
     }
 
     // Adds the node of the name at the position; returns the name.
@@ -503,6 +546,7 @@ package(snakebite.frontends) struct Parser {
     package void unscopedStatements() {
         const statements = open(Node.Kind.compound);
         if (accept(Token.Kind.braceOpen)) {
+            const braces = enterBraces;
             while (token != Token.Kind.braceClose && token != Token.Kind.end)
                 nested!statement(Place.inBlock);
             expect(Token.Kind.braceClose);
@@ -515,7 +559,7 @@ package(snakebite.frontends) struct Parser {
 
     // The body of a loop, as one node: its variables end with it.
     package void bodyOfLoop() {
-        scopedStatement(_isElseAwaited);
+        scopedStatement;
     }
 
     // Where a statement is.
@@ -527,8 +571,7 @@ package(snakebite.frontends) struct Parser {
     }
 
     // The body of an `if` or of a loop: its variables end with it.
-    private void scopedStatement(in bool isElseAwaited) {
-        const outerElse = _isElseAwaited.setUntilEnd(isElseAwaited);
+    private void scopedStatement() {
         const outer = _templates.enterBlock;
         const isConditional = _isConditional.setUntilEnd(false);
         nested!statement(Place.inStatement);
@@ -576,12 +619,8 @@ package(snakebite.frontends) struct Parser {
             case auto_, const_, immutable_, inout_, shared_:
                 return variablesIn(place);
             case mixin_:
-                if (startsVariable)
-                    return variablesIn(place);
-                if (startsMixedText(this))
-                    return mixinIn(place);
                 return peek == Token.Kind.parenOpen
-                    ? expressionStatement
+                    ? mixinIn(place)
                     : declarationIn(place);
             // `typeof(a);` is an expression with no effect.
             case typeof_:
@@ -646,10 +685,16 @@ package(snakebite.frontends) struct Parser {
         closeFor(node);
     }
 
+    // A statement that starts with `mixin(`.
     private void mixinIn(in Place place) {
         const node = openFor(place);
-        mixinDeclaration(this);
-        closeFor(node);
+        if (readsMixedText(this))
+            return closeFor(node);
+        if (!node.isNone)
+            takeBack(node);
+        return startsVariable
+            ? variablesIn(place)
+            : expressionStatement;
     }
 
     private void variablesIn(in Place place) {
@@ -812,15 +857,7 @@ package(snakebite.frontends) struct Parser {
         const if_ = open(Node.Kind.if_);
         advance;
         condition;
-        scopedStatement(/*isElseAwaited*/ true);
-        if (accept(Keyword.else_)) {
-            scopedStatement(_isElseAwaited);
-            // D refuses an `else` that a reader could give to another `if`
-            // than D does.
-            if (_isElseAwaited && token != Keyword.else_)
-                fail;
-        } else
-            absent;
+        branches((in isElse) { scopedStatement; });
         _nodes.close(if_);
     }
 
@@ -837,16 +874,19 @@ package(snakebite.frontends) struct Parser {
         const while_ = open(Node.Kind.while_);
         advance;
         condition;
-        scopedStatement(_isElseAwaited);
+        scopedStatement;
         _nodes.close(while_);
     }
 
     private void doStatement() {
         const do_ = open(Node.Kind.do_);
         advance;
-        // The `while` ends the body, so no `else` after it is of an `if`
-        // around the loop.
-        scopedStatement(/*isElseAwaited*/ false);
+        {
+            // The `while` ends the body, so no `else` in it is of an `if`
+            // around the loop.
+            const isElseAwaited = _isElseAwaited.setUntilEnd(false);
+            scopedStatement;
+        }
         if (!accept(Keyword.while_))
             fail;
         condition;
@@ -870,7 +910,7 @@ package(snakebite.frontends) struct Parser {
         else
             fullExpression!expression;
         expect(Token.Kind.parenClose);
-        scopedStatement(_isElseAwaited);
+        scopedStatement;
         _templates.leaveBlock(outer, token.start);
         _nodes.close(for_);
     }

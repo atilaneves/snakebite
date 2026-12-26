@@ -6,107 +6,109 @@ module snakebite.frontends.syntax.moduleblocks;
 private:
 
 
-import snakebite.frontends.syntax.numbers: NameIndex, NodeIndex, TemplateIndex;
-import snakebite.frontends.syntax.parser: Parser, Validity;
-import snakebite.frontends.syntax.representation: Node, Template;
+import snakebite.frontends.syntax.mixins: startWaiting;
+import snakebite.frontends.syntax.numbers: ConditionIndex, NameIndex;
+import snakebite.frontends.syntax.parser: Parser;
+import snakebite.frontends.syntax.representation: Condition, Node, Template;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
-// The `static if` at the position. Its branches are read when the rules know
-// the condition: a branch that D takes has declarations of the module.
+// The `static if` at the position. The module has the declarations of a branch
+// when the rules know the condition.
 package void moduleStaticIf(ref Parser parser) @safe {
     import snakebite.frontends.syntax.declarations:
         conditionInParentheses, openAfterTwoKeywords;
 
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
+    const start = parser.token.start;
+    const node = parser.nextNode;
     conditionInParentheses(parser);
-    passBranch(parser);
-    if (parser.accept(Keyword.else_))
-        passBranch(parser);
-    else
-        parser.absent;
-    parser.close(staticIf);
-    parser.addWaitingMixin;
-}
-
-
-// Adds a node for the place of the branch at the position, and goes after the
-// branch.
-private void passBranch(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.skimmer: skipDeclaration;
-
-    if (parser.token == Token.Kind.colon)
-        parser.missing("a `static if` with a `:`");
-    const branch = parser.open(Node.Kind.compound);
-    parser.close(branch);
-    if (parser.token == Token.Kind.braceOpen)
-        parser.skipBlock;
-    else
-        parser.readWith!skipDeclaration;
-}
-
-
-// Reads the branch at `branch` of a `static if` of the module.
-package(snakebite.frontends) Validity parseBranch(
-    ref Parser parser,
-    in NodeIndex branch,
-    in bool isTaken,
-) @safe {
-    import snakebite.frontends.syntax.mixins: blockOf;
-    import snakebite.frontends.syntax.templates: addTemplate;
-
-    parser.moveIntoTemplate(TemplateIndex.init, /*start*/ 0);
-    parser.moveTo(parser.positionOf(branch));
-    if (isTaken)
-        moduleBranch(parser);
-    else {
-        // D checks only the syntax. The names are not of the module.
-        const template_ = addTemplate(
-            parser,
-            Template.Form.mixedDeclarations,
-            /*name*/ NameIndex.init,
+    ConditionIndex add(in bool isElse) {
+        const condition = Condition(
+            start: start,
+            isElse: isElse,
+            state: Condition.State.waiting,
+            outer: parser.moduleCondition,
+            node: node,
         );
-        blockOf!droppedBranch(parser, template_);
+        return parser.addCondition(condition);
     }
-    return parser.validity;
+    const first = add(/*isElse*/ false);
+    const second = add(/*isElse*/ true);
+    parser.branches((in isElse) {
+        moduleBranch(parser, isElse ? second : first);
+    });
+    parser.close(staticIf);
+    startWaiting(parser, /*isMixin*/ false);
 }
 
 
-private void moduleBranch(ref Parser parser) @safe {
+// The declarations in the branch of `condition`, as one node.
+private void moduleBranch(ref Parser parser, in ConditionIndex condition)
+    @safe
+{
+    const branch = parser.open(Node.Kind.compound);
+    parser.startBranch(condition);
+    {
+        const inside = parser.enterCondition(condition);
+        branchDeclarations(parser);
+    }
+    parser.endBranch(condition);
+    parser.close(branch);
+}
+
+
+// `{ ... }` or one declaration.
+private void branchDeclarations(ref Parser parser) @safe {
     import snakebite.frontends.syntax.declarations: moduleDeclaration;
 
-    eachDeclaration!moduleDeclaration(parser);
-}
-
-
-private void droppedBranch(ref Parser parser) @safe {
-    eachDeclaration!droppedDeclaration(parser);
-}
-
-
-private void droppedDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.declarations: declaration;
-    import snakebite.frontends.syntax.skimmer: skipDeclaration;
-
-    // D does not read the module.
-    if (parser.token == Keyword.import_)
-        parser.readWith!skipDeclaration;
-    else
-        declaration(parser);
-}
-
-
-// Reads the declarations of the branch at the position with `read`.
-private void eachDeclaration(alias read)(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.colon)
+        parser.missing("a condition with a `:`");
+    if (parser.token == Token.Kind.semicolon)
+        return parser.fail;
     if (!parser.accept(Token.Kind.braceOpen))
-        return read(parser);
+        return moduleDeclaration(parser);
+    const braces = parser.enterBraces;
     while (parser.token != Token.Kind.braceClose
             && parser.token != Token.Kind.end)
         if (!parser.accept(Token.Kind.semicolon))
-            read(parser);
-    // The token after it can be one that the lexer does not know.
-    if (parser.token != Token.Kind.braceClose)
-        parser.fail;
+            moduleDeclaration(parser);
+    parser.expect(Token.Kind.braceClose);
+}
+
+
+// The `version` at the position. D knows its condition before it reads a
+// declaration, so what is in the branch that it takes is as what is around it.
+package void moduleVersion(ref Parser parser) @safe {
+    const start = parser.token.start;
+    parser.advance;
+    if (parser.token == Token.Kind.assign)
+        parser.missing("a `version` that the module sets");
+    parser.expect(Token.Kind.parenOpen);
+    if (!parser.token.isName && !parser.isInvalid)
+        parser.missing("this condition of a `version`");
+    const truth = parser.hasVersion(parser.identifier);
+    parser.expect(Token.Kind.parenClose);
+    const Condition left = {
+        start: start,
+        state: Condition.State.left,
+        outer: parser.moduleCondition,
+        node: parser.nextNode,
+    };
+    parser.branches((in isElse) {
+        if (truth != isElse)
+            branchDeclarations(parser);
+        else
+            moduleBranch(parser, parser.addCondition(left));
+    });
+}
+
+
+// The import at the position.
+package void moduleImport(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.skimmer: readImport;
+
+    parser.readWith!readImport(parser.moduleCondition);
 }
 
 
@@ -127,5 +129,5 @@ package void moduleStaticForeach(ref Parser parser) @safe {
     parser.add(Node.ofRecord(template_), parser.token.start);
     blockOf!staticForeach(parser, template_);
     parser.close(mixin_);
-    parser.addWaitingMixin;
+    startWaiting(parser, /*isMixin*/ false);
 }

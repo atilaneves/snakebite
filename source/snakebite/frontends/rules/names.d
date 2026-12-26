@@ -13,7 +13,8 @@ import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Declaration, Node, SlotUse, Template, TemplateName, Visibility;
+    BasicType, Condition, Declaration, Node, SlotUse, Template, TemplateName,
+    Visibility;
 
 
 // What the slot that the node `node` uses means.
@@ -221,16 +222,18 @@ private Meaning namedMeaning(Lookup)(
             : known;
         if (meaning != Meaning.unset)
             return meaning;
-        // In a function, the declarations of a mixin are in the order of the
-        // text for the rules, but not for D.
+        // The declarations of a block are in the order of the text for the
+        // rules, but not for D.
         const place = elaboration.instance(scope_.instance).outer;
-        const isLater = name.kind == TemplateName.Kind.other
+        const isInFunction = !isFunction
             && scope_.template_(template_).form == Template.Form.mixin_
             && !place.isNone && elaboration.templateOf(place).isFunction;
+        const isLater = name.kind == TemplateName.Kind.other && !isFunction
+            && (isInFunction || elaboration.isOpen(scope_.instance));
         if (isLater)
             scope_.notImplemented(
                 scope_.bodyOf(template_),
-                "a mixin that uses a variable before its declaration",
+                "a block that uses a variable before its declaration",
             );
     }
     return Meaning.unset;
@@ -302,8 +305,9 @@ package Meaning moduleMeaningAt(Lookup)(
     const meaning = found(elaboration, scope_, name, position);
     // The text after a mixin can use the names that this declares. A name that
     // the module declares already keeps its error.
-    const canChange = !meaning.isValid && scope_.numWaitingMixins != 0
-        && scope_.declarationOf(name).isNone;
+    const canChange = !meaning.isValid
+        && (scope_.isWaiting || elaboration.numModuleMixinsInProgress != 0)
+        && elaboration.firstDeclaration(scope_, name).isNone;
     elaboration.bindName(
         scope_.module_,
         name,
@@ -362,13 +366,84 @@ private Meaning found(Lookup)(
             "a name that the compiler can declare",
         );
     // D reads most bodies after all the mixins, but not each one.
-    if (outermost.numWaitingMixins != 0 && elaboration.numBodiesInProgress != 0)
-        scope_.notImplementedAt(
-            position,
-            "a name that only a later mixin can declare",
-        );
+    if (outermost.isWaiting && elaboration.numBodiesInProgress != 0)
+        scope_.notImplementedAt(position, laterName);
     return Meaning.invalid;
 }
+
+
+// Stops when the type at `node`, which is not valid, has a name that nothing
+// declares and a mixin after it can change what the rest of the program means:
+// D then runs each mixin that is directly in the same block, in a manner that
+// loses some errors, and the text after `node` sees their names. It does not do
+// that for an operand of `typeof` or of a trait.
+package void stopAtLaterMixin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    if (elaboration.isInOperand || !hasLaterMixin(elaboration, scope_))
+        return;
+    if (hasUnknownName(elaboration, scope_, node))
+        scope_.notImplemented(node, laterName);
+}
+
+
+// Whether D would run a mixin that comes later when it does not find a name in
+// `scope_`.
+private bool hasLaterMixin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.mixins: hasWaitingMixin;
+
+    // Not `auto`, which is `const` here: they go out.
+    InstanceIndex around = scope_.instance;
+    ModuleIndex module_ = scope_.module_;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const isOpen = elaboration.isOpen(around);
+        const outer = elaboration.scopeOf(around);
+        if (isOpen && hasWaitingMixin(elaboration, outer))
+            return true;
+        // The names in a block do not come from the scope around it.
+        if (isOpen)
+            return false;
+        // The parameters and the type of a function do.
+        if (!elaboration.instance(around).mixin_.isNone)
+            module_ = elaboration.mixinOf(around).module_;
+    }
+    return elaboration.scopeOf(module_).hasWaitingMixin;
+}
+
+
+// Whether the type at `node` starts with a name that means nothing.
+private bool hasUnknownName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
+    import std.algorithm.searching: any;
+
+    const item = scope_.node(node);
+    with (Node.Kind) switch (item.kind) {
+        case name, slot, lateName:
+            return !meaningOf(elaboration, scope_, node).isValid;
+        case mixin_: {
+            const part = unmixed(elaboration, scope_, node);
+            return !part.isNone && hasUnknownName(elaboration, scope_, part);
+        }
+        case dot, qualified, pointer, slice, index, vector:
+            return scope_.children(node)
+                .any!(child => hasUnknownName(elaboration, scope_, child));
+        default:
+            return false;
+    }
+}
+
+
+private enum laterName = "a name that only a later mixin can declare";
 
 
 private enum hiddenName = "a name of a module that has a mixin of declarations";
@@ -450,6 +525,9 @@ package bool isActive(Lookup)(
 
     if (condition.isNone)
         return true;
+    const state = scope_.condition(condition).state;
+    if (state != Condition.State.unknown)
+        return state == Condition.State.taken;
     if (!isActive(elaboration, scope_, scope_.condition(condition).outer))
         return false;
     elaboration.demandCondition(scope_.module_, condition);
@@ -460,7 +538,13 @@ package bool isActive(Lookup)(
             item.start,
             "the condition of this `static if`",
         );
-    return truth.get != item.isElse;
+    const isTaken = truth.get != item.isElse;
+    elaboration.setState(
+        scope_.module_,
+        condition,
+        isTaken ? Condition.State.taken : Condition.State.left,
+    );
+    return isTaken;
 }
 
 

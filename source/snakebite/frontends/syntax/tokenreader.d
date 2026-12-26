@@ -67,6 +67,11 @@ package struct TokenReader {
         return _validity;
     }
 
+    // The error was in a text that does not count any more.
+    package void forgetError() {
+        _validity = Validity.valid;
+    }
+
     package void advance() {
         _previousEnd = _token.end;
         if (isInvalid)
@@ -163,9 +168,8 @@ package struct TokenReader {
     }
 
     // Goes to `position`, in a text that the representation got after this was
-    // made. An error that was found in another text does not count.
+    // made.
     package void startAt(in uint position) {
-        _validity = Validity.valid;
         _lexer.moveTo(_syntax.source, position);
         advance;
     }

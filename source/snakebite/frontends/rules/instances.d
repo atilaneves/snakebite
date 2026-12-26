@@ -77,6 +77,9 @@ package struct Instances {
     // The arguments of the requests.
     private Column!Meaning _arguments;
     private HashIndex!RequestIndex _index;
+    // One request for each symbol of the first `_numIndexed` requests.
+    private HashIndex!RequestIndex _symbols;
+    private uint _numIndexed;
 
     @disable this(this);
     // Such an object would have no table.
@@ -92,6 +95,8 @@ package struct Instances {
         _requests = typeof(_requests)(numExpected);
         _arguments = Column!Meaning(argumentsPerRequest * numExpected);
         _index = HashIndex!RequestIndex(numExpected);
+        // Most programs do not use it.
+        _symbols = HashIndex!RequestIndex(/*numExpected*/ 1);
     }
 
     package ref const(Instance) instance(in InstanceIndex index) const return
@@ -132,10 +137,26 @@ package struct Instances {
     }
 
     // Whether a request asked for `symbol` with arguments.
-    package bool isRequested(in Meaning symbol) const {
-        import std.algorithm.searching: any;
+    package bool isRequested(in Meaning symbol) {
+        import snakebite.frontends.rules.hashindex: hashOf;
 
-        return _requests.items.any!(request => request._symbol == symbol);
+        RequestIndex find(in uint hash, in Meaning wanted) {
+            return _symbols.find(
+                hash,
+                (in RequestIndex index) => _requests[index]._symbol == wanted,
+            );
+        }
+
+        // Few programs ask, so the requests from after the last question get
+        // their entries now.
+        for (; _numIndexed != _requests.length; ++_numIndexed) {
+            const index = RequestIndex(_numIndexed);
+            const own = _requests[index]._symbol;
+            const hash = hashOf(own);
+            if (find(hash, own).isNone)
+                _symbols.add(hash, index);
+        }
+        return !find(hashOf(symbol), symbol).isNone;
     }
 
     // Gives `index` `numSlots` slots, which are not less than it has.

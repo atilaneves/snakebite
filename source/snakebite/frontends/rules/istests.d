@@ -4,7 +4,7 @@ module snakebite.frontends.rules.istests;
 private:
 
 
-import snakebite.frontends.rules.declarations: secondDeclaration;
+import snakebite.frontends.rules.mixins: secondDeclaration;
 import snakebite.frontends.rules.deduction: deduced, Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
@@ -25,6 +25,7 @@ package Meaning isMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
 
     const parts = scope_.parts!IsParts(node);
     const meaning = testedMeaning(elaboration, scope_, parts.type);
@@ -61,6 +62,8 @@ package Meaning isMeaning(Lookup)(
         return matches(elaboration, scope_, node, parts, isEqual, type);
 
     const target = meaningOf(elaboration, scope_, parts.pattern);
+    if (!target.isValid)
+        stopAtLaterMixin(elaboration, scope_, parts.pattern);
     if (target.isSequence && isOfTypes(elaboration, target))
         // Only a type with no values converts to a sequence of types.
         return Meaning.ofBool(!isEqual && type.isAny(BasicType.noreturn_));
@@ -87,10 +90,14 @@ private Meaning testedMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
-    return meaningOf(elaboration, scope_, node);
+    const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, node);
+    return meaning;
 }
 
 
@@ -193,6 +200,7 @@ private Meaning ofSequence(Lookup)(
     in Meaning sequence,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
 
     if (!isOfTypes(elaboration, sequence))
         return Meaning.ofBool(false);
@@ -206,6 +214,8 @@ private Meaning ofSequence(Lookup)(
             || hasNames(scope_, node, parts))
         scope_.notImplemented(node, "this `is()` of a sequence");
     const target = meaningOf(elaboration, scope_, parts.pattern);
+    if (!target.isValid)
+        stopAtLaterMixin(elaboration, scope_, parts.pattern);
     if (target.isType)
         return Meaning.ofBool(false);
     if (!target.isSequence || !isOfTypes(elaboration, target))
