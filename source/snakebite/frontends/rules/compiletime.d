@@ -180,15 +180,15 @@ package Meaning oneMeaningOf(Lookup)(
     if (scope_.node(node).kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
     const meaning = meaningOf(elaboration, scope_, node);
-    // Most are one.
-    if (meaning.isValue)
+    // Most are one of these.
+    if (meaning.isType || meaning.isValue)
         return meaning;
     return otherMeaningOf(elaboration, scope_, meaning, node, wanted);
 }
 
 
-// As above, for the expression at `node` that means `meaning`, which is no
-// value.
+// As above, for the expression at `node` that means `meaning`, which is no type
+// and no value.
 pragma(inline, false)
 private Meaning otherMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -255,8 +255,18 @@ package Nullable!Type typeAt(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const meaning = oneMeaningOf(elaboration, scope_, node);
-    return meaning.isType ? meaning.type.nullable : Nullable!Type.init;
+    const meaning = meaningOf(elaboration, scope_, node);
+    if (meaning.isType)
+        return meaning.type.nullable;
+    if (!meaning.isValue)
+        otherMeaningOf(
+            elaboration,
+            scope_,
+            meaning,
+            node,
+            Nullable!Type.init,
+        );
+    return Nullable!Type.init;
 }
 
 

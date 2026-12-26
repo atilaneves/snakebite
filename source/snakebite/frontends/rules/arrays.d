@@ -451,7 +451,7 @@ package Value valueFor(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
+    if (type.isBasic || elaboration.kindOf(type) != TypeTable.Kind.staticArray
             || reading.node(node).kind == Node.Kind.arrayLiteral)
         return converted(reading, node, type);
     const value = reading.readFolded(node, () => anyOperand(reading, node));

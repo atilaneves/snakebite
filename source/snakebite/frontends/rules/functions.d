@@ -107,6 +107,7 @@ package(snakebite.frontends) struct DeclaredFunction {
 
 // The function that the instance is. `refs` has a bit for each `auto ref`
 // parameter whose argument has an address.
+pragma(inline, true)
 package Meaning functionMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
@@ -558,6 +559,7 @@ private InstanceIndex literalInstance(Lookup)(
 
 
 // The function that the literal at `node` is, for a call of it that runs.
+pragma(inline, false)
 package Meaning literalFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
