@@ -135,7 +135,8 @@ package InstanceIndex choose(Lookup)(
         if (match.get == Match.none)
             continue;
         if (match.get == Match.possible) {
-            possible = template_;
+            if (possible.isNone || isPlain(module_, template_))
+                possible = template_;
             continue;
         }
         const isFunction = module_.template_(template_).isFunction;
@@ -194,8 +195,13 @@ package InstanceIndex choose(Lookup)(
         best = instance;
         bestMatch = match.get;
     }
-    // It is a worse match than an exact one.
-    if (!possible.isNone && bestMatch != Match.exact)
+    // It is a worse match than an exact one. But dmd can prefer a function that
+    // is no template to a template that matches in the same way or better
+    // (`functionResolve` in `templatesem.d`).
+    const canBeBest = !possible.isNone && (bestMatch != Match.exact
+        || (isPlain(module_, possible)
+            && !isPlain(module_, elaboration.instance(best).template_)));
+    if (canBeBest)
         module_.notImplementedAt(
             module_.positionOf(module_.template_(possible).calledWith),
             "the choice of a function that depends on a conversion",
@@ -254,6 +260,8 @@ private Nullable!Match matched(Lookup)(
     if (numArguments > template_.numParameters && !template_.isVariadic)
         return Match.none.nullable;
 
+    const isInferred = infersArguments(elaboration, instance, arguments);
+
     // The first slots are those of the parameters.
     foreach (slot; 0 .. template_.numParameters)
         elaboration.bind(scope_, MemberSlot(slot), Meaning.open);
@@ -274,9 +282,7 @@ private Nullable!Match matched(Lookup)(
         }
         // The arguments of the call can give a parameter of a function its
         // meaning.
-        const isFromCall = place >= numArguments
-            && !arguments.numCalled.isNull && template_.isFunction;
-        if (isFromCall)
+        if (place >= numArguments && isInferred)
             continue;
         const match = place < numArguments
             ? argumentMatch(
@@ -301,6 +307,7 @@ private Nullable!Match matched(Lookup)(
             parameters,
             index,
             arguments,
+            isInferred ? numArguments : template_.numParameters,
             hasOthers,
         );
         if (match.isNull || match.get == Match.none)
@@ -316,14 +323,70 @@ private Nullable!Match matched(Lookup)(
 }
 
 
+// Whether the arguments of the call can give a parameter of the function
+// template of `instance` its meaning. When the source gives arguments to the
+// one template with the name, and each other parameter has a default argument,
+// dmd makes the instance before it looks at the call (`needsTypeInference` in
+// `expressionsem.d`).
+private bool infersArguments(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+    in Arguments arguments,
+) {
+    const scope_ = elaboration.scopeOf(instance);
+    const index = elaboration.instance(instance).template_;
+    if (arguments.numCalled.isNull || !scope_.template_(index).isFunction)
+        return false;
+    return arguments.numArguments == 0 || !hasAllArguments(
+        elaboration,
+        elaboration.symbolOf(elaboration.instance(instance).symbol),
+        arguments.numArguments,
+    );
+}
+
+
+// Whether `set` has one function template, for which `numArguments` arguments
+// and the default ones are enough.
+package bool hasAllArguments(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Symbol set,
+    in uint numArguments,
+) {
+    import snakebite.frontends.rules.plainfunctions: isPlain;
+    import std.algorithm.iteration: filter;
+    import std.algorithm.searching: any, count;
+    import std.range: drop;
+
+    const scope_ = elaboration.scopeOf(set.module_);
+    // `auto`: a range is no `const`.
+    auto templates = elaboration
+        .overloadsOf(set)
+        .filter!(each => !isPlain(scope_, each));
+    if (templates.save.count != 1)
+        return false;
+    const index = templates.front;
+    const lacksArgument = scope_
+        .parametersOf(index)
+        .drop(numArguments)
+        .any!(node => scope_.isAbsent(
+            scope_.parts!TemplateParameterParts(node).default_,
+        ));
+    return !lacksArgument && !scope_
+        .calledWith(index)
+        .any!(node => scope_.node(node).passedAs.isAuto);
+}
+
+
 // How well the arguments of a call match the function template `index`. They
-// give a meaning to each parameter of the template that has none yet. The
-// parameters of the function are then locals, for the constraint.
+// give a meaning to each parameter of the template after the first `numGiven`
+// that has none yet. The parameters of the function are then locals, for the
+// constraint.
 private Nullable!Match matchedCall(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
     in TemplateIndex index,
     in Arguments arguments,
+    in uint numGiven,
     in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: defaultMatch;
@@ -399,7 +462,7 @@ private Nullable!Match matchedCall(Lookup)(
             // The argument goes to the type when the arguments of the template
             // give all of it.
             const firstDeduced = MemberSlot(
-                min(arguments.numArguments, template_.numParameters),
+                min(numGiven, template_.numParameters),
             );
             if (!parameters.areInFrom(firstDeduced, parts.type))
                 continue;
@@ -428,7 +491,7 @@ private Nullable!Match matchedCall(Lookup)(
     }
     uint place;
     foreach (node; parameters.nodes.save) {
-        if (place++ < arguments.numArguments)
+        if (place++ < numGiven)
             continue;
         const slot = scope_.node(node).parameterUse.slot;
         if (elaboration.meaningIn(scope_, slot) != Meaning.open) {

@@ -1016,7 +1016,12 @@ private Value elementOf(Reading)(
     if (reading.isInvalid)
         return Value.init;
     const target = moved(reading, node, Operator.add, pointer, index);
-    return behind(reading, reading.settled(target), node);
+    // `auto`: it gets the owner.
+    auto result = behind(reading, reading.settled(target), node);
+    // dmd does not look through the index of a pointer (`visitIndex` in
+    // `escape.d`).
+    result.owner = Owner.other;
+    return result;
 }
 
 
@@ -1210,13 +1215,17 @@ private Value element(Reading)(
 
     const type = reading.elaboration.nextOf(array.type);
     const place = elementPlace(reading, operands, node);
-    // `auto`: it is a variable only when the array is one.
+    // `auto`: it gets the owner. It is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
     checkRunnable(reading, result, node);
-    if (isSlice)
+    if (isSlice) {
+        result.owner = array.points;
         return result;
-    result.addressable = array.hasAddress ? Addressable.yes : Addressable.no;
+    }
+    result.addressable = array.addressable;
     result.owner = array.owner;
+    if (!type.isBasic)
+        result.points = array.points;
     // With an index that is no constant, a temporary has the address.
     const isInArray = array.access == Access.direct || index.isConstant;
     result.access = isInArray ? array.access : Access.behindPointer;

@@ -284,27 +284,32 @@ private void returnValue(Reading)(
     in NodeIndex node,
     in Value value,
 ) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+
     if (reading.isInvalid)
         return;
-    const kind = reading.elaboration.kindOf(value.type);
-    if (value.points == Owner.function_
-            && kind == TypeTable.Kind.dynamicArray) {
-        reading.invalid;
-        return;
+    // A type with no pointer cannot hold an address.
+    const points = value.points != Owner.other
+        && hasPointers(*reading.elaboration, value.type)
+        ? value.points
+        : Owner.other;
+    final switch (points) with (Owner) {
+        case other:
+            break;
+        case unknown:
+            reading.notImplemented(
+                node,
+                "a result with the address of a parameter or a variable",
+            );
+        case caller:
+            reading.findings.givesAddress = true;
+            if (!givesEachPlace(reading))
+                reading.findings.safe = Finding.unknown;
+            break;
+        case function_:
+            reading.invalid;
+            return;
     }
-    // A pointer to what the caller has can go back to it.
-    const isOfCaller =
-        value.points == Owner.caller && kind == TypeTable.Kind.pointer;
-    if (isOfCaller) {
-        reading.findings.givesAddress = true;
-        if (!givesEachPlace(reading))
-            reading.findings.safe = Finding.unknown;
-    }
-    if (value.points != Owner.other && !isOfCaller)
-        reading.notImplemented(
-            node,
-            "a result with the address of a parameter or a variable",
-        );
     if (isReturnedInMemory(reading, value.type))
         return returnInMemory(reading, node, value);
     const result = resultAtEnd(
