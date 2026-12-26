@@ -94,14 +94,16 @@ package(snakebite.frontends) struct Modules {
         // `auto`: it changes.
         auto program = _modules[root];
         const validity = program.parseModule;
+        // The name can then have a part that is no identifier.
+        if (validity != Validity.valid)
+            return validity;
         // `auto`: a range.
         auto declared = program.moduleName;
         if (!declared.empty)
             program._path = declared
                 .map!(node => program.identifierOf(program.node(node).name))
                 .array;
-        if (validity == Validity.valid)
-            checkProgramName;
+        checkProgramName;
         return validity;
     }
 

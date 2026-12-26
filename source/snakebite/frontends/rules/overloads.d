@@ -263,9 +263,13 @@ package InstanceIndex choose(Lookup)(
         best = instance;
         bestMatch = match.get;
     }
-    if (!called.isNone && bestMatch.ofTemplate <= Match.converts)
+    // A template that matches worse than two equal ones takes their ambiguity
+    // away in dmd.
+    if (!called.isNone
+            && (isAmbiguous || bestMatch.ofTemplate <= Match.converts))
         module_.notImplemented(called, valueOfFunction);
-    if (!possible.isNone && !bestMatch.isBetterThan(possibleMatch))
+    if (!possible.isNone
+            && (isAmbiguous || !bestMatch.isBetterThan(possibleMatch)))
         module_.notImplementedAt(
             module_.positionOf(module_.template_(possible).calledWith),
             dependsOnValue,
