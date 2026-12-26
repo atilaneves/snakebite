@@ -257,19 +257,27 @@ package Meaning memberOfModule(Lookup)(
     const user = elaboration.scopeOf(scope_.module_);
     if (sees(elaboration, user, part, IsWhole.no))
         return moduleAs(elaboration, user, part);
-    if (!base.isImported) {
-        // dmd has one tree of packages for the whole compile. In a type, it
-        // finds what is in a package also when only another module imports it.
-        const canFind = !elaboration.loadedModule(path).isNone
-            || elaboration.canBeLoaded(part);
-        if (canFind)
-            scope_.notImplemented(
-                node,
-                "a member of a package that this module does not import",
-            );
+    // dmd has one tree of packages for the whole compile, so it can find what
+    // is in a package also when only another module imports it. What it finds
+    // depends on the modules that it has read up to here.
+    const isOwn = path == elaboration.pathOf(scope_.module_);
+    // Not `auto`, which is `const` here: a package has no module.
+    ModuleIndex from = isOwn ? scope_.module_ : ModuleIndex.init;
+    if (base.isImported && !isOwn)
+        from = elaboration.moduleAt(path);
+    const isPackage = !from.isNone && elaboration.isPackage(from);
+    const isInTree = !base.isImported
+        && !elaboration.loadedModule(path).isNone;
+    const canFind = isInTree || ((!base.isImported || isPackage)
+        && elaboration.canBeLoaded(part));
+    if (canFind)
+        scope_.notImplemented(
+            node,
+            "a member of a package that this module does not import",
+        );
+    if (!base.isImported)
         return Meaning.invalid;
-    }
-    if (path == elaboration.pathOf(scope_.module_)) {
+    if (isOwn) {
         const own = moduleMeaning(
             elaboration,
             scope_,
@@ -280,7 +288,6 @@ package Meaning memberOfModule(Lookup)(
             scope_.notImplemented(node, "a module as a member of a module");
         return own;
     }
-    const from = elaboration.moduleAt(path);
     if (from.isNone)
         return Meaning.invalid;
     const meaning =
@@ -440,8 +447,12 @@ package Meaning boundMeaning(Lookup)(
         );
     const from = elaboration.importedModule(scope_.module_, binding.import_);
     const identifier = scope_.identifierOf(binding.importedName);
+    const outerPlace = elaboration.analysisPlace;
+    elaboration.analysisPlace =
+        AnalysisPlace(outerPlace.module_, outerPlace.position, from);
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier).meaning;
+    elaboration.analysisPlace = outerPlace;
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 

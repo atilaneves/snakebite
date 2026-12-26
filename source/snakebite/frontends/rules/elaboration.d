@@ -723,7 +723,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return onlyPublic ? &names._publiclyImported : &names._imported;
     }
 
-    package auto modulesNaming(in IdentifierNumber identifier) const {
+    package auto modulesNaming(in IdentifierNumber identifier) {
         return _lookup.modulesNaming(identifier);
     }
 

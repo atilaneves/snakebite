@@ -29,23 +29,24 @@ package(snakebite) enum Validity {
 }
 
 
-// Stops at a text for which the lexer does not have all the rules of D: the
-// characters that end a line and are not ASCII, and what is not UTF-8.
+// Stops at a text that dmd does not read as UTF-8, and at one with a mark of
+// its encoding. The first characters say which it is, as D has it.
 private void checkEncoding(ref const Representation syntax) @safe {
-    import std.algorithm.searching: all, canFind;
+    import snakebite.frontends.syntax.source: Source;
+    import std.algorithm.comparison: min;
+    import std.algorithm.searching: canFind;
     import std.ascii: isASCII;
-    import std.uni: lineSep, paraSep;
-    import std.utf: byCodeUnit, byDchar, replacementDchar;
+    import std.string: representation;
 
-    const text = syntax.text;
-    if (text.byCodeUnit.all!isASCII)
-        return;
-    // `byDchar` gives the replacement character for what is not UTF-8.
-    if (text.byDchar.canFind(lineSep, paraSep, replacementDchar))
-        syntax.notImplementedAt(
-            /*position*/ 0,
-            "a text with a Unicode line end or with bytes that are not UTF-8",
-        );
+    // A character of UTF-16 or UTF-32 that is ASCII has a byte 0.
+    enum numChecked = 2;
+
+    const text = syntax.text[0 .. $ - 1];
+    const start = text[0 .. min(numChecked, text.length)];
+    const isUtf8 = start.length == 0 || (start[0].isASCII
+        && !start.representation.canFind(Source.end));
+    if (!isUtf8)
+        syntax.notImplementedAt(/*position*/ 0, "the encoding of this file");
 }
 
 

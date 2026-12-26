@@ -207,17 +207,21 @@ package Naming modulesNaming(Lookup)(
         if (place.value >= modules._firstConditional.value)
             result.isConditional = true;
     }
-    // `auto`: the loop goes over it.
-    auto naming = elaboration.modulesNaming(identifier);
-    // The shorter of the two lists.
-    if (naming.save.walkLength(modules._modules.length + 1)
-            <= modules._modules.length) {
-        foreach (module_; naming) {
-            const place = modules._placeOf.find(module_);
-            if (!place.isNone)
-                add(module_, place);
+    // To ask so many modules costs less than to know the names of all modules.
+    enum maxAsked = 16;
+    if (modules._modules.length > maxAsked) {
+        // `auto`: the loop goes over it.
+        auto naming = elaboration.modulesNaming(identifier);
+        // The shorter of the two lists.
+        if (naming.save.walkLength(modules._modules.length + 1)
+                <= modules._modules.length) {
+            foreach (module_; naming) {
+                const place = modules._placeOf.find(module_);
+                if (!place.isNone)
+                    add(module_, place);
+            }
+            return result;
         }
-        return result;
     }
     foreach (place; modules._modules.indices) {
         const module_ = modules._modules[place];

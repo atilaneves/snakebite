@@ -4,8 +4,9 @@ module snakebite.frontends.rules.analysisorder;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.syntax.numbers: ConditionIndex, ModuleIndex;
+import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.syntax.numbers:
+    ConditionIndex, ImportIndex, ModuleIndex;
 
 
 // Where the check of the declarations of the program is. dmd analyses a module
@@ -19,6 +20,10 @@ package struct AnalysisPlace {
     package ModuleIndex module_;
     // The byte of the module that the check is at.
     package uint position;
+    // The module that a selective import names, while one of its names is
+    // looked up. dmd analyses that module for the first use of such a name,
+    // also when the use is before the import. None in another lookup.
+    package ModuleIndex importedFirst;
 }
 
 
@@ -39,7 +44,7 @@ package void checkIsAnalysed(Lookup)(
     const isBefore = from == place.module_
         ? place.position <= position
         : canImport(elaboration, from, place.module_)
-            || hasImportAfter(elaboration.scopeOf(place.module_), place);
+            || !isImportedAt(elaboration, place, from);
     if (isUserOther || isBefore)
         elaboration.scopeOf(from).notImplementedAt(
             position,
@@ -48,13 +53,74 @@ package void checkIsAnalysed(Lookup)(
 }
 
 
-private bool hasImportAfter(in Scope scope_, in AnalysisPlace place) {
+// Whether dmd has analysed `from`, which the module of `place` imports, at
+// `place`: an import that is not after `place` names it, or a module that
+// imports it.
+private bool isImportedAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in AnalysisPlace place,
+    in ModuleIndex from,
+) {
+    import snakebite.frontends.rules.names: isActive;
     import std.algorithm.searching: any;
 
-    return scope_.importIndices.any!((index) {
+    const scope_ = elaboration.scopeOf(place.module_);
+    bool isAfter(in ImportIndex index) {
         const import_ = scope_.import_(index);
         return !import_.isLocal && import_.start > place.position;
-    });
+    }
+    const isInCycle = canImport(elaboration, place.module_, place.module_);
+    if (!isInCycle && !scope_.importIndices.any!isAfter)
+        return true;
+
+    bool[ModuleIndex] searched;
+    bool isIn(in ModuleIndex imported) {
+        return leadsTo(elaboration, imported, from, place.module_, searched);
+    }
+    if (isIn(place.importedFirst) || isIn(elaboration.objectModule))
+        return true;
+    foreach (index; scope_.importIndices) {
+        const import_ = scope_.import_(index);
+        const counts = !import_.isLocal && !isAfter(index)
+            && isActive(elaboration, scope_, import_.condition);
+        const path = elaboration.pathOf(place.module_, index);
+        if (counts && isIn(elaboration.loadedModule(path)))
+            return true;
+    }
+    return false;
+}
+
+
+// Whether the module `from`, which can be none, is `wanted` or imports it. An
+// import in a `static if` does not count, and no import of a module that
+// imports `current`: dmd is in `current`, and can be in such a module too. This
+// gives a stop and no wrong answer. `searched` has the modules that need no
+// other search.
+private bool leadsTo(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex from,
+    in ModuleIndex wanted,
+    in ModuleIndex current,
+    ref bool[ModuleIndex] searched,
+) {
+    if (from.isNone || from in searched)
+        return false;
+    if (from == wanted)
+        return true;
+    searched[from] = true;
+    if (from == current || canImport(elaboration, from, current))
+        return false;
+    const scope_ = elaboration.scopeOf(from);
+    foreach (index; scope_.importIndices) {
+        const import_ = scope_.import_(index);
+        if (import_.isLocal || !import_.condition.isNone)
+            continue;
+        const path = elaboration.pathOf(from, index);
+        const imported = elaboration.loadedModule(path);
+        if (leadsTo(elaboration, imported, wanted, current, searched))
+            return true;
+    }
+    return false;
 }
 
 

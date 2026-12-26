@@ -30,10 +30,14 @@ package(snakebite) struct Source {
     // The line of the byte at `position`, counted now: only a message and an
     // instruction that can fail need one.
     package size_t lineOf(in uint position) const @safe @nogc nothrow pure {
-        import std.algorithm.searching: count;
-        import std.utf: byCodeUnit;
+        import snakebite.frontends.syntax.lineends: eachLineStart;
 
-        return 1 + _text[0 .. position].byCodeUnit.count('\n');
+        size_t line;
+        _text.eachLineStart!((start) {
+            if (start <= position)
+                ++line;
+        });
+        return line;
     }
 
     // Ends the process with the message that the fused frontend does not have
