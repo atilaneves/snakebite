@@ -462,7 +462,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
             return addressOfFunction(reading, node, operand.meaning);
         if (operand.meaning.isSequence)
             reading.notImplemented(node, "`&` before a sequence");
-        if (reading.node(operandNode).kind == Node.Kind.index)
+        if (isPartOfConstant(reading, operandNode))
             reading.notImplemented(node, "the address of a part of a constant");
         const isOfNull = operand.meaning.isValue && reading.elaboration
             .valueOf(operand.meaning).type.isAny(BasicType.noreturn_);
@@ -486,6 +486,22 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     if (isVariable(reading, operandNode))
         reading.findings.safe = Finding.broken;
     return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
+}
+
+
+// Whether the expression at `node`, which is known at compile time, is `a[b]`
+// where `a` is a constant. An item of a sequence is no part of one: it is what
+// the program gave, such as the type `T[0]`.
+private bool isPartOfConstant(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    if (reading.node(node).kind != Node.Kind.index)
+        return false;
+    const base = reading.firstChild(node);
+    return !meaningOf(*reading.elaboration, reading.source, base).isSequence;
 }
 
 
