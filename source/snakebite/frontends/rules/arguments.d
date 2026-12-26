@@ -64,8 +64,19 @@ package Meaning defaultMeaning(Lookup)(
 
     const default_ = scope_.parts!TemplateParameterParts(node).default_;
     const meaning = oneMeaningOf(elaboration, scope_, default_);
-    const isDeclaration =
-        scope_.node(node).parameterUse.kind == ParameterUse.Kind.alias_
+    const isAlias =
+        scope_.node(node).parameterUse.kind == ParameterUse.Kind.alias_;
+    // dmd reads `a.b` as a type here, so it refuses a property such as
+    // `a.sizeof`, but not a constant that `a` has.
+    const kind = scope_.node(default_).kind;
+    const isReadAsType = kind == Node.Kind.dot || kind == Node.Kind.index
+        || kind == Node.Kind.slice;
+    if (isAlias && isReadAsType && meaning.isValue)
+        scope_.notImplemented(
+            default_,
+            "a value that dmd reads as a type",
+        );
+    const isDeclaration = isAlias
         && meaning.isType
         && elaboration.kindOf(meaning.type).isDeclaredByName;
     if (!isDeclaration || meaning.type.qualifiers == Qualifiers.none)

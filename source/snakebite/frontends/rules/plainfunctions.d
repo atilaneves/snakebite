@@ -48,6 +48,24 @@ package bool isFunctionSymbol(Lookup)(
 }
 
 
+// Whether `set` has a function, or a template of one, and also a template of
+// something else.
+package bool isMixed(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Symbol set,
+) {
+    import std.algorithm.iteration: map;
+    import std.algorithm.searching: all, any;
+
+    const scope_ = elaboration.scopeOf(set.module_);
+    // `auto`: a range is no `const`.
+    auto areFunctions = elaboration
+        .overloadsOf(set)
+        .map!(each => scope_.template_(each).isFunction);
+    return areFunctions.save.any && !areFunctions.all;
+}
+
+
 // Whether the template is a function with no parameters of a template.
 package bool isPlain(in Scope scope_, in TemplateIndex template_)
     @safe @nogc nothrow pure
@@ -264,6 +282,51 @@ package bool isRepeated(Lookup)(
         "the choice between two declarations that both match",
     );
     return false;
+}
+
+
+// Whether dmd can prefer one of `one` and `other`, two functions of `set` that
+// match a call in the same way, because its type is covariant with that of the
+// other (`covariant` in `typesem.d`). That needs parameters that are the same
+// but for the qualifiers, or for what they point to.
+package bool canBeCovariant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Symbol set,
+    in TemplateIndex one,
+    in TemplateIndex other,
+) {
+    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import std.algorithm.comparison: equal;
+
+    const node = scope_.template_(one).calledWith;
+    const own = plainFunction(elaboration, scope_, node, set, one);
+    const second = plainFunction(elaboration, scope_, node, set, other);
+    if (!own.isFunction || !second.isFunction)
+        return false;
+    const owns = elaboration.parametersOf(
+        elaboration.functionAt(own.function_));
+    const others = elaboration.parametersOf(
+        elaboration.functionAt(second.function_));
+    if (equal!((a, b) => a.type == b.type)(owns, others))
+        return false;
+    return equal!((a, b) {
+        if (a.type == b.type)
+            return true;
+        const kind = elaboration.kindOf(a.type);
+        if (kind != elaboration.kindOf(b.type))
+            return false;
+        final switch (kind) with (TypeTable.Kind) {
+            case struct_, union_:
+                return a.type.unqualified == b.type.unqualified;
+            case pointer, dynamicArray:
+                return true;
+            case basic, enum_, staticArray, associativeArray, functionLiteral,
+                    function_, parameter, placeholder:
+                return false;
+        }
+    })(owns, others);
 }
 
 
