@@ -242,8 +242,9 @@ package Meaning valueMeaningOf(Lookup)(
 package enum fieldAlone = "a field with no value that has it";
 
 
-// The type at `node`, or null when it is not a valid type.
-package Nullable!Type typeAt(Lookup)(
+// As `oneMeaningOf`. Stops when a mixin after the text at `node` can give it a
+// meaning.
+package Meaning writtenMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -251,11 +252,20 @@ package Nullable!Type typeAt(Lookup)(
     import snakebite.frontends.rules.names: stopAtLaterMixin;
 
     const meaning = oneMeaningOf(elaboration, scope_, node);
-    if (meaning.isType)
-        return meaning.type.nullable;
     if (!meaning.isValid)
         stopAtLaterMixin(elaboration, scope_, node);
-    return Nullable!Type.init;
+    return meaning;
+}
+
+
+// The type at `node`, or null when it is not a valid type.
+package Nullable!Type typeAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const meaning = writtenMeaningOf(elaboration, scope_, node);
+    return meaning.isType ? meaning.type.nullable : Nullable!Type.init;
 }
 
 

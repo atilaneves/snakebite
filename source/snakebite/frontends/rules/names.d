@@ -427,14 +427,11 @@ private bool hasLaterMixin(Lookup)(
     InstanceIndex around = scope_.instance;
     ModuleIndex module_ = scope_.module_;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
-        const isOpen = elaboration.isOpen(around);
         const outer = elaboration.scopeOf(around);
-        if (isOpen && hasWaitingMixin(elaboration, outer))
+        // D takes one of the blocks around the name. Which one depends on how
+        // it reads the text with the name.
+        if (elaboration.isOpen(around) && hasWaitingMixin(elaboration, outer))
             return true;
-        // The names in a block do not come from the scope around it.
-        if (isOpen)
-            return false;
-        // The parameters and the type of a function do.
         if (!elaboration.instance(around).mixin_.isNone)
             module_ = elaboration.mixinOf(around).module_;
     }

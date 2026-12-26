@@ -489,6 +489,8 @@ private bool isValidParameter(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
+
     const scope_ = parameters.scope_;
     const parts = scope_.parts!TemplateParameterParts(node);
     final switch (scope_.node(node).parameterUse.kind)
@@ -506,8 +508,12 @@ private bool isValidParameter(Lookup)(
             return true;
         case alias_:
             const pattern = parts.specialisation;
-            return scope_.isAbsent(pattern) || parameters.areIn(pattern)
-                || meaningOf(elaboration, scope_, pattern).isValid;
+            if (scope_.isAbsent(pattern) || parameters.areIn(pattern))
+                return true;
+            if (meaningOf(elaboration, scope_, pattern).isValid)
+                return true;
+            stopAtLaterMixin(elaboration, scope_, pattern);
+            return false;
         case sequence:
             return true;
     }
@@ -521,10 +527,14 @@ private bool isDependentOrType(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
+
     const scope_ = parameters.scope_;
     if (scope_.isAbsent(node) || parameters.areIn(node))
         return true;
     const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, node);
     return meaning.isType || meaning.isSequence;
 }
 

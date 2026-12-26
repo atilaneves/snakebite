@@ -52,12 +52,12 @@ package Nullable!Match defaultMatch(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.compiletime: writtenMeaningOf;
 
     const scope_ = parameters.scope_;
     const default_ = scope_.parts!TemplateParameterParts(node).default_;
     if (!scope_.isAbsent(default_)) {
-        const meaning = oneMeaningOf(elaboration, scope_, default_);
+        const meaning = writtenMeaningOf(elaboration, scope_, default_);
         return meaning.isValid
             ? argumentMatch(elaboration, parameters, node, Argument(meaning))
             : Nullable!Match.init;
@@ -228,7 +228,7 @@ private Nullable!Match valueMatch(Lookup)(
     in Argument argument,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime: typeAt, writtenMeaningOf;
 
     // D calls it, if it needs no argument.
     const isCallable = argument.meaning.isFunction
@@ -264,7 +264,7 @@ private Nullable!Match valueMatch(Lookup)(
     const wanted = convertedMeaning(
         elaboration,
         scope_,
-        oneMeaningOf(elaboration, scope_, parts.specialisation),
+        writtenMeaningOf(elaboration, scope_, parts.specialisation),
         type.get,
         parts.specialisation,
     );
@@ -310,7 +310,7 @@ private Nullable!bool matchesPattern(Lookup)(
     in NodeIndex pattern,
     in Meaning meaning,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.compiletime: writtenMeaningOf;
     import snakebite.frontends.rules.deduction: matchesInstance;
     import snakebite.frontends.rules.typeconversions: conversionOf;
     import snakebite.frontends.syntax.representation: BasicType, Node;
@@ -341,7 +341,7 @@ private Nullable!bool matchesPattern(Lookup)(
         return isMatch.nullable;
     }
 
-    const wanted = oneMeaningOf(elaboration, scope_, pattern);
+    const wanted = writtenMeaningOf(elaboration, scope_, pattern);
     if (!wanted.isValid)
         return Nullable!bool.init;
     const isWantedDeclared = wanted.isType

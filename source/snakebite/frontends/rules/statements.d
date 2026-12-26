@@ -234,10 +234,16 @@ private Flow mixedStatements(Reading)(
         reading.invalid;
         return Flow.init;
     }
+    const hasBlock = reading.node(node).kind == Node.Kind.templateMixin;
     const outer =
         reading.source.setUntilEnd(elaboration.scopeOf(instance));
     const template_ = elaboration.instance(instance).template_;
-    return statement(reading, reading.source.bodyOf(template_));
+    const body_ = reading.source.bodyOf(template_);
+    if (!hasBlock)
+        return statement(reading, body_);
+    // The mixin of a template has a block of declarations in a function too.
+    const open = elaboration.openBlock(instance);
+    return statement(reading, body_);
 }
 
 
