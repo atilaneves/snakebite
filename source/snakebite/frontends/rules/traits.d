@@ -21,7 +21,7 @@ package Meaning traitsMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.layouts: aggregateIn;
+    import snakebite.frontends.rules.layouts: aggregateIn, layoutOf;
     import std.conv: text;
 
     const nameNode = scope_.firstChild(node);
@@ -55,6 +55,17 @@ package Meaning traitsMeaning(Lookup)(
             return each!isStaticArray(elaboration, scope_, arguments);
         case isAssociativeArray_.value:
             return each!isAssociativeArray(elaboration, scope_, arguments);
+        case needsDestruction_.value: {
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            if (!meaning.isType)
+                return Meaning.invalid;
+            const type = meaning.type;
+            const aggregate = aggregateIn(elaboration, type);
+            // dmd says no for a static array with no elements.
+            return Meaning.ofBool(aggregate !is null
+                && aggregate.hasDestructor
+                && layoutOf(elaboration, scope_, node, type).size != 0);
+        }
         case hasPostblit_.value, hasCopyConstructor_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)

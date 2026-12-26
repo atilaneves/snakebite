@@ -29,7 +29,7 @@ package(snakebite) struct Identifiers {
         "compiles", "getAliasThis", "getMember", "hasCopyConstructor",
         "hasPostblit", "isArithmetic", "isAssociativeArray", "isFloating", "isIntegral",
         "isSame", "isScalar", "isStaticArray", "isTemplate", "isUnsigned",
-        "isZeroInit",
+        "isZeroInit", "needsDestruction",
         "nogc", "property", "safe", "system", "trusted",
         "object",
         "disable", "live",

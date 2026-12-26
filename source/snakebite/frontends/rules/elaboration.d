@@ -110,6 +110,8 @@ package(snakebite.frontends) struct Scope {
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
 //   `staticData(facts)`: storage for a variable, with its address;
+//   `typeData`: what makes type information;
+//   `addressOfTypeInfo(symbol, start)`: the address of what it made;
 //   `addressOfStorage(variable, own)`: the address of the storage of a
 //     variable, for which the program has the storage `own` or none;
 //   `arguments(numArguments)`: storage for the arguments of a call;
@@ -135,6 +137,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
+    // Where the type information is of each type that the code refers to.
+    package imported!"snakebite.native.address".Address[Type] typeInfos;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `knownFunctionOf`. The key is the number of the type.
@@ -347,6 +351,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in imported!"snakebite.native.value".TypeFacts facts,
     ) {
         return _lookup.staticData(facts);
+    }
+
+    package auto typeData() {
+        return _lookup.typeData;
+    }
+
+    package auto addressOfTypeInfo(in char[] symbol, in void* start) {
+        return _lookup.addressOfTypeInfo(symbol, start);
+    }
+
+    package string moduleNameOf(in ModuleIndex module_) {
+        return _lookup.moduleName(module_);
     }
 
     // What an instruction finds the storage of the variable at `index` with,
