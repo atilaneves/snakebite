@@ -787,6 +787,7 @@ package(snakebite.frontends) struct Node {
         return _operand != 0;
     }
 
+    pragma(inline, true)
     package NodeIndex end() const @safe @nogc nothrow pure
     in (isParent)
     {
@@ -1758,13 +1759,16 @@ package(snakebite.frontends) struct Representation {
     }
 
     private void readLines() @safe nothrow pure {
-        import std.string: representation;
+        import std.string: indexOf;
+        import std.utf: byCodeUnit;
 
-        const firstStart = 0;
-        _lineStarts.put(firstStart);
-        foreach (place, c; text.representation)
-            if (c == '\n')
-                _lineStarts.put(cast(uint) (place + 1));
+        const ptrdiff_t firstStart = 0;
+        // Not `auto`, which is `const` here: it goes to each line.
+        ptrdiff_t start = firstStart;
+        do {
+            _lineStarts.put(cast(uint) start);
+            start = 1 + text.byCodeUnit.indexOf('\n', start);
+        } while (start != firstStart);
     }
 
     // The source has `version = identifier;` or `debug = identifier;`.

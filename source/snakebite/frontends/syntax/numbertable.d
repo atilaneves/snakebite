@@ -30,6 +30,10 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     private Slot[] _slots;
     private size_t _numKeys;
 
+    package(snakebite.frontends) NumberTable dup() const @safe nothrow pure {
+        return NumberTable(_slots.dup, _numKeys);
+    }
+
     // The value of `key`, or the number of no thing when the table does not
     // have the key.
     package(snakebite.frontends) Value find(in Key key) const

@@ -292,13 +292,12 @@ package void startFunction(ref Parser parser, ref FunctionHead head) @safe {
         parser.expect(Token.Kind.identifier);
         const isDestructor = parser.accept(Token.Kind.tilde);
         parser.expect(Token.Kind.identifier);
-        head.startRole = isDestructor
-            ? (isShared
-                ? StartRole.sharedDestructor
-                : StartRole.threadDestructor)
-            : (isShared
-                ? StartRole.sharedConstructor
-                : StartRole.threadConstructor);
+        with (StartRole) {
+            const destructor = isShared ? sharedDestructor : threadDestructor;
+            const constructor =
+                isShared ? sharedConstructor : threadConstructor;
+            head.startRole = isDestructor ? destructor : constructor;
+        }
     }
     head.result = FunctionHead.Result.nothing;
     head.nameNode = parser.addPlainName(

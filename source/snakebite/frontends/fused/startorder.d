@@ -5,7 +5,9 @@ private:
 
 
 import snakebite.frontends.fused.modules: Modules;
-import snakebite.frontends.syntax.numbers: ImportIndex, ModuleIndex;
+import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, ImportIndex, ModuleIndex;
 import snakebite.start.data: ModuleStart;
 
 
@@ -113,7 +115,8 @@ private struct Order {
         foreach (root; _modules.roots) {
             const scope_ = elaboration.scopeOf(root);
             // Each module imports `object` first.
-            _starts[root.value].importNames ~= "object";
+            _starts[root.value].importNames ~=
+                spelled([Identifiers.WellKnown.object_]);
             const syntax = _modules.syntaxOf(root);
             foreach (index; syntax.importIndices) {
                 const import_ = syntax.import_(index);
@@ -124,15 +127,17 @@ private struct Order {
         }
     }
 
-    private void add(in ModuleIndex root, in ImportIndex index) {
+    // The name of a module as D writes it.
+    private string spelled(in IdentifierNumber[] parts) {
         import std.algorithm.iteration: map;
         import std.array: join;
 
+        return parts.map!(part => _modules.spellingOf(part).idup).join(".");
+    }
+
+    private void add(in ModuleIndex root, in ImportIndex index) {
         const syntax = _modules.syntaxOf(root);
-        _starts[root.value].importNames ~= syntax
-            .pathOf(index)
-            .map!(part => _modules.spellingOf(part).idup)
-            .join(".");
+        _starts[root.value].importNames ~= spelled(syntax.pathOf(index));
         const imported = importedRoot(root, index);
         if (imported.isNone) {
             itemOf(root)._importsLibrary = true;
@@ -277,14 +282,14 @@ private struct Order {
                 if (edge._isSelective && areInOneGroup(root, edge._imported))
                     stop(root, edge._position);
         }
-        const with_ = needsWhen(/*needsLibrary*/ true);
-        const without = needsWhen(/*needsLibrary*/ false);
+        const needsAtMost = needsWhen(/*needsLibrary*/ true);
+        const needsAtLeast = needsWhen(/*needsLibrary*/ false);
         foreach (root; _modules.roots) {
-            const isKnown = with_[root.value] == without[root.value];
+            const isKnown = needsAtMost[root.value] == needsAtLeast[root.value];
             if (itemOf(root)._canNeed && !isKnown)
                 stop(root, /*position*/ 0);
         }
-        return with_.dup;
+        return needsAtMost.dup;
     }
 
     // The two walks of dmd over the modules that set whether one needs an

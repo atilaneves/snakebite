@@ -397,24 +397,26 @@ public FusedPreparation prepareFused(
 
 // The dependency image of the project as `prepareSources` prepares it, or null
 // for a project with no code to link: the program then needs none. Its content
-// comes from the dmd frontend, which runs when no image of an earlier run fits.
+// comes from the dmd frontend. Stops when no image of an earlier run fits: the
+// fused frontend does not call the other one without a word to the user.
 private const(imported!"snakebite.image.dependency".DependencyImage)*
 dependencyImageOf(
     in string directory,
     imported!"snakebite.project.dub".SourceSet sources,
     in imported!"snakebite.image.preparation".Optimise optimise,
 ) {
+    import snakebite.frontends.syntax.source: notImplemented;
+    import snakebite.program: Program;
     import snakebite.project.dependencies: prepareDependencies;
 
     if (sources.linkerFiles.length == 0)
         return null;
-    const nativeDependencies = true;
-    return prepareDependencies(
-        directory,
-        sources,
-        () => loadedProject(directory, sources, nativeDependencies).program,
-        optimise,
-    );
+    Program stop() {
+        notImplemented(
+            "a dependency image that no run with the dmd frontend made",
+        );
+    }
+    return prepareDependencies(directory, sources, &stop, optimise);
 }
 
 
@@ -428,15 +430,21 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
     import snakebite.frontend.checks: Checks;
     import snakebite.frontend.compiler: checksOf, rootFileName;
     import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
+    import snakebite.frontend.inlineasm: inlineAsmVersion;
     import snakebite.frontends.fused.compile: Input;
     import snakebite.frontends.fused.modules: RootFile;
     import snakebite.frontends.syntax.source: notImplemented;
+    import std.algorithm.iteration: filter;
     import std.algorithm.searching: canFind, startsWith;
+    import std.array: array;
     import std.conv: text;
 
-    // Each has no effect on what a program means, or it is on already.
+    // Each has no effect on what a program means, or it is on already. dmd has
+    // warnings only for the documentation of D source, which it makes for `-D`,
+    // so `-w` refuses no program here. `-de` is not one of these: this frontend
+    // does not find each deprecation.
     enum withNoEffect = [
-        "-c", "-d", "-de", "-dw", "-fPIC", "-g", "-gf", "-gs", "-gx", "-inline",
+        "-c", "-d", "-dw", "-fPIC", "-g", "-gf", "-gs", "-gx", "-inline",
         "-lowmem", "-O", "-unittest", "-v", "-vcolumns", "-verrors=0", "-w",
         "-wi",
     ];
@@ -456,7 +464,12 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
     // The order is the one that the dmd frontend has.
     input.importPaths = host.hostImportPaths ~ sources.importPaths;
     // The unit tests of the program are on, as with the dmd frontend.
-    input.versionIdentifiers = host.versionIdentifiers ~ "unittest";
+    input.versionIdentifiers = host.versionIdentifiers
+        .filter!(identifier => identifier != inlineAsmVersion)
+        .array ~ "unittest";
+    input.libraryVersionIdentifiers = host.versionIdentifiers
+        .filter!(identifier => identifier == inlineAsmVersion)
+        .array;
     if (sources.stringImportPaths.length)
         notImplemented("a path for the files of `import(...)`");
     if (checksOf(sources.flags) != Checks())

@@ -23,6 +23,9 @@ package(snakebite) struct Input {
     // The identifiers of `version` and `debug` that the compile defines.
     package(snakebite) const(string)[] versionIdentifiers;
     package(snakebite) const(string)[] debugIdentifiers;
+    // The identifiers of `version` that a module of the program does not have,
+    // and a module that it imports has.
+    package(snakebite) const(string)[] libraryVersionIdentifiers;
     // Whether a `debug` with no identifier is true.
     package(snakebite) bool isDebug;
 }
@@ -51,6 +54,8 @@ package(snakebite) Validity compile(
     foreach (spelling; input.debugIdentifiers)
         versions.identifiers[Versions.Kind.debug_]
             .add(identifiers.numberOf(spelling));
+    foreach (spelling; input.libraryVersionIdentifiers)
+        versions.ofLibraries.add(identifiers.numberOf(spelling));
     // `auto`: the compile changes the modules.
     auto modules = new Modules(identifiers, input.importPaths, versions);
     if (modules.parseProgram(input.roots) == Validity.invalid)

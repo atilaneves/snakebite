@@ -566,6 +566,7 @@ package(snakebite.frontends) struct Parser {
                 return startsVariable
                     ? variablesIn(place)
                     : expressionStatement(place);
+            case asm_: return asmStatement;
             // No statement starts with these.
             case else_, in_: return fail;
             default:
@@ -578,6 +579,43 @@ package(snakebite.frontends) struct Parser {
                 : variablesIn(place);
         }
         missingStatement;
+    }
+
+    // Only the syntax of `asm` is known, which is all that dmd reads of it
+    // before the analysis: tokens, with a `;` after each instruction.
+    private void asmStatement() {
+        const position = token.start;
+        advance;
+        while (token != Token.Kind.braceOpen) {
+            // The other attributes are not permitted here, or need more than
+            // one token.
+            const isAttribute =
+                token == Keyword.pure_ || token == Keyword.nothrow_;
+            if (!isAttribute && token != Token.Kind.at_)
+                missing("this attribute of an `asm`");
+            if (accept(Token.Kind.at_) && !token.isName)
+                missing("this attribute of an `asm`");
+            advance;
+        }
+        advance;
+        uint numOpenBraces;
+        // `auto`: it is that of each instruction in turn.
+        auto isInInstruction = false;
+        while (token != Token.Kind.end) {
+            if (token == Token.Kind.braceClose) {
+                if (numOpenBraces == 0)
+                    break;
+                --numOpenBraces;
+            } else if (token == Token.Kind.braceOpen)
+                ++numOpenBraces;
+            else if (token == Token.Kind.semicolon && numOpenBraces != 0)
+                return fail;
+            isInInstruction = token != Token.Kind.semicolon;
+            advance;
+        }
+        if (isInInstruction || !accept(Token.Kind.braceClose))
+            return fail;
+        addMissing("`asm` in a function", position, IsSyntaxKnown.yes);
     }
 
     // A statement that this frontend does not have. The compile stops if
@@ -1805,8 +1843,6 @@ package(snakebite.frontends) struct Parser {
         advance;
     }
 
-    // Adds the node of the name at the position, for which no scope is
-    // searched; returns the name.
     // Adds a node for the name `identifier`, which the text does not have.
     package NodeIndex addPlainName(
         in IdentifierNumber identifier,
@@ -1816,6 +1852,8 @@ package(snakebite.frontends) struct Parser {
             .add(Node.ofPlainName(_syntax.nameOf(identifier)), position);
     }
 
+    // Adds the node of the name at the position, for which no scope is
+    // searched; returns the name.
     package NameIndex plainName() {
         const position = token.start;
         const name = _syntax.nameOf(identifier);

@@ -171,7 +171,9 @@ private Meaning found(Lookup)(
         importedMeaning(elaboration, outermost, identifier, OnlyPublic.no);
     if (imported.meaning != Meaning.unset)
         return imported.meaning;
-    if (elaboration.nameOf(scope_.module_)[0] == identifier)
+    // The own name of a module is visible in it.
+    const ownPath = elaboration.pathOf(scope_.module_);
+    if (elaboration.isIn(ownPath, elaboration.pathOf(identifier)))
         return moduleAs(elaboration, outermost, elaboration.pathOf(identifier));
     if (elaboration.isReserved(identifier))
         scope_.notImplementedAt(

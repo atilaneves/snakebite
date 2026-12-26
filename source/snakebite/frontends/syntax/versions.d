@@ -16,6 +16,8 @@ package(snakebite.frontends) struct Versions {
     package(snakebite.frontends) static struct Common {
         // The identifiers of `version`, and those of `debug`.
         package(snakebite.frontends) IdentifierSet[Kind.max + 1] identifiers;
+        // The identifiers of `version` that only an imported module has.
+        package(snakebite.frontends) IdentifierSet ofLibraries;
         // Whether a `debug` with no identifier is true.
         package(snakebite.frontends) bool isDebug;
     }
@@ -38,10 +40,14 @@ package(snakebite.frontends) struct Versions {
     private const(Common)* _common;
     private Own[Kind.max + 1] _own;
 
-    package(snakebite.frontends) this(const(Common)* common)
-        @safe @nogc nothrow pure
-    {
+    // `isOfLibrary` says whether the program only imports the module.
+    package(snakebite.frontends) this(
+        const(Common)* common,
+        in bool isOfLibrary,
+    ) @safe nothrow pure {
         _common = common;
+        if (isOfLibrary)
+            _own[Kind.version_]._defined = common.ofLibraries.dup;
     }
 
     package bool isDebug() const @safe @nogc nothrow pure {
@@ -141,6 +147,10 @@ package(snakebite.frontends) struct IdentifierSet {
         @safe @nogc nothrow pure
     {
         return !_items.find(identifier).isNone;
+    }
+
+    private IdentifierSet dup() const @safe nothrow pure {
+        return IdentifierSet(_items.dup);
     }
 
     package(snakebite.frontends) void add(in IdentifierNumber identifier)
