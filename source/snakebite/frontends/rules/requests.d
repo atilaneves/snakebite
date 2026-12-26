@@ -25,9 +25,7 @@ package Meaning instanceMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.aggregates: demandBodies;
     import snakebite.frontends.rules.functions: demandBody;
-    import snakebite.frontends.rules.typetable: isAggregate;
 
     scope held = elaboration.startHolding;
     const first = held.first;
@@ -41,11 +39,6 @@ package Meaning instanceMeaning(Lookup)(
         symbol,
         Arguments(first, elaboration.numHeld - first),
     );
-    // An instance that only a test asked for has unchecked functions.
-    if (elaboration.numTests == 0 && result.isType
-            && elaboration.kindOf(result.type).isAggregate
-            && !demandBodies(elaboration, result.type))
-        return Meaning.invalid;
     // D reads the body of each function that a program names with arguments.
     return result.isFunction && !demandBody(elaboration, result.function_)
         ? Meaning.invalid
@@ -70,6 +63,8 @@ package Meaning calledMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.plainfunctions: isOneFunction;
 
+    if (elaboration.isInDefault)
+        checkOverloads(elaboration, scope_, node, symbol);
     // `auto`: a loop goes over it.
     auto called = elaboration.callArguments.items[firstCalled .. $];
     foreach (ref argument; called) {
@@ -211,8 +206,33 @@ package bool demandPlain(Lookup)(
     const set = elaboration.symbolOf(symbol);
     const node = scope_.template_(template_).calledWith;
     const meaning = plainFunction(elaboration, scope_, node, set, template_);
-    return meaning.isValid && isNewOverload(elaboration, scope_, set, template_)
-        && demandBody(elaboration, meaning.function_);
+    if (!meaning.isValid || !isNewOverload(elaboration, scope_, set, template_))
+        return false;
+    if (demandBody(elaboration, meaning.function_))
+        return true;
+    // In a test, dmd reads the bodies in an instance of a struct only for the
+    // instance that the test asks for and for those that a body asks for, and
+    // only when it makes the instance (`templateInstanceSemantic3` in
+    // `templatesem.d`).
+    if (isInInstance(elaboration, set.instance))
+        scope_.notImplemented(
+            node,
+            "a test of a struct that has a function that is not valid",
+        );
+    return false;
+}
+
+
+// Whether the members with the scope `members` are those of an instance of a
+// template, and not those of a struct in a function or in a module.
+private bool isInInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex members,
+) {
+    if (members.isNone)
+        return false;
+    const outer = elaboration.instance(members).outer;
+    return !outer.isNone && !elaboration.templateOf(outer).isFunction;
 }
 
 
@@ -231,11 +251,53 @@ private Meaning requested(Lookup)(
     if (known.isNone) {
         const request = elaboration.addRequest(hash, symbol, first);
         elaboration.checkStack(scope_, node);
-        return newMeaning(elaboration, symbol, request, arguments);
+        return newMeaning(
+            elaboration,
+            scope_,
+            node,
+            symbol,
+            request,
+            arguments,
+        );
     }
     const instance = elaboration.instanceOf(known);
     if (instance.isNone)
         scope_.notImplemented(node, "a constraint that asks for itself");
+    return knownResult(elaboration, scope_, node, instance);
+}
+
+
+// Stops when the rules are reading the declaration of one of the functions that
+// `symbol` means, and there is more than one. The default argument of a
+// function can ask for them. dmd refuses some of these programs
+// (`functionResolve` in `templatesem.d`).
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private void checkOverloads(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    import snakebite.frontends.rules.plainfunctions: isInProgress, isPlain;
+
+    const set = elaboration.symbolOf(symbol);
+    if (set.isAlone)
+        return;
+    const module_ = elaboration.scopeOf(set.module_);
+    foreach (each; elaboration.overloadsOf(set))
+        if (isPlain(module_, each) && isInProgress(elaboration, set, each))
+            scope_.notImplemented(node, orderOfAnalysis);
+}
+
+
+// What `instance`, which a request made before, stands for. `node` asks for it.
+private Meaning knownResult(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex instance,
+) {
     const result = elaboration.instance(instance).result;
     return result == Meaning.inProgress
         ? unfinished(elaboration, scope_, instance, node)
@@ -335,6 +397,8 @@ private Meaning templateAt(Lookup)(
 
 // The meaning of an instance that needs itself: it is known only when the
 // member with its name has one.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private Meaning unfinished(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -355,6 +419,8 @@ private Meaning unfinished(Lookup)(
 // `symbol`, with `arguments`.
 private Meaning newMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Meaning symbol,
     in RequestIndex request,
     in Arguments arguments,
@@ -386,7 +452,7 @@ private Meaning newMeaning(Lookup)(
     const same = sameInstance(elaboration, symbol, request, chosen, refs);
     elaboration.answer(request, same);
     if (same != chosen)
-        return elaboration.instance(same).result;
+        return knownResult(elaboration, scope_, node, same);
 
     const numOutside =
         elaboration.numInProgress.setUntilEnd(elaboration.numInProgress + 1);
@@ -482,8 +548,8 @@ private Meaning resultOf(Lookup)(
     in InstanceIndex instance,
     in ulong refs,
 ) {
-    import snakebite.frontends.rules.declarations:
-        aliasedMeaning, constantMeaning;
+    import snakebite.frontends.rules.aliases: aliasedMeaning;
+    import snakebite.frontends.rules.declarations: constantMeaning;
     import snakebite.frontends.rules.functions: functionMeaning;
     import snakebite.failure.report: internalFailure;
 

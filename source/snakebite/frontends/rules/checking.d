@@ -94,8 +94,7 @@ package Meaning convertedMeaning(Lookup)(
             type,
             node,
         );
-    if (meaning.isRuntime || meaning.isFunction)
-        stopAtRuntime(scope_, node);
+    stopAtFunction(elaboration, scope_, meaning, node);
     if (!meaning.isValue)
         return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)
@@ -167,6 +166,39 @@ package Meaning ofLocal(Lookup)(
     if (local.constant.isNull)
         stopAtRuntime(scope_, node);
     return elaboration.ofValue(TypedValue(local.type, local.constant.get));
+}
+
+
+// Stops when `meaning`, which is what the expression at `node` means where D
+// needs a value, is a function, which D calls, or what a function gives.
+pragma(inline, true)
+package void stopAtFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    if (meaning.isValue)
+        return;
+    if (isGiven(elaboration, meaning))
+        scope_.notImplemented(
+            node,
+            "a value at compile time that a function gives",
+        );
+}
+
+
+// Whether a function gives the value of an expression that means `meaning`.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private bool isGiven(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
+
+    return meaning.isRuntime || meaning.isFunction
+        || isFunctionSymbol(elaboration, meaning);
 }
 
 

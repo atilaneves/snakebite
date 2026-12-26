@@ -203,7 +203,16 @@ package void constructPart(Reading)(
     // dmd copies what a function made in the storage of its caller.
     const isCopy = value.isResult && isReturnedInMemory(reading, value.type);
     const part = isCopy ? reading.settled(value) : value;
-    construct(reading, part, place, node);
+    // D gives a copy that runs code a variable, and moves that to its place
+    // (`callCpCtor` in `expressionsem.d` of dmd): the postblit has the address
+    // of the variable.
+    const hasVariable =
+        !reading.isInvalid && value.isShared && isCopied(reading, value.type);
+    if (!hasVariable)
+        return construct(reading, part, place, node);
+    const variable = reading.temporary(value.type);
+    construct(reading, part, variable, node);
+    reading.copyValue(place, variable, reading.factsOf(value.type).size);
 }
 
 
@@ -442,6 +451,29 @@ private void destroy(Reading)(ref Reading reading, in StoredValue value) {
         if (isDestroyed(reading, field.type))
             destroy(reading, value.ofField(field));
     }
+}
+
+
+// Whether dmd takes the end of `value` as code that can throw.
+package bool canEndThrow(Reading)(ref Reading reading, in StoredValue value) {
+    bool result;
+    const start = reading.mark;
+    // Only the question whether it can throw counts here.
+    const findings = reading.findings;
+    reading.readUnreachable({
+        destroy(reading, value);
+        result = reading.canThrowSince(start);
+    });
+    reading.findings = findings;
+    return result;
+}
+
+
+// The code has the end of `value` on a path that the rules know the program
+// never takes: dmd checks the attributes of the function for it also then.
+package void checkEnd(Reading)(ref Reading reading, in StoredValue value) {
+    if (!reading.isInvalid && isDestroyed(reading, value.type))
+        reading.readUnreachable({ destroy(reading, value); });
 }
 
 

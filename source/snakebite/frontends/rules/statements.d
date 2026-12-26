@@ -13,7 +13,6 @@ import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     addEndOfResult, begin, beginExpression, construct, endExpression,
     endScope, leave, StoredValue;
-import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop, Wanted;
 import snakebite.frontends.rules.returns:
     isReturnedInMemory, isReturnedVariable, returnStatement;
@@ -187,6 +186,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return forStatement(reading, node);
         case return_:
             returnStatement(reading, node);
+            reading.fieldsSet.addReturn;
             enum leaving = Exits(leaves: Leaving.returns);
             // `auto`: what the statement returns can throw.
             auto flow = Flow.of(leaving);
@@ -302,8 +302,10 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const isReturned = (isInferred || isReturnedInMemory(reading, type))
         && isReturnedVariable(reading, item.memberSlot, node);
     beginExpression(reading);
-    if (isReturned)
-        reading.wanted = Wanted(Wanted.Taker.returnedVariable);
+    if (!isInitial)
+        reading.wanted = isReturned
+            ? Wanted(Wanted.Taker.returnedVariable)
+            : Wanted(Wanted.Taker.variable);
     // `auto`: a type gives it a value.
     auto value = Value.init;
     if (isInferred) {
@@ -372,9 +374,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         if (value.isConstant)
             declared.constant = value.constant;
     }
-    const local = reading.elaboration.addLocal(declared);
-    reading.elaboration
-        .bind(reading.source, item.memberSlot, Meaning(local));
+    reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const flow = flowSince(reading, start);
     if (isResult)
         addEndOfResult(reading, variable);
@@ -418,6 +418,7 @@ private Value bracedValue(Reading)(
         && !declares(*reading.elaboration, type, Identifiers.WellKnown.__ctor_);
     if (!isOfFields)
         reading.notImplemented(node, "`{ a: b }` for no struct of only fields");
+    checkArraysIn(reading, node, type);
     // dmd gives a value in the braces to a constructor of the field.
     foreach (index; demandFields(*reading.elaboration, type).indices) {
         const field = reading.elaboration.field(index).type;
@@ -443,6 +444,36 @@ private Value bracedValue(Reading)(
     );
     addUnowned(reading, literal, node);
     return literal;
+}
+
+
+// Stops when the value `{ a: b }` at `node`, of `type`, can have an array
+// literal with a copy of a value that has a postblit. dmd does not run the
+// postblit there: it gives the literal its type before it looks for copies
+// (`visitArray` in `initsem.d`).
+private void checkArraysIn(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.lifetimes: isCopied;
+    import snakebite.frontends.syntax.representation: NamedArgumentParts;
+
+    if (!isCopied(reading, type))
+        return;
+    const none = reading.firstChild(node);
+    foreach (argument; reading.source.childrenAfter(node, none)) {
+        const isNamed =
+            reading.node(argument).kind == Node.Kind.namedArgument;
+        const value = isNamed
+            ? reading.parts!NamedArgumentParts(argument).value
+            : argument;
+        if (reading.node(value).kind == Node.Kind.arrayLiteral)
+            reading.notImplemented(
+                value,
+                "an array literal in `{ a: b }` of values with a postblit",
+            );
+    }
 }
 
 
@@ -524,9 +555,10 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     endExpression(reading, reading.firstTemporary, node);
     // One that always fails ends the program.
     enum leaving = Exits(leaves: Leaving.returns);
-    return value.truth == Truth.alwaysFalse
-        ? Flow.of(leaving)
-        : flowSince(reading, start);
+    if (value.truth != Truth.alwaysFalse)
+        return flowSince(reading, start);
+    reading.fieldsSet.addHalt;
+    return Flow.of(leaving);
 }
 
 
@@ -571,6 +603,8 @@ private string stopAtMessage(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.constructors: joinPaths;
+
     scope branches = reading.startBranches;
     const parts = reading.parts!IfParts(node);
     const hasElse = !reading.isAbsent(parts.else_);
@@ -586,6 +620,7 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     ).truth;
     const canThrow = reading.canThrowSince(start);
 
+    const beforeBranches = reading.fieldsSet;
     Flow result;
     if (truth == Truth.alwaysFalse)
         reading.readUnreachable({ statement(reading, parts.body_); });
@@ -596,12 +631,15 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (hasElse && result.possible.falls && truth == Truth.unknown)
         reading.addPending(toEnd, reading.jump);
     reading.resolveHere(toElse);
+    const setInBody = reading.fieldsSet;
+    reading.fieldsSet = beforeBranches;
     if (truth != Truth.alwaysTrue)
         result.add(
             hasElse ? statement(reading, parts.else_) : Flow.of(falling),
         );
     else if (hasElse)
         reading.readUnreachable({ statement(reading, parts.else_); });
+    joinPaths(reading, setInBody);
     reading.resolveHere(toEnd);
     if (canThrow)
         result.addThrow;
@@ -618,6 +656,7 @@ private Flow loopBody(Reading)(
 ) {
     // `auto`: it goes back into the reading.
     auto outer = reading.loop;
+    scope inLoop = reading.startLoop;
     loop.firstLive = reading.numLives;
     reading.loop = loop;
     const flow = statement(reading, node);
@@ -675,6 +714,7 @@ private Flow loopWithTest(Reading)(
     in NodeIndex increment,
     in NodeIndex body_,
 ) {
+    scope inLoop = reading.startLoop;
     Loop loop;
     const start = reading.numInstructions;
     const beforeCondition = reading.mark;

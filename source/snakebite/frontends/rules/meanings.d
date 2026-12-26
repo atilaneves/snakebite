@@ -29,6 +29,10 @@ package alias FieldIndex = Number!"field";
 package alias LocalIndex = Number!"local";
 
 
+// The place in `Elaboration` of the value of a default argument.
+package alias DefaultIndex = Number!"default";
+
+
 // What a name or an expression stands for: see `Kind`. Two meanings are the
 // same if they are equal.
 package(snakebite.frontends) struct Meaning {

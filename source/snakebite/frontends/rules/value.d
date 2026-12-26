@@ -357,6 +357,8 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // Each value asks it, so there is no call for it.
+    pragma(inline, true)
     private static Range rangeOf(in Type type) {
         return type.isBasic && type.basic.isOfFunctions
             ? Range.of(type.basic)
@@ -482,6 +484,11 @@ package(snakebite.frontends) struct Value {
         if (!isResult)
             internalFailure("this value has a place");
         return _payload;
+    }
+
+    // Whether this value is where `other` is, or is the same constant.
+    package bool hasPlaceOf(in Value other) const {
+        return _location == other._location && _payload == other._payload;
     }
 
     // Whether the storage of the value is at `place`.

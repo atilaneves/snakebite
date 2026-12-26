@@ -29,45 +29,93 @@ package struct Loop {
 }
 
 
-// The fields of `this` that a constructor gave a first value up to a place. It
-// has a bit for each of the first fields.
+// The fields of `this` that a constructor gave a first value up to a place, as
+// dmd finds them (`ctorflow.d`). It has a bit for each of the first fields.
 package struct FieldsSet {
     package enum maxNumFields = 64;
 
-    // On a path to the place.
-    private ulong _some;
-    // On each path to it.
-    private ulong _all;
+    private ulong _fields;
+    // The code before the place has a `return`.
+    private bool _hasReturn;
+    // The code before the place has an `assert` that always fails.
+    private bool _hasHalt;
 
-    package bool hasSome(in uint field) const @safe @nogc nothrow pure
+    package bool has(in uint field) const @safe @nogc nothrow pure
     in (field < maxNumFields)
     {
-        return (_some >> field & 1) != 0;
+        return (_fields >> field & 1) != 0;
     }
 
-    package bool hasAll(in uint field) const @safe @nogc nothrow pure
+    package void add(in uint field) @safe @nogc nothrow pure
     in (field < maxNumFields)
     {
-        return (_all >> field & 1) != 0;
-    }
-
-    package void add(in uint field, in bool isCertain)
-        @safe @nogc nothrow pure
-    in (field < maxNumFields)
-    {
-        _some |= 1UL << field;
-        if (isCertain)
-            _all |= 1UL << field;
+        _fields |= 1UL << field;
     }
 
     // Another constructor gave each field its value.
     package void addEach() @safe @nogc nothrow pure {
-        _some = _all = ulong.max;
+        _fields = ulong.max;
+    }
+
+    package void addReturn() @safe @nogc nothrow pure {
+        _hasReturn = true;
+    }
+
+    package void addHalt() @safe @nogc nothrow pure {
+        _hasHalt = true;
     }
 
     package bool isEmpty() const @safe @nogc nothrow pure {
-        return _some == 0;
+        return _fields == 0;
     }
+
+    // What the code after two paths, this one and `other`, has: dmd takes the
+    // path that gets there (`mergeFieldInit`).
+    package FieldsSet joined(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        if (this == other)
+            return this;
+        if (_hasHalt && other._hasHalt)
+            return FieldsSet(/*_fields*/ 0, /*_hasReturn*/ false, _hasHalt);
+        if (other.leaves)
+            return !other._hasHalt || !_hasReturn ? this : other;
+        if (leaves)
+            return other;
+        return FieldsSet(_fields | other._fields);
+    }
+
+    private bool leaves() const @safe @nogc nothrow pure {
+        return _hasReturn || _hasHalt;
+    }
+
+    // Whether one of two paths, this one and `other`, leaves `field` with no
+    // value while the other one gives it one.
+    package bool isSkippedWith(in FieldsSet other, in uint field) const
+        @safe @nogc nothrow pure
+    {
+        const isSame = _hasReturn == other._hasReturn
+            && _hasHalt == other._hasHalt && has(field) == other.has(field);
+        if (isSame || (_hasHalt && other._hasHalt))
+            return false;
+        // The value counts only on a path that returns or that gets further.
+        if (!other._hasHalt && other._hasReturn)
+            return !other.has(field);
+        if (!_hasHalt && _hasReturn)
+            return !has(field);
+        if (other._hasHalt)
+            return !has(field);
+        return _hasHalt ? !other.has(field) : true;
+    }
+}
+
+
+// The code of one part of an expression.
+package struct Code {
+    package CodeWriter.Part place;
+    alias place this;
+    // Whether it has an effect: see `Reading.runsOnceSince`.
+    package bool runsOnce;
 }
 
 
@@ -83,29 +131,6 @@ package CodeWriter.Destination placeAt(in size_t offset)
 }
 
 
-// How many effects the code up to a place has.
-package struct Effects {
-    private size_t _numEffects;
-    private size_t _numPureCalls;
-    private size_t _numThrowing;
-
-    package bool canThrowMoreThan(in Effects before) const
-        @safe @nogc nothrow pure
-    {
-        return _numThrowing != before._numThrowing;
-    }
-
-    // Whether there is an operation with an effect, or a call that can be
-    // one, that `before` does not have.
-    package bool hasMoreThan(in Effects before) const
-        @safe @nogc nothrow pure
-    {
-        return _numEffects != before._numEffects
-            || _numPureCalls != before._numPureCalls;
-    }
-}
-
-
 // Where the value of an expression goes.
 package struct Wanted {
     // What takes the value.
@@ -114,6 +139,11 @@ package struct Wanted {
         unknown,
         // A field or an element of a new value: `Wanted.place` has its place.
         part,
+        // A field that gets its first value in a constructor: `Wanted.place`
+        // has its place.
+        field,
+        // A variable that has no place yet.
+        variable,
         // The variable that the function returns.
         returnedVariable,
         // The caller of the function.
@@ -184,6 +214,9 @@ package struct Reading(Lookup, Writer) {
     // How many statements around the position have a part that the program can
     // skip.
     package uint numBranches;
+    // Whether the position is in a loop, with the condition and the increment
+    // of it, but not the condition of a `do`.
+    package bool isInLoop;
     // The fields that the constructor gave a value.
     package FieldsSet fieldsSet;
     // How many operations with a side effect the code has: an assignment or a
@@ -196,8 +229,9 @@ package struct Reading(Lookup, Writer) {
     // How many calls the code has that dmd takes as able to throw. It takes a
     // call of a function in its own body as one that cannot.
     private size_t _numThrowing;
-    // How many checks the code has that call a hook when they fail.
-    private size_t _numChecks;
+    // How many operations the code has for which dmd makes a call or an
+    // assignment that the source does not show.
+    private size_t _numHidden;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -229,6 +263,13 @@ package struct Reading(Lookup, Writer) {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
         return numBranches.setUntilEnd(numBranches + 1);
+    }
+
+    // The position is in a loop until the result goes.
+    package auto startLoop() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return isInLoop.setUntilEnd(true);
     }
 
     // Whether the program can skip the expression at the position when it runs
@@ -265,6 +306,22 @@ package struct Reading(Lookup, Writer) {
                 return true;
             }
         return false;
+    }
+
+    // The number of values to destroy that the code had at `mark`.
+    package uint numLivesAt(in Mark mark) const @safe @nogc nothrow pure {
+        return mark._numLives;
+    }
+
+    // Puts the `num` values to destroy from the one with the number `first` on
+    // after the others. Returns the number that the first one has now.
+    package uint exchangeLives(in uint first, in uint num) {
+        import std.algorithm.mutation: bringToFront;
+
+        // `auto`: the values change their places.
+        auto lives = elaboration.lives.items[first .. $];
+        bringToFront(lives[0 .. num], lives[num .. $]);
+        return numLives - num;
     }
 
     // Whether the full expression up to now has values to destroy.
@@ -381,7 +438,7 @@ package struct Reading(Lookup, Writer) {
         private size_t _numPureCalls;
         private size_t _numThrowing;
         private uint _numLives;
-        private size_t _numChecks;
+        private size_t _numHidden;
     }
 
     package Mark mark() {
@@ -391,7 +448,7 @@ package struct Reading(Lookup, Writer) {
             _numPureCalls,
             _numThrowing,
             numLives,
-            _numChecks,
+            _numHidden,
         );
     }
 
@@ -402,23 +459,32 @@ package struct Reading(Lookup, Writer) {
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
         dropLives(mark._numLives);
-        _numChecks = mark._numChecks;
+        _numHidden = mark._numHidden;
     }
 
     // The code since `mark`.
-    package CodeWriter.Part codeSince(in Mark mark) const
-        @safe @nogc nothrow pure
-    {
-        return CodeWriter.Part(mark._code.position, writer.position);
+    package Code codeSince(in Mark mark) const @safe @nogc nothrow pure {
+        const place = CodeWriter.Part(mark._code.position, writer.position);
+        return Code(place, runsOnceSince(mark));
+    }
+
+    // Writes `code` again, for a second evaluation of its expression.
+    package void repeat(in Code code) {
+        import snakebite.failure.report: internalFailure;
+
+        if (code.runsOnce)
+            internalFailure("an expression with an effect runs again");
+        writer.repeat(code.place);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd
-    // evaluates one time, before its first use: it has an assignment, a call or
-    // a check of a range. dmd evaluates another expression at each use.
+    // evaluates one time, before its first use: it has an assignment or a call,
+    // also one that the source does not show (`addHidden`). dmd evaluates
+    // another expression at each use.
     package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
         return _numEffects != mark._numEffects
             || _numPureCalls != mark._numPureCalls
-            || _numChecks != mark._numChecks;
+            || _numHidden != mark._numHidden;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -445,11 +511,6 @@ package struct Reading(Lookup, Writer) {
         _pureCall = node;
     }
 
-    // How many effects the code has now, to compare with later.
-    package Effects effects() const @safe @nogc nothrow pure {
-        return Effects(_numEffects, _numPureCalls, _numThrowing);
-    }
-
     // Whether dmd says that the code since `mark` can throw.
     package bool canThrowSince(in Mark mark) const @safe @nogc nothrow pure {
         return _numThrowing != mark._numThrowing;
@@ -465,9 +526,11 @@ package struct Reading(Lookup, Writer) {
         ++_numThrowing;
     }
 
-    // The code gets a check that calls a hook when it fails.
-    package void addCheck() @safe @nogc nothrow pure {
-        ++_numChecks;
+    // The code gets an operation for which dmd makes a call or an assignment
+    // that the source does not show: a check calls a hook when it fails, and a
+    // comparison of memory calls `memcmp`.
+    package void addHidden() @safe @nogc nothrow pure {
+        ++_numHidden;
     }
 
     // The code gets an operation with a side effect.
@@ -666,7 +729,8 @@ package struct Reading(Lookup, Writer) {
     }
 
     // `value` with a place that stays when more code is written, or a
-    // constant.
+    // constant. Most values are that already, so there is no call for them.
+    pragma(inline, true)
     package Value settled(in Value value) {
         return value.isResult ? owned(value) : value;
     }
@@ -679,6 +743,11 @@ package struct Reading(Lookup, Writer) {
             return value;
         const place = temporary(value.type);
         store(value, place);
+        return movedTo(value, place);
+    }
+
+    // `value`, whose bytes the code puts at `place`.
+    package Value movedTo(in Value value, in size_t place) {
         if (value.isResult)
             foreach (i; firstTemporary .. numLives)
                 if (live(i).isNewOne(value))

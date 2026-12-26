@@ -77,8 +77,9 @@ package InstanceIndex choose(Lookup)(
     in Meaning symbol,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
     import snakebite.frontends.rules.plainfunctions:
-        checkNoTemplate, functionAsSpecial, isPlain, isRepeated;
+        checkNoTemplate, functionAsSpecial, isInProgress, isPlain, isRepeated;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
@@ -107,6 +108,15 @@ package InstanceIndex choose(Lookup)(
                 isProperty = record.attributes.isProperty;
             if (isProperty.get != record.attributes.isProperty)
                 return InstanceIndex.init;
+            // dmd refuses some of these (`functionResolve` in
+            // `templatesem.d`).
+            const canBeInProgress =
+                hasOthers && elaboration.numInProgress != 0;
+            if (canBeInProgress && isInProgress(elaboration, set, template_))
+                module_.notImplementedAt(
+                    module_.positionOf(record.calledWith),
+                    orderOfAnalysis,
+                );
         }
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
@@ -321,7 +331,7 @@ private Nullable!Match matchedCall(Lookup)(
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
     import snakebite.frontends.rules.constructors: isConstructor;
-    import snakebite.frontends.rules.functions: typeOfThis;
+    import snakebite.frontends.rules.functions: declareThis, typeOfThis;
     import snakebite.frontends.syntax.representation:
         ParameterParts, Template, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
@@ -334,9 +344,7 @@ private Nullable!Match matchedCall(Lookup)(
     bool hasDefault;
     if (!template_.thisSlot.isNone) {
         const type = typeOfThis(elaboration, scope_.instance);
-        const local =
-            elaboration.addLocal(Local(type, /*place*/ 0, /*isRef*/ true));
-        elaboration.bind(scope_, template_.thisSlot, Meaning(local));
+        declareThis(elaboration, scope_, template_.thisSlot);
         if (arguments.hasReceiver) {
             const receiver = arguments.receiver(elaboration).runtimeType;
             // A constructor gives the value its type, and another function
@@ -476,8 +484,8 @@ private Nullable!Match matchedCall(Lookup)(
                 return match;
             result = min(result, known);
         }
-        const local = elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
-        elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
+        const local = Local(type.get, /*place*/ 0, isRef);
+        elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
     }
     return result.nullable;
 }
