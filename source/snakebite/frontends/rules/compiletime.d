@@ -803,11 +803,12 @@ package Meaning dereferenced(Lookup)(
     stopAtFunction(elaboration, scope_, operand, node);
     if (!operand.isValue)
         return Meaning.invalid;
-    const type = elaboration.valueOf(operand).type;
+    const type = elaboration.valuesOf(elaboration.valueOf(operand).type);
     // The value itself cannot be read at compile time: only its type is.
     if (type.isAny(BasicType.null_))
         return elaboration.ofValue(TypedValue(Type(BasicType.noreturn_)));
-    if (elaboration.kindOf(type) == TypeTable.Kind.pointer)
+    const kind = elaboration.kindOf(type);
+    if (kind == TypeTable.Kind.pointer || kind == TypeTable.Kind.functionLiteral)
         scope_.notImplemented(node, "`*` at compile time");
     return Meaning.invalid;
 }

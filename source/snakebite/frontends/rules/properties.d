@@ -237,6 +237,9 @@ package Meaning ofType(Lookup)(
         demandComplete(elaboration, scope_, node, type);
     switch (name.value) with (WellKnown) {
         case init_.value:
+            // dmd refuses it for the name of some of the literals only.
+            if (kind == TypeTable.Kind.functionLiteral)
+                scope_.notImplemented(node, "`.init` of a function literal");
             checkInitial(elaboration, scope_, node, type);
             return initialValue(elaboration, type);
         case sizeof_.value: {

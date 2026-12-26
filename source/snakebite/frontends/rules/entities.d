@@ -515,10 +515,15 @@ private Entity dereferenced(Reading)(ref Reading reading, in NodeIndex node) {
             operand.meaning,
         ));
     const pointer = valueOf(reading, operand, operandNode);
+    const kind = reading.elaboration.kindOf(pointer.type);
+    // dmd takes the function of a literal, and looks through an enum.
+    const isOther = kind == TypeTable.Kind.functionLiteral
+        || kind == TypeTable.Kind.enum_;
+    if (pointer.isUsable && isOther)
+        reading.notImplemented(node, "`*` before this value");
     // D gives `*a` a type also when the type of `a` is the one of `null`.
     const isPointer = pointer.isUsable && (pointer.type.isAny(BasicType.null_)
-        || reading.elaboration.kindOf(pointer.type)
-            == TypeTable.Kind.pointer);
+        || kind == TypeTable.Kind.pointer);
     return Entity(isPointer ? behind(reading, pointer, node) : reading.invalid);
 }
 
@@ -590,6 +595,12 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "`&` before a sequence");
         if (operand.meaning.isField)
             return valueOf(reading, operand, operandNode);
+        // dmd gives `*null` an address.
+        const isBehindNull = operand.meaning.isValue
+            && reading.elaboration.valueOf(operand.meaning).type
+                .isAny(BasicType.noreturn_);
+        if (isBehindNull)
+            reading.notImplemented(node, "the address of this expression");
         // Nothing else that is known at compile time has an address.
         return reading.invalid;
     }
