@@ -84,6 +84,7 @@ package Meaning convertedMeaning(Lookup)(
     in Type type,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.compiletime: checkCallable;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.variables: ofVariable;
 
@@ -103,7 +104,8 @@ package Meaning convertedMeaning(Lookup)(
             type,
             node,
         );
-    if (meaning.isRuntime || meaning.isFunction)
+    checkCallable(scope_, meaning, node);
+    if (meaning.isRuntime)
         stopAtRuntime(scope_, node);
     if (!meaning.isValue)
         return Meaning.invalid;

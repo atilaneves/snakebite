@@ -268,6 +268,7 @@ package Nullable!bool truthOf(Lookup)(
 ) {
     const meaning = oneMeaningOf(elaboration, scope_, node);
     checkOperand(scope_, meaning, node);
+    checkCallable(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
@@ -289,6 +290,21 @@ package void checkOperand(
 ) @safe {
     if (operand.isType)
         scope_.notImplemented(node, "a type as an operand");
+}
+
+
+// Stops when `meaning`, which the node at `node` has in the place of a value,
+// is a function or a template. D calls it there, also with no parentheses.
+package void checkCallable(
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) @safe {
+    if (meaning.isFunction || meaning.isSymbol)
+        scope_.notImplemented(
+            node,
+            "a value at compile time that a function gives",
+        );
 }
 
 

@@ -152,12 +152,14 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex valueNode,
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime:
+        checkCallable, oneMeaningOf, typeAt;
     import snakebite.frontends.rules.enums: firstOfType;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = oneMeaningOf(elaboration, inside, valueNode);
+        checkCallable(inside, value, valueNode);
         const hasOnlyType = !value.isValid
             && scope_.node(valueNode).isOperator
             && !checkedType(elaboration, inside, valueNode).isNull;
