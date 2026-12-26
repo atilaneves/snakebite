@@ -169,6 +169,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     nestedElement,
     emptyTarget,
     assignedStruct,
+    targetWithEffect,
 }
 
 
@@ -202,6 +203,9 @@ package(snakebite.frontends) void stopAt(
 ) {
     static string nameOf(in StoppedOperation operation) {
         final switch (operation) with (StoppedOperation) {
+            case targetWithEffect:
+                return "an assignment at compile time to the elements of what"
+                    ~ " an assignment or a call gives";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:

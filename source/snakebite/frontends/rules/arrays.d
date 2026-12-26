@@ -135,8 +135,14 @@ private ElementsTarget startElements(Reading)(
     const isSeen = isOrderSeen(reading, target, parts.value)
         || changesFirst(reading, target)
         || reading.node(reading.firstChild(target)).kind == Node.Kind.assign;
-    if (!isSeen)
-        return ElementsTarget(reading.settled(sliceToAssign(reading, target)));
+    if (!isSeen) {
+        const start = reading.mark;
+        const slice = reading.settled(sliceToAssign(reading, target));
+        // As for `assignedSlice`.
+        if (reading.runsOnceSince(start))
+            stopNext(reading, node, StoppedOperation.targetWithEffect);
+        return ElementsTarget(slice);
+    }
     scope safety = reading.keepSafety;
     // `auto`: the target keeps it and changes it.
     auto assigned = assignedSlice(reading, target);
