@@ -10,7 +10,8 @@ import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.properties: isOfType, isTextOf;
 import snakebite.frontends.rules.reading: Code;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.value: Access, Addressable, Owner, Value;
+import snakebite.frontends.rules.value:
+    Access, Addressable, Owner, Path, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -211,6 +212,7 @@ private Value localValue(Reading)(
     value.owner = owner;
     value.access = local.isRef ? Access.behindPointer : Access.direct;
     value.isVariable = !local.isRef;
+    value.path = Path(Path.Kind.variable);
     if (!local.range.isNull)
         value.range = local.range.get;
     return value;
@@ -406,6 +408,7 @@ private Value behind(Reading)(
     value.access = pointer.isShared && isInFrame
         ? Access.behindVariable
         : Access.behindPointer;
+    value.path = Path(Path.Kind.pointee);
     if (value.type.isAny(BasicType.void_))
         reading.notImplemented(node, "a value behind a pointer to `void`");
     checkRunnable(reading, value, node);
@@ -453,7 +456,24 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // not that of the variable.
     const isArray = reading.elaboration.kindOf(value.type)
         == TypeTable.Kind.staticArray;
+    guardAddressOf(reading, value.path, node);
     return addressAs(reading, isArray ? value.withoutName : value, type);
+}
+
+
+// Looks at the next instruction for a run while the program compiles. It takes
+// the address, at `node`, of a value with the path `path`.
+private void guardAddressOf(Reading)(
+    ref Reading reading,
+    in Path path,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.evaluation: refuseNext;
+
+    if (path.isRefused)
+        refuseNext(reading);
+    if (path.isMisplaced)
+        stopNext(reading, node, StoppedOperation.nestedElement);
 }
 
 
@@ -646,6 +666,7 @@ private Value fieldValue(Reading)(
         elaboration.qualified(field.type, value.type.qualifiers),
     );
     part.access = value.access;
+    part.path = value.path.toField;
     // D permits a `ref` to a field of what a call gives.
     part.owner = value.hasAddress ? value.owner : Owner.unknown;
     if (!part.type.isBasic)
@@ -811,6 +832,8 @@ private Entity property(Reading)(
             reading.notImplemented(node, "`.ptr` of this static array");
         const next = elaboration.nextOf(value.type);
         const elements = value.withoutName;
+        const isIndexConstant = true;
+        guardAddressOf(reading, value.path.toElement(isIndexConstant), node);
         return Entity(
             addressAs(reading, elements, elaboration.pointerTo(next)),
         );
@@ -1103,6 +1126,9 @@ private Value element(Reading)(
     // `auto`: it is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
     checkRunnable(reading, result, node);
+    result.path = isSlice
+        ? Path(Path.Kind.element)
+        : array.path.toElement(index.isConstant);
     if (isSlice)
         return result;
     result.addressable = array.hasAddress ? Addressable.yes : Addressable.no;

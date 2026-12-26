@@ -167,6 +167,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     replacedArray,
     variableOfLoop,
     untypedAddress,
+    nestedElement,
 }
 
 
@@ -180,6 +181,14 @@ package void stopNext(Reading)(
     import snakebite.backends.bytecode.guarded: Guard;
 
     reading.guardNext(Guard.Kind.stop, node.value, operation);
+}
+
+
+// dmd refuses a run that comes to the next instruction.
+package void refuseNext(Reading)(ref Reading reading) {
+    import snakebite.backends.bytecode.guarded: Guard;
+
+    reading.guardNext(Guard.Kind.refused);
 }
 
 
@@ -212,6 +221,9 @@ package(snakebite.frontends) void stopAt(
                     ~ " of a loop at compile time";
             case untypedAddress:
                 return "a comparison of `void*` at compile time";
+            case nestedElement:
+                return "the address of an element of an array in an array at"
+                    ~ " compile time";
             case seenOrder:
                 return "an expression at compile time that changes what the"
                     ~ " part before it reads";
