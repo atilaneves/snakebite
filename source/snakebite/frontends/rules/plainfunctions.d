@@ -8,6 +8,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
 import snakebite.frontends.rules.typeconversions: Match;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: TemplateIndex;
 import snakebite.frontends.syntax.representation: Template;
 import std.algorithm.comparison: min;
@@ -30,18 +31,20 @@ package bool areFunctions(Lookup)(
 
 
 // Whether `meaning` is a symbol that stands for functions or for templates of
-// functions.
+// functions. Other templates can have the same name.
 package bool isFunctionSymbol(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    import std.algorithm.searching: any;
+
     if (!meaning.isSymbol)
         return false;
     const set = elaboration.symbolOf(meaning);
+    const scope_ = elaboration.scopeOf(set.module_);
     return elaboration
-        .scopeOf(set.module_)
-        .template_(set.template_)
-        .isFunction;
+        .overloadsOf(set)
+        .any!(each => scope_.template_(each).isFunction);
 }
 
 
@@ -180,10 +183,17 @@ package bool isNewOverload(Lookup)(
     in Symbol set,
     in TemplateIndex template_,
 ) {
+    import snakebite.frontends.rules.mangling: hasPlainSymbol;
     import snakebite.frontends.rules.requests: plainFunction;
 
     if (set.template_ == template_)
         return true;
+    // A struct has one destructor and one postblit.
+    const identifier =
+        scope_.identifierOf(scope_.template_(template_).name);
+    if (identifier == Identifiers.WellKnown.__dtor_
+            || identifier == Identifiers.WellKnown.__postblit_)
+        return false;
     const node = scope_.template_(template_).calledWith;
     const own = plainFunction(elaboration, scope_, node, set, template_);
     foreach (each; elaboration.overloadsOf(set)) {
@@ -197,7 +207,15 @@ package bool isNewOverload(Lookup)(
         // D permits a declaration with no body beside any other one.
         const isOnlyDeclared = scope_.template_(each).block.isNone
             || scope_.template_(template_).block.isNone;
-        if (isOnlyDeclared || !haveSameParameters(
+        if (isOnlyDeclared)
+            continue;
+        // Two functions of a module cannot have one such symbol.
+        const isOneSymbol = set.instance.isNone
+            && hasPlainSymbol(scope_.template_(each).attributes.linkage)
+            && hasPlainSymbol(scope_.template_(template_).attributes.linkage);
+        if (isOneSymbol)
+            return false;
+        if (!haveSameParameters(
             elaboration,
             elaboration.functionAt(own.function_),
             elaboration.functionAt(other.function_),

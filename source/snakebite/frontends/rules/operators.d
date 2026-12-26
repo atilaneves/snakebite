@@ -382,7 +382,8 @@ package Nullable!Operands wordsOf(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
-    import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
+    import snakebite.frontends.rules.pointers:
+        asWord, canPointToText, isPointerOrNull;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
@@ -395,6 +396,12 @@ package Nullable!Operands wordsOf(Reading)(
     if (conversionOf(*elaboration, left, right) == Match.none
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
+    if (!operands.left.isConstant && !operands.right.isConstant)
+        reading.addComparison(
+            node,
+            canPointToText(*elaboration, left)
+                || canPointToText(*elaboration, right),
+        );
     return Operands(operands.left.asWord, operands.right.asWord).nullable;
 }
 

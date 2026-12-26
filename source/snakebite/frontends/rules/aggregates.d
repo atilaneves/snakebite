@@ -427,9 +427,10 @@ package bool declares(Lookup)(
 }
 
 
-// Whether the aggregate `type` has a constructor that copies a value. dmd takes
-// none that is a template (`visit(CtorDeclaration)` in `dsymbolsem.d`).
-package bool hasCopyConstructor(Lookup)(
+// Whether the aggregate `type` has a constructor that copies or moves a value.
+// dmd takes none that is a template (`visit(CtorDeclaration)` in
+// `dsymbolsem.d`).
+package bool hasCopyOrMoveConstructor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
@@ -437,16 +438,16 @@ package bool hasCopyConstructor(Lookup)(
         return false;
     const scope_ = elaboration.scopeOfMembers(type);
     foreach (template_; constructors(elaboration, type))
-        if (isCopyConstructor(elaboration, scope_, template_, type))
+        if (isCopyOrMoveConstructor(elaboration, scope_, template_, type))
             return true;
     return false;
 }
 
 
-// Whether D copies a value of the aggregate `type` with its constructor
-// `template_`, which is in the instance `scope_`: a call can give it one
-// argument only, a `ref` to such a value.
-private bool isCopyConstructor(Lookup)(
+// Whether D copies or moves a value of the aggregate `type` with its
+// constructor `template_`, which is in the instance `scope_`: a call can give
+// it one argument only, such a value. It copies one from a `ref` parameter.
+private bool isCopyOrMoveConstructor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in TemplateIndex template_,
@@ -463,8 +464,6 @@ private bool isCopyConstructor(Lookup)(
     if (record.form != Template.Form.function_ || record.numCalledWith == 0)
         return false;
     const first = record.calledWith;
-    if (!scope_.node(first).passedAs.isRef)
-        return false;
     foreach (second; scope_.calledWith(template_).dropOne.take(1))
         if (scope_.isAbsent(scope_.parts!ParameterParts(second).default_))
             return false;

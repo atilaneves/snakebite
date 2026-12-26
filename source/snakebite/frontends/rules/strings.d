@@ -153,7 +153,7 @@ package Nullable!Value convertedText(Reading)(
 
 // The address of the first character of the string constant `text`, as a
 // pointer of the type `type`.
-private Value pointerTo(Reading)(
+package Value pointerTo(Reading)(
     ref Reading reading,
     in Value text,
     in Type type,
@@ -162,7 +162,7 @@ private Value pointerTo(Reading)(
     static if (Reading.hasCode)
         reading.loadFixedAddress(
             place,
-            reading.elaboration.addressOfText(text.text),
+            reading.elaboration.addressOfPointedText(text.text),
         );
     return Value.ofPlace(place, type);
 }

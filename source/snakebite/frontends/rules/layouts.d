@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.aggregates:
-    Aggregate, declares, demandFields, hasCopyConstructor, hasFixedField,
+    Aggregate, declares, demandFields, hasCopyOrMoveConstructor, hasFixedField,
     readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
@@ -130,7 +130,7 @@ package Aggregate.LayoutState measure(Lookup)(
         return offset;
     }
     // `auto`: as `alignment`.
-    auto isOfFunctions = !hasCopyConstructor(elaboration, type);
+    auto isOfFunctions = !hasCopyOrMoveConstructor(elaboration, type);
     // `auto`: as `alignment`.
     auto hasDestructor =
         declares(elaboration, type, Identifiers.WellKnown.__dtor_);
@@ -344,8 +344,8 @@ package string missingFor(Lookup)(
     if (!kind.isAggregate || readFields(elaboration, inner)
             != Aggregate.State.known)
         return "a value of this type in a function";
-    if (hasCopyConstructor(elaboration, inner))
-        return "a struct with a copy constructor";
+    if (hasCopyOrMoveConstructor(elaboration, inner))
+        return "a struct with a copy or a move constructor";
     foreach (index; elaboration.aggregateOf(inner).indices) {
         const field = elaboration.field(index).type;
         if (!isOfFunctions(elaboration, field))

@@ -670,6 +670,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             .kindOf(type.get) == TypeTable.Kind.pointer) {
         if (!isSafeCast(reading, value.type, type.get))
             reading.findings.safe = Finding.broken;
+        addPointerCast(reading, value.type, type.get, node);
         return value.reinterpreted(type.get);
     }
     if (reading.elaboration.kindOf(type.get) == TypeTable.Kind.dynamicArray)
@@ -686,6 +687,36 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (value.isInteger && result.isInteger)
         result.conversions.enum_ = enumTargetAfterCast(value, type.get);
     return result;
+}
+
+
+// The code casts a pointer of the type `from`, which can be the one of `null`,
+// to one of the type `to`. After it, the address of a text can have another
+// type, and code can read one behind the pointer as a number.
+private void addPointerCast(Reading)(
+    ref Reading reading,
+    in Type from,
+    in Type to,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+    import snakebite.frontends.rules.pointers: canPointToText;
+
+    if (from.isAny(BasicType.null_))
+        return;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const source = elaboration.nextOf(from);
+    const target = elaboration.nextOf(to);
+    if (source.unqualified == target.unqualified)
+        return;
+    const canHaveAddress = source.isAny(BasicType.void_)
+        || hasPointers(*elaboration, source);
+    if (canHaveAddress || canPointToText(*elaboration, from))
+        elaboration.hasCastOfText = true;
+    if (canHaveAddress && !target.isAny(BasicType.void_)
+            && !hasPointers(*elaboration, target))
+        reading.addComparison(node, /*isOfText*/ true);
 }
 
 
