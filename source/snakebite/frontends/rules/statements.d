@@ -428,6 +428,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
+    const start = reading.position;
     const parts = reading.parts!VariableParts(node);
     // D takes the type of the value when the text has no type.
     const qualifiers = qualifiersOfInferred(reading, parts.type);
@@ -497,6 +498,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         );
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
+    declared.declaration = CodeWriter.Part(start, reading.position);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
     if (value.isInteger && (type.qualifiers & fixed)
             && item.kind != Node.Kind.uninitialized) {
@@ -1019,5 +1021,7 @@ private void returnValue(Reading)(
         reading.findings.isSafe = false;
     if (type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
-    reading.returnLast(reading.addressOf(value.place), TypeFacts.pointer.size);
+    const address = reading.addressOf(value.place);
+    reading.noteReturned(value);
+    reading.returnLast(address, TypeFacts.pointer.size);
 }

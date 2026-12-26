@@ -239,6 +239,8 @@ package(snakebite) struct CodeWriter {
     private size_t _returnSlot = size_t.max;
     // The checks for a run while the program compiles.
     private CompileBuffer!Guard _guards;
+    // The declarations of the variables that the program takes by their names.
+    private CompileBuffer!Declaration _declarations;
     // The records of the instructions, while `completeInto` makes them.
     private CompileBuffer!TargetWord _targetWords;
     private CompileBuffer!CountingSite _countingSites;
@@ -254,15 +256,18 @@ package(snakebite) struct CodeWriter {
         auto targetWords = _targetWords;
         auto countingSites = _countingSites;
         auto guards = _guards;
+        auto declarations = _declarations;
         code.clear;
         targetWords.truncate(0);
         countingSites.truncate(0);
         guards.truncate(0);
+        declarations.truncate(0);
         this = CodeWriter(_program);
         this.code = code;
         _targetWords = targetWords;
         _countingSites = countingSites;
         _guards = guards;
+        _declarations = declarations;
     }
 
     // Gives the next instruction a guard for a run while the program compiles.
@@ -339,6 +344,17 @@ package(snakebite) struct CodeWriter {
             numBytes: cast(uint) elementSize,
             target: target,
             value: Guard.Operand(/*isConstant*/ false, source),
+        };
+        _guards ~= guard;
+    }
+
+    // Gives the next instruction a guard: it returns, by `ref`, the parameter
+    // that has its argument at `place`.
+    package(snakebite) void guardReference(in size_t place) {
+        Guard guard = {
+            kind: Guard.Kind.reference,
+            instruction: cast(uint) numInstructions,
+            target: place,
         };
         _guards ~= guard;
     }
@@ -812,18 +828,18 @@ package(snakebite) struct CodeWriter {
     }
 
     // Writes the address of `place` to `destination`. `named` says if it is the
-    // address of a variable that the program takes by the name.
+    // address of a variable that the program takes by its name.
     package(snakebite) void loadAddress(
         in size_t destination,
         in size_t place,
-        in NamedStorage named = NamedStorage.init,
+        in AddressOf named = AddressOf.place,
     ) {
         emit(
             &opFrameAddress,
             destination,
             place,
             size_t.sizeof,
-            named.word,
+            named,
         );
     }
 
@@ -1294,6 +1310,12 @@ package(snakebite) struct CodeWriter {
         }
     }
 
+    // The code that declares the variable at `place`.
+    private struct Declaration {
+        private size_t place;
+        private Part code;
+    }
+
     // Exchanges the code from `first` to `middle` with the code from there to
     // the end. Each of the two is complete: it jumps only to its own code or to
     // its end, no result in it waits for a place, and nothing outside jumps
@@ -1531,6 +1553,7 @@ package(snakebite) struct CodeWriter {
             internalFailure("the result of an instruction has no place");
         endCode;
         code.chooseHandlers;
+        guardDeclarations;
         const resultPlace = _returnSlot == size_t.max
             ? ReturnPlace.init
             : ReturnPlace(_returnSlot, returnFacts.size, returnFacts.alignment);
@@ -1568,6 +1591,42 @@ package(snakebite) struct CodeWriter {
         return _guards.data.length == 0
             ? null
             : arrays.guards.keep(_guards.data);
+    }
+
+    // Notes that the program takes the address of the variable at `place` by its
+    // name. The instructions `declaration` give the variable its first value.
+    package(snakebite) void noteNamed(in size_t place, in Part declaration) {
+        const declared = Declaration(place, declaration);
+        foreach (each; _declarations.data)
+            if (each == declared)
+                return;
+        _declarations ~= declared;
+    }
+
+    // Gives the noted declarations their guards.
+    private void guardDeclarations() {
+        import std.algorithm.mutation: SwapStrategy;
+        import std.algorithm.sorting: sort;
+
+        // Most functions have none.
+        if (_declarations.length == 0)
+            return;
+        void add(in Guard.Kind kind, in size_t place, in Position position) {
+            Guard guard = {
+                kind: kind,
+                instruction: cast(uint) position._numInstructions,
+                target: place,
+            };
+            _guards ~= guard;
+        }
+        foreach (declared; _declarations.data) {
+            add(Guard.Kind.declared, declared.place, declared.code.first);
+            add(Guard.Kind.initialised, declared.place, declared.code.end);
+        }
+        _guards.data.sort!(
+            (a, b) => a.instruction < b.instruction,
+            SwapStrategy.stable,
+        );
     }
 
     // Dispatch tests no end of the code: the last instruction leaves it, and no

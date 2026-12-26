@@ -463,8 +463,8 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         return pointer;
     }
     // dmd takes the address of the elements of an array while it compiles, and
-    // not that of the variable.
-    const isArray = reading.elaboration.kindOf(value.type)
+    // not that of the variable. It does not do so for a `ref` parameter.
+    const isArray = value.isVariable && reading.elaboration.kindOf(value.type)
         == TypeTable.Kind.staticArray;
     guardAddressOf(reading, value.path, node);
     return addressAs(reading, isArray ? value.withoutName : value, type);

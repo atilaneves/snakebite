@@ -237,11 +237,18 @@ private struct Compilation {
         in Type type,
     ) {
         import snakebite.frontends.rules.layouts: canHoldAddress;
+        import std.algorithm.iteration: map;
+        import std.array: array;
 
         return GuardedFunction.Facts(
             guards,
             index.value,
             canHoldAddress(elaboration, type),
+            index.isNone
+                ? null
+                : elaboration.parametersOf(elaboration.functionAt(index))
+                    .map!(parameter => parameter.isRef)
+                    .array,
         );
     }
 

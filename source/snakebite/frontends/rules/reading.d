@@ -14,7 +14,7 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
-import snakebite.backends.bytecode.vm: NamedStorage;
+import snakebite.backends.bytecode.vm: AddressOf;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
@@ -447,19 +447,51 @@ package struct Reading(Lookup, Writer) {
     // Writes the address of the variable or the other storage that has `value`
     // to `destination`, for a program that names it.
     package void storeAddress(in Value value, in size_t destination) {
-        writer.loadAddress(destination, value.place, namedStorageOf(value));
+        const kind = addressKindOf(value);
+        writer.loadAddress(destination, value.place, kind);
+        if (Reading.hasCode && value.isVariable)
+            noteNamed(value.place);
     }
 
-    private NamedStorage namedStorageOf(in Value value) {
+    // The next instruction returns `value`, or its address, from a function
+    // that returns `ref`.
+    package void noteReturned(in Value value) {
+        import snakebite.backends.bytecode.guarded: Guard;
+
+        if (Reading.hasCode && addressKindOf(value) == AddressOf.reference)
+            writer.guardReference(addressOf(value.place));
+    }
+
+    // Notes that the program takes the variable at `place` by its name.
+    private void noteNamed(in size_t place) {
+        import snakebite.frontends.rules.meanings: LocalIndex;
+
+        foreach_reverse (i; firstOwn.value .. elaboration.locals.next.value) {
+            const local = elaboration.locals[LocalIndex(i)];
+            if (local.isRef || local.place != place)
+                continue;
+            // The call gives a parameter its value.
+            if (!local.declaration.isNull)
+                writer.noteNamed(place, local.declaration.get);
+            return;
+        }
+    }
+
+    private AddressOf addressKindOf(in Value value) {
         import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
 
-        if (!value.isVariable)
-            return NamedStorage.init;
-        const kind = elaboration.kindOf(value.type);
-        return NamedStorage(
-            factsOf(value.type).size,
-            kind.isAggregate || kind == TypeTable.Kind.staticArray,
-        );
+        if (value.isVariable) {
+            const kind = elaboration.kindOf(value.type);
+            const isObject =
+                kind.isAggregate || kind == TypeTable.Kind.staticArray;
+            return isObject ? AddressOf.aggregate : AddressOf.variable;
+        }
+        // Another value has an address of its own, or is a part.
+        if (CodeWriter.slotWithAddressOf(value.place).isNull)
+            return AddressOf.place;
+        if (value.path.isVariable)
+            return AddressOf.reference;
+        return value.path.isPointee ? AddressOf.pointee : AddressOf.place;
     }
 
     // The frame slot that holds the address of what is at `place`.

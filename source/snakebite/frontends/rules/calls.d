@@ -12,7 +12,7 @@ import snakebite.frontends.rules.layouts: canHoldAddress;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Access, Owner, Value;
+import snakebite.frontends.rules.value: Access, Owner, Path, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
@@ -513,6 +513,7 @@ private Value ofPlaceReturned(
     // `auto`: it gets the owner.
     auto value = Value.ofStorage(place, type);
     value.owner = isOfOwn ? Owner.unknown : Owner.other;
+    value.path = Path(Path.Kind.referent);
     return value;
 }
 
@@ -809,6 +810,7 @@ private Value passed(Reading)(
     // `auto`: it is the same variable.
     auto place = Value.ofPlace(reading.placeOf(argument.value), type);
     place.isVariable = argument.value.isVariable;
+    place.path = argument.value.path;
     return place;
 }
 

@@ -4,6 +4,7 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
@@ -825,6 +826,8 @@ package struct Local {
     package Nullable!ulong constant;
     // The expression that gives such a variable another value, or none.
     package NodeIndex initializer;
+    // The code that gives a variable its first value, or null for a parameter.
+    package Nullable!(CodeWriter.Part) declaration;
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;

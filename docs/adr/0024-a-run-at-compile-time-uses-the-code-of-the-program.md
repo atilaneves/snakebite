@@ -27,10 +27,12 @@ address into a variable is **by object**: dmd keeps the value in it.
 4. A compound assignment on integers gives the result that dmd gives at
    compile time, also where a program that runs gets a different result. The
    same source can thus have two results, as with dmd.
-5. A run stops, and does not guess, where an address alone does not show what
-   dmd does: a by-name pointer to a struct or to a static array of a call that
-   ended, a by-name pointer to a variable of a function that a later call runs
-   again, and a pointer into a static array parameter of a call that ended.
+5. In a run, a by-name pointer is not an address. It is the number of the
+   variable, with a mark that no address has. The run knows where the last call
+   that made the variable has it, as dmd does, and it refuses the use of a
+   variable that no call has. Each other pointer of a run is an address.
+6. The copy has the order of evaluation of dmd. In a few cases native code finds
+   a place after the code beside it ran, and dmd finds it before.
 
 ## Where a run stops for now
 
@@ -46,27 +48,33 @@ runs when the program does.
   in a program that runs.
 - An assignment to a full static array that has an address. dmd gives the
   variable new elements, and an older slice keeps the old ones.
-- A `ref` or a pointer to a variable of a call, in a later call of the same
-  function that is inside the first one. dmd refuses some of these programs
-  although they are valid.
+- The return of a slice with a by-name pointer in an element, when dmd refuses
+  that pointer in an array. An address does not say if the pointer is in an
+  array or in a slice of one.
+- A call that gives a `ref` parameter another parameter of the same function,
+  which gets its value in the same call. dmd takes that value away.
 - A comparison of `void*`. dmd says that a struct and its first field have two
   addresses.
-- An expression whose later part changes what an earlier part reads. Native
-  code can find a place after the code beside it ran, or a second time.
 
 ## Considered options
 
 - An interpreter with the memory model of dmd. It is a second implementation
   of each operation, it needs a tree that the fused frontend does not have,
   and its speed is that of dmd.
-- A mark in each pointer that says how the program took it. It makes the
-  layout of a pointer different from that of native code.
+- A mark in each pointer of a program and of a run. It makes the layout of a
+  pointer different from that of native code. The mark of decision 5 is only in
+  a run, and no pointer that is not null leaves a run.
+- An address for each by-name pointer, and a search for the variable that it is
+  in. dmd reads the variable of the last call, which can have another address,
+  so an address cannot give the result of dmd.
 - Give the storage back at the end of each call, and check each address when
   the run uses it. A new call can use the storage before the check, so a wrong
   address is not found.
 
 ## Consequences
 
-- A run needs memory for each call whose variables have an address, until it
-  ends. A run that needs more than the reserved address space stops.
+- A run needs memory for each call that has an address in a struct, a static
+  array or a temporary, until the run ends. A by-name pointer to another
+  variable needs none. A run that needs more than the reserved address space
+  stops.
 - A new kind of instruction must say what a run checks before it.

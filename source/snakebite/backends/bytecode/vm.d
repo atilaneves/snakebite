@@ -4771,45 +4771,25 @@ private const(Instruction)* runFrameAddress(Decoded)(
 }
 
 // What the address that `opFrameAddress` writes is of, for a run while the
-// program compiles: the address of a variable, taken by its name, or another
-// one. dmd has a rule of its own for the first (ADR 0022).
-package(snakebite) struct NamedStorage {
-    // The number of bytes of the variable, and a bit for one that is a `struct`
-    // or a static array. Zero for an address that is not of a whole variable.
-    private size_t _word;
+// program compiles. dmd has a rule of its own for a variable that the program
+// takes by its name (ADR 0024).
+package(snakebite) enum AddressOf : ubyte {
+    // A part of a variable, or other storage.
+    place,
+    // A full variable.
+    variable,
+    // As above, for a `struct` or a static array.
+    aggregate,
+    // All of what a `ref` parameter refers to.
+    reference,
+    // All of what another address refers to.
+    pointee,
+}
 
-    // The highest bits of an operand have a meaning for other handlers.
-    private enum aggregateBit = size_t(1) << 31;
-
-    package(snakebite) this(in size_t numBytes, in bool isAggregate)
-        @safe @nogc nothrow pure
-    {
-        _word = numBytes | (isAggregate ? aggregateBit : 0);
-    }
-
-    package static NamedStorage of(in Instruction instruction)
-        @safe @nogc nothrow pure
-    {
-        NamedStorage result;
-        result._word = instruction.sourceWidth;
-        return result;
-    }
-
-    package size_t word() const @safe @nogc nothrow pure {
-        return _word;
-    }
-
-    package bool isNone() const @safe @nogc nothrow pure {
-        return _word == 0;
-    }
-
-    package bool isAggregate() const @safe @nogc nothrow pure {
-        return (_word & aggregateBit) != 0;
-    }
-
-    package size_t numBytes() const @safe @nogc nothrow pure {
-        return _word & ~aggregateBit;
-    }
+package AddressOf addressKindOf(in Instruction instruction)
+    @safe @nogc nothrow pure
+{
+    return cast(AddressOf) instruction.sourceWidth;
 }
 
 // Reserves the `size_t` bytes held at `execution.source` and writes their

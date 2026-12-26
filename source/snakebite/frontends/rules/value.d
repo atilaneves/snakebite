@@ -182,6 +182,8 @@ package struct Path {
         variable,
         // `*p`, which can be implicit.
         pointee,
+        // The full value that a call or a `?:` gives a `ref` to.
+        referent,
         // `p.field`, where `p` is a pointer.
         fieldOfPointee,
         // `a[i]`.
@@ -203,7 +205,7 @@ package struct Path {
         if (!isIndexConstant)
             return Path(Kind.element);
         final switch (_kind) with (Kind) {
-            case other, pointee:
+            case other, pointee, referent:
                 return Path(element);
             case variable:
                 return Path(elementOfVariable);
@@ -217,6 +219,15 @@ package struct Path {
     // The path to a field of a struct that has this path.
     package Path toField() const @safe @nogc nothrow pure {
         return Path(_kind == Kind.pointee ? Kind.fieldOfPointee : Kind.other);
+    }
+
+    package bool isVariable() const @safe @nogc nothrow pure {
+        return _kind == Kind.variable;
+    }
+
+    // Whether it is all of what an address refers to.
+    package bool isPointee() const @safe @nogc nothrow pure {
+        return _kind == Kind.pointee || _kind == Kind.referent;
     }
 
     // Whether dmd refuses the address of what has this path (`SymOffExp`).
@@ -300,6 +311,7 @@ package(snakebite.frontends) struct Value {
         // Not `auto`, which is `const` here: it loses the name.
         Value value = this;
         value.isVariable = false;
+        value.path = Path.init;
         return value;
     }
 
