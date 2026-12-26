@@ -197,6 +197,7 @@ private void assignElements(Reading)(
     in Kept kept,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.layouts: innermost;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
@@ -212,7 +213,13 @@ private void assignElements(Reading)(
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
-        if (isWholeReference(reading, targetNode))
+        // An element that is an array becomes the one of the source in dmd. It
+        // copies structs.
+        const inner = innermost(elaboration.types, element);
+        const isOfArrays = elaboration.kindOf(element)
+                == TypeTable.Kind.staticArray
+            && !elaboration.kindOf(inner).isAggregate;
+        if (isOfArrays || isWholeReference(reading, targetNode))
             stopNext(reading, node, StoppedOperation.sharedArray);
         copyElements(reading, target.slice, from, node, kept);
     }
