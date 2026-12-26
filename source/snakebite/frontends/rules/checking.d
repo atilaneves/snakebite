@@ -95,10 +95,9 @@ package Meaning convertedMeaning(Lookup)(
             type,
             node,
         );
-    if (meaning.isRuntime || meaning.isFunction)
-        stopAtRuntime(scope_, node);
+    stopAtFunction(elaboration, scope_, meaning, node);
     if (!meaning.isValue)
-        return noValue(elaboration, scope_, meaning, node);
+        return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)
         return meaning;
     if (type.isAny(BasicType.void_))
@@ -120,25 +119,6 @@ package Meaning convertedMeaning(Lookup)(
             "a conversion of a value to this type at compile time",
         );
     return ofValue(elaboration, value);
-}
-
-
-// The value of the expression at `node`, which means `meaning`: a function with
-// no `()` gives one, and everything else that is no value gives none.
-package Meaning noValue(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in Meaning meaning,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.calls: isFunctionTemplate;
-    import snakebite.frontends.rules.compiletime: valueOfFunction;
-
-    const isFunction = meaning.isFunction
-        || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
-    if (isFunction)
-        scope_.notImplemented(node, valueOfFunction);
-    return Meaning.invalid;
 }
 
 
@@ -187,6 +167,38 @@ package Meaning ofLocal(Lookup)(
     if (local.constant.isNull)
         stopAtRuntime(scope_, node);
     return elaboration.ofValue(TypedValue(local.type, local.constant.get));
+}
+
+
+// Stops when `meaning`, which is what the expression at `node` means where D
+// needs a value, is a function, which D calls, or what a function gives.
+pragma(inline, true)
+package void stopAtFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: valueOfFunction;
+
+    if (meaning.isValue)
+        return;
+    if (isGiven(elaboration, meaning))
+        scope_.notImplemented(node, valueOfFunction);
+}
+
+
+// Whether a function gives the value of an expression that means `meaning`.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private bool isGiven(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
+
+    return meaning.isRuntime || meaning.isFunction
+        || isFunctionSymbol(elaboration, meaning);
 }
 
 
@@ -295,6 +307,23 @@ private void stopAtOperandOf(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// The function that the expression at `node` names with no call of it: see
+// `uncalledMember`.
+package Meaning uncalledMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isMember, uncalledMember;
+
+    if (!isMember(scope_, node))
+        return Meaning.unset;
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    return uncalledMember(reading, node);
+}
+
+
 // What the rules for expressions know of `meaning`, which is what `node`
 // means. It has no value when the meaning is not one.
 package Value knownValue(Lookup)(
@@ -307,12 +336,13 @@ package Value knownValue(Lookup)(
 
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
-    if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+    if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
+            || meaning.isField)
         stopAtRuntime(scope_, node);
     if (meaning.isField)
         scope_.notImplemented(node, fieldAlone);
     if (!meaning.isValue) {
-        noValue(elaboration, scope_, meaning, node);
+        stopAtFunction(elaboration, scope_, meaning, node);
         if (meaning.isValid && !meaning.isType)
             elaboration.loneTemplate = node;
         return Value.init;

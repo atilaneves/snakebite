@@ -7,8 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typeconversions:
     conversionOf, isArithmetic, Match;
-import snakebite.frontends.rules.typetable: combined, isAggregate, Type,
-    TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;

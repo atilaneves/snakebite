@@ -64,27 +64,32 @@ private bool checkFunctions(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.functions: readNow;
-    import snakebite.frontends.rules.meanings: Symbol;
-    import snakebite.frontends.rules.plainfunctions: isRepeated;
-    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.rules.names: moduleMeaning;
+    import snakebite.frontends.rules.requests: demandPlain;
 
     foreach (i; 0 .. scope_.numTemplates) {
         const template_ = TemplateIndex(i);
         const record = scope_.template_(template_);
         if (record.form != Template.Form.function_ || !record.outer.isNone)
             continue;
-        const set = Symbol(scope_.module_, template_, scope_.instance);
-        const meaning = plainFunction(
+        const symbol = moduleMeaning(
             elaboration,
             scope_,
-            record.calledWith,
-            set,
-            template_,
+            record.name,
+            record.nameNode,
         );
-        if (!meaning.isValid
-                || isRepeated(elaboration, scope_, set, meaning.function_))
+        if (!symbol.isValid)
             return false;
-        if (!record.block.isNone && !readNow(elaboration, meaning.function_))
+        // An alias of the same name can be the one that is chosen.
+        if (!symbol.isSymbol)
+            scope_.notImplemented(
+                record.nameNode,
+                "an alias and a function with one name",
+            );
+        const function_ = demandPlain(elaboration, scope_, symbol, template_);
+        if (!function_.isValid)
+            return false;
+        if (!record.block.isNone && !readNow(elaboration, function_.function_))
             return false;
         // dmd reads what the body asks for before the next function: what asks
         // for an instance first counts for the limit of `Nesting`.
@@ -239,14 +244,14 @@ private bool isValidNow(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, missing, variable, uninitialized,
-                compound, expression, if_, while_, do_, for_, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, is_, traits, enumMember,
-                field, templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                functionLiteral, foreachForm, namedArgument, with_, missing,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, return_, comma, assign, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
+                enumMember, field, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

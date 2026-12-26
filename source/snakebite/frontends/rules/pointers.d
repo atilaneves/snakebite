@@ -269,6 +269,12 @@ private Value otherAsCondition(Reading)(
         reading.notImplemented(node, "a condition of this type");
     if (value.isConstant)
         return value.asWord;
+    // dmd can test the slice after it destroys the values.
+    if (reading.hasTemporaries)
+        reading.notImplemented(
+            node,
+            "a slice as a condition with values to destroy",
+        );
     Value wordAt(in size_t offset) {
         return Value.ofPlace(
             CodeWriter.placeAfter(reading.placeOf(value), offset),

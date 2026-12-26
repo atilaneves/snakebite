@@ -20,6 +20,14 @@ import std.algorithm.comparison: min;
 import std.typecons: nullable, Nullable;
 
 
+// Whether the first argument of a call is the value that a member of a struct
+// is called on.
+package enum HasReceiver : bool {
+    no,
+    yes,
+}
+
+
 // Arguments that the elaboration holds.
 package struct Arguments {
     // The first one of those that are held.
@@ -28,6 +36,9 @@ package struct Arguments {
     // How many arguments the call has that follows them, or null when none
     // does. The elaboration holds one more item before those arguments.
     package Nullable!uint numCalled;
+    // Whether the value that a member of a struct is called on is before the
+    // arguments of the call. `numCalled` does not count it.
+    package HasReceiver hasReceiver;
     // The bit `i` says that the argument `i` is of `Argument.Kind.any`, and in
     // the other mask of `Argument.Kind.specialised`. Only the comparison of two
     // templates has such arguments, and it stops when there are more
@@ -40,7 +51,16 @@ package struct Arguments {
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        return elaboration.heldFrom(first)[numArguments + 1 + index];
+        return elaboration
+            .heldFrom(first)[numArguments + 1 + hasReceiver + index];
+    }
+
+    private Meaning receiver(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+    ) const
+    in (hasReceiver)
+    {
+        return elaboration.heldFrom(first)[numArguments + 1];
     }
 
     private enum maxNumAny = CHAR_BIT * _any.sizeof;
@@ -84,6 +104,34 @@ private struct Matches {
     private bool isNone() const {
         return ofTemplate == Match.none;
     }
+
+    // Whether the value of an argument says if the function matches.
+    private bool isPossible() const {
+        return ofPattern == Match.possible || ofCall == Match.possible;
+    }
+
+    // The best match that something can have which matches as well as this or as
+    // `other`, which is possible: a value that fits has a conversion.
+    private Matches orBetter(in Matches other) const {
+        import std.algorithm.comparison: max;
+
+        const pattern = other.ofPattern == Match.possible
+            ? Match.converts
+            : other.ofPattern;
+        if (other.ofTemplate != ofTemplate)
+            return other.ofTemplate < ofTemplate
+                ? this
+                : Matches(other.ofTemplate, pattern);
+        return Matches(ofTemplate, max(ofPattern, pattern));
+    }
+
+    // Whether the arguments say that this is better than `other`, whatever the
+    // types of the functions then are.
+    private bool isBetterThan(in Matches other) const {
+        return ofTemplate == other.ofTemplate
+            ? ofPattern > other.ofPattern
+            : ofTemplate > other.ofTemplate;
+    }
 }
 
 
@@ -96,8 +144,10 @@ package InstanceIndex choose(Lookup)(
     in Origin origin,
 ) {
     import snakebite.frontends.rules.compiletime: valueOfFunction;
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
     import snakebite.frontends.rules.nesting: originAround;
-    import snakebite.frontends.rules.plainfunctions: checkNoTemplate;
+    import snakebite.frontends.rules.plainfunctions:
+        checkNoTemplate, isInProgress;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
@@ -108,13 +158,38 @@ package InstanceIndex choose(Lookup)(
     bool isAmbiguous;
     // A value parameter that gets the value of a function: see `calledFor`.
     NodeIndex called;
+    // A function that matches only if the value of an argument fits, or none,
+    // and how well such functions can match.
+    TemplateIndex possible;
+    // `auto`: each of them can make it better.
+    auto possibleMatch = Matches.none;
+    // Whether the first function that is no template is a `@property`.
+    Nullable!bool isProperty;
+    const isOnly = set.isAlone || elaboration.hasOneTemplate(set);
+    const hasOthers = isOnly ? HasOthers.no : HasOthers.yes;
     foreach (template_; elaboration.overloadsOf(set)) {
-        const form = module_.template_(template_).form;
-        const isPlain = form == Template.Form.function_;
-        // A function that is no template takes no arguments of a template.
-        if (isPlain && !set.isAlone) {
-            checkNoTemplate(elaboration, module_, symbol);
-            return InstanceIndex.init;
+        const record = &module_.template_(template_);
+        const isPlain = record.form == Template.Form.function_;
+        if (isPlain) {
+            // A function that is no template takes no arguments of a template.
+            if (arguments.numCalled.isNull && !set.isAlone) {
+                checkNoTemplate(elaboration, module_, symbol);
+                return InstanceIndex.init;
+            }
+            // D permits no overloads of which only some are a `@property`.
+            if (isProperty.isNull)
+                isProperty = record.attributes.isProperty;
+            if (isProperty.get != record.attributes.isProperty)
+                return InstanceIndex.init;
+            // dmd refuses some of these (`functionResolve` in
+            // `templatesem.d`).
+            const canBeInProgress =
+                hasOthers && elaboration.numFunctionsRead != 0;
+            if (canBeInProgress && isInProgress(elaboration, set, template_))
+                module_.notImplementedAt(
+                    module_.positionOf(record.calledWith),
+                    orderOfAnalysis,
+                );
         }
         const instance = newInstance(
             elaboration,
@@ -129,7 +204,7 @@ package InstanceIndex choose(Lookup)(
             called = calledHere;
             continue;
         }
-        if (form == Template.Form.functionTemplate)
+        if (record.form == Template.Form.functionTemplate)
             elaboration.setOrigin(instance, origin.whileMatched);
         const match = matched(
             elaboration,
@@ -137,6 +212,7 @@ package InstanceIndex choose(Lookup)(
             arguments,
             origin,
             WithConstraint.yes,
+            hasOthers,
         );
         // An error in the constraint of one template is an error of the
         // program, also when another template matches.
@@ -144,38 +220,56 @@ package InstanceIndex choose(Lookup)(
             return InstanceIndex.init;
         if (match.get.isNone)
             continue;
+        if (match.get.isPossible) {
+            possible = template_;
+            possibleMatch = possibleMatch.orBetter(match.get);
+            continue;
+        }
+        const old = best.isNone
+            ? TemplateIndex.init
+            : elaboration.instance(best).template_;
+        const isOldPlain = !best.isNone
+            && module_.template_(old).form == Template.Form.function_;
+        if (!best.isNone && isPlain != isOldPlain)
+            module_.notImplementedAt(
+                module_.positionOf(record.calledWith),
+                twoMatches,
+            );
         // Not `auto`, which is `const` here: each step can change it.
         int order = match.get.ofTemplate - bestMatch.ofTemplate;
         if (order == 0)
             order = match.get.ofPattern - bestMatch.ofPattern;
-        if (order == 0) {
-            const old = elaboration.instance(best).template_;
+        if (order == 0 && !isPlain)
             order = asSpecial(elaboration, symbol, module_, template_, old)
                 - asSpecial(elaboration, symbol, module_, old, template_);
-        }
-        const areFunctions =
-            order == 0 && module_.template_(template_).isFunction;
+        const areFunctions = order == 0 && record.isFunction;
         if (areFunctions) {
             order = match.get.ofCall - bestMatch.ofCall;
-            if (order == 0 && !isAmbiguous && !arguments.numCalled.isNull)
+            if (order == 0 && !arguments.numCalled.isNull)
                 order =
                     orderOfFunctions(elaboration, instance, best, arguments);
-            if (order == 0)
+            if (order == 0 && !isPlain)
                 module_.notImplementedAt(
-                    module_.positionOf(
-                        module_.template_(template_).calledWith,
-                    ),
+                    module_.positionOf(record.calledWith),
                     twoMatches,
                 );
         }
-        isAmbiguous = order == 0;
-        if (order <= 0)
+        if (order <= 0) {
+            // dmd keeps the ambiguity of two functions before a worse one.
+            isAmbiguous = order == 0 || (isPlain && isAmbiguous);
             continue;
+        }
+        isAmbiguous = false;
         best = instance;
         bestMatch = match.get;
     }
     if (!called.isNone && bestMatch.ofTemplate <= Match.converts)
         module_.notImplemented(called, valueOfFunction);
+    if (!possible.isNone && !bestMatch.isBetterThan(possibleMatch))
+        module_.notImplementedAt(
+            module_.positionOf(module_.template_(possible).calledWith),
+            dependsOnValue,
+        );
     return isAmbiguous || bestMatch.ofCall == Match.none
         ? InstanceIndex.init
         : best;
@@ -222,7 +316,11 @@ private NodeIndex calledFor(Lookup)(
 }
 
 
-package enum twoMatches = "the choice between two functions that both match";
+private enum dependsOnValue =
+    "the choice of a function that depends on a conversion";
+
+
+private enum twoMatches = "the choice between two functions that both match";
 
 
 // Says which of the functions `function_` and `other`, which match the call as
@@ -249,12 +347,29 @@ private Match asSpecialFunction(Lookup)(
 ) {
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.constructors: isConstructor;
+    import snakebite.frontends.rules.typeconversions:
+        canQualify, conversionOf;
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const from = elaboration.scopeOf(function_);
     const to = elaboration.scopeOf(other);
+    const index = elaboration.instance(function_).template_;
+    const own = &from.template_(index);
+    const taker = &to.template_(elaboration.instance(other).template_);
+    if (!own.thisSlot.isNone && !taker.thisSlot.isNone) {
+        const ownThis = own.attributes.qualifiers;
+        const otherThis = taker.attributes.qualifiers;
+        // A constructor gives its `this`, and another function takes it.
+        // D does not take `inout` for another qualifier here.
+        const converts = isConstructor(from, index)
+            ? canQualify(otherThis, ownThis)
+            : canQualify(ownThis, otherThis);
+        if (!converts)
+            return Match.none;
+    }
     // `auto`: a loop goes over it.
-    auto given = from.calledWith(elaboration.instance(function_).template_);
+    auto given = from.calledWith(index);
     // `auto`: each parameter can make it worse.
     auto result = Match.exact;
     uint numDone;
@@ -268,16 +383,17 @@ private Match asSpecialFunction(Lookup)(
         const hasAddress = number < arguments.numCalled.get
             && arguments.calledAt(elaboration, number).hasAddress;
         const isRef = to.node(node).passedAs.isRefFor(hasAddress);
+        // The argument of a parameter that takes a value has no address.
         if (isRef && !from.node(argument).passedAs.isRefFor(hasAddress))
             return Match.none;
-        const type =
-            typeAt(elaboration, from, from.parts!ParameterParts(argument).type);
-        const match = matchOf(
-            elaboration,
-            type.get,
-            typeAt(elaboration, to, parts.type).get,
-            isRef,
-        );
+        const ownType = from.parts!ParameterParts(argument).type;
+        const givenType = typeAt(elaboration, from, ownType).get;
+        const type = typeAt(elaboration, to, parts.type).get;
+        // D has no value here, so only the types count.
+        const isOfType = !isRef && !elaboration.hasInout(type);
+        const match = isOfType
+            ? Nullable!Match(conversionOf(elaboration, givenType, type))
+            : matchOf(elaboration, givenType, type, isRef);
         if (match.isNull)
             to.notImplemented(
                 node,
@@ -288,6 +404,13 @@ private Match asSpecialFunction(Lookup)(
             return result;
     }
     return given.empty ? result : Match.none;
+}
+
+
+// Whether the source gives a choice between more than one template.
+private enum HasOthers : bool {
+    no,
+    yes,
 }
 
 
@@ -327,6 +450,7 @@ private Nullable!Matches matched(Lookup)(
     in Arguments arguments,
     in Origin origin,
     in WithConstraint withConstraint,
+    in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
     import snakebite.frontends.rules.compiletime: staticCondition;
@@ -382,12 +506,20 @@ private Nullable!Matches matched(Lookup)(
     }
 
     const truncated = elaboration.startLocals;
-    // The arguments of a call are not for the choice of a plain function.
+    // A function that is no template and that nothing calls has no choice.
+    const isCalled = template_.form == Template.Form.functionTemplate
+        || (template_.isFunction && !arguments.numCalled.isNull);
     // `auto`: a call can make it worse.
     auto all = Matches(result);
-    if (withConstraint && template_.form == Template.Form.functionTemplate) {
-        const match =
-            matchedCall(elaboration, parameters, index, arguments, origin);
+    if (withConstraint && isCalled) {
+        const match = matchedCall(
+            elaboration,
+            parameters,
+            index,
+            arguments,
+            origin,
+            hasOthers,
+        );
         if (match.isNull || match.get.isNone)
             return match;
         all = match.get;
@@ -412,6 +544,7 @@ private Nullable!Matches matchedCall(Lookup)(
     in TemplateIndex index,
     in Arguments arguments,
     in Origin origin,
+    in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: deducedMatch, defaultMatch;
     import snakebite.frontends.rules.calls: matchOf;
@@ -426,19 +559,23 @@ private Nullable!Matches matchedCall(Lookup)(
     const template_ = scope_.template_(index);
     // `auto`: each argument can make it worse.
     auto result = Matches.init;
-    const symbol = elaboration.instance(scope_.instance).symbol;
-    // The set of a name has its first template.
-    const isOneOfMore = !template_.nextOverload.isNone
-        || elaboration.symbolOf(symbol).template_ != index;
     // Whether a parameter of the function gets its default argument.
     bool hasDefault;
-    // Whether dmd reads the types of the parameters to choose the function, and
-    // not when it reads the instance.
-    bool isDeduced = isOneOfMore || template_.isVariadic;
+    // Whether dmd reads the types of the parameters before it reads the
+    // instance: to choose the function, or because it is no template.
+    bool isDeduced = hasOthers || template_.isVariadic
+        || template_.form == Template.Form.function_;
     const firstDeduced =
         MemberSlot(min(arguments.numArguments, template_.numParameters));
     // Whether a parameter of the template gets no argument in the source.
     const hasOpen = firstDeduced.value < template_.numParameters;
+    if (!template_.thisSlot.isNone) {
+        const match = matchedThis(elaboration, scope_, index, arguments);
+        if (match == Match.none)
+            return Matches.none.nullable;
+        result.ofPattern = match;
+        result.ofCall = match;
+    }
     if (!arguments.numCalled.isNull) {
         const numCalled = arguments.numCalled.get;
         uint numDone;
@@ -525,7 +662,7 @@ private Nullable!Matches matchedCall(Lookup)(
             // takes no type.
             Match match = Match.converts;
             const isCompared = use.kind == ParameterUse.Kind.alias_
-                || (isOneOfMore && use.kind == ParameterUse.Kind.value);
+                || (hasOthers && use.kind == ParameterUse.Kind.value);
             if (isCompared)
                 match = deducedMatch(elaboration, parameters, node).get;
             if (match == Match.none)
@@ -566,7 +703,7 @@ private Nullable!Matches matchedCall(Lookup)(
             // template means (`doHeaderInstantiation`). An error in one is an
             // error of the call, also when another function matches. With no
             // call, dmd reads them only for the function that it chooses.
-            if (isOneOfMore && arguments.numCalled.isNull)
+            if (hasOthers && arguments.numCalled.isNull)
                 scope_.notImplemented(
                     node,
                     "the choice of a function with a type that is not valid",
@@ -587,29 +724,63 @@ private Nullable!Matches matchedCall(Lookup)(
         );
         // With one function, a conversion with no answer is an error of the
         // call and not of the choice.
-        if (isGiven && isOneOfMore) {
+        if (isGiven && hasOthers) {
             const match = matchOf(
                 elaboration,
                 arguments.calledAt(elaboration, number).runtimeType,
                 type.get,
                 isRef,
             );
-            if (match.isNull)
+            if (match.isNull && isRef)
                 scope_.notImplemented(
                     node,
-                    "the choice of a function that depends on a conversion",
+                    dependsOnValue,
                 );
-            result.ofCall = min(result.ofCall, match.get);
+            const known = match.get(Match.possible);
+            result.ofCall = min(result.ofCall, known);
             if (!parameters.areInFrom(firstDeduced, parts.type)) {
-                if (match.get == Match.none)
+                if (known == Match.none)
                     return Matches.none.nullable;
-                result.ofPattern = min(result.ofPattern, match.get);
+                result.ofPattern = min(result.ofPattern, known);
             }
         }
-        const local = elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
-        elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
+        const local = Local(type.get, /*place*/ 0, isRef);
+        elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
     }
     return result.nullable;
+}
+
+
+// How well the value that the member `index` of a struct is called on matches
+// its `this`, which becomes a local.
+private Match matchedThis(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex index,
+    in Arguments arguments,
+) {
+    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.constructors: isConstructor;
+    import snakebite.frontends.rules.functions: declareThis, typeOfThis;
+
+    const template_ = &scope_.template_(index);
+    const type = typeOfThis(elaboration, scope_.instance);
+    declareThis(elaboration, scope_, template_.thisSlot);
+    if (!arguments.hasReceiver)
+        return Match.exact;
+    const receiver = arguments.receiver(elaboration).runtimeType;
+    // A constructor gives the value its type, and another function takes a
+    // value.
+    const isGiven = isConstructor(scope_, index);
+    const from = isGiven ? type : receiver;
+    const to = isGiven ? receiver : type;
+    const match = matchOf(elaboration, from, to, /*isRef*/ true);
+    if (match.isNull)
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a member function whose qualifier needs a conversion",
+        );
+    return isGiven && match.get != Match.none ? Match.exact : match.get;
 }
 
 
@@ -629,9 +800,12 @@ private Nullable!Matches matchedBefore(Lookup)(
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const scope_ = parameters.scope_;
-    const firstDeduced = MemberSlot(
-        min(arguments.numArguments, scope_.template_(index).numParameters),
-    );
+    const template_ = &scope_.template_(index);
+    // D reads the types of a function that is no template with its module.
+    if (template_.form == Template.Form.function_)
+        return Nullable!Matches.init;
+    const firstDeduced =
+        MemberSlot(min(arguments.numArguments, template_.numParameters));
     const numGiven = min(numRead, arguments.numCalled.get(0));
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
@@ -654,7 +828,7 @@ private Nullable!Matches matchedBefore(Lookup)(
         if (match.isNull)
             scope_.notImplemented(
                 node,
-                "the choice of a function that depends on a conversion",
+                dependsOnValue,
             );
         if (match.get == Match.none)
             return Matches.none.nullable;
@@ -797,8 +971,14 @@ private Match asSpecial(Lookup)(
 
     checkDefaults(scope_, other, arguments.numArguments);
     const taker = newInstance(elaboration, symbol, set, scope_, other, none);
-    const match =
-        matched(elaboration, taker, arguments, none, WithConstraint.no);
+    const match = matched(
+        elaboration,
+        taker,
+        arguments,
+        none,
+        WithConstraint.no,
+        HasOthers.yes,
+    );
     if (match.isNull)
         scope_.notImplementedAt(
             scope_.positionOf(scope_.template_(other).parameters),
@@ -951,7 +1131,8 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     arrayLiteral, typeof_, vector, is_, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_:
+                    staticForeach, staticAssert, assert_, with_,
+                    namedArgument:
                 return false;
         }
     return true;

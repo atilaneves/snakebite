@@ -220,6 +220,9 @@ package(snakebite.frontends) struct Value {
     // can take it. This is the value of a literal with more than one part: D
     // folds the constants of one.
     package bool isNew;
+    // Whether the value is new and the one of a literal of a struct, with each
+    // field in the text: dmd takes a field of it for that text.
+    package bool isLiteral;
     // The values that an integer can have, or the lengths that a slice can
     // have.
     package Range range;
@@ -228,6 +231,8 @@ package(snakebite.frontends) struct Value {
     // Whether this is the value of a `?:`. D casts each arm of it alone.
     package bool isChoice;
     package Assignment assignment;
+    // Whether a call that returns `ref` gave the place of the value.
+    package bool isOfCall;
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
 
@@ -306,6 +311,8 @@ package(snakebite.frontends) struct Value {
         return ofPlace(place, Type(type));
     }
 
+    // It is made for most operands, so there is no call for it.
+    pragma(inline, true)
     package static Value ofPlace(in size_t place, in Type type) {
         Value value;
         value._payload = place;
@@ -324,6 +331,8 @@ package(snakebite.frontends) struct Value {
     }
 
     // The value of a variable or of an element, whose storage is at `place`.
+    // As `ofPlace`, there is no call for it.
+    pragma(inline, true)
     package static Value ofStorage(in size_t place, in Type type) {
         // `auto`: it gets the storage.
         auto value = ofPlace(place, type);
@@ -342,6 +351,8 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // Each value asks it, so there is no call for it.
+    pragma(inline, true)
     private static Range rangeOf(in Type type) {
         return type.isBasic && type.basic.isOfFunctions
             ? Range.of(type.basic)
@@ -364,6 +375,8 @@ package(snakebite.frontends) struct Value {
         value.isShared = false;
         value.access = Access.direct;
         value.isNew = false;
+        value.isLiteral = false;
+        value.isOfCall = false;
         value.dropAddress;
         value.owner = Owner.other;
         return value;
@@ -465,6 +478,16 @@ package(snakebite.frontends) struct Value {
         if (!isResult)
             internalFailure("this value has a place");
         return _payload;
+    }
+
+    // Whether this value is where `other` is, or is the same constant.
+    package bool hasPlaceOf(in Value other) const {
+        return _location == other._location && _payload == other._payload;
+    }
+
+    // Whether the storage of the value is at `place`.
+    package bool isAt(in size_t place) const {
+        return _location == Location.stored && _payload == place;
     }
 
     // The storage operand of an instruction for the value.

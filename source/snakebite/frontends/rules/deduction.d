@@ -77,14 +77,14 @@ package struct Parameters {
                     functionLiteral, compound, expression, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
-                    arrayLiteral, is_, traits:
+                    arrayLiteral, is_, traits, namedArgument:
                 return false;
             // The deduction stops at the ones that it does not know.
             case slot, basicType, name, moduleScope, dot, typeof_, parameter,
                     absent, break_, continue_, plainName, obsoleteType,
                     typeKeyword, templateRecord, importedName, foreachForm,
                     missing, variable, uninitialized, if_, while_, do_, for_,
-                    return_, alias_, enumConstant, enumType, enumMember,
+                    with_, return_, alias_, enumConstant, enumType, enumMember,
                     aggregate, field, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert,
                     assert_:
@@ -396,11 +396,11 @@ private Match deduced(Lookup)(
                 templateRecord, importedName, functionLiteral, foreachForm,
                 missing, variable, uninitialized, compound, expression, if_,
                 while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
+                call, addressOf, dereference, arrayLiteral, is_, traits, alias_,
+                namedArgument, enumConstant, enumType, enumMember, aggregate,
+                field, template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");

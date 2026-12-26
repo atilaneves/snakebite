@@ -159,7 +159,7 @@ package Nesting nestingOfBody(Lookup)(
     const instance = elaboration.functionAt(index).instance;
     if (elaboration.templateOf(instance).form == Template.Form.functionTemplate)
         return ofFunctionsIn(elaboration.originOf(instance));
-    const outer = elaboration.instance(instance).outer;
+    const outer = outsideStructs(elaboration, instance);
     const isInFunction =
         !outer.isNone && elaboration.templateOf(outer).isFunction;
     // dmd reads one that it infers nothing for after all the declarations.
@@ -178,6 +178,20 @@ package Nesting nestingOfBody(Lookup)(
     // dmd reads it after the functions of the first instance of the chain.
     const first = elaboration.originOf(owner._first);
     return first._isInCode ? first._nesting : Nesting.init;
+}
+
+
+// The instance that `instance` is in, or none. The scope of the members of a
+// struct is no instance for dmd.
+private InstanceIndex outsideStructs(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes to the outside.
+    InstanceIndex outer = elaboration.instance(instance).outer;
+    while (!outer.isNone && elaboration.templateOf(outer).hasMembers)
+        outer = elaboration.instance(outer).outer;
+    return outer;
 }
 
 

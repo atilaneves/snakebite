@@ -1,0 +1,375 @@
+module snakebite.frontends.rules.returns;
+
+
+// What a function returns, and where it makes that value. The caller gives
+// storage for a value that does not go into registers, and D makes some values
+// there: the variable that each `return` returns (`checkNRVO` in `funcsem.d` of
+// dmd), and the value of some expressions (`visitReturn` in `s2ir.d`).
+private:
+
+
+import snakebite.frontends.rules.lifetimes:
+    construct, endExpression, isCopied, isDestroyed, leave, resultAtEnd;
+import snakebite.frontends.rules.reading: Wanted;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.value: Owner, Value;
+import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType, Node, SlotUse;
+import snakebite.language.traversal.expressionend: FullExpressionEnd;
+import std.typecons: Flag;
+
+
+// Whether a constructor makes a value.
+package alias IsConstructed = Flag!"IsConstructed";
+
+
+// Whether a function returns a value of `type` in storage that the caller gives
+// it, and not in registers. This is `isReturnOnStack` in `target.d` of dmd, for
+// the types that the rules for functions have.
+package bool isReturnedInMemory(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.contexts: hasContext;
+    import snakebite.frontends.rules.layouts: isOfFunctions;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
+    // The System V ABI has two registers for a result.
+    enum maxSizeInRegisters = 2 * size_t.sizeof;
+
+    if (type.isBasic)
+        return false;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = elaboration.kindOf(type);
+    if (!kind.isAggregate && kind != TypeTable.Kind.staticArray)
+        return false;
+    return isOfFunctions(*elaboration, type)
+        && (reading.factsOf(type).size > maxSizeInRegisters
+            || hasLifetime(reading, type) || hasContext(reading, type));
+}
+
+
+// The place of a new value of `type` that goes where `wanted` says. dmd gives
+// the value of a constructor a temporary when it becomes a part of another one,
+// or when the function returns it and it has a destructor.
+package size_t placeForNew(Reading)(
+    ref Reading reading,
+    in Wanted wanted,
+    in Type type,
+    in IsConstructed isConstructed,
+) {
+    final switch (wanted.taker) with (Wanted.Taker) {
+        case unknown, variable:
+            break;
+        case field:
+            return wanted.place;
+        case part:
+            if (!isConstructed)
+                return wanted.place;
+            break;
+        case returnedVariable:
+            if (isReturnedInMemory(reading, type))
+                return reading.returnPlace;
+            break;
+        case caller: {
+            const hasTemporary = isConstructed && isDestroyed(reading, type);
+            if (!hasTemporary && isReturnedInMemory(reading, type))
+                return reading.returnPlace;
+            break;
+        }
+    }
+    return reading.reserveVariable(reading.factsOf(type));
+}
+
+
+// `value` after a function that returns it in memory made it at `place`, the
+// place of a variable or of a field of `this`. The caller stores each other
+// value.
+package Value builtAt(Reading)(
+    ref Reading reading,
+    in Value value,
+    in size_t place,
+) {
+    static if (Reading.hasCode)
+        if (value.isResult && isReturnedInMemory(reading, value.type)) {
+            // Nothing calls a constructor with a `this` that is null.
+            reading.placeResultThere(value.instruction, place);
+            return reading.movedTo(value, place);
+        }
+    return value;
+}
+
+
+// What the `return` statements of a function return.
+package struct Returns {
+    // The variable that the first one returns, or none.
+    private MemberSlot _slot;
+    private bool _hasReturn;
+    private bool _hasOther;
+    // Whether a `static if` can drop one of them.
+    private bool _isInStaticIf;
+
+    private void add(in MemberSlot slot, in bool canBeDropped)
+        @safe @nogc nothrow pure
+    {
+        if (!_hasReturn)
+            _slot = slot;
+        _hasOther = _hasOther || slot.isNone || slot != _slot;
+        _hasReturn = true;
+        _isInStaticIf = _isInStaticIf || canBeDropped;
+    }
+
+    private bool isOnly(in MemberSlot slot) const @safe @nogc nothrow pure {
+        return _hasReturn && !_hasOther && slot == _slot;
+    }
+}
+
+
+// Whether each `return` of the function returns the variable of the slot
+// `slot`, and the caller can give the storage for it. D then makes the variable
+// there: nothing copies it, and the function does not destroy it. `node` is of
+// the variable.
+package bool isReturnedVariable(Reading)(
+    ref Reading reading,
+    in MemberSlot slot,
+    in NodeIndex node,
+) {
+    const returned = reading.findings.returnType;
+    if (reading.body_.isNone || reading.returnsPlace || (!returned.isNull
+            && !isReturnedInMemory(reading, returned.get)))
+        return false;
+    if (reading.returns.isNull) {
+        Returns found;
+        readReturns(reading, reading.body_, /*canBeDropped*/ false, found);
+        reading.returns = found;
+    }
+    const returns = reading.returns.get;
+    if (returns._isInStaticIf && returns._hasOther)
+        reading.notImplemented(
+            node,
+            "a struct in a function with a `return` in a `static if`",
+        );
+    return returns.isOnly(slot);
+}
+
+
+// Adds the `return` statements in the statement at `node` to `returns`. A
+// `static if` can drop some of them: `canBeDropped`.
+private void readReturns(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in bool canBeDropped,
+    ref Returns returns,
+) {
+    import snakebite.failure.report: internalFailure;
+    import std.conv: text;
+
+    const kind = reading.node(node).kind;
+    final switch (kind) with (Node.Kind) {
+        case return_: {
+            const operand = reading.node(reading.firstChild(node));
+            const isOwn = operand.kind == slot && operand.slotUse.depth == 0;
+            returns.add(
+                isOwn ? operand.slotUse.slot : MemberSlot.init,
+                canBeDropped,
+            );
+            break;
+        }
+        case compound, if_, while_, do_, for_, with_, staticIf:
+            foreach (child; reading.children(node))
+                readReturns(
+                    reading,
+                    child,
+                    canBeDropped || kind == staticIf,
+                    returns,
+                );
+            break;
+        // Nothing of these is a statement with another one in it.
+        case missing, absent, break_, continue_, variable, uninitialized,
+                assert_, alias_, enumConstant, enumType, importedName,
+                template_, aggregate, staticAssert, staticForeach, foreachForm:
+        case Node.Kind.expression:
+        // The condition of a statement.
+        case integer, boolean, name, slot, comma, assign, conditional, andAnd,
+                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
+                null_, otherLiteral, string_, dollar, functionLiteral,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
+                qualified, pointer, typeof_, vector:
+            break;
+        case parameter, plainName, typeKeyword, templateRecord, enumMember,
+                field, templateParameter, aliasAssign, namedArgument:
+            internalFailure(text(kind, " is not in a statement"));
+    }
+}
+
+
+package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.discards: discarded;
+    import snakebite.frontends.rules.expressions:
+        anyOperand, converted, expression;
+    import snakebite.frontends.rules.functions: checkType;
+    import snakebite.frontends.rules.lifetimes: beginExpression;
+
+    beginExpression(reading);
+    const operand = reading.firstChild(node);
+    const isAbsent = reading.isAbsent(operand);
+    // `auto`: the first `return` of a function can give the type.
+    auto returned = reading.findings.returnType;
+    const isInferred = returned.isNull || reading.infersType;
+    const isVoid = !returned.isNull && returned.get.isAny(BasicType.void_);
+    if (isAbsent) {
+        if (!returned.isNull && !isVoid)
+            reading.invalid;
+        reading.findings.returnType = Type(BasicType.void_);
+        returnNothing(reading, node);
+        return;
+    }
+    if (isVoid) {
+        // A function that returns nothing can return an expression that gives
+        // nothing. The value of a comma expression is used here, and D does
+        // not permit that.
+        const isComma = reading.node(operand).kind == Node.Kind.comma;
+        const type = discarded(reading, operand).value.type;
+        if (isComma || !type.isAny(BasicType.void_))
+            reading.invalid;
+        returnNothing(reading, node);
+        return;
+    }
+    if (reading.returnsPlace && !isInferred)
+        return returnPlace(reading, node, anyOperand(reading, operand));
+    if (!reading.returnsPlace)
+        reading.wanted = Wanted(Wanted.Taker.caller);
+    if (!isInferred)
+        return returnValue(
+            reading,
+            node,
+            converted(reading, operand, returned.get),
+        );
+    const value = expression(reading, operand);
+    if (reading.isInvalid)
+        return;
+    const type = value.type;
+    if (returned.isNull) {
+        reading.infersType = true;
+        returned = type;
+        reading.findings.returnType = returned;
+    }
+    // D can find one type for two others.
+    if (type != returned.get)
+        reading.notImplemented(node, "results with different types");
+    if (type.isAny(BasicType.void_)) {
+        returnNothing(reading, node);
+        return;
+    }
+    if (Reading.hasCode)
+        checkType(*reading.elaboration, reading.source, node, type);
+    if (reading.returnsPlace)
+        returnPlace(reading, node, value);
+    else
+        returnValue(reading, node, value);
+}
+
+
+private void returnNothing(Reading)(ref Reading reading, in NodeIndex node) {
+    endExpression(reading, reading.firstTemporary, node);
+    leave(reading, reading.firstLive);
+    reading.returnVoid;
+}
+
+
+// Returns `value`, which the `return` at `node` has.
+private void returnValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+) {
+    if (reading.isInvalid)
+        return;
+    const kind = reading.elaboration.kindOf(value.type);
+    if (value.points == Owner.function_
+            && kind == TypeTable.Kind.dynamicArray) {
+        reading.invalid;
+        return;
+    }
+    // A pointer to what the caller has can go back to it.
+    const isOfCaller =
+        value.points == Owner.caller && kind == TypeTable.Kind.pointer;
+    if (isOfCaller)
+        reading.findings.givesAddress = true;
+    if (value.points != Owner.other && !isOfCaller)
+        reading.notImplemented(
+            node,
+            "a result with the address of a parameter or a variable",
+        );
+    if (isReturnedInMemory(reading, value.type))
+        return returnInMemory(reading, node, value);
+    const result = resultAtEnd(
+        reading,
+        value,
+        FullExpressionEnd.Position.returnOperand,
+        reading.firstChild(node),
+    );
+    // The destructor of a variable can change what the value is a part of.
+    const canChange = reading.numLives != reading.firstLive;
+    const returned = canChange ? reading.owned(result) : result;
+    leave(reading, reading.firstLive);
+    reading.returnValue(returned);
+}
+
+
+// As `returnValue`, for a value that the caller gives storage for.
+private void returnInMemory(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+) {
+    const operandNode = reading.firstChild(node);
+    const operand = reading.node(operandNode);
+    const isThere = operand.kind == Node.Kind.slot
+        && !reading.returnedSlot.isNone
+        && operand.slotUse == SlotUse(/*depth*/ 0, reading.returnedSlot);
+    // A copy with a postblit is a new value, which D makes before the end of
+    // the expression.
+    const isRead = value.isShared && !isCopied(reading, value.type);
+    const position = FullExpressionEnd.Position.returnOperand;
+    const result = !isThere && isRead
+        ? resultAtEnd(reading, value, position, operandNode)
+        : value;
+    if (!isThere)
+        construct(reading, result, reading.returnPlace, node);
+    endExpression(reading, reading.firstTemporary, node);
+    leave(reading, reading.firstLive);
+    reading.returnVoid;
+}
+
+
+// Returns the address of `value` from a function that returns `ref`.
+private void returnPlace(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+) {
+    import snakebite.native.value: TypeFacts;
+
+    if (reading.isInvalid)
+        return;
+    if (value.isAddressUnknown)
+        reading.notImplemented(node, "a `ref` to this expression");
+    if (!value.hasAddress || value.owner == Owner.function_) {
+        reading.invalid;
+        return;
+    }
+    if (value.owner == Owner.unknown)
+        reading.notImplemented(
+            node,
+            "a `ref` to what a call of another function returns",
+        );
+    // D permits it in a function that is not `@safe`.
+    if (value.owner == Owner.caller)
+        reading.findings.isSafe = false;
+    if (value.type != reading.findings.returnType.get)
+        reading.notImplemented(node, "a `ref` to a value of another type");
+    const address = reading.addressOf(value.place);
+    endExpression(reading, reading.firstTemporary, node);
+    leave(reading, reading.firstLive);
+    reading.returnLast(address, TypeFacts.pointer.size);
+}

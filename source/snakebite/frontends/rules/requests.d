@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
-import snakebite.frontends.rules.overloads: Arguments, AutoRefs;
+import snakebite.frontends.rules.overloads: Arguments, AutoRefs, HasReceiver;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
@@ -50,7 +50,8 @@ package Meaning instanceMeaning(Lookup)(
 // template are held from `first` on, and those of the call are the last ones
 // of `Elaboration.callArguments`, from `firstCalled` on. What a call means
 // depends only on the types of its arguments and on which of them have an
-// address.
+// address. `hasReceiver` says whether the first argument is the value that a
+// member of a struct is called on.
 package Meaning calledMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -58,17 +59,20 @@ package Meaning calledMeaning(Lookup)(
     in Meaning symbol,
     in uint first,
     in uint firstCalled,
+    in HasReceiver hasReceiver,
 ) {
-    import snakebite.frontends.rules.plainfunctions:
-        areFunctions, chosenFunction;
+    import snakebite.frontends.rules.plainfunctions: isOneFunction;
 
-    const called = elaboration.callArguments.items[firstCalled .. $];
-    foreach (argument; called) {
+    if (elaboration.isInDefault)
+        checkOverloads(elaboration, scope_, node, symbol);
+    // `auto`: a loop goes over it.
+    auto called = elaboration.callArguments.items[firstCalled .. $];
+    foreach (ref argument; called) {
         const kind = scope_.node(argument.node).kind;
         // dmd replaces `true ? a : b` with one of its arms.
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
             checkSlice(elaboration, scope_, argument.node, symbol);
-        const value = argument.value;
+        const value = &argument.value;
         const isText = value.isConstant
             && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
         if (isText)
@@ -78,15 +82,18 @@ package Meaning calledMeaning(Lookup)(
         if (isNewArray)
             checkImmutable(elaboration, scope_, argument.node, symbol);
     }
-    if (areFunctions(elaboration, symbol))
-        return chosenFunction(elaboration, scope_, node, symbol, called);
-
     const numExplicit = elaboration.numHeld - first;
+    const set = elaboration.symbolOf(symbol);
+    // The call finds out if the arguments go to the one function.
+    if (numExplicit == 0 && isOneFunction(elaboration, set))
+        return plainFunction(elaboration, scope_, node, set, set.template_);
     const numCalled = cast(uint) called.length;
     scope held = elaboration.startHolding;
-    // It comes after the arguments of the template.
-    elaboration.hold(Meaning.open);
-    foreach (argument; called)
+    // It comes after the arguments of the template, and says if the first
+    // value is one that a member is called on.
+    const mark = hasReceiver ? Meaning.unset : Meaning.open;
+    elaboration.hold(mark);
+    foreach (ref argument; called)
         elaboration.hold(Meaning.ofRuntime(
             argument.value.type,
             argument.value.hasAddress,
@@ -94,7 +101,8 @@ package Meaning calledMeaning(Lookup)(
     const Arguments arguments = {
         first: first,
         numArguments: numExplicit,
-        numCalled: Nullable!uint(numCalled),
+        numCalled: Nullable!uint(numCalled - hasReceiver),
+        hasReceiver: hasReceiver,
     };
     return requested(elaboration, scope_, node, symbol, arguments);
 }
@@ -218,6 +226,51 @@ package Meaning plainFunction(Lookup)(
 }
 
 
+// Asks for the body of `template_`, a function that is no template and one of
+// those that `symbol` stands for. Returns the function, or `Meaning.invalid`
+// when it is known not to be valid.
+package Meaning demandPlain(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning symbol,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.functions: demandBody;
+    import snakebite.frontends.rules.plainfunctions: isNewOverload;
+
+    const set = elaboration.symbolOf(symbol);
+    const node = scope_.template_(template_).calledWith;
+    const meaning = plainFunction(elaboration, scope_, node, set, template_);
+    if (!meaning.isValid || !isNewOverload(elaboration, scope_, set, template_))
+        return Meaning.invalid;
+    if (demandBody(elaboration, meaning.function_))
+        return meaning;
+    // In a test, dmd reads the bodies in an instance of a struct only for the
+    // instance that the test asks for and for those that a body asks for, and
+    // only when it makes the instance (`templateInstanceSemantic3` in
+    // `templatesem.d`).
+    if (isInInstance(elaboration, set.instance))
+        scope_.notImplemented(
+            node,
+            "a test of a struct that has a function that is not valid",
+        );
+    return Meaning.invalid;
+}
+
+
+// Whether the members with the scope `members` are those of a struct in an
+// instance of a template, and not in a function or in a module.
+private bool isInInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex members,
+) {
+    if (members.isNone || !elaboration.templateOf(members).hasMembers)
+        return false;
+    const outer = elaboration.instance(members).outer;
+    return !outer.isNone && !elaboration.templateOf(outer).isFunction;
+}
+
+
 // What `symbol` means with the arguments that are held from
 // `arguments.first` on.
 private Meaning requested(Lookup)(
@@ -245,6 +298,41 @@ private Meaning requested(Lookup)(
     const instance = elaboration.instanceOf(known);
     if (instance.isNone)
         scope_.notImplemented(node, "a constraint that asks for itself");
+    return knownResult(elaboration, scope_, node, instance);
+}
+
+
+// Stops when the rules are reading the declaration of one of the functions that
+// `symbol` means, and there is more than one. The default argument of a
+// function can ask for them. dmd refuses some of these programs
+// (`functionResolve` in `templatesem.d`).
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private void checkOverloads(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    import snakebite.frontends.rules.plainfunctions: isInProgress, isPlain;
+
+    const set = elaboration.symbolOf(symbol);
+    if (set.isAlone)
+        return;
+    const module_ = elaboration.scopeOf(set.module_);
+    foreach (each; elaboration.overloadsOf(set))
+        if (isPlain(module_, each) && isInProgress(elaboration, set, each))
+            scope_.notImplemented(node, orderOfAnalysis);
+}
+
+
+// What `instance`, which a request made before, stands for. `node` asks for it.
+private Meaning knownResult(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex instance,
+) {
     const result = elaboration.instance(instance).result;
     return result == Meaning.inProgress
         ? unfinished(elaboration, scope_, instance, node)
@@ -285,7 +373,8 @@ package Meaning holdArguments(Lookup)(
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
-        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
+                || meaning.isField)
             scope_.notImplemented(
                 argument,
                 "an argument of a template that is a part of a function",
@@ -381,6 +470,8 @@ private Meaning templateAt(Lookup)(
 
 // The meaning of an instance that needs itself: it is known only when the
 // member with its name has one.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private Meaning unfinished(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -441,7 +532,7 @@ private Meaning newMeaning(Lookup)(
     const same = sameInstance(elaboration, symbol, request, chosen, autoRefs);
     elaboration.answer(request, same);
     if (same != chosen)
-        return elaboration.instance(same).result;
+        return knownResult(elaboration, scope_, node, same);
 
     const outerNesting = elaboration.nesting.setUntilEnd(
         nestingOfBlock(elaboration, scope_, node, chosen),
@@ -505,8 +596,11 @@ private InstanceIndex sameInstance(Lookup)(
     }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
+    // A function that is no template is one function, whatever calls it.
+    const isInSet = template_.form != Template.Form.function_
+        && elaboration.hasOneTemplate(set);
     const isOnly =
-        elaboration.hasOneTemplate(set) && !hasSpecialisation(scope_, index);
+        (set.isAlone || isInSet) && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
@@ -562,8 +656,8 @@ private Meaning resultOf(Lookup)(
     in InstanceIndex instance,
     in ulong refs,
 ) {
-    import snakebite.frontends.rules.declarations:
-        aliasedMeaning, constantMeaning;
+    import snakebite.frontends.rules.aliases: aliasedMeaning;
+    import snakebite.frontends.rules.declarations: constantMeaning;
     import snakebite.frontends.rules.functions: functionMeaning;
     import snakebite.failure.report: internalFailure;
 
@@ -583,8 +677,8 @@ private Meaning resultOf(Lookup)(
             return memberOfBlock(elaboration, scope_);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
-        case literal:
-            internalFailure("a function literal has no name");
+        case literal, members:
+            internalFailure("no name refers to this scope");
             return Meaning.invalid;
     }
 }

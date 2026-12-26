@@ -47,6 +47,7 @@ package struct Type {
         return type;
     }
 
+    pragma(inline, true)
     private TypeIndex index() const @safe @nogc nothrow pure {
         return TypeIndex(_bits >> numQualifierBits);
     }
@@ -176,6 +177,8 @@ package(snakebite.frontends) struct TypeTable {
         return false;
     }
 
+    // The rules ask it more than any other thing, so there is no call for it.
+    pragma(inline, true)
     package(snakebite.frontends) Kind kindOf(in Type type) const @nogc {
         return type.isBasic ? Kind.basic : _entries[type.index]._kind;
     }

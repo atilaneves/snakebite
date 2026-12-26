@@ -12,7 +12,6 @@ import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
-import snakebite.frontends.rules.layouts: valueOfOtherType;
 import snakebite.frontends.rules.operators:
     binaryValue, operatorOnOther, typedOnly, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
@@ -44,7 +43,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return assigned(reading, node, Kept.newValue);
         case conditional, andAnd, orOr: {
             const value = item.kind == conditional
-                ? conditionalValue(reading, node)
+                ? conditionalValue(reading, node, wanted)
                 : logical(reading, node);
             stopAtTemplateIn(reading, node);
             return value;
@@ -75,16 +74,16 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case null_, otherLiteral, string_, functionLiteral, missing,
-                arrayLiteral, is_, basicType, obsoleteType, qualified, pointer,
-                typeof_, vector:
+                arrayLiteral, is_, basicType, obsoleteType, qualified,
+                namedArgument, pointer, typeof_, vector:
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                compound, if_, while_, do_, for_, return_, plainName, with_,
+                typeKeyword, templateRecord, importedName, foreachForm, alias_,
+                enumConstant, enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -135,9 +134,14 @@ package void checkRunnable(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.layouts: missingFor;
+
     if (Reading.hasCode && !value.type.isAny(BasicType.null_)
             && !reading.elaboration.isOfFunctions(value.type))
-        reading.notImplemented(node, valueOfOtherType);
+        reading.notImplemented(
+            node,
+            missingFor(*reading.elaboration, value.type),
+        );
 }
 
 

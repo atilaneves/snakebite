@@ -22,6 +22,11 @@ package Meaning slotMeaning(Lookup)(
 ) {
     const use = scope_.node(node).slotUse;
     const meaning = elaboration.meaningOfUse(scope_, use);
+    // The function around a struct is not there when a function of the struct
+    // runs.
+    if (meaning.isLocal && use.depth != 0
+            && isInStruct(elaboration, scope_, use.depth))
+        scope_.notImplemented(node, "a variable of a function in a struct");
     if (meaning.isValid)
         return meaning;
     if (meaning == Meaning.inProgress)
@@ -29,6 +34,24 @@ package Meaning slotMeaning(Lookup)(
     return meaning == Meaning.unset
         ? laterMeaning(elaboration, scope_, use, node)
         : meaning;
+}
+
+
+// Whether one of the innermost `depth` instances around a use in `scope_` is
+// the scope of the members of a struct.
+private bool isInStruct(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in uint depth,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex instance = scope_.instance;
+    foreach (_; 0 .. depth) {
+        if (elaboration.templateOf(instance).hasMembers)
+            return true;
+        instance = elaboration.instance(instance).outer;
+    }
+    return false;
 }
 
 

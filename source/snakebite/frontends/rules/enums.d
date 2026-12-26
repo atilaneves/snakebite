@@ -42,7 +42,7 @@ private Nullable!Type baseOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.checking: noValue;
+    import snakebite.frontends.rules.checking: stopAtFunction;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     const typeNode = scope_.parts!EnumTypeParts(node).type;
@@ -62,11 +62,10 @@ private Nullable!Type baseOf(Lookup)(
         return Type(BasicType.int_).nullable;
     checkNames(elaboration, scope_, members, first.value);
     const value = oneMeaningOf(elaboration, scope_, first.value);
-    if (!value.isValue) {
-        noValue(elaboration, scope_, value, first.value);
-        return Nullable!Type.init;
-    }
-    return elaboration.valueOf(value).type.nullable;
+    stopAtFunction(elaboration, scope_, value, first.value);
+    return value.isValue
+        ? elaboration.valueOf(value).type.nullable
+        : Nullable!Type.init;
 }
 
 
