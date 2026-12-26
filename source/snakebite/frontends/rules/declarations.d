@@ -46,7 +46,7 @@ package Meaning moduleDeclaration(Lookup)(
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 typeof_, vector, is_, traits, enumMember, field,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixin_, mixinDeclaration:
+                staticAssert, assert_, lateName, mixedPart, expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -115,8 +115,8 @@ private Meaning declared(Lookup)(
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
                 field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, lateName, mixin_,
-                mixinDeclaration,
+                staticForeach, staticAssert, assert_, lateName, mixedPart,
+                expansion,
                 templateMixin:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
@@ -151,8 +151,7 @@ package Meaning aliasedMeaning(Lookup)(
     // know of an item if it was a name.
     if (kind == Node.Kind.index)
         scope_.notImplemented(node, "an alias of a value in a sequence");
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.lateName
+    const isName = scope_.node(node).isIdentifier
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
         || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
@@ -322,7 +321,7 @@ package bool declareOne(Lookup)(
                 );
             return isTrue;
         }
-        case mixinDeclaration, templateMixin:
+        case expansion, templateMixin:
             return declareMixed(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
@@ -337,7 +336,7 @@ package bool declareOne(Lookup)(
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 typeof_, vector, is_, traits, enumMember, field,
-                templateParameter, assert_, lateName, mixin_:
+                templateParameter, assert_, lateName, mixedPart:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

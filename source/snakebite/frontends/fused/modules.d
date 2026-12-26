@@ -349,31 +349,15 @@ package(snakebite.frontends) struct Modules {
             : parseTemplateBody(loaded._parser, index);
     }
 
-    package(snakebite.frontends) MixedText readMixedPart(
+    package(snakebite.frontends) MixedText readMixed(
         in ModuleIndex module_,
         in NodeIndex mixin_,
         in TemplateIndex around,
         in char[] text,
     ) {
-        import snakebite.frontends.syntax.mixins: parseMixedPart;
+        import snakebite.frontends.syntax.mixins: parseMixed;
 
-        return parseMixedPart(_modules[module_]._parser, mixin_, around, text);
-    }
-
-    package(snakebite.frontends) MixedText readMixedDeclarations(
-        in ModuleIndex module_,
-        in NodeIndex mixin_,
-        in TemplateIndex around,
-        in char[] text,
-    ) {
-        import snakebite.frontends.syntax.mixins: parseMixedDeclarations;
-
-        return parseMixedDeclarations(
-            _modules[module_]._parser,
-            mixin_,
-            around,
-            text,
-        );
+        return parseMixed(_modules[module_]._parser, mixin_, around, text);
     }
 
     // The files of the compiler have no error, so this frontend does not know

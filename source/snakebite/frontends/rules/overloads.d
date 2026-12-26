@@ -723,8 +723,8 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     arrayLiteral, typeof_, vector, is_, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, lateName, mixin_,
-                    mixinDeclaration,
+                    staticForeach, staticAssert, assert_, lateName, mixedPart,
+                    expansion,
                     templateMixin:
                 return false;
         }

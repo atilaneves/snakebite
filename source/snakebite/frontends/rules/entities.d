@@ -51,7 +51,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: valueAt = expression;
 
     final switch (reading.node(node).kind) with (Node.Kind) {
-        case mixin_: {
+        case mixedPart: {
             const part = unmixed(reading, node);
             return reading.isInvalid
                 ? Entity(Value.init)
@@ -100,7 +100,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, expansion,
                 templateMixin:
         case Node.Kind.expression:
             const meaning =

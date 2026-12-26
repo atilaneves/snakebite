@@ -36,7 +36,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixin_: {
+        case mixedPart: {
             const part = unmixed(reading, node);
             if (reading.isInvalid)
                 return Value.init;
@@ -93,7 +93,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, expansion,
                 templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));

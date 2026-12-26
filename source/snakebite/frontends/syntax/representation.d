@@ -192,8 +192,8 @@ package(snakebite.frontends) struct Node {
         is_,             // `IsParts`, templateParameter...; `operator`,
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
-        // `mixin(argument...)` that is an expression or a type.
-        mixin_,          // expression...; `hasMixedType`
+        // `mixin(argument...)` in the place of an expression or a type.
+        mixedPart,       // expression...; `hasMixedType`
 
         // Declarations. In a template or a function, `memberSlot` is that of
         // the name.
@@ -213,8 +213,11 @@ package(snakebite.frontends) struct Node {
         staticForeach,   // `ForeachParts`; `memberSlot`
         staticAssert,    // condition
         // `mixin(argument...);`: the statements or the declarations that the
-        // text has. The slot is that of the instance with their names.
-        mixinDeclaration, // expression...; `memberSlot`
+        // text has. The slot is that of the instance with their names. For the
+        // rules, a `static foreach` of the module is one too: its declarations
+        // are in the module only after the rules read it. It has a
+        // `templateRecord` and no expression.
+        expansion,       // expression...; `memberSlot`
         // `mixin name!(argument...) name;`. The last child can be absent.
         templateMixin,   // instance or name, plainName; `memberSlot`
     }
@@ -252,15 +255,15 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.lateName, /*small*/ 0, name.value);
     }
 
-    // A `mixin_` whose end is not known yet. Its text can be a type if
+    // A `mixedPart` whose end is not known yet. Its text can be a type if
     // `canBeType` is true.
     package static Node ofMixin(in bool canBeType) @safe @nogc nothrow pure {
-        return Node(Kind.mixin_, canBeType, /*operand*/ 0);
+        return Node(Kind.mixedPart, canBeType, /*operand*/ 0);
     }
 
     // Whether the text of the mixin can be a type.
     package bool hasMixedType() const @safe @nogc nothrow pure
-    in (kind == Kind.mixin_)
+    in (kind == Kind.mixedPart)
     {
         return _small != 0;
     }
@@ -411,7 +414,7 @@ package(snakebite.frontends) struct Node {
                     qualified, pointer, typeof_, vector, is_, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, mixin_, mixinDeclaration,
+                    staticForeach, staticAssert, mixedPart, expansion,
                     templateMixin:
                 return true;
         }
@@ -530,6 +533,13 @@ package(snakebite.frontends) struct Node {
         _small = use.packed;
     }
 
+    // Whether the node is an identifier that names something.
+    package(snakebite.frontends) bool isIdentifier() const
+        @safe @nogc nothrow pure
+    {
+        return kind == Kind.name || kind == Kind.slot || kind == Kind.lateName;
+    }
+
     // Whether the node is an expression that an operator makes from others and
     // that assigns nothing.
     package(snakebite.frontends) bool isOperator() const
@@ -556,7 +566,7 @@ package(snakebite.frontends) struct Node {
                     vector, is_, traits, alias_, enumConstant, enumType,
                     enumMember, aggregate, field, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    lateName, mixin_, mixinDeclaration,
+                    lateName, mixedPart, expansion,
                     templateMixin:
                 return false;
         }
@@ -574,7 +584,7 @@ package(snakebite.frontends) struct Node {
         final switch (kind) with (Kind) {
             case name, slot, dot, moduleScope, instance, basicType,
                     obsoleteType, qualified, pointer, typeof_, slice, index,
-                    vector, lateName, mixin_:
+                    vector, lateName, mixedPart:
                 return true;
             case parameter, integer, boolean, absent, break_, continue_,
                     plainName, null_, otherLiteral, string_, dollar,
@@ -586,7 +596,7 @@ package(snakebite.frontends) struct Node {
                     arrayLiteral, is_, traits, alias_, enumConstant, enumType,
                     enumMember, aggregate, field, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert,
-                    assert_, mixinDeclaration,
+                    assert_, expansion,
                     templateMixin:
                 return false;
         }
@@ -628,8 +638,8 @@ package(snakebite.frontends) struct Node {
                     qualified, pointer, typeof_, vector, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, lateName, mixin_,
-                    mixinDeclaration,
+                    staticForeach, staticAssert, assert_, lateName, mixedPart,
+                    expansion,
                     templateMixin:
                 return ConditionForm.other;
         }
@@ -666,7 +676,7 @@ package(snakebite.frontends) struct Node {
         return declaresMember || kind == Kind.aliasAssign
             || kind == Kind.staticForeach || kind == Kind.parameter
             || kind == Kind.variable || kind == Kind.uninitialized
-            || kind == Kind.mixinDeclaration || kind == Kind.templateMixin;
+            || kind == Kind.expansion || kind == Kind.templateMixin;
     }
 
     // Whether the node declares a name, if it has one, in the block that it is
@@ -705,7 +715,7 @@ package(snakebite.frontends) struct Node {
                     arrayLiteral, qualified, pointer, typeof_, vector, is_,
                     traits, enumMember, field, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    lateName, mixin_, mixinDeclaration,
+                    lateName, mixedPart, expansion,
                     templateMixin:
                 return false;
         }
@@ -1126,7 +1136,7 @@ package(snakebite.frontends) struct Template {
         union_,
         // `mixin template x(T) {}`: each mixin of it is an instance, in the
         // scope where the mixin is.
-        mixin_,
+        mixinTemplate,
         // The text of a `mixin(...);` in a function, or in a block of
         // declarations. It has no parameters, and each mixin of it is an
         // instance.

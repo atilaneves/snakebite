@@ -200,7 +200,7 @@ private bool areValidBefore(Declarations, Lookup)(
 private bool addsNames(in Scope scope_, in NodeIndex node) @safe {
     const kind = scope_.node(node).kind;
     return kind == Node.Kind.staticIf || kind == Node.Kind.templateMixin
-        || kind == Node.Kind.mixinDeclaration;
+        || kind == Node.Kind.expansion;
 }
 
 
@@ -288,7 +288,7 @@ private bool isValidStaticIf(Declarations, Lookup)(
 // Whether the node at `node`, which adds names to the module, is a mixin.
 private bool isMixin(in Scope scope_, in NodeIndex node) @safe {
     return scope_.node(node).kind == Node.Kind.templateMixin
-        || (scope_.node(node).kind == Node.Kind.mixinDeclaration
+        || (scope_.node(node).kind == Node.Kind.expansion
             && !isOfTemplate(scope_, node));
 }
 
@@ -556,7 +556,7 @@ private bool isValidNow(Lookup)(
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
                 field, templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixin_, mixinDeclaration:
+                staticAssert, assert_, lateName, mixedPart, expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

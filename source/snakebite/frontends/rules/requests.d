@@ -40,7 +40,8 @@ package Meaning instanceMeaning(Lookup)(
         Arguments(first, elaboration.numHeld - first),
     );
     const isMixin = result.isContainer
-        && elaboration.templateOf(result.instance).form == Template.Form.mixin_;
+        && elaboration.templateOf(result.instance).form
+            == Template.Form.mixinTemplate;
     if (isMixin)
         return Meaning.invalid;
     // D reads the body of each function that a program names with arguments.
@@ -67,7 +68,7 @@ package InstanceIndex mixinDefinition(Lookup)(
         return InstanceIndex.init;
     const set = elaboration.symbolOf(symbol);
     const form = elaboration.scopeOf(set.module_).template_(set.template_).form;
-    if (form != Template.Form.mixin_)
+    if (form != Template.Form.mixinTemplate)
         scope_.notImplemented(
             node,
             "a mixin of a template that is no `mixin template`",
@@ -603,7 +604,7 @@ private Meaning resultOf(Lookup)(
             return aliasedMeaning(elaboration, scope_, template_.value);
         case block, struct_, union_:
             return memberOfBlock(elaboration, scope_);
-        case mixin_:
+        case mixinTemplate:
             readBlock(elaboration, scope_);
             return Meaning(instance);
         case functionTemplate, function_:

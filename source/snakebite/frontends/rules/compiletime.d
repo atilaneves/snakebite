@@ -36,7 +36,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixin_: {
+        case mixedPart: {
             const part = unmixed(elaboration, scope_, node);
             return part.isNone
                 ? Meaning.invalid
@@ -145,7 +145,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                 return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_,
-                mixinDeclaration,
+                expansion,
                 templateMixin:
             internalFailure("this node is not a type or an expression");
     }

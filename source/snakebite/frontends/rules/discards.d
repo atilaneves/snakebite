@@ -60,7 +60,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixin_: {
+        case mixedPart: {
             const part = unmixed(reading, node);
             return reading.isInvalid
                 ? Discarded.init
@@ -133,7 +133,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, expansion,
                 templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));

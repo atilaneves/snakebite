@@ -389,7 +389,7 @@ private bool canStop(Reading)(
     }
 
     final switch (reading.node(node).kind) with (Node.Kind) {
-        case mixin_: {
+        case mixedPart: {
             const part = unmixed(reading, node);
             return reading.isInvalid
                 ? false
@@ -416,7 +416,7 @@ private bool canStop(Reading)(
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, expansion,
                 templateMixin:
         case Node.Kind.expression:
             return true;

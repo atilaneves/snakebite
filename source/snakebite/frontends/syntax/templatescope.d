@@ -131,7 +131,7 @@ package struct TemplateScope {
             record.level,
             record.numSlots,
             record.isFunction,
-            record.form == Template.Form.mixin_
+            record.form == Template.Form.mixinTemplate
                 ? record.level
                 : _position.mixinLevel,
             _names.next,

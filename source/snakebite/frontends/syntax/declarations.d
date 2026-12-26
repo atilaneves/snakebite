@@ -537,7 +537,8 @@ private void templateAfterName(
     in NameIndex name,
     in Nullable!uint typeStart = Nullable!uint.init,
 ) @safe {
-    if (parser.templatePosition.isFunction && form != Template.Form.mixin_)
+    if (parser.templatePosition.isFunction
+            && form != Template.Form.mixinTemplate)
         parser.missing("a template in a function");
     const template_ = templateDeclaration(parser, form, name, typeStart);
     // `auto`: it changes.
@@ -559,7 +560,7 @@ private void blockTemplate(ref Parser parser) @safe {
     const isMixin = parser.accept(Keyword.mixin_);
     parser.advance;
     const name = parser.plainName;
-    const form = isMixin ? Template.Form.mixin_ : Template.Form.block;
+    const form = isMixin ? Template.Form.mixinTemplate : Template.Form.block;
     templateAfterName(parser, form, template_, name);
 }
 

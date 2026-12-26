@@ -163,7 +163,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
-        case mixinDeclaration:
+        case expansion:
             return mixedStatements(reading, node);
         case templateMixin:
             if (!isSecondDeclaration(
@@ -212,7 +212,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, lateName, mixin_:
+                enumMember, field, templateParameter, lateName, mixedPart:
             internalFailure(text(kind, notStatement));
     }
 }
@@ -369,7 +369,7 @@ private bool isMixinOf(
 
     return source.children(body_).any!((child) {
         const item = source.node(child);
-        if (item.kind == Node.Kind.mixinDeclaration
+        if (item.kind == Node.Kind.expansion
                 || item.kind == Node.Kind.templateMixin)
             return item.memberSlot == slot;
         if (item.kind == Node.Kind.staticForeach)
@@ -486,7 +486,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
         case template_:
             return Visible.template_;
         // The next element checks the names that its text declares.
-        case mixinDeclaration, templateMixin, compound, expression, if_, while_,
+        case expansion, templateMixin, compound, expression, if_, while_,
                 do_, for_, return_, break_, continue_, assert_, staticAssert,
                 importedName, missing:
             return Visible.no;
@@ -498,7 +498,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
                 enumMember, field, templateParameter, aliasAssign, lateName,
-                mixin_:
+                mixedPart:
             internalFailure(text(source.node(node).kind, notStatement));
     }
 }

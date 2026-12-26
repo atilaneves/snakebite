@@ -94,7 +94,7 @@ private Nullable!NamedConstant namedAt(Lookup)(
                 qualified, pointer, typeof_, vector, alias_, enumConstant,
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixin_, mixinDeclaration,
+                staticAssert, assert_, lateName, mixedPart, expansion,
                 templateMixin:
             return Nullable!NamedConstant.init;
     }
@@ -186,8 +186,8 @@ private Nullable!NamedConstant namedByInstance(Lookup)(
             return NamedConstant(instance.module_, index).nullable;
         case alias_:
             return namedAt(elaboration, instance, template_.value);
-        case functionTemplate, function_, literal, mixin_, mixedStatements,
-                mixedDeclarations:
+        case functionTemplate, function_, literal, mixinTemplate,
+                mixedStatements, mixedDeclarations:
             return Nullable!NamedConstant.init;
         case block, struct_, union_:
             return template_.eponymousSlot.isNone

@@ -39,7 +39,7 @@ private Value targetOf(Reading)(
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixin_: {
+        case mixedPart: {
             const part = unmixed(reading, node);
             return reading.isInvalid
                 ? Value.init
@@ -99,7 +99,7 @@ private Value targetOf(Reading)(
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, mixinDeclaration,
+                staticForeach, staticAssert, assert_, expansion,
                 templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
@@ -138,8 +138,7 @@ package bool canChange(Reading)(
 // that changes more than one element.
 private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
     return item.kind == Node.Kind.dot || item.kind == Node.Kind.slice
-        || item.kind == Node.Kind.name || item.kind == Node.Kind.slot
-        || item.kind == Node.Kind.lateName;
+        || item.isIdentifier;
 }
 
 

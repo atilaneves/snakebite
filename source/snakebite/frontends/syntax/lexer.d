@@ -223,7 +223,8 @@ package struct Lexer {
                     return false;
                 // D does not permit each such character.
                 case foreignIdentifier:
-                    _missing = "an identifier with a character that is not ASCII";
+                    _missing =
+                        "an identifier with a character that is not ASCII";
                     return false;
                 default:
             }

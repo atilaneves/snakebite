@@ -10,8 +10,8 @@ import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
-    TemplateIndex;
+    ConditionIndex, IdentifierNumber, MemberSlot, ModuleIndex, NameIndex,
+    NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Condition, Declaration, Node, SlotUse, Template, TemplateName,
     Visibility;
@@ -224,19 +224,33 @@ private Meaning namedMeaning(Lookup)(
             return meaning;
         // The declarations of a block are in the order of the text for the
         // rules, but not for D.
-        const place = elaboration.instance(scope_.instance).outer;
-        const isInFunction = !isFunction
-            && scope_.template_(template_).form == Template.Form.mixin_
-            && !place.isNone && elaboration.templateOf(place).isFunction;
-        const isLater = name.kind == TemplateName.Kind.other && !isFunction
-            && (isInFunction || elaboration.isOpen(scope_.instance));
-        if (isLater)
+        if (!isFunction && hasVariable(scope_, template_, name.slot))
             scope_.notImplemented(
                 scope_.bodyOf(template_),
                 "a block that uses a variable before its declaration",
             );
     }
     return Meaning.unset;
+}
+
+
+// Whether a variable directly in the block of the template at `index` has
+// `slot`.
+private bool hasVariable(
+    in Scope scope_,
+    in TemplateIndex index,
+    in MemberSlot slot,
+) @safe {
+    import std.algorithm.searching: any;
+
+    const body_ = scope_.bodyOf(index);
+    // Something can ask before the rules need the body.
+    return !body_.isNone && scope_.children(body_).any!((node) {
+        const item = scope_.node(node);
+        return (item.kind == Node.Kind.variable
+            || item.kind == Node.Kind.uninitialized)
+            && item.memberSlot == slot;
+    });
 }
 
 
@@ -430,7 +444,7 @@ private bool hasUnknownName(Lookup)(
     with (Node.Kind) switch (item.kind) {
         case name, slot, lateName:
             return !meaningOf(elaboration, scope_, node).isValid;
-        case mixin_: {
+        case mixedPart: {
             const part = unmixed(elaboration, scope_, node);
             return !part.isNone && hasUnknownName(elaboration, scope_, part);
         }

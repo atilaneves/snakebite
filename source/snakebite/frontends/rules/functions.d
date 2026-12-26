@@ -102,20 +102,6 @@ package(snakebite.frontends) struct DeclaredFunction {
 }
 
 
-// Whether the function `instance` is in another one: a mixin can be in it.
-private bool isInFunction(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in InstanceIndex instance,
-) {
-    // Not `auto`, which is `const` here: it goes out.
-    InstanceIndex around = elaboration.instance(instance).outer;
-    for (; !around.isNone; around = elaboration.instance(around).outer)
-        if (elaboration.templateOf(around).isFunction)
-            return true;
-    return false;
-}
-
-
 // The function that the instance is. `refs` has a bit for each `auto ref`
 // parameter whose argument has an address.
 package Meaning functionMeaning(Lookup)(
@@ -222,6 +208,20 @@ package Meaning functionMeaning(Lookup)(
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
+}
+
+
+// Whether the function `instance` is in another one: a mixin can be in it.
+private bool isInFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = elaboration.instance(instance).outer;
+    for (; !around.isNone; around = elaboration.instance(around).outer)
+        if (elaboration.templateOf(around).isFunction)
+            return true;
+    return false;
 }
 
 

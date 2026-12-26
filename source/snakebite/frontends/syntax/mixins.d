@@ -36,7 +36,7 @@ package bool readsMixedText(ref Parser parser) @safe {
         return false;
     const start = parser.syntax.end;
     const position = parser.token.start;
-    const mixin_ = parser.open(Node.Kind.mixinDeclaration);
+    const mixin_ = parser.open(Node.Kind.expansion);
     parser.advance;
     parser.advance;
     while (!parser.isInvalid && parser.token != Token.Kind.parenClose) {
@@ -88,8 +88,8 @@ package NameIndex templateMixin(ref Parser parser) @safe {
     if (parser.isInvalid)
         return NameIndex.init;
     const kind = parser.node(template_).kind;
-    const canBeTemplate = kind == Node.Kind.name || kind == Node.Kind.slot
-        || kind == Node.Kind.lateName || kind == Node.Kind.dot
+    const canBeTemplate = parser.node(template_).isIdentifier
+        || kind == Node.Kind.dot
         || kind == Node.Kind.instance || kind == Node.Kind.moduleScope;
     if (!canBeTemplate) {
         parser.fail;
@@ -130,9 +130,7 @@ private bool hasName(
 ) @safe {
     foreach (value; first.value .. parser.nextNode.value) {
         const node = parser.node(NodeIndex(value));
-        const isName = node.kind == Node.Kind.name
-            || node.kind == Node.Kind.lateName || node.kind == Node.Kind.slot;
-        if (isName && parser.identifierOf(node.name) == identifier)
+        if (node.isIdentifier && parser.identifierOf(node.name) == identifier)
             return true;
     }
     return false;
@@ -150,8 +148,10 @@ package(snakebite.frontends) struct MixedText {
 
 
 // Reads `text`, the one of the mixin at `mixin_` in the template `around`,
-// which can be none. The mixin is an expression or a type.
-package(snakebite.frontends) MixedText parseMixedPart(
+// which can be none. When the mixin is one of declarations and `around` is
+// none, the declarations are of the module, and the node is the first one of
+// them.
+package(snakebite.frontends) MixedText parseMixed(
     ref Parser parser,
     in NodeIndex mixin_,
     in TemplateIndex around,
@@ -159,6 +159,15 @@ package(snakebite.frontends) MixedText parseMixedPart(
 ) @safe {
     const start = parser.syntax.end;
     startMixed(parser, mixin_, around, text);
+    const result = parser.node(mixin_).kind == Node.Kind.mixedPart
+        ? partOf(parser, mixin_)
+        : declarationsOf(parser, around);
+    return endMixed(parser, start) ? result : MixedText.init;
+}
+
+
+// Reads the text of the mixin at `mixin_`, an expression or a type.
+private MixedText partOf(ref Parser parser, in NodeIndex mixin_) @safe {
     const numSlots = parser.templatePosition.numSlots;
     const node = parser.nextNode;
     if (parser.node(mixin_).hasMixedType)
@@ -167,31 +176,22 @@ package(snakebite.frontends) MixedText parseMixedPart(
         parser.wholeExpression;
     if (parser.templatePosition.numSlots != numSlots)
         parser.missing("a mixin in an expression that declares a name");
-    return endMixed(parser, start)
-        ? MixedText(node)
-        : MixedText.init;
+    return MixedText(node);
 }
 
 
-// As `parseMixedPart`, for a mixin of statements or of declarations. When
-// `around` is none, the declarations are of the module, and the node is the
-// first one of them.
-package(snakebite.frontends) MixedText parseMixedDeclarations(
-    ref Parser parser,
-    in NodeIndex mixin_,
-    in TemplateIndex around,
-    in char[] text,
-) @safe {
+// As `partOf`, for the text of a mixin of statements or of declarations.
+private MixedText declarationsOf(ref Parser parser, in TemplateIndex around)
+    @safe
+{
     import snakebite.frontends.syntax.declarations: declarationsUntilEnd;
     import snakebite.frontends.syntax.templates: addTemplate;
 
-    const start = parser.syntax.end;
-    startMixed(parser, mixin_, around, text);
     if (around.isNone) {
         const first = parser.nextNode;
         parser.syntax.endWaiting(/*isMixin*/ true);
         parser.declarationsOfModule;
-        return endMixed(parser, start) ? MixedText(first) : MixedText.init;
+        return MixedText(first);
     }
     const isInFunction = parser.template_(around).isFunction;
     const form = isInFunction
@@ -201,9 +201,7 @@ package(snakebite.frontends) MixedText parseMixedDeclarations(
     const body_ = isInFunction
         ? blockOf!statementsUntilEnd(parser, template_)
         : blockOf!declarationsUntilEnd(parser, template_);
-    return endMixed(parser, start)
-        ? MixedText(body_, template_)
-        : MixedText.init;
+    return MixedText(body_, template_);
 }
 
 

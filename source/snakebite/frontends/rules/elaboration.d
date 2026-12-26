@@ -86,11 +86,8 @@ package(snakebite.frontends) struct Scope {
 //     did before;
 //   `chainOverload(module_, template_, next)`: makes `next` the overload after
 //     `template_`;
-//   `readMixedPart(module_, mixin_, around, text)`: what the text of a mixin
-//     that is an expression or a type is; the mixin is in the template
-//     `around`;
-//   `readMixedDeclarations(module_, mixin_, around, text)`: the same for one
-//     with statements or declarations;
+//   `readMixed(module_, mixin_, around, text)`: what the text of the mixin at
+//     `mixin_` is; the mixin is in the template `around`;
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
 // It has also what the code of the functions needs:
@@ -973,12 +970,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in TemplateIndex around,
         in char[] text,
     ) {
-        import snakebite.frontends.syntax.representation: Node;
-
-        return scope_.node(mixin_).kind == Node.Kind.mixin_
-            ? _lookup.readMixedPart(scope_.module_, mixin_, around, text)
-            : _lookup
-                .readMixedDeclarations(scope_.module_, mixin_, around, text);
+        return _lookup.readMixed(scope_.module_, mixin_, around, text);
     }
 
     // Records that `next` is the overload after `template_`.

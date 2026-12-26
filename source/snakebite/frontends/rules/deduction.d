@@ -351,7 +351,7 @@ private Match deduced(Lookup)(
                 addressOf, dereference, arrayLiteral, is_, traits, alias_,
                 enumConstant, enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixin_, mixinDeclaration,
+                staticAssert, assert_, lateName, mixedPart, expansion,
                 templateMixin:
             break;
     }

@@ -77,7 +77,7 @@ package NodeIndex unmixed(Lookup)(
     // Most nodes are no mixins, and the rules ask this for each expression.
     pragma(inline, true);
 
-    return scope_.node(node).kind == Node.Kind.mixin_
+    return scope_.node(node).kind == Node.Kind.mixedPart
         ? partOfMixin(elaboration, scope_, node)
         : node;
 }
@@ -88,7 +88,7 @@ package NodeIndex unmixed(Lookup)(
 package NodeIndex unmixed(Reading)(ref Reading reading, in NodeIndex node) {
     pragma(inline, true);
 
-    return reading.node(node).kind == Node.Kind.mixin_
+    return reading.node(node).kind == Node.Kind.mixedPart
         ? partOfMixin(reading, node)
         : node;
 }
@@ -113,7 +113,7 @@ private NodeIndex partOfMixin(Lookup)(
     enum maxInEachOther = 500;
 
     uint numDone;
-    while (!node.isNone && scope_.node(node).kind == Node.Kind.mixin_) {
+    while (!node.isNone && scope_.node(node).kind == Node.Kind.mixedPart) {
         if (++numDone > maxInEachOther)
             scope_.notImplemented(node, "so many mixins in each other");
         node = mixedAt(elaboration, scope_, node).node;
@@ -151,7 +151,7 @@ private InstanceIndex newInstance(Lookup)(
     in NodeIndex node,
     in InstanceIndex previous,
 ) {
-    import snakebite.frontends.rules.instances: Instance, Mixin;
+    import snakebite.frontends.rules.instances: Instance;
 
     elaboration.checkStack(scope_, node);
     if (scope_.node(node).kind == Node.Kind.templateMixin)
@@ -159,25 +159,13 @@ private InstanceIndex newInstance(Lookup)(
     const text = mixedAt(elaboration, scope_, node);
     if (text.node.isNone)
         return InstanceIndex.init;
-    const mixin_ = elaboration.addMixin(
-        Mixin(
-            node: node,
-            module_: scope_.module_,
-            first: firstOf(elaboration, previous),
-        ),
+    const instance = addedInstance(
+        elaboration,
+        scope_,
+        node,
+        previous,
+        Instance(module_: scope_.module_, template_: text.template_),
     );
-    const made = Instance(
-        module_: scope_.module_,
-        template_: text.template_,
-        outer: scope_.instance,
-        mixin_: mixin_,
-    );
-    const instance = elaboration.addInstance(
-        made,
-        scope_.template_(text.template_).numSlots,
-    );
-    elaboration.finish(instance, Meaning(instance));
-    addNames(elaboration, instance);
     readForElement(elaboration, scope_, node, instance);
     return instance;
 }
@@ -239,14 +227,51 @@ private InstanceIndex templateInstance(Lookup)(
     in NodeIndex node,
     in InstanceIndex previous,
 ) {
-    import snakebite.frontends.rules.instances: Instance, Mixin;
+    import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.requests: mixinDefinition;
 
     const definition =
         mixinDefinition(elaboration, scope_, scope_.firstChild(node));
     if (definition.isNone || isIn(elaboration, scope_, definition))
         return InstanceIndex.init;
-    const mixin_ = elaboration.addMixin(
+    const defined = elaboration.instance(definition);
+    const instance = addedInstance(
+        elaboration,
+        scope_,
+        node,
+        previous,
+        Instance(
+            module_: defined.module_,
+            template_: defined.template_,
+            symbol: defined.symbol,
+        ),
+        definition,
+    );
+    const template_ = elaboration.templateOf(definition);
+    const from = elaboration.scopeOf(definition);
+    const to = elaboration.scopeOf(instance);
+    foreach (value; 0 .. template_.numParameters) {
+        const slot = MemberSlot(value);
+        elaboration.bind(to, slot, elaboration.meaningIn(from, slot));
+    }
+    return instance;
+}
+
+
+// Adds the instance `made`, which is directly in `scope_`, for the mixin at
+// `node`, and its names. `definition` is as in `Mixin`.
+private InstanceIndex addedInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex previous,
+    imported!"snakebite.frontends.rules.instances".Instance made,
+    in InstanceIndex definition = InstanceIndex.init,
+) {
+    import snakebite.frontends.rules.instances: Mixin;
+
+    made.outer = scope_.instance;
+    made.mixin_ = elaboration.addMixin(
         Mixin(
             node: node,
             module_: scope_.module_,
@@ -254,22 +279,9 @@ private InstanceIndex templateInstance(Lookup)(
             definition: definition,
         ),
     );
-    const defined = elaboration.instance(definition);
-    const made = Instance(
-        module_: defined.module_,
-        template_: defined.template_,
-        outer: scope_.instance,
-        symbol: defined.symbol,
-        mixin_: mixin_,
-    );
-    const template_ = elaboration.templateOf(definition);
+    const template_ =
+        elaboration.scopeOf(made.module_).template_(made.template_);
     const instance = elaboration.addInstance(made, template_.numSlots);
-    const from = elaboration.scopeOf(definition);
-    const to = elaboration.scopeOf(instance);
-    foreach (value; 0 .. template_.numParameters) {
-        const slot = MemberSlot(value);
-        elaboration.bind(to, slot, elaboration.meaningIn(from, slot));
-    }
     elaboration.finish(instance, Meaning(instance));
     addNames(elaboration, instance);
     return instance;
@@ -374,9 +386,8 @@ private bool hasName(Lookup)(
     in IdentifierNumber identifier,
 ) {
     foreach (item; scope_.tree(node)) {
-        const isName = item.kind == Node.Kind.slot
-            || item.kind == Node.Kind.lateName || item.kind == Node.Kind.name;
-        if (isName && scope_.identifierOf(item.name) == identifier)
+        if (item.isIdentifier
+                && scope_.identifierOf(item.name) == identifier)
             return true;
         const isTemplate = item.kind == Node.Kind.templateRecord
             || item.kind == Node.Kind.functionLiteral;

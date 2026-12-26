@@ -120,7 +120,7 @@ package void moduleStaticForeach(ref Parser parser) @safe {
     import snakebite.frontends.syntax.mixins: blockOf;
     import snakebite.frontends.syntax.templates: addTemplate;
 
-    const mixin_ = parser.open(Node.Kind.mixinDeclaration);
+    const mixin_ = parser.open(Node.Kind.expansion);
     const template_ = addTemplate(
         parser,
         Template.Form.mixedDeclarations,
