@@ -6,7 +6,8 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.functions:
+    declaredFinding, DeclaredFunction, Finding, isInferred;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -39,19 +40,21 @@ package Meaning functionTypeAt(Lookup)(
         return Meaning.invalid;
     if (elaboration.hasInout(result.get))
         scope_.notImplemented(node, "`inout` in the type of a function");
-    TypeTable.ParameterType[] parameters;
+    const first = elaboration.typeParameters.length;
+    scope held = elaboration.typeParameters.truncatedAtEnd;
     foreach (child; scope_.childrenAfter(node, resultNode)) {
         const type = typeAt(elaboration, scope_, scope_.firstChild(child));
         if (type.isNull || type.get.isAny(BasicType.void_))
             return Meaning.invalid;
         if (elaboration.hasInout(type.get))
             scope_.notImplemented(node, "`inout` in the type of a function");
-        parameters ~= TypeTable.ParameterType(
+        elaboration.typeParameters.put(TypeTable.ParameterType(
             type.get,
             scope_.node(child).passing,
-        );
+        ));
     }
     const use = scope_.node(node).functionTypeUse;
+    const parameters = elaboration.typeParameters.items[first .. $];
     return Meaning(elaboration.functionOf(result.get, parameters, use));
 }
 
@@ -70,13 +73,21 @@ package Type typeOfFunction(Lookup)(
     const template_ = &elaboration.templateOf(function_.instance);
     const own = elaboration.scopeOf(function_.instance);
     const attributes = template_.attributes;
+    const isUnsure = function_.state == DeclaredFunction.State.inProgress
+        && isInferred(elaboration, index);
+    if (isUnsure || !function_.findings.isCertain)
+        scope_.notImplemented(
+            node,
+            "the address of a function whose attributes are not certain",
+        );
     const isOther = function_.hasThis || function_.returnsPlace
         || template_.extraArguments != Template.ExtraArguments.none
         || attributes.isProperty || attributes.isScope || attributes.isReturn
         || attributes.isLive || elaboration.hasInout(function_.returnType);
     if (isOther)
         scope_.notImplemented(node, "the address of this function");
-    TypeTable.ParameterType[] parameters;
+    const first = elaboration.typeParameters.length;
+    scope held = elaboration.typeParameters.truncatedAtEnd;
     // `auto`: it loses the nodes that are done.
     auto nodes = own.calledWith(
         elaboration.instance(function_.instance).template_,
@@ -88,27 +99,23 @@ package Type typeOfFunction(Lookup)(
         if (storage.isLazy || storage.isScope || storage.isReturn
                 || elaboration.hasInout(parameter.type))
             scope_.notImplemented(node, "the address of this function");
-        parameters ~= TypeTable.ParameterType(
+        elaboration.typeParameters.put(TypeTable.ParameterType(
             parameter.type,
             passingOf(passedAs, storage),
-        );
+        ));
     }
     const findings = function_.findings;
     const isTrusted = attributes.safety == Safety.trusted;
-    const isSafe = findings.safety;
-    if (isSafe.isNull)
-        scope_.notImplemented(
-            node,
-            "a function that `-preview=dip1000` can make not `@safe`",
-        );
-    const safety = isSafe.get ? Safety.safe : Safety.inferred;
+    const isSafe = findings.safe == Finding.kept;
+    const safety = isSafe ? Safety.safe : Safety.inferred;
     const use = FunctionTypeUse.of(
         attributes.linkage,
         isTrusted ? Safety.trusted : safety,
-        findings.isPure,
-        findings.isNothrow,
-        findings.isNogc,
+        findings.pure_ == Finding.kept,
+        findings.nothrow_ == Finding.kept,
+        findings.nogc == Finding.kept,
     );
+    const parameters = elaboration.typeParameters.items[first .. $];
     return elaboration.functionOf(function_.returnType, parameters, use);
 }
 
@@ -130,10 +137,11 @@ package FunctionIndex functionOfType(Lookup)(
     const use = elaboration.useOf(type);
     DeclaredFunction result = { state: DeclaredFunction.State.valid };
     result.findings.returnType = elaboration.nextOf(type);
-    result.findings.isSafe = use.safety != Safety.inferred;
-    result.findings.isPure = use.isPure;
-    result.findings.isNothrow = use.isNothrow;
-    result.findings.isNogc = use.isNogc;
+    const isSafe = use.safety != Safety.inferred;
+    result.findings.safe = declaredFinding(isSafe);
+    result.findings.pure_ = declaredFinding(use.isPure);
+    result.findings.nothrow_ = declaredFinding(use.isNothrow);
+    result.findings.nogc = declaredFinding(use.isNogc);
     // `auto`: `walkLength` and the loop go over it.
     auto parameters = elaboration.parameterTypes(type);
     result.numParameters = cast(uint) parameters.walkLength;

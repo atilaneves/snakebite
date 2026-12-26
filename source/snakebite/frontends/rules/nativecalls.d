@@ -336,6 +336,11 @@ private const(CallPlan)* planOf(Lookup)(
     in FunctionIndex index,
     in GivenArguments given,
 ) {
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+
+    // The symbol has the attributes. One of a body with an error stops there.
+    if (isInferred(elaboration, index))
+        readNow(elaboration, index);
     const function_ = elaboration.functionAt(index);
     if (function_.plan !is null)
         return function_.plan;
@@ -384,23 +389,34 @@ private NativeSignature nativeSignatureOf(Lookup)(
         function_.instance,
         function_,
         given,
-        template_.attributes.linkage,
-        isUntypedVariadicOfC(*template_),
-        function_.returnsPlace || isConstructor(elaboration, function_),
+        CallForm(
+            linkage: template_.attributes.linkage,
+            isVariadic: isUntypedVariadicOfC(*template_),
+            returnsAddress: function_.returnsPlace
+                || isConstructor(elaboration, function_),
+        ),
     );
 }
 
 
-// As above, for a function with the attributes of the last parameters. `user` is
-// the function whose code has the values.
+// What the convention of a call needs to know of a function besides its types.
+private struct CallForm {
+    private Linkage linkage;
+    // Whether it has a `...` with no type.
+    private bool isVariadic;
+    // Whether it gives the address of a value of its type.
+    private bool returnsAddress;
+}
+
+
+// As above, for a function that `form` describes. `user` is the function whose
+// code has the values.
 private NativeSignature nativeSignatureOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex user,
     in DeclaredFunction function_,
     in GivenArguments given,
-    in Linkage linkage,
-    in bool isVariadic,
-    in bool returnsAddress,
+    in CallForm form,
 ) {
     import snakebite.ffi.abi: NativeArgument, NativeCallee, signatureOf;
     import std.algorithm.iteration: map;
@@ -410,12 +426,12 @@ private NativeSignature nativeSignatureOf(Lookup)(
 
     // `auto`: a question to a type can change the elaboration.
     auto callee = NativeCallee!Native(
-        linkage: linkage == Linkage.default_ ? Linkage.d : linkage,
+        linkage: form.linkage == Linkage.default_ ? Linkage.d : form.linkage,
         hasContext: function_.hasThis,
-        isVariadic: isVariadic,
-        isVariadicCall: isVariadic,
+        isVariadic: form.isVariadic,
+        isVariadicCall: form.isVariadic,
         result: Native(&elaboration, user, function_.returnType),
-        returnsAddress: returnsAddress,
+        returnsAddress: form.returnsAddress,
     );
     // `auto`: the signature goes over them.
     auto arguments = iota(
@@ -438,14 +454,16 @@ private NativeSignature nativeSignatureOf(Lookup)(
 }
 
 
-// How to call the native code that a pointer to a function points to. `index`
-// is `functionOfType` of the function type `type`.
+// How to call the native code that a pointer to a function of the type `type`
+// points to.
 package const(CallPlan)* planOfType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
-    in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.functiontypes: functionOfType;
+
+    const index = functionOfType(elaboration, scope_, type);
     const function_ = elaboration.functionAt(index);
     if (function_.plan !is null)
         return function_.plan;
@@ -455,9 +473,7 @@ package const(CallPlan)* planOfType(Lookup)(
         scope_.instance,
         function_,
         GivenArguments(/*first*/ 0, function_.numParameters),
-        elaboration.useOf(type).linkage,
-        /*isVariadic*/ false,
-        /*returnsAddress*/ false,
+        CallForm(linkage: elaboration.useOf(type).linkage),
     ));
     elaboration.functionAt(index).plan = plan;
     return plan;
@@ -471,38 +487,16 @@ imported!"snakebite.native.signature".Shape shapeOf(Lookup)(
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
+    import snakebite.ffi.abi: registerClassOf;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.native.signature: Shape;
 
     const class_ = parameter.isRef
         ? Shape.Class.integer
-        : classOf(elaboration, parameter.type);
+        : NativeType!Lookup(&elaboration, scope_.instance, parameter.type)
+            .kind
+            .registerClassOf;
     return Shape.of(factsOf(elaboration, scope_, parameter), class_);
-}
-
-
-private imported!"snakebite.native.signature".Shape.Class classOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    import snakebite.frontends.syntax.representation: isFloating;
-    import snakebite.native.signature: Shape;
-
-    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic:
-            if (!type.basic.isFloating)
-                return Shape.Class.integer;
-            return type.isAny(BasicType.real_)
-                ? Shape.Class.other
-                : Shape.Class.sse;
-        case pointer, associativeArray, class_:
-            return Shape.Class.integer;
-        case enum_:
-            return classOf(elaboration, elaboration.nextOf(type));
-        case dynamicArray, staticArray, struct_, union_, functionLiteral,
-                function_, parameter, placeholder:
-            return Shape.Class.other;
-    }
 }
 
 

@@ -948,15 +948,15 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         UnaExp, UnrolledLoopStatement, UshrExp, VarDeclaration, VarExp,
         VectorArrayExp, VectorExp, WithStatement, XorExp;
     import snakebite.backends.bytecode.vm:
-        Arg, AssertSite, CallSite, ClosureSlot, discardResult, indirectStorage, ExceptionHandler, Function, Instruction,
+        Arg, AssertSite, CallSite, ClosureSlot, discardResult, indirectStorage,
+        ExceptionHandler, Function, Instruction,
         recordRelocs, opAdd3, opMultiply3, CheckedAccess, opIndexPointer,
         opIndexSlice, opIndexStatic, checkedIndexHandler, CompareKind,
         Comparison, decodesIndirect, RegisterFamily, registerFamily,
         fusedRegisterFamily, registerForm, fusedRegisterForm, opAdd, opAssert,
-        opBitAnd, opBitOr, opCall, opCastAs,
-        opCastFixedAs, opCastWidenSigned, opCastWidenUnsigned, opComplement,
-        opAlloca, opComplex, opComplexNegate, opConstant, opCopy,
-        opLoadThenCopy, opThenReturn, opEqual, opFloatAbs, opFloatAdd,
+        opBitAnd, opBitOr, opCall, opCastAs, opCastFixedAs, opCastWidenSigned,
+        opCastWidenUnsigned, opComplement, opAlloca, opComplex,
+        opComplexNegate, opConstant, opCopy, opLoadThenCopy, opThenReturn, opEqual, opFloatAbs, opFloatAdd,
         opFloatNegate, opFloatSqrt, opFloatSubtract,
         opFloatToBool, opFloatWidthCast, opFrameAddress,
         opGreaterOrEqualUnsigned, opGreaterThanUnsigned, opLessOrEqualUnsigned,
@@ -7314,9 +7314,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     }
 
     private Instruction.Handler floatComparisonHandler(BinExp expression) {
+        import std.conv: text;
+
         const comparison = comparisonOf(expression.op);
         if (comparison.isNull)
-            internalFailure;
+            internalFailure(text(
+                expression.op,
+                " is no comparison of two floating point values",
+            ));
         return floatingComparisonHandler(comparison.get);
     }
 

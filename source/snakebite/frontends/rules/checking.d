@@ -147,7 +147,7 @@ package Meaning convertedMeaningAt(Lookup)(
     // A `&&`, `||` or `!` converts as its value does.
     const isWritten = item.conditionForm == Node.ConditionForm.other
         && item.isOperator && type.isBasic
-        && type.basic.isIntegerOrVoid && type.basic != BasicType.void_;
+        && !type.isAny(BasicType.void_);
     if (!isWritten) {
         const meaning = oneMeaningOf(elaboration, scope_, node);
         return convertedMeaning(elaboration, scope_, meaning, type, node);
@@ -299,5 +299,5 @@ package Value valueOfTyped(in TypedValue value) @safe @nogc nothrow pure {
     }
     if (basic.isFloating)
         return Value.ofFloating(value.bits, value.type);
-    return Value.ofText(textOfBits(value.bits), value.type);
+    return Value.ofBits(value.bits, value.type);
 }

@@ -5,17 +5,21 @@ private:
 
 
 import snakebite.frontends.rules.assignments: targetOf;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.order: withOwnPlace;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AssignParts, BasicType, Node, SliceParts;
+    AssignParts, BasicType, Node;
 import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 
 
 // `a ~= b` at `node`.
-package Value appendAssignment(Reading)(ref Reading reading, in NodeIndex node) {
+package Value appendAssignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
     const parts = reading.parts!AssignParts(node);
     const target = reading.node(parts.target);
     if (target.kind == Node.Kind.slice)
@@ -34,7 +38,7 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
 
     const parts = reading.parts!AssignParts(node);
     const start = reading.mark;
-    // `auto`: the rules can read it again.
+    // `auto`: it can get a place of its own.
     auto target = targetOf(reading, parts.target);
     if (reading.isInvalid)
         return Value.init;
@@ -46,26 +50,28 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
         reading.notImplemented(node, "an append to this type");
     }
     // The type of the operand says which of the two dmd evaluates first.
-    const isOrdered = !reading.hasCodeSince(start)
-        && (target.access == Access.direct || !canAssign(reading, parts.value));
-    if (!isOrdered)
-        reading.discardSince(start);
+    const settled = reading.settled(target);
+    const targetCode = reading.codeSince(start);
+    const isSeen = Reading.hasCode
+        && (targetCode.hasCode || target.access != Access.direct
+            && canAssign(reading, parts.value));
     const beforeOperand = reading.mark;
-    // `auto`: the rules can read it again.
+    // `auto`: it can get a place of its own.
     auto operand = operandOf(reading, parts.value, type);
     if (reading.isInvalid)
         return Value.init;
-    if (!isOrdered) {
-        if (operand.kind != Operand.Kind.element) {
-            reading.discardSince(beforeOperand);
-            target = withOwnPlace(reading, targetOf(reading, parts.target));
-            operand = operandOf(reading, parts.value, type);
-        } else {
-            operand.value = withOwnPlace(reading, operand.value);
-            target = withOwnPlace(reading, targetOf(reading, parts.target));
-        }
-        if (reading.isInvalid)
-            return Value.init;
+    target = settled;
+    if (isSeen) {
+        const isElement = operand.kind == Operand.Kind.element;
+        operand.value = isElement
+            ? withOwnPlace(reading, operand.value)
+            : reading.settled(operand.value);
+        const operandCode = reading.codeSince(beforeOperand);
+        if (isElement)
+            reading.exchange(targetCode.first, targetCode.end);
+        target = withOwnPlace(reading, target);
+        if (!isElement)
+            reading.exchange(operandCode.first, operandCode.end);
     }
     final switch (operand.kind) with (Operand.Kind) {
         case array:
@@ -108,7 +114,7 @@ private Operand operandOf(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.arrayliterals: canBeLiteral, literalOf;
+    import snakebite.frontends.rules.arrayliterals: literalOfOne;
     import snakebite.frontends.rules.expressions: anyOperand,
         implicitlyConverted;
     import snakebite.frontends.rules.reading: canConvert;
@@ -118,13 +124,14 @@ private Operand operandOf(Reading)(
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(type);
     if (reading.node(node).kind == Node.Kind.arrayLiteral) {
-        const isArray = canBeLiteral(reading, node, type);
-        if (!isArray && !canBeLiteral(reading, node, element))
-            return literalByType(reading, node, type);
-        return Operand(
-            isArray ? Operand.Kind.array : Operand.Kind.element,
-            literalOf(reading, node, isArray ? type : element).get(Value.init),
-        );
+        const literal = literalOfOne(reading, node, [type, element]);
+        if (reading.isInvalid)
+            return Operand.init;
+        if (literal.type == type)
+            return Operand(Operand.Kind.array, literal);
+        return literal.type == element
+            ? Operand(Operand.Kind.element, literal)
+            : literalByType(reading, node, literal, type);
     }
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
@@ -256,7 +263,7 @@ private void addCharacter(Reading)(
     in Value target,
     in Value character,
 ) {
-    reading.findings.isNogc = false;
+    reading.findings.nogc = Finding.broken;
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm: Arg;
         import snakebite.native.value: TypeFacts;
@@ -281,24 +288,22 @@ private void addCharacter(Reading)(
 }
 
 
-// The array literal at `node`, which has an element that does not convert to
-// the one of the array `type`. dmd still takes it when the type of its elements
-// converts, whatever their values are, and the size is the same.
+// The array literal at `node` with the value `literal`, which has an element
+// that does not convert to the one of the array `type`. dmd still takes it when
+// the type of its elements converts, whatever their values are, and the size is
+// the same.
 private Operand literalByType(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in Value literal,
     in Type type,
 ) {
-    import snakebite.frontends.rules.arrayliterals: literalValue;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
     import snakebite.frontends.syntax.representation: isFloating;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(type);
-    const literal = literalValue(reading, node);
-    if (reading.isInvalid)
-        return Operand.init;
     const from = elaboration.nextOf(literal.type);
     const converts = !from.isAny(BasicType.void_)
         && conversionOf(*elaboration, from, element) != Match.none;

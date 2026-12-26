@@ -119,8 +119,9 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
     if (type.qualifiers != Qualifiers.none) {
         const own = type.qualifiers;
         const isShared = (own & Qualifiers.shared_) != 0;
+        const others = cast(Qualifiers) (own & ~Qualifiers.shared_);
         const base = isShared
-            ? elaboration.qualified(type.unqualified, cast(Qualifiers) (own & ~Qualifiers.shared_))
+            ? elaboration.qualified(type.unqualified, others)
             : type.unqualified;
         // Not `const`: each test decides it.
         auto qualifier = Qualifier.const_;

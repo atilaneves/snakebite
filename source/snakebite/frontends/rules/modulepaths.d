@@ -75,14 +75,12 @@ package(snakebite.frontends) struct ModulePaths {
 
     // Whether `path` is `outer`, or is in the package `outer`.
     package(snakebite.frontends) bool isIn(
-        in ModulePath path,
+        ModulePath path,
         in ModulePath outer,
     ) const @nogc {
-        // Not `auto`, which is `const` here: it goes out.
-        ModulePath around = path;
-        while (!around.isNone && around != outer)
-            around = _items[around]._package;
-        return !around.isNone;
+        while (!path.isNone && path != outer)
+            path = _items[path]._package;
+        return !path.isNone;
     }
 
     package(snakebite.frontends) IdentifierNumber nameOf(in ModulePath path)

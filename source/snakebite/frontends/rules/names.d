@@ -4,15 +4,18 @@ module snakebite.frontends.rules.names;
 private:
 
 
+import snakebite.frontends.rules.analysisorder:
+    AnalysisPlace, checkIsAnalysed;
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
+import snakebite.frontends.rules.importedmodules: OnlyPublic;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
-    TemplateIndex;
+    ConditionIndex, DeclarationIndex, IdentifierNumber, ModuleIndex, NameIndex,
+    NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Declaration, Node, SlotUse, Visibility;
 import snakebite.language.call.druntimehook: ObjectMember;
@@ -159,8 +162,7 @@ private Meaning localMeaning(Lookup)(
 ) {
     const identifier = scope_.identifierOf(name);
     const position = scope_.positionOf(node);
-    // `auto`: an import gives it a value.
-    auto result = Meaning.unset;
+    Found result;
     foreach (local; scope_.localImports) {
         if (!local.isVisibleAt(position))
             continue;
@@ -170,15 +172,15 @@ private Meaning localMeaning(Lookup)(
                 "the name of a module that a function imports",
             );
         const from = elaboration.importedModule(scope_.module_, local.import_);
-        const meaning =
+        const found =
             publicMeaning(elaboration, scope_.module_, from, identifier);
-        if (meaning == Meaning.unset || meaning == result)
+        if (found.meaning == Meaning.unset || found.isSameAs(result))
             continue;
-        if (result != Meaning.unset)
+        if (result.meaning != Meaning.unset)
             scope_.notImplemented(node, "one name in two imported modules");
-        result = meaning;
+        result = found;
     }
-    return result;
+    return result.meaning;
 }
 
 
@@ -218,21 +220,16 @@ private Meaning found(Lookup)(
         scope_.notImplementedAt(position, hiddenName);
 
     const identifier = scope_.identifierOf(name);
-    const named = namedByImport(elaboration, outermost, identifier);
-    if (named.isNamed)
-        return moduleAs(elaboration, outermost, pathOf(elaboration, identifier));
+    if (isNamedByImport(elaboration, outermost, identifier, OnlyPublic.no))
+        return moduleAs(elaboration, outermost, elaboration.pathOf(identifier));
     const imported =
         importedMeaning(elaboration, outermost, identifier, OnlyPublic.no);
-    if (imported != Meaning.unset)
-        return imported;
-    const object = elaboration.objectModule;
-    const meaning = object == scope_.module_
-        ? Meaning.unset
-        : publicMeaning(elaboration, scope_.module_, object, identifier);
-    if (meaning != Meaning.unset)
-        return meaning;
-    if (elaboration.nameOf(scope_.module_)[0] == identifier)
-        return moduleAs(elaboration, outermost, pathOf(elaboration, identifier));
+    if (imported.meaning != Meaning.unset)
+        return imported.meaning;
+    // The own name of a module is visible in it.
+    const ownPath = elaboration.pathOf(scope_.module_);
+    if (elaboration.isIn(ownPath, elaboration.pathOf(identifier)))
+        return moduleAs(elaboration, outermost, elaboration.pathOf(identifier));
     if (identifier == Identifiers.WellKnown.__ctfe_)
         return Meaning.ofRuntime(
             Type(BasicType.bool_),
@@ -247,42 +244,44 @@ private Meaning found(Lookup)(
 }
 
 
-// What the imports of a module say of a name that is the first part of the name
-// of a module.
-private struct NamedByImport {
-    private bool _isNamed;
-    private bool _isPublic;
-    alias isNamed = _isNamed;
-}
-
-
-// `import a.b;` gives the module the name `a`, and each module imports
-// `object`.
-private NamedByImport namedByImport(Lookup)(
+// Whether an import gives the module the name `identifier`: `import a.b;`
+// gives it `a`, and each module imports `object`.
+private bool isNamedByImport(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in IdentifierNumber identifier,
+    in OnlyPublic onlyPublic,
 ) {
-    NamedByImport result;
-    result._isNamed = identifier == Identifiers.WellKnown.object_;
-    foreach (index; scope_.importIndices) {
-        const import_ = scope_.import_(index);
-        const canName = import_.namesModule && !import_.isLocal
-            && scope_.pathOf(index)[0] == identifier;
-        if (!canName || !isActive(elaboration, scope_, import_.condition))
-            continue;
-        result._isNamed = true;
-        result._isPublic = result._isPublic || import_.isPublic;
-    }
-    return result;
+    const isObject = identifier == Identifiers.WellKnown.object_;
+    return (isObject && !onlyPublic)
+        || startsImport(elaboration, scope_, identifier, onlyPublic);
 }
 
 
-private ModulePath pathOf(Lookup)(
+// Whether an import declaration of the module names a module whose name starts
+// with `identifier`.
+package bool startsImport(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in IdentifierNumber identifier,
+    in OnlyPublic onlyPublic,
 ) {
-    return elaboration.modulePaths.pathOf([identifier]);
+    // `auto`: it goes to each import with this first part.
+    auto index = scope_.importOf(identifier);
+    for (; !index.isNone; index = scope_.import_(index).next) {
+        const import_ = scope_.import_(index);
+        if (onlyPublic && !import_.isPublic)
+            continue;
+        checkIsAnalysed(
+            elaboration,
+            scope_.module_,
+            scope_.module_,
+            import_.condition,
+        );
+        if (isActive(elaboration, scope_, import_.condition))
+            return true;
+    }
+    return false;
 }
 
 
@@ -292,8 +291,7 @@ private Meaning moduleAs(Lookup)(
     in Scope scope_,
     in ModulePath path,
 ) {
-    const isImported =
-        sees(elaboration, scope_, path, IsWhole.yes, OnlyPublic.no);
+    const isImported = sees(elaboration, scope_, path, IsWhole.yes);
     return Meaning.ofModule(path, isImported);
 }
 
@@ -313,16 +311,19 @@ package Meaning memberOfModule(Lookup)(
             || identifier == Identifiers.WellKnown.mangleof_)
         scope_.notImplemented(node, "this property of a module");
     const path = base.modulePath;
-    const part = elaboration.modulePaths.pathIn(path, identifier);
+    const part = elaboration.pathIn(path, identifier);
     const user = elaboration.scopeOf(scope_.module_);
-    if (sees(elaboration, user, part, IsWhole.no, OnlyPublic.no))
+    if (sees(elaboration, user, part, IsWhole.no))
         return moduleAs(elaboration, user, part);
     if (!base.isImported) {
-        // dmd finds a `package.d` that another module imports.
-        if (!elaboration.loadedModule(path).isNone)
+        // dmd has one tree of packages for the whole compile. In a type, it
+        // finds what is in a package also when only another module imports it.
+        const canFind = !elaboration.loadedModule(path).isNone
+            || elaboration.canBeLoaded(part);
+        if (canFind)
             scope_.notImplemented(
                 node,
-                "a member of a package that another module imports",
+                "a member of a package that this module does not import",
             );
         return Meaning.invalid;
     }
@@ -341,7 +342,7 @@ package Meaning memberOfModule(Lookup)(
     if (from.isNone)
         return Meaning.invalid;
     const meaning =
-        publicMeaning(elaboration, scope_.module_, from, identifier);
+        publicMeaning(elaboration, scope_.module_, from, identifier).meaning;
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 
@@ -360,7 +361,7 @@ package Meaning objectMeaning(Lookup)(
         object,
         object,
         Identifiers.identifierOf(member),
-    );
+    ).meaning;
     return elaboration.objectMembers[member] = meaning;
 }
 
@@ -379,47 +380,21 @@ private bool sees(Lookup)(
     in Scope scope_,
     in ModulePath path,
     in IsWhole isWhole,
-    in OnlyPublic onlyPublic,
 ) {
+    import snakebite.frontends.rules.importedmodules: importsPath;
+
     bool matches(in ModulePath found) {
-        return isWhole
-            ? found == path
-            : elaboration.modulePaths.isIn(found, path);
+        return isWhole ? found == path : elaboration.isIn(found, path);
     }
     const own = elaboration.pathOf(scope_.module_);
     // A `package.d` sees the packages around it, and not itself.
-    const outer = elaboration.modulePaths.packageOf(own);
+    const outer = elaboration.packageOf(own);
     const seesItself = !elaboration.isPackage(scope_.module_) || outer.isNone;
-    const isOwn = !onlyPublic
-        && ((seesItself && matches(own))
-            || (!isWhole && !outer.isNone && matches(outer))
-            || matches(elaboration.pathOf(elaboration.objectModule)));
-    if (isOwn)
-        return true;
-    // Two modules can import each other.
-    if (elaboration.setSearched(scope_.module_, /*isSearched*/ true))
-        return false;
-    scope(exit) elaboration.setSearched(scope_.module_, /*isSearched*/ false);
-    foreach (index; scope_.importIndices) {
-        const import_ = scope_.import_(index);
-        const counts = import_.namesModule && !import_.isLocal
-            && (!onlyPublic || import_.isPublic);
-        if (counts && matches(elaboration.pathOf(scope_.module_, index))
-                && isActive(elaboration, scope_, import_.condition))
-            return true;
-    }
-    foreach (index; scope_.importIndices) {
-        const import_ = scope_.import_(index);
-        const counts = import_.isOpen && !import_.isLocal
-            && (!onlyPublic || import_.isPublic);
-        if (!counts || !isActive(elaboration, scope_, import_.condition))
-            continue;
-        const from = elaboration.importedModule(scope_.module_, index);
-        if (sees(elaboration, elaboration.scopeOf(from), path, isWhole,
-                OnlyPublic.yes))
-            return true;
-    }
-    return false;
+    const isOwn = (seesItself && matches(own))
+        || (!isWhole && !outer.isNone && matches(outer))
+        || matches(elaboration.pathOf(elaboration.objectModule));
+    return isOwn
+        || importsPath(elaboration, scope_, path, /*isPackage*/ !isWhole);
 }
 
 
@@ -445,6 +420,12 @@ private Meaning declaredMeaning(Lookup)(
     auto index = scope_.declarationOf(name);
     for (; !index.isNone; index = scope_.declaration(index).next) {
         const declaration = scope_.declaration(index);
+        checkIsAnalysed(
+            elaboration,
+            scope_.module_,
+            scope_.module_,
+            declaration.condition,
+        );
         if (!isActive(elaboration, scope_, declaration.condition))
             continue;
         const meaning = declaration.import_.isNone
@@ -461,13 +442,15 @@ private Meaning declaredMeaning(Lookup)(
                 lastTemplate = elaboration.symbolOf(meaning).template_;
             continue;
         }
-        // Two imports can give the same thing to a name, but not each thing:
-        // dmd refuses the same constant.
+        // Two imports can give the same thing to a name when it is a type, a
+        // function or a template: dmd adds the second one to the overloads of
+        // the first one, and nothing else has overloads.
         const isSame = isFirstImported && !declaration.import_.isNone
             && result == meaning;
-        if (isSame && !meaning.isValue)
+        if (isSame && (meaning.isType || meaning.isSymbol))
             continue;
-        if (!result.isValid || !meaning.isValid)
+        const isKnown = result.isValid && meaning.isValid;
+        if (!isKnown || (isSame && !meaning.isSequence))
             return Meaning.invalid;
         if (!isFirstTemplate || !isTemplate)
             scope_.notImplementedAt(
@@ -503,7 +486,14 @@ package(snakebite.frontends) bool isActive(Lookup)(
         return false;
     elaboration.demandCondition(scope_.module_, condition);
     const item = scope_.condition(condition);
+    // dmd reads the condition at its place, and not at that of a later use.
+    const outerPlace = elaboration.analysisPlace;
+    if (outerPlace.module_ == scope_.module_
+            && outerPlace.position > item.start)
+        elaboration.analysisPlace =
+            AnalysisPlace(scope_.module_, item.start);
     const truth = staticCondition(elaboration, scope_, item.node);
+    elaboration.analysisPlace = outerPlace;
     if (truth.isNull)
         scope_.notImplementedAt(
             item.start,
@@ -528,44 +518,8 @@ package Meaning boundMeaning(Lookup)(
     const from = elaboration.importedModule(scope_.module_, binding.import_);
     const identifier = scope_.identifierOf(binding.importedName);
     const meaning =
-        publicMeaning(elaboration, scope_.module_, from, identifier);
-    if (meaning != Meaning.unset)
-        return meaning;
-    // dmd does not know the visibility of a declaration before its analysis.
-    // So it accepts a hidden one when it analyses the import first.
-    const declared = elaboration.scopeOf(from).declarationOf(identifier);
-    bool[ModuleIndex] searched;
-    if (!declared.isNone
-            && imports(elaboration, from, scope_.module_, searched))
-        scope_.notImplementedAt(
-            binding.start,
-            "an import of a hidden name, in modules that import each other",
-        );
-    return Meaning.invalid;
-}
-
-
-// Whether the module `from` imports the root module `wanted`, itself or through
-// the root modules that it imports. `searched` has the modules that need no
-// other search.
-private bool imports(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in ModuleIndex from,
-    in ModuleIndex wanted,
-    ref bool[ModuleIndex] searched,
-) {
-    if (!elaboration.isRoot(from) || from in searched)
-        return false;
-    searched[from] = true;
-    const scope_ = elaboration.scopeOf(from);
-    foreach (index; scope_.importIndices) {
-        const path = elaboration.pathOf(from, index);
-        const imported = elaboration.loadedModule(path);
-        if (!imported.isNone && (imported == wanted
-                || imports(elaboration, imported, wanted, searched)))
-            return true;
-    }
-    return false;
+        publicMeaning(elaboration, scope_.module_, from, identifier).meaning;
+    return meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 
 
@@ -584,104 +538,202 @@ package void checkMissingName(in Scope scope_, in Declaration binding) @safe {
 }
 
 
-private enum OnlyPublic : bool {
-    no,
-    yes,
+// What a name means in another module.
+private struct Found {
+    // `Meaning.unset` when the module does not have the name, or hides it.
+    private Meaning meaning = Meaning.unset;
+    // Where the declaration with the visibility of the name is. The declaration
+    // is none for a name that is not one of a declaration.
+    private ModuleIndex _module;
+    private DeclarationIndex _declaration;
+
+    // Two declarations can be constants with one value: they are not the same
+    // thing, and an alias of one of them is.
+    private bool isSameAs(in Found other) const @safe @nogc nothrow pure {
+        return meaning == other.meaning
+            && (!meaning.isValue
+                || (_module == other._module
+                    && _declaration == other._declaration));
+    }
 }
 
 
-// The meaning of the name that the open imports of the module give, or
-// `Meaning.unset`.
-private Meaning importedMeaning(Lookup)(
+// The meaning of the name that the open imports of the module give.
+private Found importedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in IdentifierNumber identifier,
     in OnlyPublic onlyPublic,
 ) {
-    // `auto`: an import gives it a value.
-    auto result = Meaning.unset;
+    import snakebite.frontends.rules.importedmodules:
+        checkConditionalImports, importedModulesOf, modulesNaming;
+
+    const modules = importedModulesOf(elaboration, scope_, onlyPublic);
+    const naming = modulesNaming(elaboration, *modules, identifier);
+    if (naming.isConditional)
+        checkConditionalImports(elaboration, *modules, scope_.module_);
+    if (!modules.haveHiddenNames) {
+        if (naming.module_.isNone)
+            return Found.init;
+        if (!naming.isMoreThanOne) {
+            const found = ownMeaning(
+                elaboration,
+                scope_.module_,
+                naming.module_,
+                identifier,
+            ).found;
+            // Each module on the way to the name must see it.
+            if (isPublic(elaboration, found))
+                return found;
+        }
+    }
+    return searchedMeaning(elaboration, scope_, identifier, onlyPublic);
+}
+
+
+private bool isPublic(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Found found,
+) {
+    return found._declaration.isNone || elaboration.scopeOf(found._module)
+        .declaration(found._declaration).visibility == Visibility.public_;
+}
+
+
+// As `importedMeaning`: goes over the imports as dmd does.
+private Found searchedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in IdentifierNumber identifier,
+    in OnlyPublic onlyPublic,
+) {
+    Found result;
+    void search(in ModuleIndex from, in uint position) {
+        const found =
+            publicMeaning(elaboration, scope_.module_, from, identifier);
+        if (found.meaning == Meaning.unset || found.isSameAs(result))
+            return;
+        if (result.meaning != Meaning.unset)
+            scope_.notImplementedAt(position, "one name in two imported modules");
+        result = found;
+    }
+
+    // Each module imports `object` before its other imports.
+    if (!onlyPublic && elaboration.objectModule != scope_.module_)
+        search(elaboration.objectModule, /*position*/ 0);
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
         const canHave = import_.isOpen && !import_.isLocal
             && (!onlyPublic || import_.isPublic);
-        if (!canHave || !isActive(elaboration, scope_, import_.condition))
-            continue;
-        const from = elaboration.importedModule(scope_.module_, index);
-        const meaning =
-            publicMeaning(elaboration, scope_.module_, from, identifier);
-        if (meaning == Meaning.unset || meaning == result)
-            continue;
-        if (result != Meaning.unset)
-            scope_.notImplementedAt(
+        if (canHave && isActive(elaboration, scope_, import_.condition))
+            search(
+                elaboration.importedModule(scope_.module_, index),
                 import_.start,
-                "one name in two imported modules",
             );
-        result = meaning;
     }
     return result;
 }
 
 
 // What `identifier` means in the module `from` for the module `user`, which
-// imports it. `Meaning.unset` when `user` does not see such a name.
-private Meaning publicMeaning(Lookup)(
+// imports it: `Meaning.unset` when `user` does not see such a name.
+private Found publicMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex user,
+    in ModuleIndex from,
+    in IdentifierNumber identifier,
+) {
+    const own = ownMeaning(elaboration, user, from, identifier);
+    if (own._isNamed)
+        return own.found;
+    const scope_ = elaboration.scopeOf(from);
+    if (scope_.hasHiddenNames)
+        scope_.notImplementedAt(/*position*/ 0, hiddenName);
+    // Two modules can import each other.
+    if (elaboration.setSearched(from, /*isSearched*/ true))
+        return Found.init;
+    scope(exit) elaboration.setSearched(from, /*isSearched*/ false);
+    const found =
+        importedMeaning(elaboration, scope_, identifier, OnlyPublic.yes);
+    const isSeen = found._declaration.isNone
+        || isVisible(elaboration, user, found._module, found._declaration);
+    return isSeen ? found : Found.init;
+}
+
+
+// What the text of a module itself says of a name.
+private struct OwnMeaning {
+    private Found found;
+    // Whether the module has the name. `found` has no meaning when the module
+    // that asks does not see it.
+    private bool _isNamed;
+}
+
+
+// What the text of the module `from` says of `identifier` to the module `user`.
+private OwnMeaning ownMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex user,
     in ModuleIndex from,
     in IdentifierNumber identifier,
 ) {
     const scope_ = elaboration.scopeOf(from);
+    // Whether there is a declaration that `user` does not see.
     bool isHidden;
     // `auto`: it goes to each declaration.
     auto index = scope_.declarationOf(identifier);
     for (; !index.isNone; index = scope_.declaration(index).next) {
         const declaration = scope_.declaration(index);
+        checkIsAnalysed(elaboration, user, from, declaration.condition);
         if (!isActive(elaboration, scope_, declaration.condition))
             continue;
-        if (isVisible(elaboration, user, scope_, declaration))
-            return moduleMeaningAt(
-                elaboration,
-                scope_,
-                declaration.name,
-                declaration.start,
-            );
-        isHidden = true;
+        if (!isVisible(elaboration, user, from, index)) {
+            // dmd sees it before it analyses the declaration.
+            checkIsAnalysed(elaboration, user, from, declaration.start);
+            isHidden = true;
+            continue;
+        }
+        const meaning = moduleMeaningAt(
+            elaboration,
+            scope_,
+            declaration.name,
+            declaration.start,
+        );
+        return OwnMeaning(Found(meaning, from, index), /*isNamed*/ true);
     }
     if (isHidden)
-        return Meaning.unset;
-    const named = namedByImport(elaboration, scope_, identifier);
-    if (named.isNamed)
-        return named._isPublic
-            ? moduleAs(elaboration, scope_, pathOf(elaboration, identifier))
-            : Meaning.unset;
-    if (scope_.hasHiddenNames)
-        scope_.notImplementedAt(/*position*/ 0, hiddenName);
-    // Two modules can import each other.
-    if (elaboration.setSearched(from, /*isSearched*/ true))
-        return Meaning.unset;
-    scope(exit) elaboration.setSearched(from, /*isSearched*/ false);
-    return importedMeaning(elaboration, scope_, identifier, OnlyPublic.yes);
+        return OwnMeaning(Found.init, /*isNamed*/ true);
+    if (!isNamedByImport(elaboration, scope_, identifier, OnlyPublic.no))
+        return OwnMeaning.init;
+    // `user` does not see the name, and the module has no other thing with it.
+    if (!isNamedByImport(elaboration, scope_, identifier, OnlyPublic.yes))
+        return OwnMeaning(Found.init, /*isNamed*/ true);
+    const meaning =
+        moduleAs(elaboration, scope_, elaboration.pathOf(identifier));
+    return OwnMeaning(Found(meaning, from), /*isNamed*/ true);
 }
 
 
 private bool isVisible(Lookup)(
-    ref const Elaboration!Lookup elaboration,
+    ref Elaboration!Lookup elaboration,
     in ModuleIndex user,
-    in Scope from,
-    in Declaration declaration,
+    in ModuleIndex from,
+    in DeclarationIndex index,
 ) {
     // A module can import itself.
-    if (user == from.module_)
+    if (user == from)
         return true;
+    const scope_ = elaboration.scopeOf(from);
+    const declaration = scope_.declaration(index);
     final switch (declaration.visibility) with (Visibility) {
         case public_:
             return true;
-        case private_:
+        case private_, protected_:
             return false;
         case package_:
-            return elaboration.isInPackageOf(user, from.module_);
+            return elaboration.isInPackageOf(user, from);
         case namedPackage:
-            from.notImplementedAt(
+            scope_.notImplementedAt(
                 declaration.start,
                 "a declaration that is visible in a named package",
             );

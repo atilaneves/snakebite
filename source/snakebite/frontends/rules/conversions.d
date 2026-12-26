@@ -41,6 +41,42 @@ package Conversions conversionsOf(in Value value) @safe @nogc nothrow pure {
 }
 
 
+// `value` when its type is enough for a conversion, as after a cast to that
+// type.
+package Value asResult(in Value value) @safe @nogc nothrow pure {
+    const own = conversionsOf(value);
+    const type = targetsOfType(value.basic);
+    // `auto`: it gets the targets of the type.
+    auto result = value.reinterpreted(value.type);
+    result.conversions = Conversions(
+        type | own.asWritten,
+        type | own.operandFolded,
+        type | own.folded,
+    );
+    result.isChoice = false;
+    result.rounded = Value.init.rounded;
+    return result;
+}
+
+
+// `value` after dmd folds its expression: a cast of a constant is then a
+// constant.
+package Value folded(in Value value) @safe @nogc nothrow pure {
+    // `auto`: it loses what the expression shows.
+    auto result = value.reinterpreted(value.type);
+    if (value.isConstant)
+        result.isChoice = false;
+    result.conversions = value.isConstant
+        ? Conversions.init
+        : Conversions(
+            value.conversions.folded,
+            value.conversions.folded,
+            value.conversions.folded,
+        );
+    return result;
+}
+
+
 // What D converts `value` to after it casts it to another type. `result` is the
 // value after the cast.
 package Conversions conversionsAfterCast(in Value value, in Value result)

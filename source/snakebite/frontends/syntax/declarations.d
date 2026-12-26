@@ -13,12 +13,14 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: FirstBranch, Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Condition, ConditionalNode, Declaration, EnumConstantParts, ForeachUse,
-    FunctionAttributes, Node, StaticVariableParts, Template, TemplateParts,
+    FunctionAttributes, IsSyntaxKnown, Node, StaticVariableParts, Template, TemplateParts,
     TypeKeyword, Visibility;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templates:
-    declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
+    addName, declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased;
+import snakebite.frontends.syntax.versions: Versions;
 import std.typecons: Nullable;
 
 
@@ -121,22 +123,20 @@ package void moduleDeclaration(ref Parser parser) @safe {
         return versionOfModule(parser);
 
     const outer = parser.outerAttributes;
-    const outerVisibility = parser.outerVisibility;
     parser.ownVisibility.nullify;
     parser.sourceAttributes.truncate(0);
     const of = moduleMember(parser);
     const visibility = parser.ownVisibility.isNull
-        ? outerVisibility
+        ? parser.outerVisibility
         : parser.ownVisibility;
     if (of == AttributesOf.manyDeclarations) {
-        parser.outerVisibility = visibility;
-        if (parser.accept(Token.Kind.colon))
+        if (parser.accept(Token.Kind.colon)) {
+            parser.outerVisibility = visibility;
             return;
-        parser.advance;
-        declarationsOfModule(parser);
-        parser.expect(Token.Kind.braceClose);
+        }
+        const aroundBlock = parser.outerVisibility.setUntilEnd(visibility);
+        blockOfModule(parser);
         parser.outerAttributes = outer;
-        parser.outerVisibility = outerVisibility;
         return;
     }
     if (parser.sourceAttributes.length != 0 && !parser.isInvalid) {
@@ -214,23 +214,34 @@ private void declarationsOfModule(ref Parser parser) @safe {
 }
 
 
+// `{ ... }` with declarations of the module.
+private void blockOfModule(ref Parser parser) @safe {
+    const isElseAwaited = parser.awaitElse(false);
+    parser.advance;
+    declarationsOfModule(parser);
+    parser.expect(Token.Kind.braceClose);
+}
+
+
 // What a condition of the module is for: the declarations in `{}`, one
 // declaration, or those after a `:`. Attributes with a `:` in it have no effect
-// after it.
-private void branchOfModule(ref Parser parser) @safe {
-    const attributes = parser.outerAttributes;
-    const visibility = parser.outerVisibility;
-    if (parser.accept(Token.Kind.braceOpen)) {
-        declarationsOfModule(parser);
-        parser.expect(Token.Kind.braceClose);
-    } else if (parser.accept(Token.Kind.colon))
+// after it. `isBeforeElse` says whether an `else` can follow it.
+private void branchOfModule(ref Parser parser, in bool isBeforeElse) @safe {
+    const attributes =
+        parser.outerAttributes.setUntilEnd(parser.outerAttributes);
+    const visibility =
+        parser.outerVisibility.setUntilEnd(parser.outerVisibility);
+    if (parser.token == Token.Kind.braceOpen)
+        blockOfModule(parser);
+    else if (parser.accept(Token.Kind.colon))
         declarationsOfModule(parser);
     else if (parser.token == Token.Kind.semicolon)
         parser.missing("an empty branch of a condition");
-    else
+    else {
+        const isElseAwaited =
+            parser.awaitElse(isBeforeElse || parser.isElseAwaited);
         moduleDeclaration(parser);
-    parser.outerAttributes = attributes;
-    parser.outerVisibility = visibility;
+    }
 }
 
 
@@ -242,15 +253,19 @@ private void staticIfOfModule(ref Parser parser) @safe {
     const node = parser.nextNode;
     conditionInParentheses(parser);
     void branch(in bool isElse) {
-        parser.outerCondition = parser.addCondition(
-            Condition(start, isElse, outer, node),
-        );
-        branchOfModule(parser);
-        parser.outerCondition = outer;
+        // dmd does not evaluate a condition in a branch of a `version` that is
+        // not taken.
+        const own = parser.isDiscarded
+            ? outer
+            : parser.addCondition(Condition(start, isElse, outer, node));
+        const condition = parser.outerCondition.setUntilEnd(own);
+        branchOfModule(parser, /*isBeforeElse*/ !isElse);
     }
     branch(/*isElse*/ false);
-    if (parser.accept(Keyword.else_))
+    if (parser.accept(Keyword.else_)) {
         branch(/*isElse*/ true);
+        parser.checkElse;
+    }
 }
 
 
@@ -258,32 +273,52 @@ private void staticIfOfModule(ref Parser parser) @safe {
 private void versionOfModule(ref Parser parser) @safe {
     const isDebug = parser.token == Keyword.debug_;
     parser.advance;
-    if (parser.accept(Token.Kind.assign)) {
-        if (!parser.token.isName)
-            return parser.fail;
-        if (!parser.isDiscarded) {
-            // dmd refuses it for an identifier that it defines itself.
-            if (!parser.outerCondition.isNone
-                    || parser.hasVersion(parser.token.identifier))
-                parser.missing("this definition of a `version` or a `debug`");
-            if (isDebug)
-                parser.defineDebug(parser.token.identifier);
-            else
-                parser.defineVersion(parser.token.identifier);
-        }
-        parser.advance;
-        return parser.expect(Token.Kind.semicolon);
-    }
+    if (parser.accept(Token.Kind.assign))
+        return versionDefinition(parser, isDebug);
     const isTaken = versionCondition(parser, isDebug);
-    const outer = parser.isDiscarded;
-    void branch(in bool isInModule) {
-        parser.isDiscarded = outer || !isInModule;
-        branchOfModule(parser);
-        parser.isDiscarded = outer;
+    void branch(in bool isInModule, in bool isBeforeElse) {
+        const isDiscarded =
+            parser.isDiscarded.setUntilEnd(parser.isDiscarded || !isInModule);
+        branchOfModule(parser, isBeforeElse);
     }
-    branch(isTaken);
-    if (parser.accept(Keyword.else_))
-        branch(!isTaken);
+    branch(isTaken, /*isBeforeElse*/ true);
+    if (parser.accept(Keyword.else_)) {
+        branch(!isTaken, /*isBeforeElse*/ false);
+        parser.checkElse;
+    }
+}
+
+
+// The rest of `version = identifier;`, from the identifier on.
+private void versionDefinition(ref Parser parser, in bool isDebug) @safe {
+    import snakebite.frontends.syntax.versions: isReservedVersion;
+
+    const name = parser.token;
+    if (!name.isName)
+        return parser.fail;
+    parser.advance;
+    parser.expect(Token.Kind.semicolon);
+    if (parser.isDiscarded || parser.isInvalid)
+        return;
+    // dmd reads it only when it takes the branch.
+    if (!parser.outerCondition.isNone)
+        parser.missing("a definition of a `version` in a `static if`");
+    if (!isDebug && isReservedVersion(parser.textOf(name)))
+        return parser.fail;
+    final switch (parser.defineVersion(kindOf(isDebug), name.identifier))
+            with (Versions.Definition) {
+        case valid:
+            return;
+        case afterUse:
+            return parser.fail;
+        case afterUseInStaticIf:
+            parser.missing("a definition of a `version` after its use");
+    }
+}
+
+
+private Versions.Kind kindOf(in bool isDebug) @safe @nogc nothrow pure {
+    return isDebug ? Versions.Kind.debug_ : Versions.Kind.version_;
 }
 
 
@@ -312,9 +347,16 @@ private bool readVersion(ref Parser parser, in bool isDebug) @safe {
         return false;
     }
     parser.advance;
-    return isDebug
-        ? parser.hasDebug(token.identifier)
-        : parser.hasVersion(token.identifier);
+    const kind = kindOf(isDebug);
+    const isDefined = parser.hasVersion(kind, token.identifier);
+    // dmd reads the functions after all definitions.
+    if (!isDefined && !parser.isInTemplate && !parser.isDiscarded)
+        parser.useAbsentVersion(
+            kind,
+            token.identifier,
+            /*isInStaticIf*/ !parser.outerCondition.isNone,
+        );
+    return isDefined;
 }
 
 
@@ -417,6 +459,7 @@ private bool startsAggregate(in Token token) @safe @nogc nothrow pure {
 
 // The declarations in the block of a template or in a struct.
 package void declarationsUntilClose(ref Parser parser) @safe {
+    const isElseAwaited = parser.awaitElse(false);
     while (parser.token != Token.Kind.braceClose
             && parser.token != Token.Kind.end)
         declaration(parser);
@@ -487,7 +530,7 @@ private void versionOfScope(ref Parser parser) @safe {
     if (parser.token == Token.Kind.assign)
         return parser.fail;
     const isTaken = versionCondition(parser, isDebug);
-    void branch(in bool isInScope) {
+    void branch(in bool isInScope, in bool isBeforeElse) {
         const isBlock = parser.token == Token.Kind.braceOpen;
         if (parser.token == Token.Kind.colon
                 || parser.token == Token.Kind.semicolon)
@@ -507,6 +550,9 @@ private void versionOfScope(ref Parser parser) @safe {
             }
             return;
         }
+        const isElseAwaited = parser.awaitElse(
+            !isBlock && (isBeforeElse || parser.isElseAwaited),
+        );
         if (!isBlock)
             return declaration(parser);
         const attributes = parser.outerAttributes;
@@ -516,9 +562,11 @@ private void versionOfScope(ref Parser parser) @safe {
         parser.outerAttributes = attributes;
         parser.areMembersPrivate = arePrivate;
     }
-    branch(isTaken);
-    if (parser.accept(Keyword.else_))
-        branch(!isTaken);
+    branch(isTaken, /*isBeforeElse*/ true);
+    if (parser.accept(Keyword.else_)) {
+        branch(!isTaken, /*isBeforeElse*/ false);
+        parser.checkElse;
+    }
 }
 
 
@@ -553,7 +601,10 @@ private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
     const position = parser.templatePosition;
-    blockOrDeclaration(parser);
+    {
+        const isElseAwaited = parser.awaitElse(true);
+        blockOrDeclaration(parser);
+    }
     if (parser.accept(Keyword.else_)) {
         const numBranches = parser.firstBranches.length;
         if (position.isFunction) {
@@ -564,6 +615,7 @@ private void staticIf(ref Parser parser) @safe {
         }
         blockOrDeclaration(parser);
         parser.firstBranches.truncate(numBranches);
+        parser.checkElse;
     } else
         parser.absent;
     parser.close(staticIf);
@@ -641,7 +693,7 @@ private void localImport(ref Parser parser) @safe {
     const position = parser.token.start;
     const firstImport = parser.nextImport;
     const firstName = parser.nextDeclaration;
-    parser.readWith!readLocalImport;
+    parser.readWith!readLocalImport(parser.isDiscarded);
     const own = parser.ownTemplate.name;
     foreach (i; firstName.value .. parser.nextDeclaration.value) {
         const index = DeclarationIndex(i);
@@ -664,10 +716,20 @@ private void localImport(ref Parser parser) @safe {
             );
         else if (import_.namesModule || import_.isRenamed)
             parser.addMissing(
-                "an import of a full module in a template",
+                missingImport(parser),
                 position,
+                IsSyntaxKnown.yes,
             );
     }
+}
+
+
+private string missingImport(ref Parser parser) @safe {
+    if (parser.isInMembers)
+        return "an import of a full module in a struct";
+    return parser.templatePosition.isFunction
+        ? "an import of a full module in a function"
+        : "an import of a full module in a template";
 }
 
 
@@ -738,7 +800,7 @@ package void missingInstead(
 
     const position = parser.positionOf(node);
     parser.takeBack(node);
-    parser.addMissing(construct, position);
+    parser.addMissing(construct, position, IsSyntaxKnown.no);
     parser.moveTo(position);
     parser.readWith!skipDeclaration;
 }
@@ -836,10 +898,10 @@ private void enumDeclaration(ref Parser parser) @safe {
 private void enumType(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
+    if (!parser.peek.isName)
+        return enumWithNoName(parser);
     const enum_ = parser.open(Node.Kind.enumType);
     parser.advance;
-    if (!parser.token.isName)
-        return unnamedEnum(parser, enum_);
     const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
         // A qualifier needs parentheses here.
@@ -859,71 +921,147 @@ private void enumType(ref Parser parser) @safe {
 }
 
 
-// An enum with no name, from its `:` or its `{` on. Its members are constants
-// of the scope around it. The nodes from `first` on, which are of it, go.
-private void unnamedEnum(ref Parser parser, in NodeIndex first) @safe {
-    import snakebite.frontends.syntax.representation: BasicType;
-    import snakebite.frontends.syntax.types: basicTypeOf, hasBareQualifier;
+// `enum { a, b }`: each member is a constant of its own.
+private void enumWithNoName(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
 
-    const position = parser.positionOf(first);
-    parser.takeBack(first);
-    // `auto`: the type changes them.
-    auto typeStart = Nullable!uint.init;
-    auto isBasic = true;
-    if (parser.accept(Token.Kind.colon)) {
+    const first = parser.open(Node.Kind.enumConstant);
+    parser.advance;
+    const hasBase = parser.accept(Token.Kind.colon);
+    if (hasBase) {
+        // A qualifier needs parentheses here.
         if (hasBareQualifier(parser))
             return parser.fail;
-        typeStart = parser.token.start;
-        isBasic = !basicTypeOf(parser.token).isNull;
-        const type = parser.nextNode;
+        // The first member has the nodes of the type.
         parser.wholeType;
-        isBasic = isBasic && parser.token == Token.Kind.braceOpen;
-        parser.takeBack(type);
     }
     parser.expect(Token.Kind.braceOpen);
-    // A member with no value has the one after that of the member before it.
-    // It is null when that is not one literal.
-    auto next = Nullable!ulong(0);
-    while (parser.token != Token.Kind.braceClose && !parser.isInvalid) {
-        const constant = parser.open(Node.Kind.enumConstant);
-        if (typeStart.isNull)
-            parser.absent;
-        else
-            parser.typeAt(typeStart.get);
-        const isPlain = parser.token.isName
-            && (parser.peek == Token.Kind.assign
-                || parser.peek == Token.Kind.comma
-                || parser.peek == Token.Kind.braceClose);
-        if (!isPlain)
-            parser.missing("this form of an enum member");
-        const namePosition = parser.token.start;
-        const name = parser.plainName;
-        if (parser.accept(Token.Kind.assign)) {
-            const value = parser.token;
-            const after = parser.peek;
-            const isLiteral = value == Token.Kind.integer
-                && value.type == BasicType.int_ && value.value < int.max
-                && (after == Token.Kind.comma
-                    || after == Token.Kind.braceClose);
-            next = isLiteral
-                ? Nullable!ulong(value.value + 1)
-                : Nullable!ulong.init;
-            parser.wholeAssignment;
-        } else {
-            if (next.isNull || !isBasic)
-                parser.missing(
-                    "a member with no value of an enum with no name",
-                );
-            const literal = parser.addLiteral(next.get);
-            parser.add(Node.ofInteger(BasicType.int_, literal), namePosition);
-            next = next.get + 1;
-        }
-        setSlot(parser, constant, name);
-        parser.close(constant);
-        if (parser.token != Token.Kind.braceClose)
-            parser.expect(Token.Kind.comma);
-    }
+    const isTyped = startsWithType(parser);
+    if (hasBase && isTyped)
+        parser.missing("a type of the first member of an enum with a type");
+    if (!hasBase)
+        typeOfMember(parser, isTyped);
+    // Not `auto`, which is `const` here: a member with no value follows from
+    // the one before it.
+    IdentifierNumber before = nameOfMember(parser);
+    const base = hasBase ? before : IdentifierNumber.init;
+    const position = parser.token.start;
+    const name = parser.plainName;
+    if (isTyped || parser.token == Token.Kind.assign)
+        valueOfMember(parser);
+    else if (hasBase)
+        parser.absent;
+    else
+        parser.addInteger(/*value*/ 0, position);
+    endOfMember(parser, first, name);
+    while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
+        before = laterMember(parser, before, base);
     parser.expect(Token.Kind.braceClose);
+    if (parser.templatePosition.isFunction && usesLaterName(parser, first))
+        parser.missing("an enum member in the value of one before it");
+}
+
+
+// Reads a member of an enum with no name that is after the one with the name
+// `before`; returns its name. The first member, `base`, has the type of the
+// enum, if that has one.
+private IdentifierNumber laterMember(
+    ref Parser parser,
+    in IdentifierNumber before,
+    in IdentifierNumber base,
+) @safe {
+    const member = parser.open(Node.Kind.enumConstant);
+    const position = parser.token.start;
+    const isTyped = startsWithType(parser);
+    const hasValue = isTyped || parser.peek == Token.Kind.assign;
+    if (isTyped || !hasValue)
+        typeOfMember(parser, isTyped);
+    else
+        typeOfEnum(parser, base, position);
+    const identifier = nameOfMember(parser);
+    const name = parser.plainName;
+    if (hasValue)
+        valueOfMember(parser);
+    else {
+        const successor = parser.open(Node.Kind.successor);
+        addName(parser, before, position);
+        typeOfEnum(parser, base, position);
+        parser.close(successor);
+    }
+    endOfMember(parser, member, name);
+    return identifier;
+}
+
+
+// Whether the member of an enum at the position has a type of its own.
+private bool startsWithType(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.at_)
+        parser.missing("an attribute of an enum member");
+    const next = parser.peek;
+    return !parser.token.isName || (next != Token.Kind.assign
+        && next != Token.Kind.comma && next != Token.Kind.braceClose);
+}
+
+
+private void typeOfMember(ref Parser parser, in bool isTyped) @safe {
+    if (isTyped)
+        parser.wholeType;
+    else
+        parser.absent;
+}
+
+
+// Adds the type of the enum whose first member is `base`, if it has one.
+private void typeOfEnum(
+    ref Parser parser,
+    in IdentifierNumber base,
+    in uint position,
+) @safe {
+    if (base.isNone)
+        return parser.absent;
+    const type = parser.open(Node.Kind.typeof_);
+    addName(parser, base, position);
+    parser.close(type);
+}
+
+
+private IdentifierNumber nameOfMember(ref Parser parser) @safe {
+    return parser.token.isName
+        ? parser.token.identifier
+        : IdentifierNumber.init;
+}
+
+
+private void valueOfMember(ref Parser parser) @safe {
+    parser.expect(Token.Kind.assign);
+    parser.wholeAssignment;
+}
+
+
+private void endOfMember(
+    ref Parser parser,
+    in NodeIndex member,
+    in NameIndex name,
+) @safe {
+    if (parser.isInvalid)
+        return;
+    setSlot(parser, member, name);
+    parser.close(member);
+    if (parser.token != Token.Kind.braceClose)
+        parser.expect(Token.Kind.comma);
+}
+
+
+// Whether one of the nodes from `first` on is a use of a name that the
+// template of the position declares after it.
+private bool usesLaterName(ref Parser parser, in NodeIndex first) @safe {
+    foreach (i; first.value .. parser.nextNode.value) {
+        const node = parser.node(NodeIndex(i));
+        if (node.kind == Node.Kind.name
+                && !parser.ownSlotOf(parser.identifierOf(node.name)).isNone)
+            return true;
+    }
+    return false;
 }
 
 

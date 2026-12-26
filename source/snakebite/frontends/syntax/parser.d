@@ -11,8 +11,8 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot, NameIndex,
     NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, Operator, Qualifiers, Representation,
-    Template, TemplateName, Visibility;
+    Block, FunctionAttributes, IsSyntaxKnown, Node, Operator, Qualifiers,
+    Representation, Template, TemplateName, Visibility;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -372,11 +372,23 @@ package(snakebite.frontends) struct Parser {
         _nodes.takeBack(first);
     }
 
+    // Adds the node of an `int` that the source does not write.
+    package void addInteger(in ulong value, in uint position) {
+        import snakebite.frontends.syntax.representation: BasicType;
+
+        const literal = _syntax.addLiteral(value);
+        _nodes.add(Node.ofInteger(BasicType.int_, literal), position);
+    }
+
     // Adds a node for `construct`, which this frontend does not have. The
     // compile stops if something demands it.
-    package void addMissing(in char[] construct, in uint position) {
+    package void addMissing(
+        in char[] construct,
+        in uint position,
+        in IsSyntaxKnown isSyntaxKnown,
+    ) {
         const name = _syntax.nameOf(_identifiers.numberOf(construct));
-        _nodes.add(Node.ofMissing(name), position);
+        _nodes.add(Node.ofMissing(name, isSyntaxKnown), position);
     }
 
     // Stops at the construct that the node `node` of `addMissing` is for.
@@ -450,30 +462,6 @@ package(snakebite.frontends) struct Parser {
         return _nodes.add(Node.ofKind(kind, operator), token.start);
     }
 
-    // The place of a byte of the text as dmd counts it, from 1 on. The bytes of
-    // the calls must be in the order of the text, so that the parser goes over
-    // it one time.
-    package struct TextPlace {
-        package size_t line = 1;
-        package size_t column = 1;
-        private uint _position;
-    }
-    private TextPlace _place;
-
-    package TextPlace placeOf(in uint position)
-    in (position >= _place._position)
-    {
-        import std.string: representation;
-
-        foreach (c; _syntax.text[_place._position .. position].representation) {
-            const isNewLine = c == '\n';
-            _place.line += isNewLine;
-            _place.column = isNewLine ? 1 : _place.column + 1;
-        }
-        _place._position = position;
-        return _place;
-    }
-
     // Declarations.
 
     private void module_() {
@@ -544,6 +532,9 @@ package(snakebite.frontends) struct Parser {
     private enum Place {
         // Between other statements.
         inBlock,
+        // Between the statements after a `case` or a `default`. It is not a `;`
+        // alone.
+        afterCase,
         // A part of an `if` or of a loop. It is one node, and not a `;` alone.
         inStatement,
     }
@@ -563,7 +554,7 @@ package(snakebite.frontends) struct Parser {
     // block.
     private void statement(in Place place) {
         if (token == Token.Kind.semicolon) {
-            if (place == Place.inStatement)
+            if (place != Place.inBlock)
                 return fail;
             const empty = open(Node.Kind.compound);
             advance;
@@ -619,6 +610,7 @@ package(snakebite.frontends) struct Parser {
                 return startsVariable
                     ? variablesIn(place)
                     : expressionStatement(place);
+            case asm_: return asmStatement;
             // No statement starts with these.
             case else_, in_: return fail;
             default:
@@ -633,6 +625,43 @@ package(snakebite.frontends) struct Parser {
         missingStatement;
     }
 
+    // Only the syntax of `asm` is known, which is all that dmd reads of it
+    // before the analysis: tokens, with a `;` after each instruction.
+    private void asmStatement() {
+        const position = token.start;
+        advance;
+        while (token != Token.Kind.braceOpen) {
+            // The other attributes are not permitted here, or need more than
+            // one token.
+            const isAttribute =
+                token == Keyword.pure_ || token == Keyword.nothrow_;
+            if (!isAttribute && token != Token.Kind.at_)
+                missing("this attribute of an `asm`");
+            if (accept(Token.Kind.at_) && !token.isName)
+                missing("this attribute of an `asm`");
+            advance;
+        }
+        advance;
+        uint numOpenBraces;
+        // `auto`: it is that of each instruction in turn.
+        auto isInInstruction = false;
+        while (token != Token.Kind.end) {
+            if (token == Token.Kind.braceClose) {
+                if (numOpenBraces == 0)
+                    break;
+                --numOpenBraces;
+            } else if (token == Token.Kind.braceOpen)
+                ++numOpenBraces;
+            else if (token == Token.Kind.semicolon && numOpenBraces != 0)
+                return fail;
+            isInInstruction = token != Token.Kind.semicolon;
+            advance;
+        }
+        if (isInInstruction || !accept(Token.Kind.braceClose))
+            return fail;
+        addMissing("`asm` in a function", position, IsSyntaxKnown.yes);
+    }
+
     // A statement that this frontend does not have. The compile stops if
     // something demands it.
     private void missingStatement() {
@@ -640,7 +669,11 @@ package(snakebite.frontends) struct Parser {
 
         const spelling = _syntax.textOf(token);
         const isTry = token == Keyword.try_;
-        addMissing(text("`", spelling, "` in a function"), token.start);
+        addMissing(
+            text("`", spelling, "` in a function"),
+            token.start,
+            IsSyntaxKnown.no,
+        );
         skipStatement;
         if (isInvalid)
             return;
@@ -696,9 +729,9 @@ package(snakebite.frontends) struct Parser {
     // Opens one node around a statement that can add more than one, or none
     // between other statements.
     private NodeIndex openFor(in Place place) {
-        return place == Place.inBlock
-            ? NodeIndex.init
-            : open(Node.Kind.compound);
+        return place == Place.inStatement
+            ? open(Node.Kind.compound)
+            : NodeIndex.init;
     }
 
     private void closeFor(in NodeIndex compound) {
@@ -927,10 +960,7 @@ package(snakebite.frontends) struct Parser {
         _isConditional = outerConditional;
         if (accept(Keyword.else_)) {
             scopedStatement(_isElseAwaited);
-            // D refuses an `else` that a reader could give to another `if`
-            // than D does.
-            if (_isElseAwaited && token != Keyword.else_)
-                fail;
+            checkElse;
         } else
             absent;
         _nodes.close(if_);
@@ -969,6 +999,26 @@ package(snakebite.frontends) struct Parser {
         return identifierOf(_syntax.node(first).memberSlot);
     }
 
+    // Whether the text is the last statement or declaration of the first branch
+    // of a condition, for as long as the result lives: an `else` after the text
+    // is one of the condition.
+    package auto awaitElse(in bool isAwaited) return {
+        return _isElseAwaited.setUntilEnd(isAwaited);
+    }
+
+    package bool isElseAwaited() const {
+        return _isElseAwaited;
+    }
+
+    // Called after the branch of an `else`. D refuses an `else` that a reader
+    // could give to another condition than D does.
+    package void checkElse() {
+        const isKnown = token == Keyword.else_ || token == Keyword.catch_
+            || token == Keyword.finally_;
+        if (_isElseAwaited && !isKnown)
+            fail;
+    }
+
     // `version (a) b else c` or `debug b else c`. The names that a branch
     // declares are also visible after it.
     private void versionStatement(in Place place) {
@@ -979,14 +1029,12 @@ package(snakebite.frontends) struct Parser {
         advance;
         const isTaken = versionCondition(this, isDebug);
         {
-            const outerElse = _isElseAwaited.setUntilEnd(true);
+            const outerElse = awaitElse(true);
             branchOfVersion(isTaken);
         }
         if (accept(Keyword.else_)) {
             branchOfVersion(!isTaken);
-            // See `ifStatement`.
-            if (_isElseAwaited && token != Keyword.else_)
-                fail;
+            checkElse;
         }
         closeFor(node);
     }
@@ -1006,7 +1054,8 @@ package(snakebite.frontends) struct Parser {
         if (!isImported)
             foreach (index; first.value .. nextNode.value) {
                 const place = NodeIndex(index);
-                if (_syntax.node(place).kind == Node.Kind.missing)
+                const node = _syntax.node(place);
+                if (node.kind == Node.Kind.missing && !node.isSyntaxKnown)
                     missingAt(place);
             }
         takeBack(first);
@@ -1177,8 +1226,8 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.semicolon);
     }
 
-    // `name: statement`, at the `:`. The name is an expression statement, whose
-    // node is `statement`: the label takes its place.
+    // `name: statement`, at the `:`. The name was read as the statement whose
+    // node is `expression`: the node of the label takes its place.
     private void labelStatement(
         in NodeIndex expression,
         in IdentifierNumber name,
@@ -1255,7 +1304,7 @@ package(snakebite.frontends) struct Parser {
                     && token != Token.Kind.braceClose
                     && token != Token.Kind.end) {
                 const isBreak = token == Keyword.break_;
-                nested!statement(Place.inBlock);
+                nested!statement(Place.afterCase);
                 if (isBreak && endsAtBreak)
                     break;
             }
@@ -1265,8 +1314,8 @@ package(snakebite.frontends) struct Parser {
         _templates.leaveBlock(outer, token.start);
     }
 
-    // The body of a loop whose variables are in the block that `outer` is
-    // around.
+    // The body of a `foreach`, whose variables are in the block at the
+    // position.
     package void bodyOfLoop() {
         scopedStatement(_isElseAwaited);
     }
@@ -1920,8 +1969,6 @@ package(snakebite.frontends) struct Parser {
         advance;
     }
 
-    // Adds the node of the name at the position, for which no scope is
-    // searched; returns the name.
     // Adds a node for the name `identifier`, which the text does not have.
     package NodeIndex addPlainName(
         in IdentifierNumber identifier,
@@ -1931,6 +1978,8 @@ package(snakebite.frontends) struct Parser {
             .add(Node.ofPlainName(_syntax.nameOf(identifier)), position);
     }
 
+    // Adds the node of the name at the position, for which no scope is
+    // searched; returns the name.
     package NameIndex plainName() {
         const position = token.start;
         const name = _syntax.nameOf(identifier);
@@ -2018,14 +2067,24 @@ package(snakebite.frontends) struct Parser {
     }
 
     private void newExpression() {
+        const position = token.start;
         const new_ = open(Node.Kind.new_);
         advance;
-        if (token == Token.Kind.parenOpen || token == Keyword.class_)
-            missing("this form of `new`");
+        const hasPlace = accept(Token.Kind.parenOpen);
+        if (hasPlace) {
+            nested!assignment;
+            expect(Token.Kind.parenClose);
+        }
+        if (token == Keyword.class_)
+            missing("a class with no name");
         typeOfNew;
         if (token == Token.Kind.parenOpen)
             arguments;
         _nodes.close(new_);
+        if (!hasPlace || isInvalid)
+            return;
+        takeBack(new_);
+        addMissing("`new` in a given place", position, IsSyntaxKnown.yes);
     }
 
     private void keywordExpression() {

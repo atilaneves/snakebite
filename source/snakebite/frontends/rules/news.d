@@ -4,6 +4,7 @@ module snakebite.frontends.rules.news;
 private:
 
 
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
@@ -88,9 +89,9 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
                 foreachForm, variableRecord, breakTo, continueTo, goto_,
                 gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, staticVariable,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                alias_, enumConstant, enumType, enumMember, successor,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             return false;
     }
@@ -142,7 +143,7 @@ private Value newArray(Reading)(
         return reading.invalid;
     if (element.unqualified == Type(BasicType.void_))
         reading.notImplemented(node, "a new array of `void`");
-    reading.findings.isNogc = false;
+    reading.findings.nogc = Finding.broken;
     reading.addEffect;
     const place = reading.temporary(type);
     static if (Reading.hasCode) {
@@ -279,7 +280,7 @@ private Value allocated(Reading)(
     );
     if (reading.isInvalid)
         return Value.init;
-    reading.findings.isNogc = false;
+    reading.findings.nogc = Finding.broken;
     reading.addEffect;
     return reading
         .settled(memory)

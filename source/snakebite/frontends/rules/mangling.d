@@ -175,9 +175,6 @@ private const(char)[] mangledFunction(Lookup)(
     if (isInferred(elaboration, index)) {
         if (!readNow(elaboration, index))
             return null;
-        if (elaboration.functionAt(index).state
-                == DeclaredFunction.State.inProgress)
-            scope_.notImplemented(node, "the symbol of a function in itself");
     } else if (isInTemplate(elaboration, instance))
         scope_.notImplemented(
             node,
@@ -465,16 +462,18 @@ private struct Mangler(Lookup) {
         in Type result,
         in bool returnsRef,
     ) {
-        const findings = function_.findings;
-        if (findings.isPure)
+        import snakebite.frontends.rules.functions: certainFindings, Finding;
+
+        const findings = certainFindings(*_elaboration, function_);
+        if (findings.pure_ == Finding.kept)
             output.put("Na");
-        if (findings.isNothrow)
+        if (findings.nothrow_ == Finding.kept)
             output.put("Nb");
         if (returnsRef)
             output.put("Nc");
         if (attributes.isProperty)
             output.put("Nd");
-        if (findings.isNogc)
+        if (findings.nogc == Finding.kept)
             output.put("Ni");
         // `scope` says nothing of a value that refers to nothing.
         const isScope = attributes.isScope && (!function_.hasThis
@@ -497,21 +496,8 @@ private struct Mangler(Lookup) {
             output.put("Nm");
         if (attributes.safety == Safety.trusted)
             output.put("Ne");
-        else {
-            const isSafe = findings.safety;
-            if (isSafe.isNull) {
-                const scope_ = _elaboration.scopeOf(function_.instance);
-                const start =
-                    _elaboration.templateOf(function_.instance).calledWith;
-                scope_.notImplemented(
-                    start,
-                    "the symbol of a function that `-preview=dip1000` can"
-                        ~ " make not `@safe`",
-                );
-            }
-            if (isSafe.get)
-                output.put("Nf");
-        }
+        else if (findings.safe == Finding.kept)
+            output.put("Nf");
     }
 
     private void storageOf(in ParameterStorage storage, in bool isRef) {

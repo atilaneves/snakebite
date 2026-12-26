@@ -14,18 +14,119 @@ import snakebite.frontends.syntax.representation: Declaration, Node;
 
 
 // Whether there is a module for each import of a module of the program. This
-// comes before `checkModule` for all modules of the program, because the check
-// of one can go through the imports of another one.
-package(snakebite.frontends) Validity checkImports(Lookup)(
+// comes before the other checks of all modules, because the check of one can go
+// through the imports of another one.
+private Validity checkImports(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex module_,
 ) {
-    import snakebite.frontends.rules.names: isActive;
-
     const scope_ = elaboration.scopeOf(module_);
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
-        const counts = !import_.isLocal
+        // `checkDeclarations` checks one in a `static if`, whose condition is
+        // to be read in order.
+        const counts = !import_.isLocal && import_.condition.isNone;
+        if (counts && !elaboration.hasImported(module_, index))
+            return Validity.invalid;
+    }
+    return Validity.valid;
+}
+
+
+// Checks the modules of the program. As dmd does, it goes over the declarations
+// of a module after those of the modules that it imports, and over all function
+// bodies at the end.
+package(snakebite.frontends) Validity checkModules(Lookup, Roots)(
+    ref Elaboration!Lookup elaboration,
+    Roots roots,
+) {
+    import snakebite.frontends.rules.analysisorder: AnalysisPlace;
+
+    foreach (root; roots)
+        if (checkImports(elaboration, root) == Validity.invalid)
+            return Validity.invalid;
+    // `auto`: the check of each module changes it.
+    auto isChecked = new bool[roots.length];
+    foreach (root; roots)
+        if (checkWithImports(elaboration, root, isChecked) == Validity.invalid)
+            return Validity.invalid;
+    elaboration.analysisPlace = AnalysisPlace.init;
+    foreach (root; roots)
+        if (checkModule(elaboration, root) == Validity.invalid)
+            return Validity.invalid;
+    return Validity.valid;
+}
+
+
+private Validity checkWithImports(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex module_,
+    bool[] isChecked,
+) {
+    if (isChecked[module_.value])
+        return Validity.valid;
+    isChecked[module_.value] = true;
+    const scope_ = elaboration.scopeOf(module_);
+    foreach (index; scope_.importIndices) {
+        const imported =
+            elaboration.loadedModule(elaboration.pathOf(module_, index));
+        if (imported.isNone || !elaboration.isRoot(imported))
+            continue;
+        const validity = checkWithImports(elaboration, imported, isChecked);
+        if (validity == Validity.invalid)
+            return validity;
+    }
+    return checkDeclarations(elaboration, module_);
+}
+
+
+// Checks the declarations of a module and the conditions of its `static if`, in
+// the order of the text.
+private Validity checkDeclarations(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex module_,
+) {
+    import snakebite.frontends.rules.analysisorder: AnalysisPlace;
+    import snakebite.frontends.rules.names: isActive;
+
+    const scope_ = elaboration.scopeOf(module_);
+    // The body of a template can have templates, which are added at the end.
+    for (uint i = 0; i != scope_.numTemplates; ++i)
+        if (elaboration.readBody(module_, TemplateIndex(i)) == Validity.invalid)
+            return Validity.invalid;
+    foreach (index; scope_.nodeIndices) {
+        const node = scope_.node(index);
+        if (node.kind == Node.Kind.missing && !node.isSyntaxKnown)
+            elaboration.stopAt(scope_, index);
+    }
+
+    // `auto`: it loses each condition that is checked.
+    auto conditions = scope_.conditionIndices;
+    // D evaluates each condition, also one with nothing in its branches.
+    void checkConditions(in uint end) {
+        for (; !conditions.empty; conditions.popFront) {
+            const start = scope_.condition(conditions.front).start;
+            if (start >= end)
+                return;
+            elaboration.analysisPlace = AnalysisPlace(module_, start);
+            isActive(elaboration, scope_, conditions.front);
+        }
+    }
+    foreach (index; scope_.declarationIndices) {
+        const start = scope_.declaration(index).start;
+        checkConditions(start);
+        elaboration.analysisPlace = AnalysisPlace(module_, start);
+        const declaration = scope_.declaration(index);
+        // D checks a local one with the template or the function.
+        const counts = !declaration.isLocal
+            && isActive(elaboration, scope_, declaration.condition);
+        if (counts && !isValid(elaboration, scope_, declaration))
+            return Validity.invalid;
+    }
+    checkConditions(/*end*/ uint.max);
+    foreach (index; scope_.importIndices) {
+        const import_ = scope_.import_(index);
+        const counts = !import_.isLocal && !import_.condition.isNone
             && isActive(elaboration, scope_, import_.condition);
         if (counts && !elaboration.hasImported(module_, index))
             return Validity.invalid;
@@ -34,9 +135,9 @@ package(snakebite.frontends) Validity checkImports(Lookup)(
 }
 
 
-// Checks a module of the program: D checks each declaration of one, also when
-// nothing uses it, and the syntax of each template.
-package(snakebite.frontends) Validity checkModule(Lookup)(
+// Checks what dmd analyses after the declarations of all modules: the rest of a
+// module of the program, with its function bodies.
+private Validity checkModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex module_,
 ) {
@@ -44,24 +145,8 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     import snakebite.frontends.rules.names: isActive;
 
     const scope_ = elaboration.scopeOf(module_);
-    // The body of a template can have templates, which are added at the end.
-    for (uint i = 0; i != scope_.numTemplates; ++i)
-        if (elaboration.readBody(module_, TemplateIndex(i)) == Validity.invalid)
-            return Validity.invalid;
-    foreach (node; scope_.nodeIndices)
-        if (scope_.node(node).kind == Node.Kind.missing)
-            elaboration.stopAt(scope_, node);
-
     if (hasConflict(elaboration, scope_))
         return Validity.invalid;
-    foreach (index; scope_.declarationIndices) {
-        const declaration = scope_.declaration(index);
-        // D checks a local one with the template or the function.
-        const counts = !declaration.isLocal
-            && isActive(elaboration, scope_, declaration.condition);
-        if (counts && !isValid(elaboration, scope_, declaration))
-            return Validity.invalid;
-    }
     foreach (assert_; scope_.staticAsserts) {
         if (!isActive(elaboration, scope_, assert_.condition))
             continue;
@@ -184,7 +269,13 @@ private bool addCrtFunction(Lookup)(
         );
     const position = scope_.positionOf(node);
     void add(in StartRole role) {
-        elaboration.addStart(scope_.module_, role, function_, position);
+        elaboration.addStart(
+            scope_.module_,
+            role,
+            function_,
+            position,
+            /*isInStruct*/ false,
+        );
     }
     if (attributes.isCrtConstructor)
         add(StartRole.crtConstructor);
@@ -220,6 +311,7 @@ private bool demandStart(Lookup)(
         record.startRole.get,
         meaning.function_,
         scope_.positionOf(record.calledWith),
+        /*isInStruct*/ false,
     );
     return true;
 }
@@ -231,7 +323,8 @@ private bool hasConflict(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
-    import snakebite.frontends.rules.names: isActive;
+    import snakebite.frontends.rules.importedmodules: OnlyPublic;
+    import snakebite.frontends.rules.names: isActive, startsImport;
 
     foreach (index; scope_.declarationIndices) {
         const declaration = scope_.declaration(index);
@@ -241,15 +334,20 @@ private bool hasConflict(Lookup)(
         const isRenaming = namesModule(declaration);
         // Not `auto`, which is `const` here: it goes to each declaration.
         DeclarationIndex next = declaration.next;
-        while (!next.isNone && !isActive(
-                elaboration, scope_, scope_.declaration(next).condition))
+        while (!next.isNone) {
+            const condition = scope_.declaration(next).condition;
+            if (isActive(elaboration, scope_, condition))
+                break;
             next = scope_.declaration(next).next;
+        }
         const isSecond = !next.isNone
             && (isRenaming || namesModule(scope_.declaration(next)));
         const identifier = scope_.identifierOf(declaration.name);
         const isObject = !isRenaming
             && identifier == Identifiers.WellKnown.object_;
-        if (isSecond || isObject || startsImport(elaboration, scope_, identifier))
+        const isOfImport =
+            startsImport(elaboration, scope_, identifier, OnlyPublic.no);
+        if (isSecond || isObject || isOfImport)
             return true;
     }
     return false;
@@ -271,26 +369,6 @@ private bool isInTemplate(in Scope scope_, in Declaration declaration)
 {
     return !declaration.import_.isNone
         && scope_.import_(declaration.import_).isLocal;
-}
-
-
-// Whether an import gives the module the name `identifier`, as the first part
-// of the name of another module.
-private bool startsImport(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in IdentifierNumber identifier,
-) {
-    import snakebite.frontends.rules.names: isActive;
-
-    foreach (index; scope_.importIndices) {
-        const import_ = scope_.import_(index);
-        if (import_.namesModule && !import_.isLocal
-                && scope_.pathOf(index)[0] == identifier
-                && isActive(elaboration, scope_, import_.condition))
-            return true;
-    }
-    return false;
 }
 
 
@@ -369,8 +447,8 @@ private bool isValidNow(Lookup)(
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 functionType, parameterType, typeof_, vector, is_, traits,
-                typeid_, fileName, lineNumber, new_, enumMember, field,
-                templateParameter, aliasAssign, staticIf, staticForeach,
+                typeid_, fileName, lineNumber, new_, enumMember, successor,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }

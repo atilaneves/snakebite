@@ -112,12 +112,12 @@ private Operands sliced(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
-    import snakebite.frontends.rules.arrays: innerSlice;
+    import snakebite.frontends.rules.entities: sliceOfArray;
 
     Value slice(in Value value) {
         const isArray = reading.elaboration.kindOf(value.type)
             == TypeTable.Kind.staticArray;
-        return isArray ? innerSlice(reading, value, node) : value;
+        return isArray ? sliceOfArray(reading, value, node) : value;
     }
     return Operands(slice(operands.left), slice(operands.right));
 }

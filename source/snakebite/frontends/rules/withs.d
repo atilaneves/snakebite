@@ -37,7 +37,9 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (!subject.value.isNull)
         reading.addVariable(/*canCaseSkip*/ false);
     flow.follow(statement(reading, parts.body_));
+    const end = reading.mark;
     endScope(reading, firstLive, flow.possible.falls);
+    flow.addEnd(reading, end);
     endBlock(reading, visible);
     return flow;
 }
@@ -140,7 +142,7 @@ private Meaning memberOfSubject(Lookup)(
     auto index = elaboration.withs.length;
     while (index != 0) {
         const with_ = elaboration.withs[--index];
-        if (!isAround(elaboration, with_, scope_))
+        if (!isAround(elaboration, with_, scope_, node))
             continue;
         const isOwn = with_.instance == scope_.instance;
         const isSlot = scope_.node(node).kind == Node.Kind.slot;
@@ -153,6 +155,9 @@ private Meaning memberOfSubject(Lookup)(
         const member = memberIn(elaboration, with_, scope_, node);
         if (member == Meaning.unset)
             continue;
+        // The members of an enum hide the declarations around it.
+        if (!with_.enumValue.isNull)
+            return member;
         if (!isOwn)
             scope_.notImplemented(
                 node,
@@ -175,12 +180,19 @@ private Meaning memberOfSubject(Lookup)(
 }
 
 
-// Whether `scope_` is in the function that has `with_`.
+// Whether `node` in `scope_` is in the function that has `with_`, or in the
+// value of the member of the enum.
 private bool isAround(Lookup)(
     ref Elaboration!Lookup elaboration,
     in With with_,
     in Scope scope_,
+    in NodeIndex node,
 ) {
+    if (!with_.enumValue.isNull) {
+        const text = with_.enumValue.get;
+        return scope_.module_ == text.module_
+            && text.first.value <= node.value && node.value < text.end.value;
+    }
     // Not `auto`, which is `const` here: it goes out.
     InstanceIndex instance = scope_.instance;
     while (!instance.isNone && instance != with_.instance)

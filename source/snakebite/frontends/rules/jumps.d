@@ -155,7 +155,10 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // The code has a `break` of the statement with the label `name`.
-private void leaveLabel(Reading)(ref Reading reading, in IdentifierNumber name) {
+private void leaveLabel(Reading)(
+    ref Reading reading,
+    in IdentifierNumber name,
+) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     foreach (index; reading.firstLabel .. elaboration.labels.length)

@@ -51,6 +51,19 @@ public enum StartRole {
 }
 
 
+// Whether the function is a constructor or a destructor of its module, which
+// druntime calls in the order of the modules.
+public bool isPhase(in StartRole role) @safe @nogc nothrow pure {
+    final switch (role) with (StartRole) {
+        case independentConstructor, sharedConstructor, threadConstructor,
+                sharedDestructor, threadDestructor:
+            return true;
+        case unitTest, crtConstructor, crtDestructor:
+            return false;
+    }
+}
+
+
 public struct ModuleStart {
     public string name;
     // Whether druntime orders the module: false when it has nothing to

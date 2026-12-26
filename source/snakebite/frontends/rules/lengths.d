@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.assignments: canChange, Kept;
 import snakebite.frontends.rules.entities: lengthOf;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.order: heldBefore, isArrayPart, placedBefore;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type;
@@ -33,7 +34,10 @@ package bool isLengthOfArray(Reading)(
 
 
 // `a.length = b` at `node`.
-package Value lengthAssignment(Reading)(ref Reading reading, in NodeIndex node) {
+package Value lengthAssignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.expressions: converted;
 
     const parts = reading.parts!AssignParts(node);
@@ -156,7 +160,7 @@ private Value resized(Reading)(
     if (length.isConstant && length.constant == 0)
         reading.loadWord(array.place + arrayLengthOffset, length.constant);
     else {
-        reading.findings.isNogc = false;
+        reading.findings.nogc = Finding.broken;
         const Value[2] arguments = [array, reading.settled(length)];
         result = callOfObject(
             reading,

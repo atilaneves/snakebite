@@ -153,20 +153,36 @@ private string[] importPathsOf(in string configuration, in string binaryDirector
     import std.algorithm.sorting: sort;
     import std.array: array, replace;
     import std.path: buildNormalizedPath;
-    import std.regex: matchAll, regex;
     import std.stdio: File;
 
     return configurationFiles(configuration)
         .map!(file => File(file, "r").byLineCopy)
         .joiner
-        .map!(line => line.matchAll(regex(`-I[^ "]+`)).joiner)
+        .map!importPathsIn
         .joiner
-        .map!(option => option[2 .. $]
+        .map!(path => path
             .replace("%@P%", binaryDirectory)
             .replace("%%ldcbinarypath%%", binaryDirectory))
         .array.sort.uniq
         .map!(path => buildNormalizedPath(path))
         .array;
+}
+
+// The paths of the `-I` options in a line of a configuration file. A regular
+// expression costs more here than a frontend needs for a small module.
+private string[] importPathsIn(string line) @safe pure {
+    import std.algorithm.searching: findSkip;
+    import std.string: indexOfAny;
+
+    string[] paths;
+    while (line.findSkip("-I")) {
+        const end = line.indexOfAny(` "`);
+        const path = end < 0 ? line : line[0 .. end];
+        if (path.length)
+            paths ~= path;
+        line = line[path.length .. $];
+    }
+    return paths;
 }
 
 version (LDC)

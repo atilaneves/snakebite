@@ -58,13 +58,13 @@ private struct Counter {
 
 
 // Writes a loop with `counter`. `declareVariables` gives the variables of the
-// loop their values, before the statement at `body_`. `before` has the exits of
-// what is before the loop.
+// loop their values, before the statement at `body_`. `flow` has the exits of
+// what is before the loop, and the result those of the loop too.
 private Flow counted(Reading, Declare)(
     ref Reading reading,
     in Counter counter,
     in NodeIndex body_,
-    in Flow before,
+    Flow flow,
     scope Declare declareVariables,
 ) {
     // D has no `++` for a `bool`.
@@ -102,24 +102,24 @@ private Flow counted(Reading, Declare)(
     if (reading.isInvalid)
         return Flow.init;
     // `auto`: the end of the loop changes it.
-    auto flow = statement(reading, body_);
-    endScope(reading, firstLive, flow.possible.falls);
+    auto inside = statement(reading, body_);
+    const end = reading.mark;
+    endScope(reading, firstLive, inside.possible.falls);
+    inside.addEnd(reading, end);
     endBlock(reading, outer);
     const isContinued = resolveContinues(reading, target);
-    if (flow.possible.falls || isContinued) {
+    if (inside.possible.falls || isContinued) {
         if (!isDown)
             step(Operator.add);
         reading.jump(start);
     }
     reading.resolveHere(toEnd);
-    flow.possible.breaks = endTarget(reading, target);
-    // Not `auto`, which is `const` here: it gets the exits of the loop.
-    Flow result = before;
-    result.follow(Flow(
-        flow.possible.ofLoop(Truth.unknown),
-        flow.assumed.ofLoop(Truth.unknown),
+    inside.possible.breaks = endTarget(reading, target);
+    flow.follow(Flow(
+        inside.possible.ofLoop(Truth.unknown),
+        inside.assumed.ofLoop(Truth.unknown),
     ));
-    return result;
+    return flow;
 }
 
 
@@ -163,6 +163,7 @@ private Flow overNumbers(Reading)(
     in NodeIndex node,
     in ForeachParts parts,
 ) {
+    import snakebite.frontends.rules.conversions: folded;
     import snakebite.frontends.rules.expressions: anyOperand;
 
     const start = reading.mark;
@@ -183,6 +184,9 @@ private Flow overNumbers(Reading)(
             node,
             "a `foreach` over a range of values that are not integers",
         );
+    // dmd folds the two before it converts them.
+    first = folded(first);
+    end = folded(end);
     const type = typeOfNumbers(reading, parts, first, end);
     if (reading.isInvalid)
         return Flow.init;
@@ -450,7 +454,6 @@ private Value sliceOf(Reading)(
         ? array
         : hidden(reading, array);
     kept.addressable = Addressable.yes;
-    scope safety = reading.keepSafety;
     return sliceOfArray(reading, kept, node);
 }
 
@@ -465,6 +468,7 @@ private void declareElement(Reading)(
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
     import snakebite.frontends.rules.functions: checkType;
+    import snakebite.frontends.rules.types: isCharacter;
     import snakebite.native.value: TypeFacts;
 
     // `auto`: the rules change it.
@@ -487,7 +491,7 @@ private void declareElement(Reading)(
     checkType(*elaboration, reading.source, node, type);
     const from = element.basicOfValues;
     const to = type.basicOfValues;
-    if (from != to && isCharacterType(from) && isCharacterType(to))
+    if (from != to && from.isCharacter && to.isCharacter)
         reading.notImplemented(node, "a `foreach` that decodes characters");
 
     const isRef = reading.node(node).passedAs.isRef;
@@ -528,12 +532,6 @@ private void declareElement(Reading)(
     endExpression(reading, reading.firstTemporary, node);
     begin(reading, StoredValue(type, place, node));
     declareAt(reading, node, type, place);
-}
-
-
-private bool isCharacterType(in BasicType type) @safe @nogc nothrow pure {
-    return type == BasicType.char_ || type == BasicType.wchar_
-        || type == BasicType.dchar_;
 }
 
 

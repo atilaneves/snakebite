@@ -29,16 +29,15 @@ package enum IsStatic : bool {
 // text: such a struct gets no scope.
 package void members(ref Parser parser, in IsStatic isStatic) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.syntax.templates: bindLaterNames, finish;
 
     const outerAttributes = parser.outerAttributes;
     if (outerAttributes.qualifiers != Qualifiers.none)
         parser.missing("a qualifier of a struct");
-    parser.outerAttributes = outerAttributes.ofMembers;
-    scope(exit) parser.outerAttributes = outerAttributes;
-    const isPrivate = parser.areMembersPrivate;
-    parser.areMembersPrivate = false;
-    scope(exit) parser.areMembersPrivate = isPrivate;
+    const attributesAround =
+        parser.outerAttributes.setUntilEnd(outerAttributes.ofMembers);
+    const isPrivateAround = parser.areMembersPrivate.setUntilEnd(false);
     const outer = parser.templatePosition;
     auto scope_ = MembersScope(isStatic, parser.nextNode);
     parser.absent;
@@ -223,10 +222,8 @@ package void memberDeclaration(ref Parser parser) @safe {
 }
 
 
-// Makes the members whose nodes start at `first` private.
-private void makePrivate(ref Parser parser, in NodeIndex first) @safe {
-    // Not `auto`, which is `const` here: it goes over the members.
-    NodeIndex index = first;
+// Makes the members whose nodes start at `index` private.
+private void makePrivate(ref Parser parser, NodeIndex index) @safe {
     for (; index != parser.nextNode; index = parser.after(index)) {
         // `auto`: it changes.
         auto node = parser.node(index);
@@ -281,7 +278,7 @@ private void functionOrFields(
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
-            return missingInstead(parser, node, "an unknown member of a struct");
+            return missingInstead(parser, node, "an unknown struct member");
         // `static { this() {} }`, and forms like it.
         if (head.attributes.isStatic || parser.outerAttributes.isStatic)
             return missingInstead(
@@ -397,7 +394,7 @@ private string missingAt(in Token token) @safe @nogc nothrow pure {
             default:
                 break;
         }
-    return "an unknown member of a struct";
+    return "an unknown struct member";
 }
 
 

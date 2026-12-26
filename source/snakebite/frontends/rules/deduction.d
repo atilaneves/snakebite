@@ -359,7 +359,7 @@ private Match deduced(Lookup)(
                 binary, unary, not, prefixStep, postfixStep, cast_, call,
                 addressOf, dereference, arrayLiteral, is_, traits, typeid_,
                 fileName, lineNumber, new_, alias_, namedArgument, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_:
             break;
@@ -721,9 +721,9 @@ private bool isTable(in Scope scope_, in NodeIndex node)
                 not, prefixStep, postfixStep, cast_, call, addressOf,
                 dereference, arrayLiteral, is_, traits, typeid_, fileName,
                 lineNumber, new_, alias_, namedArgument, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             return false;
     }
 }

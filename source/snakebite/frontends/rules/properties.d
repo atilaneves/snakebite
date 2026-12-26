@@ -112,6 +112,21 @@ package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
 }
 
 
+// As `isOfType`, for a value that is a number.
+package bool isOfNumber(in IdentifierNumber name) @safe @nogc nothrow pure {
+    // The names of the source are not a closed set.
+    switch (name.value) with (WellKnown) {
+        case min_.value, max_.value, min_normal_.value, nan_.value,
+                infinity_.value, epsilon_.value, dig_.value, mant_dig_.value,
+                max_10_exp_.value, max_exp_.value, min_10_exp_.value,
+                min_exp_.value:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
 // Whether `a.b` at `node` is a member of an enum, and not a property.
 package bool isEnumMember(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -155,8 +170,6 @@ package Meaning ofType(Lookup)(
                 elaboration,
                 type,
                 /*isGreatest*/ name == WellKnown.max_,
-                node,
-                scope_,
             );
     }
     if (kind.isAggregate) {
@@ -203,6 +216,15 @@ package Meaning ofType(Lookup)(
                 dig_.value, mant_dig_.value, max_10_exp_.value,
                 max_exp_.value, min_10_exp_.value, min_exp_.value,
                 re_.value, im_.value:
+            // An enum has the ones of the type of its values.
+            if (kind == TypeTable.Kind.enum_)
+                return ofType(
+                    elaboration,
+                    scope_,
+                    node,
+                    elaboration.nextOf(type),
+                    name,
+                );
             if (type.isBasic && !type.basic.isFloating)
                 return Meaning.invalid;
             if (type.isBasic && name != re_ && name != im_)
@@ -245,12 +267,13 @@ private Meaning floatingProperty(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.floating: withFloating;
 
-    Meaning of(T)() {
+    return withFloating!((zero) {
         import snakebite.frontends.rules.checking: ofValue;
         import snakebite.frontends.rules.floating: floatingConstant;
 
+        alias T = typeof(zero);
         Meaning floating(in real value) {
             return ofValue(
                 elaboration,
@@ -276,13 +299,7 @@ private Meaning floatingProperty(Lookup)(
             // `min` is one of integers only.
             default: return Meaning.invalid;
         }
-    }
-    switch (type.basic) with (BasicType) {
-        case float_: return of!float;
-        case double_: return of!double;
-        case real_: return of!real;
-        default: internalFailure("this type is no floating point type");
-    }
+    })(type.basic);
 }
 
 

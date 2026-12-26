@@ -120,8 +120,8 @@ package bool isBaseOf(Lookup)(
 }
 
 
-// The type that the declaration at `node` of a struct, a union or a class makes.
-// The members get an instance of their scope, if they have one.
+// The type that the declaration at `node` of a struct, a union or a class
+// makes. The members get an instance of their scope, if they have one.
 package Meaning aggregateType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -667,6 +667,7 @@ private bool demandBodiesIn(Lookup)(
             role.get,
             function_.function_,
             scope_.positionOf(member),
+            /*isInStruct*/ true,
         );
     }
     return true;

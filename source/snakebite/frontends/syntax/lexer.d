@@ -444,7 +444,7 @@ package struct Lexer {
             hasDigits = true;
             ++_position;
         }
-        if (isFloating(base))
+        if (isFloating(base, value))
             return floatingLiteral(start, base);
 
         bool isUnsigned, isLong;
@@ -496,10 +496,15 @@ package struct Lexer {
         }
     }
 
-    // Whether the digits before the position are the start of a floating
-    // literal.
-    private bool isFloating(in Base base) const @safe @nogc nothrow pure {
+    // Whether the digits before the position, whose value is `value`, are the
+    // start of a floating literal.
+    private bool isFloating(in Base base, in ulong value) const
+        @safe @nogc nothrow pure
+    {
         const c = _text[_position];
+        // dmd takes `00.e5` as a literal, and not as a property of `00`.
+        if (c == '.' && base == Base.octal && value == 0)
+            return at(1) != '.';
         if (c == '.')
             // `1..2` is a range and `1.max` is a property.
             return base == Base.hexadecimal
