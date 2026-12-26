@@ -197,6 +197,7 @@ private void assignElements(Reading)(
     in Kept kept,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -225,6 +226,16 @@ private void assignElements(Reading)(
     const value = reading.settled(anyOperand(reading, valueNode));
     if (reading.isInvalid)
         return;
+    const isNull = value.type.isAny(BasicType.null_)
+        && conversionOf(*elaboration, value.type, element) == Match.none;
+    if (isNull) {
+        // It is a slice with no elements. D compares the lengths when the
+        // assignment runs.
+        const type = elaboration.arrayOf(element);
+        const empty = reading.owned(Value.ofInitial(type));
+        copy(Value.ofPlace(empty.place, type));
+        return;
+    }
     if (isElement(reading, value, element)) {
         const each = reading.settled(
             implicitlyConverted(reading, value, element, valueNode),
