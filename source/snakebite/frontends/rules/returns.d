@@ -295,8 +295,11 @@ private void returnValue(Reading)(
     // A pointer to what the caller has can go back to it.
     const isOfCaller =
         value.points == Owner.caller && kind == TypeTable.Kind.pointer;
-    if (isOfCaller)
+    if (isOfCaller) {
         reading.findings.givesAddress = true;
+        if (!givesEachPlace(reading))
+            reading.findings.safe = Finding.unknown;
+    }
     if (value.points != Owner.other && !isOfCaller)
         reading.notImplemented(
             node,
@@ -349,7 +352,7 @@ private void returnInMemory(Reading)(
 }
 
 
-// Whether a `@safe` function can return the place of each of its `ref`
+// Whether a `@safe` function can return the address of each of its `ref`
 // parameters and of `this`: it has `return`, or D infers that.
 private bool givesEachPlace(Reading)(ref Reading reading) {
     import snakebite.frontends.rules.functions: isInferred;

@@ -12,7 +12,7 @@ import snakebite.frontends.rules.elaboration: Local;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     addEndOfResult, begin, beginExpression, construct, endExpression,
-    endScope, leave, StoredValue;
+    leave, StoredValue;
 import snakebite.frontends.rules.reading: Loop, Wanted;
 import snakebite.frontends.rules.returns:
     isReturnedInMemory, isReturnedVariable, returnStatement;
@@ -104,14 +104,31 @@ package struct Flow {
         possible.leaves = assumed.leaves = Leaving.throws;
     }
 
-    // The code since `start` ends what the statement declared.
-    package void addEnd(Reading)(
-        ref const Reading reading,
-        in Reading.Mark start,
-    ) {
+    // The scope of the statement ends. Its first value to destroy has the
+    // number `first`.
+    package void endScope(Reading)(ref Reading reading, in uint first) {
+        if (reading.numLives == first)
+            return;
+        const start = reading.mark;
+        // `auto`: a loop that has no exit gives it another value.
+        auto canThrow = false;
+        if (possible.falls) {
+            leave(reading, first);
+            canThrow = reading.canThrowSince(start);
+        } else if (possible == Exits.init) {
+            // dmd counts what the end throws also after such a loop
+            // (`visitTryFinally` in `blockexit.d`).
+            reading.readUnreachable({
+                leave(reading, first);
+                canThrow = reading.canThrowSince(start);
+            });
+            if (canThrow)
+                reading.addThrow;
+        }
+        reading.dropLives(first);
         // When dmd differs on whether control gets to the end, no rule says
         // what it counts.
-        if (possible.falls == assumed.falls && reading.canThrowSince(start))
+        if (canThrow && possible.falls == assumed.falls)
             addThrow;
     }
 }
@@ -150,9 +167,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             const first = reading.numLives;
             // `auto`: the end of the variables can throw.
             auto flow = compoundStatement(reading, node);
-            const end = reading.mark;
-            endScope(reading, first, flow.possible.falls);
-            flow.addEnd(reading, end);
+            flow.endScope(reading, first);
             return flow;
         }
         case variable, uninitialized:
@@ -698,9 +713,7 @@ private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
     result.follow(
         loopWithTest(reading, parts.condition, increment, parts.body_),
     );
-    const end = reading.mark;
-    endScope(reading, firstLive, result.possible.falls);
-    result.addEnd(reading, end);
+    result.endScope(reading, firstLive);
     return result;
 }
 
