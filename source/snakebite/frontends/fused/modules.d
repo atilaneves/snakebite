@@ -51,8 +51,8 @@ package(snakebite.frontends) struct Modules {
     // A delegate: with a template parameter, the modules and each user of them
     // would be templates.
     private void delegate(string) _onImportedFile;
-    // Prints what dmd prints when it compiles the program.
-    private void delegate() _printMessages;
+    // Called for each `pragma(msg)`. Prints what dmd prints for the program.
+    private void delegate() _onMessage;
     // The module `object`, or none when nothing asked for it yet.
     private ModuleIndex _object;
 
@@ -64,14 +64,14 @@ package(snakebite.frontends) struct Modules {
         in string[] importPaths,
         in string[] versionIdentifiers,
         void delegate(string) onImportedFile,
-        void delegate() printMessages,
+        void delegate() onMessage,
     ) {
         import std.path: baseName, stripExtension;
 
         _identifiers = identifiers;
         _importPaths = importPaths;
         _onImportedFile = onImportedFile;
-        _printMessages = printMessages;
+        _onMessage = onMessage;
         // `auto`: it gets the version identifiers.
         auto versions = new Versions.Set;
         foreach (spelling; versionIdentifiers) {
@@ -188,8 +188,8 @@ package(snakebite.frontends) struct Modules {
         return imported;
     }
 
-    package(snakebite.frontends) void printMessages() {
-        _printMessages();
+    package(snakebite.frontends) void onMessage() {
+        _onMessage();
     }
 
     package(snakebite.frontends) bool hasImported(

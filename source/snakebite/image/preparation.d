@@ -6,7 +6,7 @@ private:
 
 import snakebite.failure.report: internalFailure;
 import snakebite.image.dependency: DependencyImage, loadImage;
-import snakebite.image.record: publishRecord;
+import snakebite.host.files: replaceFile;
 import snakebite.host.runtimeentry: RuntimeEntry;
 
 
@@ -574,7 +574,7 @@ public struct ProjectImageCache {
             return Nullable!string.init;
         if (rootChanged) {
             record["roots"] = roots;
-            publishRecord(_path, record.toString);
+            replaceFile(_path, record.toString);
         }
         return Nullable!string(record["image"].str);
     }
@@ -591,7 +591,7 @@ public struct ProjectImageCache {
         record["inputs"] = fileStamps(inputs ~ [_compiler] ~ image);
         record["source"] = sourceDigest(source);
         record["image"] = path;
-        publishRecord(_path, record.toString);
+        replaceFile(_path, record.toString);
     }
 }
 
@@ -656,7 +656,7 @@ private imported!"std.json".JSONValue fileStamps(in string[] paths) {
 
 private string fileStamp(in string path) {
     import core.stdc.errno: errno, ENOENT, ENOTDIR;
-    import snakebite.image.record: FileStamp;
+    import snakebite.host.files: FileStamp;
     import std.exception: errnoEnforce;
     import std.format: format;
 

@@ -1,6 +1,7 @@
 What the saved check of snakebite (ADR-0023) asks of the dmd frontend: which
-values the analysis takes from the position of something in a source file, or
-from the counter that the frontend uses for names. `Observer` in
+values the analysis takes from the position of something in a source file, from
+the counter that the frontend uses for names, or from the clock, and which
+modules it analyses with no report of their errors. `Observer` in
 `dmd/location.d` says how. The analysis gives the same result with it and
 without it.
 
@@ -8,7 +9,51 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 
 --- a/dmd/dsymbolsem.d
 +++ b/dmd/dsymbolsem.d
-@@ -7427,6 +7427,7 @@
+@@ -145,11 +145,8 @@
+ 
+ private void fixupInvariantIdent(InvariantDeclaration invd, size_t offset)
+ {
+-    OutBuffer idBuf;
+-    idBuf.writestring("__invariant");
+-    idBuf.print(offset);
+-
+-    invd.ident = Identifier.idPool(idBuf[]);
++    // Not from `idPool`: the program does not have this name in a text.
++    invd.ident = Identifier.generateId("__invariant", offset);
+ }
+ 
+ /************************************
+@@ -757,6 +754,13 @@
+ /******************************************
+  * Run semantic() on deferred symbols.
+  */
++/// Tells `Observer` when no error in the part of the analysis of `mod` that starts will be reported
++void observeAnalysis(Module mod)
++{
++    if (global.gag && mod)
++        Observer.gaggedAnalysis(mod.srcfile.toString());
++}
++
+ void runDeferredSemantic()
+ {
+     __gshared int nested;
+@@ -792,6 +796,7 @@
+         foreach (i; 0..len)
+         {
+             Dsymbol s = todo[i];
++            observeAnalysis(s.getModule());
+             s.dsymbolSemantic(null);
+             //printf("deferred: %s, parent = %s\n", s.toChars(), s.parent.toChars());
+         }
+@@ -3830,6 +3835,7 @@
+         timeTraceBeginEvent(TimeTraceEventType.sema1Module);
+         scope (exit) timeTraceEndEvent(TimeTraceEventType.sema1Module, m);
+ 
++        observeAnalysis(m);
+         //printf("+Module::semantic(this = %p, '%s'): parent = %p\n", this, toChars(), parent);
+         m.semanticRun = PASS.semantic;
+         // Note that modules get their own scope, from scratch.
+@@ -7427,6 +7433,7 @@
  
  void adjustLocForMixin(const(char)[] input, Loc loc, ref BaseLoc baseLoc, ref Output mixinOut)
  {
@@ -16,7 +61,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      if (mixinOut.doOutput)
      {
          const lines = mixinOut.bufferLines;
-@@ -7436,7 +7437,8 @@
+@@ -7436,7 +7443,8 @@
          return;
      }
  
@@ -26,6 +71,14 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      if (sl.filename.length == 0)
      {
          // Rare case of compiler-generated mixin exp, e.g. __xtoHash
+@@ -8359,6 +8367,7 @@
+         //printf("+Module::importAll(this = %p, '%s'): parent = %p\n", m, m.toChars(), m.parent);
+         if (m._scope)
+             return; // already done
++        observeAnalysis(m);
+         if (m.filetype == FileType.ddoc)
+         {
+             error(m.loc, "%s `%s` is a Ddoc file, cannot import it", m.kind, m.toPrettyChars);
 --- a/dmd/errors.d
 +++ b/dmd/errors.d
 @@ -465,7 +465,7 @@
@@ -67,19 +120,17 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          this.postfix = postfix;
 --- a/dmd/identifier.d
 +++ b/dmd/identifier.d
-@@ -35,6 +35,11 @@
+@@ -35,6 +35,9 @@
  
      private const char[] name;
  
-+    // The frontend made the name from a position or from a number.
-+    private bool isMade;
 +    // The name came from a text: a source file, or a string of the program.
 +    private bool isUsed;
 +
  nothrow:
  
      /// Construct an identifier from the given name.
-@@ -160,7 +165,7 @@
+@@ -160,7 +163,7 @@
       */
      extern(D) static Identifier generateId(const(char)[] prefix)
      {
@@ -88,7 +139,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      }
  
      /**
-@@ -172,7 +177,7 @@
+@@ -172,7 +175,7 @@
       */
      extern(D) static Identifier generateAnonymousId(const(char)[] name)
      {
@@ -97,7 +148,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      }
  
      /**
-@@ -207,7 +212,7 @@
+@@ -207,7 +210,7 @@
          OutBuffer buf;
          buf.write(prefix);
          buf.print(suffix);
@@ -106,7 +157,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      }
  
      /***************************************
-@@ -229,7 +234,7 @@
+@@ -229,7 +232,7 @@
      extern (D) static Identifier generateIdWithLoc(string prefix, Loc loc, const void* parent = null)
      {
          // generate `<prefix>_L<line>_C<col>`
@@ -115,39 +166,36 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          OutBuffer idBuf;
          idBuf.writestring(prefix);
          idBuf.writestring("_L");
-@@ -282,7 +287,24 @@
+@@ -282,7 +285,23 @@
                  counters[key] = 1;
          }
  
 -        return idPool(idBuf[]);
-+        Observer.locatedName(loc, sl.line, sl.column);
-+        return made(lookUp(idBuf[], false));
++        Observer.locatedName(loc, prefix, sl.line, sl.column);
++        return lookUp(idBuf[], false);
 +    }
 +
 +    extern (D) private static Identifier numbered(Identifier id)
 +    {
 +        Observer.numberedName(id.name);
-+        return made(id);
++        return id;
 +    }
 +
-+    // Notes that the frontend made `id` from a position or from a number.
-+    extern (D) private static Identifier made(Identifier id)
++    /// Calls `receive` with each name that came from a text until now, whether or not something
++    /// has the name. A search of the program is always for such a name.
++    extern (D) static void eachUsedName(scope void delegate(const(char)[]) nothrow receive)
 +    {
-+        // The program had the name before.
-+        if (id.isUsed && !id.isMade)
-+            Observer.text(id.name);
-+        id.isMade = true;
-+        return id;
++        foreach (entry; stringtable)
++            if (entry.value && entry.value.isUsed)
++                receive(entry.value.name);
      }
  
      /********************************************
-@@ -295,6 +317,15 @@
+@@ -295,6 +314,13 @@
  
      extern (D) static Identifier idPool(scope const(char)[] s, bool isAnonymous = false)
      {
 +        auto id = lookUp(s, isAnonymous);
-+        if (id.isMade)
-+            Observer.text(id.name);
 +        id.isUsed = true;
 +        return id;
 +    }
@@ -159,7 +207,16 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          if (!id)
 --- a/dmd/lexer.d
 +++ b/dmd/lexer.d
-@@ -738,7 +738,7 @@
+@@ -653,6 +653,8 @@
+                             t.postfix = 0;
+                         }
+ 
++                        if (t.ident == Id.DATE || t.ident == Id.TIME || t.ident == Id.TIMESTAMP)
++                            Observer.time();
+                         if (t.ident == Id.DATE)
+                             toToken(compileEnv.date);
+                         else if (t.ident == Id.TIME)
+@@ -738,7 +740,7 @@
                      if (doDocComment && t.ptr[2] == '*' && p - 4 != t.ptr)
                      {
                          // if /** but not /**/
@@ -168,7 +225,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
                          lastDocLine = linnum;
                      }
                      continue;
-@@ -766,7 +766,7 @@
+@@ -766,7 +768,7 @@
                              }
                              if (doDocComment && t.ptr[2] == '/')
                              {
@@ -177,7 +234,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
                                  lastDocLine = linnum;
                              }
                              //p = end;
-@@ -798,7 +798,7 @@
+@@ -798,7 +800,7 @@
                      }
                      if (doDocComment && t.ptr[2] == '/')
                      {
@@ -186,7 +243,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
                          lastDocLine = linnum;
                      }
                      p++;
-@@ -870,7 +870,7 @@
+@@ -870,7 +872,7 @@
                          if (doDocComment && t.ptr[2] == '+' && p - 4 != t.ptr)
                          {
                              // if /++ but not /++/
@@ -294,62 +351,83 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      }
  
      extern (C++) const(char)* toChars(
-@@ -285,6 +329,54 @@
+@@ -285,6 +329,75 @@
  
  }
  
 +/**
-+ * Gets each value that the analysis takes from the place of something in a source file, or from
-+ * the order in which the parser reads the files. A program whose analysis takes no such value is
-+ * analysed the same way when its text moves.
++ * Gets what decides the analysis and is not in the text of the files: each value that comes from
++ * the place of something in a source file, from the order in which the parser reads the files, or
++ * from the clock. It also gets the modules that the analysis reads without a report of the errors.
 + *
 + * There are two ways from a place to a value. A `Loc` gives its position only through its members
 + * and through `SourceLoc`, because its index is private. A name that the frontend makes from a
 + * position or from a counter becomes a value only as the text of a `StringExp`, or when the
-+ * program has the same name.
++ * program looks for a name. `Identifier.eachUsedName` gives the names that it can look for.
 + */
-+struct Observer
++abstract class Observer
 +{
 +nothrow:
++    /// The observer of the analysis in this thread, or null. It is not a parameter, because a
++    /// `Loc`, a `StringExp` and an `Identifier` are made with no context that could have it.
++    static Observer current;
++
 +    /// The analysis read the position of a location.
-+    __gshared void function(Loc) nothrow @nogc onPosition;
-+    /// The frontend made a name from the location, which has this line and this column.
-+    __gshared void function(Loc, uint, uint) nothrow onLocatedName;
++    abstract void onPosition(Loc) @nogc;
++    /// The frontend made a name from the prefix and the location, which has this line and this
++    /// column.
++    abstract void onLocatedName(Loc, string prefix, uint line, uint column);
 +    /// The frontend made this name, which ends with a number of its counter.
-+    __gshared void function(const(char)[]) nothrow onNumberedName;
-+    /// The program got a text of one byte per character, or it has a name that the frontend also
-+    /// made.
-+    __gshared void function(const(char)[]) nothrow onText;
++    abstract void onNumberedName(const(char)[]);
++    /// The program got a text of one byte per character.
++    abstract void onText(const(char)[]);
++    /// The program got a date or a time.
++    abstract void onTime();
++    /// A part of the analysis of the declarations of the module in this file starts, and no error
++    /// in it will be reported.
++    abstract void onGaggedAnalysis(const(char)[] fileName);
 +
 +    static void position(Loc loc) @nogc @trusted
 +    {
-+        if (onPosition !is null)
-+            onPosition(loc);
++        if (current !is null)
++            current.onPosition(loc);
 +    }
 +
-+    static void locatedName(Loc loc, uint line, uint column)
++    static void locatedName(Loc loc, string prefix, uint line, uint column)
 +    {
-+        if (onLocatedName !is null)
-+            onLocatedName(loc, line, column);
++        if (current !is null)
++            current.onLocatedName(loc, prefix, line, column);
 +    }
 +
 +    static void numberedName(const(char)[] name)
 +    {
-+        if (onNumberedName !is null)
-+            onNumberedName(name);
++        if (current !is null)
++            current.onNumberedName(name);
 +    }
 +
 +    static void text(const(char)[] value)
 +    {
-+        if (onText !is null)
-+            onText(value);
++        if (current !is null)
++            current.onText(value);
++    }
++
++    static void time()
++    {
++        if (current !is null)
++            current.onTime();
++    }
++
++    static void gaggedAnalysis(const(char)[] fileName)
++    {
++        if (current !is null)
++            current.onGaggedAnalysis(fileName);
 +    }
 +}
 +
  /// Given the `index` of a `Loc`, find the index in `locFileTable` of the corresponding `BaseLoc`
  private size_t fileTableIndex(uint index) nothrow @nogc
  {
-@@ -370,6 +462,7 @@
+@@ -370,6 +483,7 @@
      int startLine = 1; /// Line number at index 0
      uint[] lines; /// For each line, the file offset at which it starts. At index 0 there's always a 0 entry.
      BaseLoc[] substitutions; /// Substitutions from #line / #file directives
@@ -357,6 +435,16 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
  
      /// Cache for the last line lookup
      private size_t lastLineIndex = 0;
+--- a/dmd/semantic2.d
++++ b/dmd/semantic2.d
+@@ -367,6 +367,7 @@
+         //printf("Module::semantic2('%s'): parent = %p\n", toChars(), parent);
+         if (mod.semanticRun != PASS.semanticdone) // semantic() not completed yet - could be recursive call
+             return;
++        observeAnalysis(mod);
+         mod.semanticRun = PASS.semantic2;
+         // Note that modules get their own scope, from scratch.
+         // This is so regardless of where in the syntax a module
 --- a/dmd/semantic3.d
 +++ b/dmd/semantic3.d
 @@ -334,7 +334,7 @@

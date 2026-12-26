@@ -252,7 +252,7 @@ package bool declareOne(Lookup)(
         case fullImport:
             importInto(elaboration, scope_, node);
         case message:
-            elaboration.printMessages(scope_, node);
+            elaboration.noteMessage(scope_, node);
             return true;
         case missing:
             elaboration.stopAt(scope_, node);

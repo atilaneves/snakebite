@@ -10,8 +10,13 @@ private:
 // output. The paths are those that dmd used: a relative one is relative to the
 // working directory.
 public struct LoadedFiles {
-    // The path of each file that dmd read. The root files are not here.
-    public string[] fileNames;
+    // The path of the file of each imported module that dmd checked: it
+    // analysed all declarations of the module and reported each error.
+    public string[] checkedFiles;
+    // The path of each other file that dmd read, without the root files. One
+    // is the file of a string import, or of a module that dmd analysed only
+    // for a `__traits(compiles)` or an `is()`, where it reports no error.
+    public string[] otherFiles;
     // Each path where dmd looked for a file and found none. When a directory
     // of the path does not exist, the path is that of the directory.
     public string[] emptyPaths;
@@ -54,6 +59,11 @@ public struct RootPosition {
 // of dmd says it, at the places where a position becomes a value. While it says
 // nothing, the first part does not depend on the positions, and it is the same
 // again when the text moves.
+//
+// A name that the program looks for is such a value too, also when the search
+// finds nothing: `__traits(hasMember, m, "__unittest_L7_C1")` gives another
+// result when a unit test moves to line 7. What the declarations look for is in
+// the table of names of dmd, because dmd makes each name from a text there.
 package struct Loading {
     import core.stdc.stdarg: va_list;
     import dmd.dmodule: Module;
@@ -91,6 +101,14 @@ package struct Loading {
     private MadeNames _madeNames;
     // Whether the analysis of the declarations took a name with a number.
     private bool _hasNumberedName;
+    // Whether the program got the time of the compile.
+    private bool _hasTime;
+    // The modules that dmd is done with after the declarations. A function
+    // body cannot make dmd analyse one of them again.
+    private bool[Module] _modulesOfDeclarations;
+    // The files of the modules of which dmd analysed a part for a function body
+    // and did not report the errors. dmd does each part only one time.
+    private bool[const(char)[]] _unreportedFiles;
     private size_t _numKnownModules;
     private LateLoad[] _lateLoads;
 
@@ -124,7 +142,31 @@ package struct Loading {
     // The declarations are analysed. dmd goes on with the function bodies.
     package void startBodies() {
         noteLoads;
+        noteSearchedNames;
+        foreach (module_; Module.amodules)
+            if (isAnalysed(module_))
+                _modulesOfDeclarations[module_] = true;
         _isInDeclarations = false;
+    }
+
+    // Finds the names that the program looked for and that depend on a
+    // position. The names in the text of the function bodies are among them:
+    // the worst is a check that is not needed.
+    private void noteSearchedNames() {
+        import dmd.identifier: Identifier;
+
+        static if (hasObserver)
+            Identifier.eachUsedName((const(char)[] name) {
+                const hasNumbered =
+                    _madeNames.findSearched(name, _observedPositions);
+                _hasNumberedName = _hasNumberedName || hasNumbered;
+            });
+    }
+
+    private static bool isAnalysed(in Module module_) {
+        import dmd.dsymbol: PASS;
+
+        return module_.semanticRun >= PASS.semantic2done;
     }
 
     // dmd took a value from the position of `location`.
@@ -133,13 +175,15 @@ package struct Loading {
             _observedPositions.insertBack(location);
     }
 
-    // dmd made a name from `location`, which is at `line` and `column`.
+    // dmd made a name from `prefix` and `location`, which is at `line` and
+    // `column`.
     package void noteLocatedName(
         in Loc location,
+        string prefix,
         in uint line,
         in uint column,
     ) nothrow {
-        _madeNames.addLocated(location, line, column);
+        _madeNames.addLocated(location, prefix, line, column);
     }
 
     // dmd made the name `name`, which ends with a number of its counter.
@@ -147,7 +191,19 @@ package struct Loading {
         _madeNames.addNumbered(name);
     }
 
-    // The program gets the value `text`, or it has the name `text`.
+    // The program got the time or the date of the compile.
+    package void noteTime() @safe @nogc nothrow pure {
+        _hasTime = true;
+    }
+
+    // dmd starts a part of the analysis of the module in the file `fileName`
+    // and will not report an error in it.
+    package void noteUnreported(const(char)[] fileName) nothrow {
+        if (!_isInDeclarations)
+            _unreportedFiles[fileName] = true;
+    }
+
+    // The program gets the value `text`.
     package void noteText(in char[] text) nothrow {
         if (!_isInDeclarations)
             return;
@@ -203,14 +259,14 @@ package struct Loading {
         RootPosition[] positionsOf(Locations)(Locations locations) {
             return locations
                 .map!placeOf
-                .filter!(place => place.fileName in roots)
-                .map!(place => RootPosition(roots[place.fileName], place.offset))
+                .filter!(place => place._fileName in roots)
+                .map!(place => RootPosition(roots[place._fileName], place._offset))
                 .array;
         }
         loaded.decidingStatements = positionsOf(_neededStatements[]);
         loaded.decidingPositions = positionsOf(_observedPositions[]);
         // The number of a name depends on all that dmd read before it.
-        loaded.dependsOnAllText = _hasNumberedName || !hasObserver;
+        loaded.dependsOnAllText = _hasNumberedName;
         foreach (load; _lateLoads) {
             // What a module finds depends on the order only if it imports
             // itself through other modules, which are late ones too.
@@ -323,7 +379,7 @@ package struct Loading {
     package void finish(Module[] rootModules, in bool isSilent) {
         import dmd.astenums: FileType, PKG;
         import dmd.dmodule: Package;
-        import std.algorithm.iteration: uniq;
+        import std.algorithm.iteration: filter, uniq;
         import std.algorithm.searching: any;
         import std.algorithm.sorting: sort;
         import std.array: array;
@@ -369,23 +425,58 @@ package struct Loading {
         // dmd read a file of a module and then did not keep the module.
         const readsUnexplained =
             fileNames.any!(fileName => fileName !in explained);
-        const reachedRoots = reachedRootsOf(rootModules);
-        const rootDependsOnTime =
-            reachedRoots.any!(index => rootModules[index].src.dependsOnTime);
-        const fileDependsOnTime =
-            fileNames.any!(fileName => fileName.textOf.dependsOnTime);
         const areAllNamed = _missingModules.length == _numUnreadModules;
         if (!_isComplete || !areAllNamed || !isSilent || !search.matchesDmd
-                || readsUnexplained || rootDependsOnTime || fileDependsOnTime)
+                || readsUnexplained || _hasTime)
             return;
 
+        const checked = checkedFiles;
         LoadedFiles loaded = {
-            fileNames: fileNames.dup,
+            checkedFiles:
+                fileNames.filter!(name => name in checked).array.dup,
+            otherFiles:
+                fileNames.filter!(name => name !in checked).array.dup,
             emptyPaths: search.emptyPaths,
-            reachedRoots: reachedRoots.dup,
+            reachedRoots: reachedRootsOf(rootModules),
         };
         findDecidingText(rootModules, loaded);
-        _loaded = loaded.nullable;
+        // Without it, dmd does not say all that decided.
+        if (hasObserver)
+            _loaded = loaded.nullable;
+    }
+
+    // The files of the imported modules that need no check when a function body
+    // imports them: dmd reported each error in the module, and in each module
+    // that it imports.
+    private bool[const(char)[]] checkedFiles() {
+        import std.algorithm.iteration: filter;
+        import std.algorithm.searching: any;
+
+        bool[Module] unchecked;
+        foreach (module_; Module.amodules)
+            if (!module_.isRoot && !isReported(module_))
+                unchecked[module_] = true;
+        size_t numFound;
+        do {
+            numFound = unchecked.length;
+            foreach (module_; Module.amodules)
+                if (module_.aimports[].any!(
+                        imported_ => (imported_ in unchecked) !is null))
+                    unchecked[module_] = true;
+        } while (unchecked.length != numFound);
+
+        bool[const(char)[]] result;
+        foreach (module_; Module.amodules[]
+                .filter!(module_ => !module_.isRoot && module_ !in unchecked))
+            result[module_.srcfile.toString] = true;
+        return result;
+    }
+
+    // Whether dmd reported each error in the declarations of `module_`.
+    private bool isReported(Module module_) const {
+        return module_ in _modulesOfDeclarations
+            || (isAnalysed(module_)
+                && module_.srcfile.toString !in _unreportedFiles);
     }
 }
 
@@ -519,7 +610,7 @@ private struct Search {
 }
 
 
-// Whether this build of dmd says what it takes from a position. A build for an
+// Whether this build of dmd says what it takes from a position or a clock. A build for an
 // LDC target does (`vendor/ldc-frontend`), and one for a dmd target has the
 // frontend as it is in its package.
 package enum hasObserver =
@@ -528,8 +619,8 @@ package enum hasObserver =
 
 // A byte in the text of a file that dmd read.
 private struct Place {
-    private const(char)[] fileName;
-    private uint offset;
+    private const(char)[] _fileName;
+    private uint _offset;
 }
 
 
@@ -562,26 +653,6 @@ private const(char)[] searchNameOf(imported!"dmd.dmodule".Package package_) {
     for (auto parent = package_.parent; parent; parent = parent.parent)
         name = parent.ident.toString ~ "/" ~ name;
     return name;
-}
-
-
-// The text of the file `fileName`, which dmd read.
-private const(ubyte)[] textOf(in char[] fileName) {
-    import dmd.globals: global;
-    import dmd.root.filename: FileName;
-
-    return global.fileManager.getFileContents(FileName(fileName));
-}
-
-
-// Whether `text` can have a value that is different in each compile. A word in
-// a comment counts too.
-private bool dependsOnTime(in ubyte[] text) @safe pure nothrow @nogc {
-    import std.algorithm.searching: any, canFind;
-    import std.string: representation;
-
-    static immutable words = ["__DATE__", "__TIME__", "__TIMESTAMP__"];
-    return words.any!(word => text.canFind(word.representation));
 }
 
 
@@ -620,4 +691,49 @@ private bool[imported!"dmd.dmodule".Module] reachedFrom(alias isWanted)(
                 queue ~= module_;
             }
     return reached;
+}
+
+
+static if (hasObserver) {
+    // Gives what dmd says of its analysis to a `Loading`.
+    package final class LoadingObserver: imported!"dmd.location".Observer {
+        import dmd.location: Loc;
+
+        private Loading* _loading;
+
+        package this(Loading* loading) @safe @nogc nothrow pure {
+            _loading = loading;
+        }
+
+    override nothrow:
+
+        void onPosition(Loc location) @nogc {
+            _loading.notePosition(location);
+        }
+
+        void onLocatedName(
+            Loc location,
+            string prefix,
+            uint line,
+            uint column,
+        ) {
+            _loading.noteLocatedName(location, prefix, line, column);
+        }
+
+        void onNumberedName(const(char)[] name) {
+            _loading.noteNumberedName(name);
+        }
+
+        void onText(const(char)[] text) {
+            _loading.noteText(text);
+        }
+
+        void onTime() {
+            _loading.noteTime;
+        }
+
+        void onGaggedAnalysis(const(char)[] fileName) {
+            _loading.noteUnreported(fileName);
+        }
+    }
 }

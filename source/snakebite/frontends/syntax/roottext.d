@@ -1,17 +1,20 @@
-module snakebite.frontends.syntax.imports;
+module snakebite.frontends.syntax.roottext;
 
 
 private:
 
 
-// The part of a source file that decides, at module level, which modules dmd
-// loads and in which order it analyses them. An import declaration is only one
-// part of that: a declaration that uses a name of an imported module makes dmd
-// analyse what has that name first, and a condition decides if there is an
-// import at all.
-package(snakebite) struct ImportText {
-    package(snakebite) alias Digest = imported!"std.digest".DigestType!(
-        imported!"std.digest.sha".SHA256);
+// The text of a root module, divided into the function bodies and the rest.
+//
+// The rest decides which modules dmd loads and in which order it analyses
+// them. An import declaration is only one part of that: a declaration that
+// uses a name of an imported module makes dmd analyse what has that name
+// first, and a condition decides if there is an import at all.
+package(snakebite) struct RootText {
+    import std.digest: DigestType;
+    import std.digest.sha: SHA256;
+
+    package(snakebite) alias Digest = DigestType!SHA256;
 
     // The text of the file.
     private string _source;
@@ -74,7 +77,7 @@ package(snakebite) struct ImportText {
         in Extent extent,
         in DecidingBody[] bodies,
     ) const @safe nothrow pure {
-        import std.digest.sha: SHA256, sha256Of;
+        import std.digest.sha: sha256Of;
         import std.string: representation;
 
         final switch (extent) with (Extent) {
@@ -116,7 +119,6 @@ package(snakebite) struct ImportText {
     private Digest digestOfPositions(in DecidingBody[] bodies) const
         @safe nothrow pure
     {
-        import std.digest.sha: SHA256;
         import std.string: representation;
 
         SHA256 digest;
@@ -139,13 +141,13 @@ package(snakebite) struct ImportText {
 // What `text`, the text of the file `fileName`, has at module level. Null when
 // the text has a syntax error that the search finds, or an encoding that dmd
 // changes before it reads the text.
-package(snakebite) imported!"std.typecons".Nullable!ImportText importTextOf(
+package(snakebite) imported!"std.typecons".Nullable!RootText rootTextOf(
     in string fileName,
     in string text,
 ) @safe {
     if (isEncoded(text))
         return typeof(return).init;
-    return ImportReader(fileName, text).read;
+    return RootTextReader(fileName, text).read;
 }
 
 
@@ -185,6 +187,7 @@ private struct Position {
     private Position movedTo(in string text, in uint offset) const
         @safe @nogc nothrow pure
     {
+        // `auto` would be `const`: the loop changes it.
         Position result = this;
         for (; result._offset != offset; ++result._offset)
             if (endsLine(text, result._offset)) {
@@ -230,7 +233,7 @@ private struct Position {
 // It is not the `Skimmer`, which passes over what the program does not need,
 // and which ends the process at what the fused frontend does not have. The
 // text of a program that dmd accepts must be readable here.
-private struct ImportReader {
+private struct RootTextReader {
     import snakebite.frontends.syntax.lexer: Lexer;
     import snakebite.frontends.syntax.source: Source;
     import snakebite.frontends.syntax.token: Keyword, Token;
@@ -243,6 +246,8 @@ private struct ImportReader {
     private Token _previous;
     private Appender!string _text;
     private FunctionBody[] _bodies;
+    // Whether the token is in a function body.
+    private bool _isInBody;
     private bool _hasError;
 
     private this(in string fileName, in string text) @safe {
@@ -257,7 +262,7 @@ private struct ImportReader {
         _hasError = _token == Token.Kind.malformed;
     }
 
-    private Nullable!ImportText read() @safe {
+    private Nullable!RootText read() @safe {
         import std.typecons: nullable;
 
         while (!_hasError && _token != Token.Kind.end) {
@@ -270,22 +275,15 @@ private struct ImportReader {
         if (_hasError)
             return typeof(return).init;
         const text = _source.text[0 .. $ - Source.end.sizeof];
-        return ImportText(text, _text[], _bodies).nullable;
-    }
-
-    // Whether `token` starts a contract or the function body after one.
-    private static bool startsContract(in Token token)
-        @safe @nogc nothrow pure
-    {
-        return token == Keyword.in_ || token == Keyword.out_
-            || token == Keyword.do_;
+        return RootText(text, _text[], _bodies).nullable;
     }
 
     // Reads to the byte after the `;` or the block that ends the declaration,
     // or to the `}` of the scope that it is in.
     private void readDeclaration() @safe {
         // A contract follows a function body, and so does the body after it.
-        bool isFunction = startsContract(_token);
+        // `auto`: the loop changes it.
+        auto isFunction = startsContract(_token);
         bool isAggregate;
         // Whether the text is in a value. No block in it is a function body
         // of the module, and all of the text counts.
@@ -295,7 +293,7 @@ private struct ImportReader {
             if (_token == Token.Kind.semicolon)
                 return take;
             if (_token == Token.Kind.braceOpen && !isValue)
-                return isFunction && !isAggregate ? skipBody : readScope;
+                return isFunction && !isAggregate ? readBody : readScope;
             if (_token == Token.Kind.parenOpen) {
                 isFunction = isFunction || _previous.isName
                     || _previous == Keyword.this_;
@@ -319,6 +317,14 @@ private struct ImportReader {
         }
     }
 
+    // Whether `token` starts a contract or the function body after one.
+    private static bool startsContract(in Token token)
+        @safe @nogc nothrow pure
+    {
+        return token == Keyword.in_ || token == Keyword.out_
+            || token == Keyword.do_;
+    }
+
     private static bool startsAggregate(in Token token)
         @safe @nogc nothrow pure
     {
@@ -340,11 +346,27 @@ private struct ImportReader {
         const close = closeOf(_token);
         take;
         while (!_hasError && _token != close) {
-            if (closeOf(_token) == Token.Kind.end)
-                take;
-            else
+            if (closeOf(_token) != Token.Kind.end)
                 readGroup;
+            else if (_isInBody && _token == Keyword.import_)
+                readImport;
+            else
+                take;
         }
+        take;
+    }
+
+    // Reads the `import` at the token, which is in a function body.
+    private void readImport() @safe {
+        take;
+        // `import("file")` is an expression.
+        if (_token == Token.Kind.parenOpen)
+            return;
+        _isInBody = false;
+        scope(exit) _isInBody = true;
+        _text.put("import ");
+        while (!_hasError && _token != Token.Kind.semicolon)
+            take;
         take;
     }
 
@@ -381,50 +403,24 @@ private struct ImportReader {
 
     // Reads the function body at the token. Only its import declarations go in
     // the text.
-    private void skipBody() @safe {
+    private void readBody() @safe {
         const start = _token.start;
-        skipGroup;
+        _isInBody = true;
+        readGroup;
+        _isInBody = false;
         _bodies ~= FunctionBody(start, _previous.end);
         _text.put("{} ");
     }
 
-    // Reads the group at the token, in a function body.
-    private void skipGroup() @safe {
-        const close = closeOf(_token);
-        advance;
-        while (!_hasError && _token != close) {
-            if (closeOf(_token) != Token.Kind.end) {
-                skipGroup;
-                continue;
-            }
-            const isImport = _token == Keyword.import_;
-            advance;
-            // `import("file")` is an expression.
-            if (isImport && _token != Token.Kind.parenOpen)
-                takeImport;
-        }
-        advance;
-    }
-
-    // Takes the import declaration whose first token is before the token.
-    private void takeImport() @safe {
-        _text.put("import ");
-        while (!_hasError && _token != Token.Kind.semicolon)
-            take;
-        take;
-    }
-
-    // Puts the token in the text and goes to the next one.
+    // Goes to the next token. Puts the token in the text if it is not in a
+    // function body. The source must not end in a declaration.
     private void take() @safe {
         if (_hasError)
             return;
-        _text.put(_source.text[_token.start .. _token.end]);
-        _text.put(' ');
-        advance;
-    }
-
-    // Goes to the next token. The text must not end in a declaration.
-    private void advance() @safe {
+        if (!_isInBody) {
+            _text.put(_source.text[_token.start .. _token.end]);
+            _text.put(' ');
+        }
         if (_token == Token.Kind.end) {
             _hasError = true;
             return;

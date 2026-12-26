@@ -572,6 +572,8 @@ public void forceIfNeeded(alias dmdFunction, Args...)(
 
 final class Compiler {
     import dmd.dmodule: Module;
+    import dmd.dscope: Scope;
+    import dmd.statement: Statement;
     import snakebite.frontend.loaded: LoadedFiles, Loading;
     import std.typecons: Nullable;
 
@@ -935,20 +937,29 @@ final class Compiler {
         }
         static if (hasObserver) {
             import dmd.location: Observer;
+            import snakebite.frontend.loaded: LoadingObserver;
 
-            Observer.onPosition = &noteLoadedPosition;
-            Observer.onLocatedName = &noteLoadedName;
-            Observer.onNumberedName = &noteLoadedNumber;
-            Observer.onText = &noteLoadedText;
-            scope(exit) {
-                Observer.onPosition = null;
-                Observer.onLocatedName = null;
-                Observer.onNumberedName = null;
-                Observer.onText = null;
-            }
+            Observer.current = new LoadingObserver(&loading);
+            scope(exit) Observer.current = null;
         }
         load();
         return loading.loaded;
+    }
+
+    // The analysis of the statement `statement` in `scope_` starts.
+    private void startStatement(Statement statement, Scope* scope_) {
+        _loading.startStatement(statement, scope_);
+    }
+
+    private void endStatement() {
+        _loading.endStatement;
+    }
+
+    // The declarations of the root modules are analysed. The analysis of their
+    // function bodies starts.
+    private void startBodies() {
+        if (_loading)
+            _loading.startBodies;
     }
 
     Module[] parseRootModules(
@@ -1303,38 +1314,14 @@ private extern(C++) void startLoadedStatement(
     imported!"dmd.statement".Statement statement,
     imported!"dmd.dscope".Scope* scope_,
 ) {
-    compiler._loading.startStatement(statement, scope_);
+    compiler.startStatement(statement, scope_);
 }
 
 private extern(C++) void endLoadedStatement(
     imported!"dmd.statement".Statement,
     imported!"dmd.dscope".Scope*,
 ) {
-    compiler._loading.endStatement;
-}
-
-static if (hasObserver) {
-    private void noteLoadedPosition(imported!"dmd.location".Loc location)
-        nothrow @nogc
-    {
-        compiler._loading.notePosition(location);
-    }
-
-    private void noteLoadedName(
-        imported!"dmd.location".Loc location,
-        uint line,
-        uint column,
-    ) nothrow {
-        compiler._loading.noteLocatedName(location, line, column);
-    }
-
-    private void noteLoadedNumber(const(char)[] name) nothrow {
-        compiler._loading.noteNumberedName(name);
-    }
-
-    private void noteLoadedText(const(char)[] text) nothrow {
-        compiler._loading.noteText(text);
-    }
+    compiler.endStatement;
 }
 
 // Drive dmd's shared semantic phases (the ones that must see every root
@@ -1395,8 +1382,7 @@ private void driveSharedSemantic(
     runDeferredSemantic;
     foreach (m; rootModules) m.semantic2(null);
     runDeferredSemantic2;
-    if (compiler._loading)
-        compiler._loading.startBodies;
+    compiler.startBodies;
     foreach (m; rootModules) m.semantic3(null);
     runDeferredSemantic3;
     if (rootImportPaths.length)

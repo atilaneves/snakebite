@@ -1,5 +1,5 @@
-// What the records on disk that belong to one build of `sb` have in common.
-module snakebite.image.record;
+// Files that stay the same, or that another process reads at the same time.
+module snakebite.host.files;
 
 
 private:
@@ -52,9 +52,10 @@ public struct FileStamp {
 }
 
 
-// Writes the record `contents` to `path`. A process that reads the record at
-// the same time gets the old one or the new one, never a part.
-public void publishRecord(in string path, in void[] contents) {
+// Makes `contents` the contents of the file `path`, in a directory that can be
+// missing. A process that reads the file at the same time gets the old
+// contents or the new ones, never a part.
+public void replaceFile(in string path, in void[] contents) {
     import std.conv: text;
     import std.file: exists, mkdirRecurse, remove, rename, write;
     import std.path: dirName;

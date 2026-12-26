@@ -422,7 +422,7 @@ public struct CheckedProgram {
             _hostImportPaths,
             hostCompiler.versionIdentifiers ~ "unittest",
             &_check.ensureModule,
-            &_check.ensureOutput,
+            &_check.ensureProgram,
             *made.program,
             *made.runner,
         );

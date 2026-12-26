@@ -19,6 +19,7 @@ package struct MadeNames {
     @disable this(this);
 
     private static struct Located {
+        private string _prefix;
         private Loc _location;
         private uint _line;
         private uint _column;
@@ -29,27 +30,54 @@ package struct MadeNames {
     // identifiers of dmd.
     private Array!(const(char)[]) _prefixes;
 
-    // Adds a name for what is at `location`, which has the line `line` and the
-    // column `column`.
+    // Adds a name with the start `prefix` for what is at `location`, which has
+    // the line `line` and the column `column`.
     package void addLocated(
         in Loc location,
+        string prefix,
         in uint line,
         in uint column,
     ) nothrow {
-        _located.insertBack(Located(location, line, column));
+        _located.insertBack(Located(prefix, location, line, column));
     }
 
     // Adds `name`, which ends with a number and which dmd keeps.
     package void addNumbered(const(char)[] name) nothrow {
         import std.algorithm.searching: canFind;
-        import std.ascii: isDigit;
 
-        // `auto` would be `const`: the loop makes it shorter.
-        const(char)[] prefix = name;
-        while (prefix.length && prefix[$ - 1].isDigit)
-            prefix = prefix[0 .. $ - 1];
+        const prefix = withoutNumber(name);
         if (!_prefixes[].canFind(prefix))
             _prefixes.insertBack(prefix);
+    }
+
+    private static const(char)[] withoutNumber(return scope const(char)[] name)
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.mutation: stripRight;
+        import std.ascii: isDigit;
+        import std.utf: byCodeUnit;
+
+        return name.byCodeUnit.stripRight!isDigit.source;
+    }
+
+    // As `findIn`, for a name that the program looks for. It counts also when
+    // nothing has the name now: a declaration that moves can get it. So the
+    // locations are those of each declaration whose name can become this one.
+    package bool findSearched(in char[] name, ref Array!Loc locations) const
+        nothrow
+    {
+        import std.algorithm.searching: canFind, startsWith;
+
+        const prefix = withoutNumber(name);
+        // Most names are neither.
+        if (prefix.length == name.length)
+            return false;
+        if (name.canFind(lineMark))
+            foreach (ref const made; _located[])
+                if (name.startsWith(made._prefix)
+                        && name[made._prefix.length .. $].startsWith(lineMark))
+                    locations.insertBack(made._location);
+        return _prefixes[].canFind(prefix);
     }
 
     // Finds the names in `text`. Adds the locations that they are made from to
@@ -86,27 +114,30 @@ package struct MadeNames {
         import std.algorithm.searching: endsWith, startsWith;
         import std.conv: text;
 
-        enum columnMark = "_C";
         if (!before.endsWith(columnMark))
             return;
         const lineEnd = before[0 .. $ - columnMark.length];
         foreach (ref const name; _located[]) {
-            const isSame = lineEnd.endsWith(text("_L", name._line))
+            const isSame = lineEnd.endsWith(text(lineMark, name._line))
                 && digits.startsWith(text(name._column));
             if (isSame)
                 locations.insertBack(name._location);
         }
     }
 
+    // What is before the line and before the column in a name.
+    private enum lineMark = "_L";
+    private enum columnMark = "_C";
+
     private static const(char)[] digitsAt(return scope const(char)[] text)
         @safe @nogc nothrow pure
     {
+        import std.algorithm.searching: find;
         import std.ascii: isDigit;
+        import std.utf: byCodeUnit;
 
-        size_t length;
-        while (length != text.length && text[length].isDigit)
-            ++length;
-        return text[0 .. length];
+        const rest = text.byCodeUnit.find!(c => !c.isDigit);
+        return text[0 .. $ - rest.length];
     }
 
     // Whether `prefix`, the end of `before`, starts the mangled name of a
@@ -129,8 +160,12 @@ package struct MadeNames {
         const isInName = outer.length
             && (outer[$ - 1].isAlphaNum || outer[$ - 1] == '_');
         const numDigits = digitsAt(rest).length;
-        return isInName && !iota(1, numDigits + 1).any!(
-            length => outer.endsWith(text(prefix.length + length)),
+        // A number has at least one digit.
+        enum minDigits = 1;
+        return isInName && !iota(numDigits).any!(
+            numMore => outer.endsWith(
+                text(prefix.length + minDigits + numMore),
+            ),
         );
     }
 }

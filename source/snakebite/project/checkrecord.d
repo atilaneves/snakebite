@@ -8,7 +8,7 @@ private:
 // A path and the stamp of what was there at the time of the check, or null
 // when nothing was there.
 package struct RecordedPath {
-    import snakebite.image.record: FileStamp;
+    import snakebite.host.files: FileStamp;
     import std.typecons: Nullable;
 
     public const(char)[] path;
@@ -18,17 +18,17 @@ package struct RecordedPath {
 
 // What a root module was at the time of the check.
 package struct RecordedRoot {
-    import snakebite.frontends.syntax.imports: ImportText;
-    import snakebite.image.record: FileStamp;
+    import snakebite.frontends.syntax.roottext: RootText;
+    import snakebite.host.files: FileStamp;
     import std.typecons: Nullable;
 
     // Null when the text was not that of the file.
     public Nullable!FileStamp stamp;
-    public ImportText.Digest digest;
+    public RootText.Digest digest;
     // The function bodies in the digest.
-    public const(ImportText.DecidingBody)[] bodies;
+    public const(RootText.DecidingBody)[] bodies;
     // What the digest is of besides the bodies.
-    public ImportText.Extent extent;
+    public RootText.Extent extent;
 }
 
 
@@ -37,40 +37,41 @@ package struct RecordedRoot {
 // function bodies, the offset after each text, and the texts: the settings and
 // the paths.
 package struct CheckRecord {
-    import snakebite.image.record: FileStamp;
+    import snakebite.host.files: FileStamp;
+    import std.digest.murmurhash: MurmurHash3;
     import std.typecons: Nullable;
 
     // What decides the check and is not in a file.
     public const(char)[] settings;
     public const(RecordedRoot)[] roots;
-    // The files that dmd read. Sorted.
-    public const(RecordedPath)[] readFiles;
+    // The files of the imported modules that dmd checked. Sorted.
+    public const(RecordedPath)[] checkedFiles;
     // The other paths that decide the check.
     public const(RecordedPath)[] otherPaths;
 
     private static struct Header {
         private ulong _numRoots;
-        private ulong _numReadFiles;
+        private ulong _numCheckedFiles;
         private ulong _numOtherPaths;
         private ulong _numBodies;
     }
 
     // The part of a root module that has the same size for each one.
     private static struct Root {
-        import snakebite.frontends.syntax.imports: ImportText;
+        import snakebite.frontends.syntax.roottext: RootText;
 
         private FileStamp _stamp;
-        private ImportText.Digest _digest;
+        private RootText.Digest _digest;
         private uint _numBodies;
-        private ImportText.Extent _extent;
+        private RootText.Extent _extent;
     }
 
     // It finds a byte that the disk or another program changed. It is not a
     // digest that is hard to imitate: that would be the main cost of a check
     // that holds.
+    private alias Checksum = MurmurHash3!(checksumBits, wordBits);
+    private enum checksumBits = 128;
     private enum wordBits = 64;
-    private alias Checksum = imported!"std.digest.murmurhash".MurmurHash3!(
-        128, wordBits);
 
     // Stands for no stamp: a file system gives no file the inode 0.
     private enum noStamp = FileStamp.init;
@@ -84,7 +85,7 @@ package struct CheckRecord {
         import std.conv: to;
         import std.digest: digest;
 
-        const paths = readFiles ~ otherPaths;
+        const paths = checkedFiles ~ otherPaths;
         Appender!(char[]) texts;
         uint[] ends;
         void put(in char[] text) {
@@ -107,7 +108,7 @@ package struct CheckRecord {
         const stamps = paths.map!(path => path.stamp.get(noStamp)).array;
         const header = [Header(
             roots.length,
-            readFiles.length,
+            checkedFiles.length,
             otherPaths.length,
             bodies.length,
         )];
@@ -137,7 +138,7 @@ package struct CheckRecord {
         import std.digest: digest, DigestType;
         import std.range: iota, zip;
         import std.typecons: nullable;
-        import snakebite.frontends.syntax.imports: ImportText;
+        import snakebite.frontends.syntax.roottext: RootText;
 
         const none = Nullable!CheckRecord.init;
         enum checksumSize = DigestType!Checksum.sizeof;
@@ -165,11 +166,11 @@ package struct CheckRecord {
             return none;
         const header = headers[0];
         const roots = take!Root(header._numRoots);
-        const readStamps = take!FileStamp(header._numReadFiles);
+        const checkedStamps = take!FileStamp(header._numCheckedFiles);
         const otherStamps = take!FileStamp(header._numOtherPaths);
         const bodies =
-            take!(ImportText.DecidingBody)(header._numBodies);
-        const numPaths = readStamps.length + otherStamps.length;
+            take!(RootText.DecidingBody)(header._numBodies);
+        const numPaths = checkedStamps.length + otherStamps.length;
         const ends = take!uint(numSettings + numPaths);
         if (isShort)
             return none;
@@ -193,9 +194,9 @@ package struct CheckRecord {
         }
         CheckRecord record;
         record.settings = textAt(0);
-        record.readFiles = pathsOf(readStamps, numSettings);
+        record.checkedFiles = pathsOf(checkedStamps, numSettings);
         record.otherPaths =
-            pathsOf(otherStamps, numSettings + readStamps.length);
+            pathsOf(otherStamps, numSettings + checkedStamps.length);
         size_t numDone;
         foreach (root; roots) {
             const end = numDone + root._numBodies;
