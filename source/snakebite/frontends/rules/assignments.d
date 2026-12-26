@@ -147,11 +147,18 @@ package bool canChange(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: hasFixedField;
+    import snakebite.frontends.rules.constructors: isInModuleConstructor;
 
     enum constant = Qualifiers.const_ | Qualifiers.immutable_
         | Qualifiers.inout_;
-    if (type.qualifiers & constant)
+    if (type.qualifiers & constant) {
+        if (isInModuleConstructor(reading))
+            reading.notImplemented(
+                node,
+                "an assignment to a constant in a constructor of a module",
+            );
         return false;
+    }
     if (hasFixedField(*reading.elaboration, type))
         reading.notImplemented(
             node,

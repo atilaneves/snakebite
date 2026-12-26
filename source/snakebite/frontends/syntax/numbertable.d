@@ -52,6 +52,16 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
         ++_numKeys;
     }
 
+    // Gives `key` the value `value`, whether the table has the key or not.
+    package(snakebite.frontends) void set(in Key key, in Value value)
+        @safe nothrow pure
+    in (!value.isNone)
+    {
+        if (find(key).isNone)
+            return add(key, value);
+        _slots[slotOf(key)]._value = value;
+    }
+
     // The slot that holds `key`, or the free one where it goes. At least half
     // of the slots are free, so the search ends.
     private size_t slotOf(in Key key) const @safe @nogc nothrow pure {

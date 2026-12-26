@@ -1557,6 +1557,9 @@ package(snakebite.frontends) enum Visibility : ubyte {
     // `package(name)`.
     namedPackage,
     private_,
+    // For a declaration of a module as `private_`. But a module that imports
+    // the module also searches what the module imports with it.
+    protected_,
 }
 
 
@@ -1639,6 +1642,8 @@ package(snakebite.frontends) struct Import {
     // The parts of the name of the module, in `Representation`.
     package uint firstPart;
     package uint numParts;
+    // The next import that names a module with the same first part, or none.
+    package(snakebite.frontends) ImportIndex next;
 }
 
 
@@ -1699,6 +1704,9 @@ package(snakebite.frontends) struct Representation {
     private NumberTable!(NodeIndex, StorageBits) _storages;
     private Column!(VariableRecord, VariableRecordIndex) _variables;
     private Column!(Import, ImportIndex) _imports;
+    // For the first part of the name of a module, the last import in the text
+    // that gives it to the module: see `Import.namesModule`.
+    private NumberTable!(IdentifierNumber, ImportIndex) _lastImportOf;
     // The parts of the name of the module, and then of the names of the modules
     // that `_imports` has.
     private Column!IdentifierNumber _paths;
@@ -1945,8 +1953,31 @@ package(snakebite.frontends) struct Representation {
         _variables[_nodes[node].variableRecord].isUninitialized = true;
     }
 
-    package ImportIndex addImport(in Import import_) @safe nothrow pure {
-        return _imports.put(import_);
+    package ImportIndex addImport(Import import_) @safe nothrow pure {
+        if (!import_.namesModule || import_.isLocal)
+            return _imports.put(import_);
+        const first = _paths[import_.firstPart];
+        import_.next = _lastImportOf.find(first);
+        const index = _imports.put(import_);
+        _lastImportOf.set(first, index);
+        return index;
+    }
+
+    // An import that gives the module the name `identifier`, or none.
+    // `Import.next` has the others.
+    package(snakebite.frontends) ImportIndex importOf(
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return _lastImportOf.find(identifier);
+    }
+
+    // Whether the text of the module gives `identifier` a meaning at the level
+    // of the module: a declaration has it, or an import.
+    package(snakebite.frontends) bool names(in IdentifierNumber identifier)
+        const @safe @nogc nothrow pure
+    {
+        return !declarationOf(identifier).isNone
+            || !importOf(identifier).isNone;
     }
 
     // The index that the next import gets.

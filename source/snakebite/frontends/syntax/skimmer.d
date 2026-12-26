@@ -64,11 +64,9 @@ package Validity readImport(
     // `auto`: it goes over the text.
     auto skimmer = Skimmer(TokenReader(syntax, lexer));
     skimmer._isDiscarded = isDiscarded;
-    const outer = visibility.get(Visibility.private_);
     const Skimmer.Context context = {
+        _visibility: visibility,
         _condition: condition,
-        _importVisibility: outer,
-        _isPublicImport: outer != Visibility.private_,
     };
     return skimmer.readOne(lexer, context);
 }
@@ -89,6 +87,30 @@ package Validity readLocalImport(
 }
 
 
+// The visibility that the keyword `token` gives, or null. `package` can have a
+// name after it.
+package Nullable!Visibility visibilityOf(in Token token)
+    @safe @nogc nothrow pure
+{
+    alias Result = Nullable!Visibility;
+
+    if (!token.isKeyword)
+        return Result.init;
+    with (Keyword) switch (token.keyword) {
+        case public_, export_:
+            return Result(Visibility.public_);
+        case private_:
+            return Result(Visibility.private_);
+        case protected_:
+            return Result(Visibility.protected_);
+        case package_:
+            return Result(Visibility.package_);
+        default:
+            return Result.init;
+    }
+}
+
+
 private struct Skimmer {
     @safe:
 
@@ -102,19 +124,20 @@ private struct Skimmer {
 
     // What the text around a declaration says of it.
     private static struct Context {
-        private Visibility _visibility;
+        // Null when nothing says one: then an import is private, and another
+        // declaration is public.
+        private Nullable!Visibility _visibility;
         private ConditionIndex _condition;
-        // That of the names that an import binds. An import is private unless
-        // the source says something else.
-        private Visibility _importVisibility = Visibility.private_;
-        // Whether a module that imports this one also searches what it
-        // imports. dmd does that for each visibility that is not `private`.
-        private bool _isPublicImport;
         // The attributes that the text around the declaration has, or none.
         private GroupIndex _group;
         // Whether the declaration itself has an attribute that is not a
         // visibility.
         private bool _hasAttributes;
+
+        // That of the names that an import binds.
+        private Visibility importVisibility() const @nogc nothrow pure {
+            return _visibility.get(Visibility.private_);
+        }
     }
 
     // Reads the declaration at the start of the text, and moves `lexer` after
@@ -175,8 +198,6 @@ private struct Skimmer {
                 break;
             if (accept(Token.Kind.colon)) {
                 context._visibility = own._visibility;
-                context._importVisibility = own._importVisibility;
-                context._isPublicImport = own._isPublicImport;
                 context._group = grouped(own, functionStart)._group;
                 return;
             }
@@ -260,28 +281,19 @@ private struct Skimmer {
         }
         if (!token.isKeyword)
             return false;
+        const visibility = visibilityOf(token);
+        if (!visibility.isNull) {
+            context._visibility = visibility;
+            advance;
+            // `package(name)`.
+            if (token == Token.Kind.parenOpen
+                    && visibility.get == Visibility.package_) {
+                context._visibility = Visibility.namedPackage;
+                skipParentheses;
+            }
+            return true;
+        }
         with (Keyword) switch (token.keyword) {
-            case public_, export_:
-                context._visibility = Visibility.public_;
-                context._importVisibility = Visibility.public_;
-                context._isPublicImport = true;
-                advance;
-                return true;
-            case private_, protected_:
-                context._visibility = Visibility.private_;
-                context._importVisibility = Visibility.private_;
-                context._isPublicImport = token == Keyword.protected_;
-                advance;
-                return true;
-            case package_:
-                advance;
-                context._visibility = token == Token.Kind.parenOpen
-                    ? Visibility.namedPackage
-                    : Visibility.package_;
-                context._importVisibility = context._visibility;
-                context._isPublicImport = true;
-                skipOptionalParentheses;
-                return true;
             case extern_, align_, deprecated_, pragma_:
                 advance;
                 skipOptionalParentheses;
@@ -411,7 +423,8 @@ private struct Skimmer {
         // `auto`: the loop below gives it its parts.
         auto import_ = Import(
             start: token.start,
-            isPublic: context._isPublicImport,
+            // dmd does not search a private import for another module.
+            isPublic: context.importVisibility != Visibility.private_,
             isLocal: _isLocal,
             condition: context._condition,
         );
@@ -463,7 +476,7 @@ private struct Skimmer {
         in NameIndex importedName,
     ) {
         const declaration = Declaration(
-            visibility: context._importVisibility,
+            visibility: context.importVisibility,
             name: nameOf(name.identifier),
             start: name.start,
             condition: context._condition,
@@ -485,7 +498,7 @@ private struct Skimmer {
         if (_isDiscarded)
             return;
         const declaration = Declaration(
-            visibility: context._visibility,
+            visibility: context._visibility.get(Visibility.public_),
             name: nameOf(identifier),
             start: start,
             condition: context._condition,

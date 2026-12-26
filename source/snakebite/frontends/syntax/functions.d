@@ -12,6 +12,7 @@ import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, FunctionAttributes, FunctionTypeUse, Node, ParameterStorage,
     PassedAs, Passing, passingOf, Qualifiers, Safety, Template, Visibility;
+import snakebite.frontends.syntax.skimmer: visibilityOf;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
@@ -526,12 +527,11 @@ package bool readVisibility(
     ref Parser parser,
     ref Nullable!Visibility visibility,
 ) @safe {
-    const isPrivate = parser.token == Keyword.private_;
-    if (!isPrivate && parser.token != Keyword.public_)
+    if (parser.token != Keyword.private_ && parser.token != Keyword.public_)
         return false;
     if (!visibility.isNull)
         parser.fail;
-    visibility = isPrivate ? Visibility.private_ : Visibility.public_;
+    visibility = visibilityOf(parser.token);
     parser.advance;
     return true;
 }
@@ -707,10 +707,7 @@ private Attribute readAttribute(
             break;
         // `readVisibility` has the visibility of a member of a struct.
         case private_, public_, protected_, export_:
-            parser.ownVisibility =
-                parser.token == private_ || parser.token == protected_
-                    ? Visibility.private_
-                    : Visibility.public_;
+            parser.ownVisibility = visibilityOf(parser.token);
             result = Attribute.notInPlaceOfType;
             break;
         default:

@@ -65,7 +65,8 @@ package(snakebite.frontends) struct Modules {
     // The first ones are the root modules.
     private Column!(Loaded*, ModuleIndex) _modules;
     private uint _numRoots;
-    package(snakebite.frontends) ModulePaths modulePaths;
+    private NamingModules _naming;
+    private ModulePaths _modulePaths;
     // It can have fewer items than `modulePaths`.
     private Column!(Place, ModulePath) _places;
     // The module `object`, or none when nothing asked for it yet.
@@ -84,7 +85,7 @@ package(snakebite.frontends) struct Modules {
         _identifiers = identifiers;
         _importPaths = importPaths;
         _versions = versions;
-        modulePaths = ModulePaths(numExpectedPaths);
+        _modulePaths = ModulePaths(numExpectedPaths);
     }
 
     // Reads the source files of the program. All are known before a rule asks
@@ -104,6 +105,7 @@ package(snakebite.frontends) struct Modules {
             if (root._parser.parseModule == Validity.invalid
                     || !nameRoot(index, file.path))
                 return Validity.invalid;
+            _naming.add(index, *root._syntax);
         }
         return hasNameOfPackage ? Validity.invalid : Validity.valid;
     }
@@ -152,8 +154,8 @@ package(snakebite.frontends) struct Modules {
     private bool hasNameOfPackage() {
         foreach (i; 0 .. _numRoots) {
             // `auto`: it goes out.
-            auto path = modulePaths.packageOf(_modules[ModuleIndex(i)]._path);
-            for (; !path.isNone; path = modulePaths.packageOf(path)) {
+            auto path = _modulePaths.packageOf(_modules[ModuleIndex(i)]._path);
+            for (; !path.isNone; path = _modulePaths.packageOf(path)) {
                 const module_ = loadedModule(path);
                 if (!module_.isNone && !isPackage(module_))
                     return true;
@@ -176,7 +178,7 @@ package(snakebite.frontends) struct Modules {
         const(IdentifierNumber)[] parts,
     ) {
         _modules[index]._parts = parts;
-        _modules[index]._path = modulePaths.pathOf(parts);
+        _modules[index]._path = _modulePaths.pathOf(parts);
     }
 
     private ref Place placeOf(in ModulePath path) return @safe nothrow pure {
@@ -224,7 +226,33 @@ package(snakebite.frontends) struct Modules {
         in ModuleIndex module_,
         in ImportIndex import_,
     ) @safe nothrow pure {
-        return modulePaths.pathOf(syntaxOf(module_).pathOf(import_));
+        return _modulePaths.pathOf(syntaxOf(module_).pathOf(import_));
+    }
+
+    package(snakebite.frontends) ModulePath pathOf(in IdentifierNumber name)
+        @safe nothrow pure
+    {
+        return _modulePaths.pathOf([name]);
+    }
+
+    package(snakebite.frontends) ModulePath pathIn(
+        in ModulePath package_,
+        in IdentifierNumber name,
+    ) @safe nothrow pure {
+        return _modulePaths.pathIn(package_, name);
+    }
+
+    package(snakebite.frontends) ModulePath packageOf(in ModulePath path) const
+        @safe @nogc nothrow pure
+    {
+        return _modulePaths.packageOf(path);
+    }
+
+    package(snakebite.frontends) bool isIn(
+        in ModulePath path,
+        in ModulePath outer,
+    ) const @safe @nogc nothrow pure {
+        return _modulePaths.isIn(path, outer);
     }
 
     package(snakebite.frontends) bool isRoot(in ModuleIndex module_) const
@@ -241,6 +269,12 @@ package(snakebite.frontends) struct Modules {
         return syntaxOf(module_).placeOf(position).line;
     }
 
+    package(snakebite.frontends) auto modulesNaming(
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return _naming.of(identifier);
+    }
+
     package(snakebite.frontends) void chainOverload(
         in ModuleIndex module_,
         in TemplateIndex template_,
@@ -254,7 +288,7 @@ package(snakebite.frontends) struct Modules {
 
         if (_object.isNone) {
             _object = moduleAt(
-                modulePaths.pathOf([Identifiers.WellKnown.object_]),
+                _modulePaths.pathOf([Identifiers.WellKnown.object_]),
             );
             if (_object.isNone)
                 throw new SnakebiteException(
@@ -321,17 +355,39 @@ package(snakebite.frontends) struct Modules {
         // dmd gives a module with no declaration the last part of the name in
         // the import.
         const hasOtherName = syntax.moduleName.length == 0
-            ? !modulePaths.packageOf(path).isNone
-            : modulePaths.pathOf(syntax.moduleName) != path;
+            ? !_modulePaths.packageOf(path).isNone
+            : _modulePaths.pathOf(syntax.moduleName) != path;
         if (hasOtherName)
             syntax.notImplementedAt(
                 /*position*/ 0,
                 "an imported file whose module has another name",
             );
+        _naming.add(index, *syntax);
         name(index, partsOf(path));
         placeOf(path)._module = index;
         _modules[index]._parser.isImported = true;
         return index;
+    }
+
+    // Whether there can be a module with the name `path`, or one in the package
+    // `path`. A module that the compile did not read can have loaded it for
+    // dmd.
+    package(snakebite.frontends) bool canBeLoaded(in ModulePath path) {
+        import std.algorithm.iteration: map;
+        import std.algorithm.searching: any;
+        import std.array: join;
+        import std.file: exists;
+        import std.path: buildPath;
+
+        const isRead = _modules.items
+            .any!(module_ => _modulePaths.isIn(module_._path, path));
+        if (isRead || fileNameOf(path) !is null)
+            return true;
+        const directory = partsOf(path)
+            .map!(part => _identifiers.spellingOf(part))
+            .join("/");
+        return _importPaths
+            .any!(importPath => importPath.buildPath(directory).exists);
     }
 
     private const(IdentifierNumber)[] partsOf(in ModulePath path) const {
@@ -340,8 +396,8 @@ package(snakebite.frontends) struct Modules {
         IdentifierNumber[] parts;
         // Not `auto`, which is `const` here: it goes out.
         ModulePath around = path;
-        for (; !around.isNone; around = modulePaths.packageOf(around))
-            parts ~= modulePaths.nameOf(around);
+        for (; !around.isNone; around = _modulePaths.packageOf(around))
+            parts ~= _modulePaths.nameOf(around);
         return parts.reverse;
     }
 
@@ -390,10 +446,10 @@ package(snakebite.frontends) struct Modules {
     ) const @safe nothrow pure {
         const path = _modules[module_]._path;
         const package_ =
-            isPackage(module_) ? path : modulePaths.packageOf(path);
+            isPackage(module_) ? path : _modulePaths.packageOf(path);
         // A module with one part in its name is in no package.
         return !package_.isNone
-            && modulePaths.isIn(_modules[user]._path, package_);
+            && _modulePaths.isIn(_modules[user]._path, package_);
     }
 
     package(snakebite.frontends) const(char)[] spellingOf(
@@ -479,6 +535,81 @@ package(snakebite.frontends) struct Modules {
     ) {
         if (validity == Validity.invalid)
             syntax.notImplementedAt(position, "the syntax of this declaration");
+    }
+}
+
+
+// For each identifier, the modules whose text gives it a meaning at the level
+// of the module: see `Representation.names`.
+private struct NamingModules {
+    @safe nothrow pure:
+
+    import snakebite.frontends.syntax.column: Column;
+    import snakebite.frontends.syntax.numbers: Number;
+
+    private alias Index = Number!"naming module";
+
+    private static struct Item {
+        private ModuleIndex _module;
+        // The next one with the same identifier, or none.
+        private Index _next;
+    }
+
+    private Column!(Item, Index) _items;
+    private Column!(Index, IdentifierNumber) _first;
+
+    private void add(
+        in ModuleIndex module_,
+        ref const Representation syntax,
+    ) {
+        foreach (index; syntax.declarationIndices) {
+            const declaration = syntax.declaration(index);
+            if (!declaration.isLocal)
+                add(module_, syntax.identifierOf(declaration.name));
+        }
+        foreach (index; syntax.importIndices) {
+            const import_ = syntax.import_(index);
+            if (import_.namesModule && !import_.isLocal)
+                add(module_, syntax.pathOf(index)[0]);
+        }
+    }
+
+    private void add(in ModuleIndex module_, in IdentifierNumber identifier) {
+        if (_first.length <= identifier.value)
+            _first.extend(identifier.value + 1 - _first.length);
+        const first = _first[identifier];
+        if (!first.isNone && _items[first]._module == module_)
+            return;
+        _first[identifier] = _items.put(Item(module_, first));
+    }
+
+    private auto of(in IdentifierNumber identifier) const @nogc {
+        static struct Range {
+            @safe @nogc nothrow pure:
+
+            private const(Item)[] _items;
+            private Index _index;
+
+            public bool empty() const {
+                return _index.isNone;
+            }
+
+            public ModuleIndex front() const {
+                return _items[_index.value]._module;
+            }
+
+            public void popFront() {
+                _index = _items[_index.value]._next;
+            }
+
+            public Range save() const {
+                return this;
+            }
+        }
+
+        return identifier.value < _first.length
+            ? Range(_items.items, _first[identifier])
+            : Range.init;
     }
 }
 

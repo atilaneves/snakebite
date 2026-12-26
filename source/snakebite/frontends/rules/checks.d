@@ -240,7 +240,8 @@ private bool hasConflict(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
-    import snakebite.frontends.rules.names: isActive;
+    import snakebite.frontends.rules.importedmodules: OnlyPublic;
+    import snakebite.frontends.rules.names: isActive, startsImport;
 
     foreach (index; scope_.declarationIndices) {
         const declaration = scope_.declaration(index);
@@ -250,15 +251,20 @@ private bool hasConflict(Lookup)(
         const isRenaming = namesModule(declaration);
         // Not `auto`, which is `const` here: it goes to each declaration.
         DeclarationIndex next = declaration.next;
-        while (!next.isNone && !isActive(
-                elaboration, scope_, scope_.declaration(next).condition))
+        while (!next.isNone) {
+            const condition = scope_.declaration(next).condition;
+            if (isActive(elaboration, scope_, condition))
+                break;
             next = scope_.declaration(next).next;
+        }
         const isSecond = !next.isNone
             && (isRenaming || namesModule(scope_.declaration(next)));
         const identifier = scope_.identifierOf(declaration.name);
         const isObject = !isRenaming
             && identifier == Identifiers.WellKnown.object_;
-        if (isSecond || isObject || startsImport(elaboration, scope_, identifier))
+        const isOfImport =
+            startsImport(elaboration, scope_, identifier, OnlyPublic.no);
+        if (isSecond || isObject || isOfImport)
             return true;
     }
     return false;
@@ -280,26 +286,6 @@ private bool isInTemplate(in Scope scope_, in Declaration declaration)
 {
     return !declaration.import_.isNone
         && scope_.import_(declaration.import_).isLocal;
-}
-
-
-// Whether an import gives the module the name `identifier`, as the first part
-// of the name of another module.
-private bool startsImport(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in IdentifierNumber identifier,
-) {
-    import snakebite.frontends.rules.names: isActive;
-
-    foreach (index; scope_.importIndices) {
-        const import_ = scope_.import_(index);
-        if (import_.namesModule && !import_.isLocal
-                && scope_.pathOf(index)[0] == identifier
-                && isActive(elaboration, scope_, import_.condition))
-            return true;
-    }
-    return false;
 }
 
 

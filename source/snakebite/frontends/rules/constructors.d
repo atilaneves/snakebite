@@ -38,6 +38,28 @@ package bool isInConstructor(Reading)(ref Reading reading) {
 }
 
 
+// Whether the source of `reading` is in a function itself that can give a
+// constant variable its first value.
+package bool isInModuleConstructor(Reading)(ref Reading reading) {
+    import snakebite.start.data: StartRole;
+
+    if (reading.source.instance.isNone)
+        return false;
+    const template_ = reading.source.template_(
+        reading.elaboration.instance(reading.source.instance).template_,
+    );
+    if (template_.startRole.isNull)
+        return template_.attributes.isCrtConstructor;
+    final switch (template_.startRole.get) with (StartRole) {
+        case independentConstructor, sharedConstructor, threadConstructor,
+                crtConstructor:
+            return true;
+        case sharedDestructor, threadDestructor, unitTest, crtDestructor:
+            return false;
+    }
+}
+
+
 // Whether the assignment to the expression at `node` gives a field its first
 // value in a constructor. The field then has one.
 package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
