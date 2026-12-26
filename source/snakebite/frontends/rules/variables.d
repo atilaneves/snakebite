@@ -273,14 +273,38 @@ private Meaning valueAt(Lookup)(
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.checking: checkingOf, ofValue;
 
+    // dmd permits it only for a value at compile time.
+    if (scope_.node(node).kind == Node.Kind.arrayLiteral
+            && elaboration.kindOf(type) == TypeTable.Kind.pointer)
+        scope_.notImplemented(node, "an array literal as a pointer");
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const value = valueFor(reading, node, type, IsInitial.yes);
-    if (reading.isInvalid)
+    if (reading.isInvalid) {
+        checkConstant(elaboration, scope_, node);
         return Meaning.invalid;
+    }
     return value.isConstant
         ? ofValue(elaboration, value)
         : withNoValue(elaboration, scope_, node);
+}
+
+
+// Stops when the expression at `node` is valid and no constant. dmd evaluates
+// it before it converts it, so that its type does not say what is valid.
+private void checkConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const value = anyOperand(reading, node);
+    if (!reading.isInvalid && !value.isConstant)
+        withNoValue(elaboration, scope_, node);
 }
 
 
@@ -865,7 +889,7 @@ private bool writePointer(Lookup)(
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.expressions:
         anyOperand, implicitlyConverted;
-    import snakebite.frontends.rules.initials: writeWord;
+    import snakebite.frontends.rules.initials: addressInData, writeWord;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
@@ -873,11 +897,12 @@ private bool writePointer(Lookup)(
     implicitlyConverted(reading, value, type, node);
     if (reading.isInvalid)
         return false;
+    const character = elaboration.nextOf(type);
     const isSameCharacter = elaboration.nextOf(value.type).unqualified
-        == elaboration.nextOf(type).unqualified;
+        == character.unqualified;
     if (!isSameCharacter)
         scope_.notImplemented(node, "a string with other characters");
-    writeWord(elaboration.addressOfText(value.text).word, bytes);
+    writeWord(addressInData(elaboration, value.text, character), bytes);
     return true;
 }
 

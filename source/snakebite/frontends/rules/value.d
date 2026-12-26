@@ -223,15 +223,15 @@ package enum Origin : ubyte {
 package enum Unused : ubyte {
     // It is an error.
     refused,
+    // It is a property of a value, such as `.length`: an error, also when the
+    // value is one of a call. D looks only at the operation on the outside.
+    ofProperty,
     // It is a variable that dmd made, as that of `foreach (i; 0 .. n)`, and D
     // permits it.
     ofTemporary,
     // It is a static member of a value, for which dmd makes `value, member`. D
     // permits it, also below a cast.
     ofComma,
-    // It is the length or the pointer of an array: an error, also when the
-    // array is what a call gives.
-    ofProperty,
 }
 
 
@@ -540,6 +540,8 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // Each value asks it, so there is no call for it.
+    pragma(inline, true)
     private static Range rangeOf(in Type type) {
         const basic = type.basicOfValues;
         return basic.isIntegerOrVoid
@@ -665,6 +667,11 @@ package(snakebite.frontends) struct Value {
         if (!isResult)
             internalFailure("this value has a place");
         return _payload;
+    }
+
+    // Whether this value is where `other` is, or is the same constant.
+    package bool hasPlaceOf(in Value other) const {
+        return _location == other._location && _payload == other._payload;
     }
 
     // Whether the storage of the value is at `place`.

@@ -19,7 +19,6 @@ import std.typecons: Nullable;
 
 package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.jumps: endBlock;
-    import snakebite.frontends.rules.lifetimes: endScope;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -37,9 +36,7 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (!subject.value.isNull)
         reading.addVariable(/*canCaseSkip*/ false);
     flow.follow(statement(reading, parts.body_));
-    const end = reading.mark;
-    endScope(reading, firstLive, flow.possible.falls);
-    flow.addEnd(reading, end);
+    flow.endScope(reading, firstLive);
     endBlock(reading, visible);
     return flow;
 }
@@ -53,6 +50,7 @@ private With subjectOf(Reading)(
 ) {
     import snakebite.frontends.rules.entities:
         addressAs, behind, entityOf, valueOf;
+    import snakebite.frontends.rules.functions: checkInout;
     import snakebite.frontends.rules.lifetimes:
         begin, beginExpression, construct, endExpression, StoredValue;
     import snakebite.frontends.rules.typetable: isAggregate;
@@ -86,6 +84,9 @@ private With subjectOf(Reading)(
     result.type = isPointer ? elaboration.nextOf(value.type) : value.type;
     if (!elaboration.kindOf(result.type).isAggregate)
         reading.notImplemented(node, "`with` of a value that is no struct");
+    checkInout(reading, result.type, node);
+    if (reading.isInvalid)
+        return result;
     // The body can change what the text of the subject names, such as the
     // pointer in `with (*p)`: its address is found one time.
     if (isPointer || value.hasAddress) {

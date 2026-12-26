@@ -65,6 +65,23 @@ package bool isCharacter(in Type type) @safe @nogc nothrow pure {
 }
 
 
+// Whether the expression at `node` can be a slice with bounds of a string
+// literal, which dmd replaces with a literal of its own.
+package bool canBePartOfLiteral(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isVariable;
+    import snakebite.frontends.syntax.representation: SliceParts;
+
+    // Not `auto`, which is `const` here: it goes to the base of each slice.
+    NodeIndex base = node;
+    while (reading.node(base).kind == Node.Kind.slice)
+        base = reading.parts!SliceParts(base).base;
+    return base != node && !isVariable(reading, base);
+}
+
+
 // The string constant `value` of the expression at `node` as one of `type`, or
 // null when only the types say if D converts it. D gives a literal the type of
 // characters that its use needs.
@@ -99,8 +116,6 @@ package Nullable!Value convertedText(Reading)(
         const item = reading.node(node);
         if (item.kind != Node.Kind.string_)
             reading.notImplemented(node, "a conversion of this string");
-        if (reading.source.postfixOf(item) != BasicType.void_)
-            return reading.invalid.nullable;
         text = transcoded(
             *elaboration,
             reading.source.stringOf(item),
@@ -129,6 +144,9 @@ package Nullable!Value convertedText(Reading)(
         return ofType(type).nullable;
     if (value.keepsType)
         return reading.invalid.nullable;
+    if (reading.node(node).kind != Node.Kind.string_
+            && elaboration.canKeepType(value.text))
+        reading.notImplemented(node, "a pointer to this string");
     return pointerTo(reading, slice, type).nullable;
 }
 

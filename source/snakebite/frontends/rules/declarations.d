@@ -4,6 +4,7 @@ module snakebite.frontends.rules.declarations;
 private:
 
 
+import snakebite.frontends.rules.aliases: aliasedMeaning;
 import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
@@ -122,27 +123,6 @@ private Meaning declared(Lookup)(
 }
 
 
-// What the node at `node`, which an `alias` gives a name to, means. It can be a
-// value only when it is a name of one: `alias a = b.sizeof;` is an error.
-package Meaning aliasedMeaning(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.properties: isConstant;
-
-    const meaning = meaningOf(elaboration, scope_, node);
-    if (!meaning.isValue)
-        return meaning;
-    const kind = scope_.node(node).kind;
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
-        || kind == Node.Kind.functionLiteral
-        || (kind == Node.Kind.dot && isConstant(elaboration, scope_, node));
-    return isName ? meaning : Meaning.invalid;
-}
-
-
 // The value at `valueNode` of a constant with the type at `typeNode`, which
 // can be absent.
 package Meaning constantMeaning(Lookup)(
@@ -151,15 +131,15 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
-    import snakebite.frontends.rules.compiletime:
-        checkCallable, oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.checking:
+        checkedType, convertedMeaningAt, stopAtFunction;
+    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
     import snakebite.frontends.rules.enums: firstOfType;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = oneMeaningOf(elaboration, inside, valueNode);
-        checkCallable(inside, value, valueNode);
+        stopAtFunction(elaboration, scope_, value, valueNode);
         const hasOnlyType = !value.isValid
             && scope_.node(valueNode).isOperator
             && !checkedType(elaboration, inside, valueNode).isNull;

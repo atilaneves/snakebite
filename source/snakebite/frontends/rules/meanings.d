@@ -37,6 +37,10 @@ package alias FieldIndex = Number!"field";
 package alias LocalIndex = Number!"local";
 
 
+// The place in `Elaboration` of the value of a default argument.
+package alias DefaultIndex = Number!"default";
+
+
 // What a name or an expression stands for: see `Kind`. Two meanings are the
 // same if they are equal.
 package(snakebite.frontends) struct Meaning {
@@ -278,8 +282,9 @@ package ulong bitsOf(in TextIndex text) @safe @nogc nothrow pure {
 
 
 // This bit is set beside those of `bitsOf` for a string constant that keeps its
-// type, as after a slice or a cast: D converts it as any other array, and not
-// to a pointer or to other characters as it does a literal.
+// type, as one with a suffix or after a slice or a cast (`committed` of dmd): D
+// converts it as any other array, and not to a pointer or to other characters
+// as it does a literal.
 package enum ulong keptTypeBit = 1UL << 63;
 
 
@@ -313,6 +318,9 @@ package struct Meanings {
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
+    // For the place of each text, up to the last one with `true`: see
+    // `canKeepType`.
+    private bool[] _isKept;
     private Table!RealBits _reals;
 
     // Such an object would not have the two values of `bool`.
@@ -404,7 +412,25 @@ package struct Meanings {
 
     // The place of the text at `left` with the one at `right` after it.
     package TextIndex joined(in TextIndex left, in TextIndex right) {
-        return ofText(textAt(left) ~ textAt(right));
+        const both = ofText(textAt(left) ~ textAt(right));
+        if (canKeepType(left) || canKeepType(right))
+            addKept(both);
+        return both;
+    }
+
+    // A constant that keeps its type (`keptTypeBit`) and has the text at
+    // `index` is the argument of a template.
+    package void addKept(in TextIndex index) {
+        if (_isKept.length <= index.value)
+            _isKept.length = index.value + 1;
+        _isKept[index.value] = true;
+    }
+
+    // Whether an argument of a template with the text at `index` can be a
+    // constant that keeps its type. Equal arguments have one instance, so it
+    // can also be another.
+    package bool canKeepType(in TextIndex index) const @nogc {
+        return index.value < _isKept.length && _isKept[index.value];
     }
 
     // The sequence of `items`, none of which is a sequence.

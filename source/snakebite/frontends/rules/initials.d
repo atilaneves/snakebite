@@ -172,10 +172,27 @@ private void writeText(Lookup)(
         bytes[0 .. text.length] = text.representation;
         return;
     }
-    const size = factsOf(elaboration, scope_, elaboration.nextOf(values)).size;
+    const character = elaboration.nextOf(values);
+    const size = factsOf(elaboration, scope_, character).size;
     writeWord(text.length / size, wordAt(bytes, arrayLengthOffset));
-    const address = elaboration.addressOfText(index);
-    writeWord(address.word, wordAt(bytes, arrayPointerOffset));
+    const address = addressInData(elaboration, index, character);
+    writeWord(address, wordAt(bytes, arrayPointerOffset));
+}
+
+
+// The address that static data has for the text at `index`, whose characters
+// are of the type `character`. dmd has one text of `char` for all equal ones,
+// but gives each use of a wider one in static data a copy (`visitString` in
+// `todt.d`).
+package size_t addressInData(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in TextIndex index,
+    in Type character,
+) {
+    const address = character.basicOfValues == BasicType.char_
+        ? elaboration.addressOfText(index)
+        : elaboration.addressOfOwnText(index);
+    return address.word;
 }
 
 

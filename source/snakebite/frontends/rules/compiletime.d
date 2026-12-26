@@ -202,16 +202,18 @@ private Meaning stringMeaning(Lookup)(
     in Scope scope_,
     in Node item,
 ) {
-    import snakebite.frontends.rules.meanings: bitsOf;
+    import snakebite.frontends.rules.meanings: bitsOf, keptTypeBit;
     import snakebite.frontends.rules.strings: stringTypeOf, transcoded;
 
     const postfix = scope_.postfixOf(item);
     const element = postfix == BasicType.void_ ? BasicType.char_ : postfix;
     const text = transcoded(elaboration, scope_.stringOf(item), element);
+    if (text.isNone)
+        return Meaning.invalid;
+    const hasSuffix = postfix != BasicType.void_;
+    const bits = hasSuffix ? bitsOf(text) | keptTypeBit : bitsOf(text);
     const type = stringTypeOf(elaboration, element);
-    return text.isNone
-        ? Meaning.invalid
-        : elaboration.ofValue(TypedValue(type, bitsOf(text)));
+    return elaboration.ofValue(TypedValue(type, bits));
 }
 
 
@@ -266,9 +268,11 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.checking: stopAtFunction;
+
     const meaning = oneMeaningOf(elaboration, scope_, node);
+    stopAtFunction(elaboration, scope_, meaning, node);
     checkOperand(scope_, meaning, node);
-    checkCallable(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
@@ -290,21 +294,6 @@ package void checkOperand(
 ) @safe {
     if (operand.isType)
         scope_.notImplemented(node, "a type as an operand");
-}
-
-
-// Stops when `meaning`, which the node at `node` has in the place of a value,
-// is a function or a template. D calls it there, also with no parentheses.
-package void checkCallable(
-    in Scope scope_,
-    in Meaning meaning,
-    in NodeIndex node,
-) @safe {
-    if (meaning.isFunction || meaning.isSymbol)
-        scope_.notImplemented(
-            node,
-            "a value at compile time that a function gives",
-        );
 }
 
 
@@ -547,7 +536,7 @@ private Meaning typesOf(Lookup)(
 
 
 // Whether `meaning` is a function that is no template.
-private bool isPlainFunction(Lookup)(
+package bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {

@@ -226,6 +226,10 @@ This means there is no need to marshall or unmarshall when doing FFI.
   must be implemented, not refused at run time. A user-facing error
   for genuinely invalid input (for example, bad CLI arguments) is not
   a rejection site.
+- The fused frontend is not complete, by decision of the owner (#1203,
+  ADR-0022). At a construct that it does not implement, it stops at compile
+  time through its one `notImplemented` function, which names the construct.
+  This is not a run-time rejection site. No other code may use that function.
 - Do not add `unsupported` (or similarly named) to a plan enum. Every
   member must be a real outcome, or a `final switch` over it proves
   nothing.

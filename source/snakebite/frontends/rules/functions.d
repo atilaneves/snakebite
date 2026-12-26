@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.meanings:
-    FunctionIndex, InstanceIndex, Meaning;
+    DefaultIndex, FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
@@ -90,11 +90,24 @@ package(snakebite.frontends) struct DeclaredFunction {
     package(snakebite.frontends) static struct Parameter {
         package(snakebite.frontends) Type type;
         package(snakebite.frontends) size_t offset;
-        // Whether the frame has the address of the argument.
+        // Whether the parameter is the argument itself.
         package(snakebite.frontends) bool isRef;
+        // Whether the value stays where the caller made it, and the frame has
+        // its address. dmd passes a struct that is no plain data in this way
+        // (`ISX64REF` in `e2ir.d`).
+        package(snakebite.frontends) bool isInCaller;
         package MemberSlot slot;
         // Can be absent.
         package NodeIndex default_;
+        // Of the default argument: see `Elaboration.defaultOf`.
+        package DefaultIndex defaultValue;
+
+        // Whether the frame has the address of the value and not the value.
+        package(snakebite.frontends) bool hasAddress() const
+            @safe @nogc nothrow pure
+        {
+            return isRef || isInCaller;
+        }
     }
 
     // What the rules know of the body.
@@ -160,6 +173,19 @@ package Type typeOfThis(Lookup)(
 }
 
 
+// Lets the text of the declaration of the function of `scope_` name `this`,
+// which is at `slot`. Nothing calls the function there.
+package void declareThis(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in MemberSlot slot,
+) {
+    const type = typeOfThis(elaboration, scope_.instance);
+    const local = Local(type, /*place*/ 0, /*isRef*/ true);
+    elaboration.addLocal(scope_, slot, local);
+}
+
+
 // The function that the instance is. `refs` has a bit for each `auto ref`
 // parameter whose argument has an address.
 package Meaning functionMeaning(Lookup)(
@@ -169,7 +195,7 @@ package Meaning functionMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
     import snakebite.frontends.syntax.representation: Template;
     import snakebite.native.value: TypeFacts;
 
@@ -209,6 +235,8 @@ package Meaning functionMeaning(Lookup)(
     result.firstParameter = elaboration
         .addParameters(template_.numCalledWith + result.hasThis);
     bool hasInoutParameter;
+    // The text of the parameters can use `this`.
+    const truncated = elaboration.startLocals;
     if (result.hasThis) {
         const DeclaredFunction.Parameter this_ = {
             type: typeOfThis(elaboration, instance),
@@ -239,8 +267,13 @@ package Meaning functionMeaning(Lookup)(
             return Meaning.invalid;
         }
         parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
-        if (!isDefaultValid(elaboration, scope_, parameter.get))
-            return Meaning.invalid;
+        // D reads the default argument here, and not at each call.
+        if (!scope_.isAbsent(parameter.get.default_)) {
+            const value = defaultValue(elaboration, scope_, parameter.get);
+            if (value.isNull)
+                return Meaning.invalid;
+            parameter.get.defaultValue = elaboration.addDefault(value.get);
+        }
         const type = scope_.parts!ParameterParts(node).type;
         const storage = scope_.storageOf(node);
         if (storage.isOut && !canBeOut(elaboration, parameter.get.type))
@@ -248,6 +281,8 @@ package Meaning functionMeaning(Lookup)(
         if (storage.isLazy || !elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {
+            parameter.get.isInCaller = !parameter.get.isRef
+                && isPassedInMemory(elaboration, parameter.get.type);
             const facts = factsOf(elaboration, scope_, parameter.get);
             parameter.get.offset = result.frame.reserve(facts);
         }
@@ -400,16 +435,18 @@ private bool isDefaultValid(Lookup)(
 
 // The default argument of the parameter of the function of `scope_`, or null
 // when it is not valid.
-package Nullable!Value defaultValue(Lookup)(
+private Nullable!Value defaultValue(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
     if (parameter.isRef)
         scope_.notImplemented(parameter.default_, "a default of a `ref`");
+    const outer = elaboration.isInDefault.setUntilEnd(true);
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const type = elaboration.withoutInout(parameter.type, Qualifiers.none);
@@ -432,8 +469,24 @@ package void checkType(Lookup)(
 }
 
 
+// Checks that the function can have a variable of `type`, also one that dmd
+// makes for the statement at `node`: an `inout` needs one in a parameter.
+package void checkInout(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    if (!reading.elaboration.hasInout(type))
+        return;
+    if (reading.function_.isNone)
+        reading.notImplemented(node, "an `inout` variable");
+    if (!hasInoutParameter(*reading.elaboration, reading.function_))
+        reading.invalid;
+}
+
+
 // Whether a parameter of the function says what `inout` stands for.
-package bool hasInoutParameter(Lookup)(
+private bool hasInoutParameter(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
@@ -731,7 +784,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         if (!parameter.isRef)
             begin(
                 reading,
-                StoredValue(parameter.type, parameter.offset, start),
+                StoredValue(parameter.type, placeOf(parameter), start),
             );
     // The caller gets what the end of a parameter throws, whatever the body
     // does.
@@ -976,10 +1029,21 @@ private void bindParameter(Lookup)(
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
-    const local = elaboration.addLocal(
-        Local(parameter.type, parameter.offset, parameter.isRef),
-    );
-    elaboration.bind(scope_, parameter.slot, Meaning(local));
+    const local = Local(parameter.type, placeOf(parameter), parameter.isRef);
+    elaboration.addLocal(scope_, parameter.slot, local);
+}
+
+
+// Where the function has the value of `parameter`, or the address of the
+// argument of a `ref` one.
+private size_t placeOf(in DeclaredFunction.Parameter parameter)
+    @safe @nogc nothrow pure
+{
+    import snakebite.backends.bytecode.writer: CodeWriter;
+
+    return parameter.isInCaller
+        ? CodeWriter.placeBehind(parameter.offset)
+        : parameter.offset;
 }
 
 

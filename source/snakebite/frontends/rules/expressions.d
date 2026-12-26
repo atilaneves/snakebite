@@ -13,7 +13,8 @@ import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
-import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
+import snakebite.frontends.rules.entities:
+    entityOf, sliceOfArray, slotValue, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
 import snakebite.frontends.rules.news: convertsAsNew, newValue;
 import snakebite.frontends.rules.functions: Finding;
@@ -47,18 +48,10 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
-        case assign: {
-            if (item.operator == Operator.concatenate)
-                return appendAssignment(reading, node);
-            if (item.operator != Operator.none)
-                return compoundAssignment(reading, node);
-            const target = reading.node(reading.firstChild(node));
-            return target.kind == slice
-                ? elementsAssignment(reading, node)
-                : assignment(reading, node);
-        }
+        case assign:
+            return assigned(reading, node, Kept.newValue);
         case conditional:
-            return conditionalValue(reading, node);
+            return conditionalValue(reading, node, wanted);
         case andAnd, orOr:
             return logical(reading, node);
         case binary:
@@ -93,7 +86,9 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, slot, dot, index, slice, moduleScope, instance, addressOf,
+        case slot:
+            return slotValue(reading, node);
+        case name, dot, index, slice, moduleScope, instance, addressOf,
                 dereference:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
@@ -115,6 +110,24 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// Writes the assignment at `node` and gives the value that `kept` says.
+package Value assigned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    const operator = reading.node(node).operator;
+    if (operator == Operator.concatenate)
+        return appendAssignment(reading, node);
+    if (operator != Operator.none)
+        return compoundAssignment(reading, node, kept);
+    const target = reading.node(reading.firstChild(node));
+    return target.kind == Node.Kind.slice
+        ? elementsAssignment(reading, node)
+        : assignment(reading, node, kept);
 }
 
 
@@ -361,9 +374,8 @@ private Value otherConverted(Reading)(
         // operands of an expression, and a slice with a known length can become
         // a static array. D converts each arm of a `?:` that has string
         // literals.
-        const isUnknown = !isNew && ((to == TypeTable.Kind.enum_
-                && !value.isInteger && canHaveEnum(reading.node(node)))
-            || to == TypeTable.Kind.staticArray
+        const isUnclear = (to == TypeTable.Kind.enum_ && !value.isInteger
+                && canHaveEnum(reading.node(node)))
             || (from == TypeTable.Kind.dynamicArray
                 && reading.node(node).kind == Node.Kind.conditional)
             || (from == to
@@ -371,7 +383,9 @@ private Value otherConverted(Reading)(
                     == withNoQualifiers(*elaboration, type))
             || (from == TypeTable.Kind.staticArray && !value.hasAddress)
             || canBeUnique(reading, value, type, node)
-            || isSliceOfLiteral(reading, value, type, node));
+            || isSliceOfLiteral(reading, value, type, node);
+        const isUnknown =
+            to == TypeTable.Kind.staticArray || (!isNew && isUnclear);
         if (isUnknown && !value.type.isAny(BasicType.void_))
             reading.notImplemented(node, "this conversion of a value");
         return reading.invalid;
@@ -448,23 +462,15 @@ private bool isSliceOfLiteral(Reading)(
     in Type type,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: isVariable;
-    import snakebite.frontends.rules.strings: isCharacter;
-    import snakebite.frontends.syntax.representation: SliceParts;
+    import snakebite.frontends.rules.strings: canBePartOfLiteral, isCharacter;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const isPossible = elaboration.kindOf(type) == TypeTable.Kind.pointer
+    return elaboration.kindOf(type) == TypeTable.Kind.pointer
         && elaboration.nextOf(type).isCharacter
         && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray
-        && elaboration.nextOf(value.type).isCharacter;
-    if (!isPossible || reading.node(node).kind != Node.Kind.slice)
-        return false;
-    // Not `auto`, which is `const` here: it goes to the base of each slice.
-    NodeIndex base = node;
-    while (reading.node(base).kind == Node.Kind.slice)
-        base = reading.parts!SliceParts(base).base;
-    return !isVariable(reading, base);
+        && elaboration.nextOf(value.type).isCharacter
+        && canBePartOfLiteral(reading, node);
 }
 
 

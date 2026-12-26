@@ -178,6 +178,10 @@ private void suffixes(
                 dotSuffix(parser, first);
                 break;
             case bang:
+                // `new int !is a` is a comparison, but `new A !is a` is an
+                // error: D takes the `!` as the start of the arguments of `A`.
+                if (isNew && !parser.isAfterBareName && startsNegation(parser))
+                    return;
                 instanceSuffix(parser, first);
                 break;
             default:
@@ -352,9 +356,13 @@ package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.endArguments;
     parser.wrap(first, Node.Kind.instance);
     // `a!b!c` is an error, but `a!b !is c` is not.
-    if (parser.token == Token.Kind.bang) {
-        const next = parser.peek;
-        if (next != Keyword.is_ && next != Keyword.in_)
-            parser.fail;
-    }
+    if (parser.token == Token.Kind.bang && !startsNegation(parser))
+        parser.fail;
+}
+
+
+// Whether the `!` at the position is the one of `!is` or `!in`.
+private bool startsNegation(ref Parser parser) @safe {
+    const next = parser.peek;
+    return next == Keyword.is_ || next == Keyword.in_;
 }

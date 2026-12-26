@@ -9,7 +9,8 @@ import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
-import snakebite.frontends.rules.expressions: castTo, expression;
+import snakebite.frontends.rules.expressions: assigned, castTo, expression;
+import snakebite.frontends.rules.pointers: stopWithoutTruth;
 import snakebite.frontends.rules.statements: qualifiersOfInferred;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Unused, Value;
@@ -61,23 +62,25 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, prefixStep: {
-            reading.unusedAssignment = node;
-            const result = dropped(Use.effect);
+        case assign: {
+            const value = assigned(reading, node, Kept.none);
+            reading.drop(value);
             // `a.length = 0` is `a = a[0 .. 0], 0` for dmd.
-            return result.value.truth == Truth.unknown
-                ? result
-                : Discarded(result.value, Use.accepted);
+            const isZero = value.truth != Truth.unknown;
+            const use = isZero ? Use.accepted : Use.effect;
+            return Discarded(value.withNoUse, use);
         }
         case new_:
             return dropped(Use.effect);
         case call, name, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
-        case postfixStep: {
-            // Nothing uses the old value.
-            const value = step(reading, node, Kept.newValue);
+        case prefixStep, postfixStep: {
+            const value = step(reading, node, Kept.none);
             reading.drop(value);
-            return Discarded(value.withNoUse, Use.effect);
+            // `a.length++` is `old = a.length, a.length = old + 1, old`.
+            const isVariable = value.unused == Unused.ofTemporary;
+            const use = isVariable ? Use.accepted : Use.effect;
+            return Discarded(value.withNoUse, use);
         }
         case comma:
             return discardedComma(reading, node);
@@ -164,12 +167,12 @@ private Discarded discardedValue(Reading)(
     // does.
     const isPart = value.isShared && !value.isOfCall;
     final switch (value.unused) with (Unused) {
-        case ofComma:
-            return Discarded(unused, Use.acceptedInCast);
-        case ofTemporary:
-            return Discarded(unused, Use.accepted);
         case ofProperty:
             return Discarded(unused, Use.useless);
+        case ofTemporary:
+            return Discarded(unused, Use.accepted);
+        case ofComma:
+            return Discarded(unused, Use.acceptedInCast);
         case refused:
             break;
     }
@@ -239,6 +242,8 @@ private Discarded discardedLogical(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.constructors: joinRight;
+
     scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
@@ -246,11 +251,14 @@ private Discarded discardedLogical(Reading)(
     const start = logicalStart(reading);
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
+    const isRead = left.truth != truthOf(deciding);
+    const before = reading.fieldsSet;
     Discarded right;
-    if (left.truth == truthOf(deciding))
+    if (!isRead)
         reading.readDropped({ right = discarded(reading, rightNode); });
     else
         right = discarded(reading, rightNode);
+    joinRight(reading, before, isRead);
     checkCondition(reading, right.value);
     if (reading.isInvalid)
         return Discarded.init;
@@ -259,6 +267,7 @@ private Discarded discardedLogical(Reading)(
         reading.resolveHere(end);
         return Discarded(Value.init, use);
     }
+    stopWithoutTruth(reading, right.value.type, rightNode);
 
     const condition = joined(
         reading,
@@ -280,6 +289,8 @@ private Discarded discardedConditional(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.constructors: joinPaths;
+
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
@@ -305,12 +316,16 @@ private Discarded discardedConditional(Reading)(
         reading.discardSince(start);
         toSecond = CodeWriter.PendingJumps.init;
     }
+    const beforeArms = reading.fieldsSet;
     const first = readArm(parts.first, Truth.alwaysTrue);
     CodeWriter.PendingJumps end;
     if (truth == Truth.unknown)
         reading.addPending(end, reading.jump);
     reading.resolveHere(toSecond);
+    const setInFirst = reading.fieldsSet;
+    reading.fieldsSet = beforeArms;
     const second = readArm(parts.second, Truth.alwaysFalse);
+    joinPaths(reading, setInFirst);
     reading.resolveHere(end);
 
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))

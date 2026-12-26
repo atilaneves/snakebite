@@ -253,7 +253,12 @@ private Value newScalar(Reading)(
     const pointer = allocated(reading, node, type);
     if (reading.isInvalid || arguments.empty)
         return pointer;
-    const value = converted(reading, arguments.front, type);
+    // The value of an enum can be any of its base type here.
+    const value = converted(
+        reading,
+        arguments.front,
+        reading.elaboration.valuesOf(type),
+    );
     if (!reading.isInvalid)
         reading.store(value, CodeWriter.placeBehind(pointer.place));
     return pointer;

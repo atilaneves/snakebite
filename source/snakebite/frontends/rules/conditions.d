@@ -20,9 +20,11 @@ import snakebite.frontends.rules.operators:
     Operands, operandsOf, unified, wordsOf;
 import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
+import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.types:
     commonType, commonTypeOfArms, factsOf, isCharacter, promoted;
-import snakebite.frontends.rules.typetable: Type, TypeTable, withMerged;
+import snakebite.frontends.rules.typetable:
+    isAggregate, Type, TypeTable, withMerged;
 import snakebite.frontends.rules.value:
     Addressable, Assignment, Conversions, doubted, EnumTarget, Owner, Truth,
     truthOf, Value;
@@ -31,6 +33,7 @@ import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, isFloating, Node, OperandParts, Qualifiers;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
+import snakebite.native.value: TypeFacts;
 
 
 // What D knows of a condition after it folded the constants.
@@ -345,16 +348,21 @@ private Condition branchOnRight(Reading)(
     ref CodeWriter.PendingJumps leftJumps,
     ref CodeWriter.PendingJumps jumps,
 ) {
+    import snakebite.frontends.rules.constructors: joinRight;
+
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
+    const isRead = left.truth != truthOf(deciding);
+    const before = reading.fieldsSet;
     Condition right;
-    if (left.truth == truthOf(deciding))
+    if (!isRead)
         reading.readDropped({
             CodeWriter.PendingJumps unused;
             branchOn(reading, rightNode, jumpWhen, unused);
         });
     else
         right = branchOn(reading, rightNode, jumpWhen, jumps);
+    joinRight(reading, before, isRead);
     const result = joined(reading, start, left, right, deciding, leftJumps);
     if (result.truth == Truth.unknown)
         jumpWhenKnown(reading, right, jumpWhen, jumps);
@@ -495,6 +503,8 @@ private Condition branchOnOthers(Reading)(
 
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.constructors: joinRight;
+
     if (reading.source.reads == Reads.whatDecides)
         return decided(reading, node);
     scope conditional = reading.startConditional;
@@ -526,11 +536,14 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
         result.type = Type(BasicType.bool_);
         return result;
     }
+    const isRead = left.truth != truthOf(deciding);
+    const before = reading.fieldsSet;
     Value right;
-    if (left.truth == truthOf(deciding))
+    if (!isRead)
         reading.readDropped({ rightValue; });
     else
         right = rightValue;
+    joinRight(reading, before, isRead);
     if (reading.isInvalid)
         return Value.init;
     if (left.isConstant)
@@ -562,11 +575,15 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// `wanted` says where a new value of a struct goes.
 package Value conditionalValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in Wanted wanted,
 ) {
+    import snakebite.frontends.rules.constructors: joinPaths;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
@@ -578,10 +595,12 @@ package Value conditionalValue(Reading)(
     if (condition.truth != Truth.unknown) {
         // dmd drops the condition, also when it has effects.
         reading.discardSince(start);
-        return chosenArm(reading, node, condition.truth, parts);
+        return chosenArm(reading, node, condition.truth, parts, wanted);
     }
 
     reading.addStackStore;
+    const beforeArms = reading.fieldsSet;
+    reading.wanted = wantedOfArm(wanted);
     const first = expression(reading, parts.first);
     const isNull = first.type.isAny(BasicType.null_);
     // An arm with no value has no place. Nor has `null`, whose type here
@@ -589,14 +608,31 @@ package Value conditionalValue(Reading)(
     size_t place;
     if (hasLifetime(reading, first.type))
         reading.notImplemented(node, conditionalOfLives);
-    if (first.isUsable && !isNull) {
+    const isInPlace = wantedOfArm(wanted) != Wanted.init && first.isUsable
+        && reading.elaboration.kindOf(first.type).isAggregate;
+    const isInMemory =
+        !isInPlace && first.isUsable && isMemory(reading, first);
+    if (isInPlace) {
+        place = first.isNew
+            ? first.place
+            : placeForNew(reading, wanted, first.type, IsConstructed.no);
+        storeBuilt(reading, first, place);
+    } else if (isInMemory) {
+        place = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadAddress(place, reading.placeOf(first));
+    } else if (first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
     CodeWriter.PendingJumps afterFirst;
     reading.addPending(afterFirst, reading.jump);
     reading.resolveHere(toSecond);
+    const setInFirst = reading.fieldsSet;
+    reading.fieldsSet = beforeArms;
+    if (isInPlace)
+        reading.wanted = Wanted(Wanted.Taker.field, place);
     const second = expression(reading, parts.second);
+    joinPaths(reading, setInFirst);
     if (reading.isInvalid)
         return Value.init;
     if (!first.isUsable || !second.isUsable) {
@@ -625,14 +661,28 @@ package Value conditionalValue(Reading)(
     if (!first.isInteger || !second.isInteger) {
         if (isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
-        const arm = Value.ofPlace(place, first.type);
+        // `auto`: each kind of place has its own value.
+        auto arm = Value.ofPlace(place, first.type);
+        if (isInPlace)
+            arm = Value.ofNew(place, first.type);
+        else if (isInMemory) {
+            const inMemory = CodeWriter.placeBehind(place);
+            arm = Value
+                .ofStorage(inMemory, first.type)
+                .withFixedAddress(inMemory);
+        }
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
         value.rounded =
             roundedArms(reading, first, second, first.basic, node);
         value.hasExcess = first.hasExcess || second.hasExcess;
-        reading.store(second, place);
+        if (isInPlace)
+            storeBuilt(reading, second, place);
+        else if (isInMemory)
+            reading.loadAddress(place, reading.placeOf(second));
+        else
+            reading.store(second, place);
         reading.resolveHere(afterFirst);
         return value;
     }
@@ -708,6 +758,42 @@ private size_t storedArms(Reading)(
 }
 
 
+// Whether a `?:` with the arm `first` gives the place of the arm, and not a
+// copy of the value (`addressElem` of `e2ir.d`): what runs after it can change
+// the value.
+private bool isMemory(Reading)(ref Reading reading, in Value first) {
+    const kind = reading.elaboration.kindOf(first.type);
+    return kind.isAggregate || kind == TypeTable.Kind.staticArray;
+}
+
+
+// Builds `value`, an arm of a `?:`, at `place` if it is not there.
+private void storeBuilt(Reading)(
+    ref Reading reading,
+    in Value value,
+    in size_t place,
+) {
+    import snakebite.frontends.rules.returns: builtAt;
+
+    const made = builtAt(reading, value, place);
+    if (!made.isAt(place))
+        reading.store(made, place);
+}
+
+
+// Where the value of an arm of a `?:` goes whose own value goes where `wanted`
+// says. dmd gives the arms the place only when a variable or a field gets its
+// first value.
+private Wanted wantedOfArm(in Wanted wanted) @safe @nogc nothrow pure {
+    final switch (wanted.taker) with (Wanted.Taker) {
+        case field, variable, returnedVariable:
+            return wanted;
+        case unknown, part, caller, allocated:
+            return Wanted.init;
+    }
+}
+
+
 // Whether D sees `?:` with the arms `first` and `second` and the type `type` as
 // an assignment.
 package Assignment assignmentOf(
@@ -754,18 +840,25 @@ private Value chosenArm(Reading)(
     in NodeIndex node,
     in Truth truth,
     in ConditionalParts parts,
+    in Wanted wanted,
 ) {
+    import snakebite.frontends.rules.constructors: joinPaths;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
     const takesFirst = truth == Truth.alwaysTrue;
+    const beforeArms = reading.fieldsSet;
+    // The arm takes the place of the expression in a `return`.
+    const isReturned = wanted.taker == Wanted.Taker.caller;
+    reading.wanted = isReturned ? wanted : wantedOfArm(wanted);
     const chosenNode = takesFirst ? parts.first : parts.second;
     const chosen = reading.settled(expression(reading, chosenNode));
+    const setInChosen = reading.fieldsSet;
+    reading.fieldsSet = beforeArms;
     Value other;
     const isOtherRefused = reading.readDropped({
         other = expression(reading, takesFirst ? parts.second : parts.first);
     });
-    if (hasLifetime(reading, chosen.type) || hasLifetime(reading, other.type))
-        reading.notImplemented(parts.first, conditionalOfLives);
+    joinPaths(reading, setInChosen);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     const isUnified =
@@ -778,6 +871,9 @@ private Value chosenArm(Reading)(
     if (isUnified)
         return castTo(reading, chosen, commonType(chosen.basic, other.basic));
     if (!chosen.isInteger || !other.isInteger) {
+        if (hasLifetime(reading, chosen.type)
+                || hasLifetime(reading, other.type))
+            reading.notImplemented(parts.first, conditionalOfLives);
         const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, chosen, other, parts.first);

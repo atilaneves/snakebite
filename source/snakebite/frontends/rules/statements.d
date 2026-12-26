@@ -13,9 +13,8 @@ import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     addEndOfResult, begin, beginExpression, construct, endExpression,
-    endScope, leave, StoredValue;
+    leave, StoredValue;
 import snakebite.frontends.rules.loops: foreachStatement;
-import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.returns:
     isReturnedInMemory, isReturnedVariable, returnStatement;
@@ -114,14 +113,31 @@ package struct Flow {
         possible.leaves = assumed.leaves = Leaving.throws;
     }
 
-    // The code since `start` ends what the statement declared.
-    package void addEnd(Reading)(
-        ref const Reading reading,
-        in Reading.Mark start,
-    ) {
+    // The scope of the statement ends. Its first value to destroy has the
+    // number `first`.
+    package void endScope(Reading)(ref Reading reading, in uint first) {
+        if (reading.numLives == first)
+            return;
+        const start = reading.mark;
+        // `auto`: a loop that has no exit gives it another value.
+        auto canThrow = false;
+        if (possible.falls) {
+            leave(reading, first);
+            canThrow = reading.canThrowSince(start);
+        } else if (possible == Exits.init) {
+            // dmd counts what the end throws also after such a loop
+            // (`visitTryFinally` in `blockexit.d`).
+            reading.readUnreachable({
+                leave(reading, first);
+                canThrow = reading.canThrowSince(start);
+            });
+            if (canThrow)
+                reading.addThrow;
+        }
+        reading.dropLives(first);
         // When dmd differs on whether control gets to the end, no rule says
         // what it counts.
-        if (possible.falls == assumed.falls && reading.canThrowSince(start))
+        if (canThrow && possible.falls == assumed.falls)
             addThrow;
     }
 }
@@ -167,9 +183,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             const visible = reading.visible;
             // `auto`: the end of the variables can throw.
             auto flow = compoundStatement(reading, node);
-            const end = reading.mark;
-            endScope(reading, first, flow.possible.falls);
-            flow.addEnd(reading, end);
+            flow.endScope(reading, first);
             endBlock(reading, visible);
             return flow;
         }
@@ -214,6 +228,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return foreachStatement(reading, node);
         case return_:
             returnStatement(reading, node);
+            reading.fieldsSet.addReturn;
             enum leaving = Exits(leaves: Leaving.returns);
             // `auto`: what the statement returns can throw.
             auto flow = Flow.of(leaving);
@@ -382,7 +397,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
+    import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.layouts: hasPointers;
 
     const start = reading.mark;
@@ -403,8 +418,10 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const isReturned = (isInferred || isReturnedInMemory(reading, type))
         && isReturnedVariable(reading, item.memberSlot, node);
     beginExpression(reading);
-    if (isReturned)
-        reading.wanted = Wanted(Wanted.Taker.returnedVariable);
+    if (!isInitial)
+        reading.wanted = isReturned
+            ? Wanted(Wanted.Taker.returnedVariable)
+            : Wanted(Wanted.Taker.variable);
     // `auto`: a type gives it a value.
     auto value = Value.init;
     if (isInferred) {
@@ -426,14 +443,9 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid)
         return Flow.init;
     checkType(*reading.elaboration, reading.source, node, type);
-    if (reading.elaboration.hasInout(type)) {
-        if (reading.function_.isNone)
-            reading.notImplemented(node, "an `inout` variable");
-        if (!hasInoutParameter(*reading.elaboration, reading.function_)) {
-            reading.invalid;
-            return Flow.init;
-        }
-    }
+    checkInout(reading, type, node);
+    if (reading.isInvalid)
+        return Flow.init;
     // `@safe` code cannot read a pointer that has no value.
     if (item.kind == Node.Kind.uninitialized
             && hasPointers(*reading.elaboration, type))
@@ -475,9 +487,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         if (value.isConstant)
             declared.constant = value.constant;
     }
-    const local = reading.elaboration.addLocal(declared);
-    reading.elaboration
-        .bind(reading.source, item.memberSlot, Meaning(local));
+    reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const hasValue = item.kind != Node.Kind.uninitialized;
     reading.addVariable(/*canCaseSkip*/ !hasValue);
     const flow = flowSince(reading, start);
@@ -547,6 +557,7 @@ private Value bracedValue(Reading)(
         && !declares(*reading.elaboration, type, Identifiers.WellKnown.__ctor_);
     if (!isOfFields)
         reading.notImplemented(node, "`{ a: b }` for no struct of only fields");
+    checkArraysIn(reading, node, type);
     // dmd gives a value in the braces to a constructor of the field.
     foreach (index; demandFields(*reading.elaboration, type).indices) {
         const field = reading.elaboration.field(index).type;
@@ -572,6 +583,36 @@ private Value bracedValue(Reading)(
     );
     addUnowned(reading, literal, node);
     return literal;
+}
+
+
+// Stops when the value `{ a: b }` at `node`, of `type`, can have an array
+// literal with a copy of a value that has a postblit. dmd does not run the
+// postblit there: it gives the literal its type before it looks for copies
+// (`visitArray` in `initsem.d`).
+private void checkArraysIn(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.lifetimes: isCopied;
+    import snakebite.frontends.syntax.representation: NamedArgumentParts;
+
+    if (!isCopied(reading, type))
+        return;
+    const none = reading.firstChild(node);
+    foreach (argument; reading.source.childrenAfter(node, none)) {
+        const isNamed =
+            reading.node(argument).kind == Node.Kind.namedArgument;
+        const value = isNamed
+            ? reading.parts!NamedArgumentParts(argument).value
+            : argument;
+        if (reading.node(value).kind == Node.Kind.arrayLiteral)
+            reading.notImplemented(
+                value,
+                "an array literal in `{ a: b }` of values with a postblit",
+            );
+    }
 }
 
 
@@ -684,9 +725,10 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     endExpression(reading, reading.firstTemporary, node);
     // One that always fails ends the program.
     enum leaving = Exits(leaves: Leaving.returns);
-    return value.truth == Truth.alwaysFalse
-        ? Flow.of(leaving)
-        : flowSince(reading, start);
+    if (value.truth != Truth.alwaysFalse)
+        return flowSince(reading, start);
+    reading.fieldsSet.addHalt;
+    return Flow.of(leaving);
 }
 
 
@@ -743,6 +785,8 @@ private string stopAtMessage(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.constructors: joinPaths;
+
     scope branches = reading.startBranches;
     const parts = reading.parts!IfParts(node);
     const hasElse = !reading.isAbsent(parts.else_);
@@ -759,6 +803,7 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     ).truth;
     const canThrow = reading.canThrowSince(start);
 
+    const beforeBranches = reading.fieldsSet;
     Flow result;
     if (truth == Truth.alwaysFalse)
         reading.readSkipped({ statement(reading, parts.body_); });
@@ -769,12 +814,15 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (hasElse && result.possible.falls && truth == Truth.unknown)
         reading.addPending(toEnd, reading.jump);
     reading.resolveHere(toElse);
+    const setInBody = reading.fieldsSet;
+    reading.fieldsSet = beforeBranches;
     if (truth != Truth.alwaysTrue)
         result.add(
             hasElse ? statement(reading, parts.else_) : Flow.of(falling),
         );
     else if (hasElse)
         reading.readSkipped({ statement(reading, parts.else_); });
+    joinPaths(reading, setInBody);
     reading.resolveHere(toEnd);
     if (canThrow)
         result.addThrow;
@@ -819,9 +867,7 @@ private Flow forStatement(Reading)(ref Reading reading, in NodeIndex node) {
     result.follow(
         loopWithTest(reading, parts.condition, increment, parts.body_),
     );
-    const end = reading.mark;
-    endScope(reading, firstLive, result.possible.falls);
-    result.addEnd(reading, end);
+    result.endScope(reading, firstLive);
     endBlock(reading, visible);
     return result;
 }
@@ -839,6 +885,7 @@ private Flow loopWithTest(Reading)(
     import snakebite.frontends.rules.jumps:
         endTarget, resolveContinues, startTarget;
 
+    scope inLoop = reading.startLoop;
     const target = startTarget(reading, /*isLoop*/ true);
     const start = reading.numInstructions;
     const beforeCondition = reading.mark;
@@ -911,7 +958,7 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
     // `exitsOfDo`.
     const outerNeeds = reading.needsAttributes;
     reading.needsAttributes = true;
-    const flow = statement(reading, parts.body_);
+    const flow = bodyOfDo(reading, parts.body_);
     reading.needsAttributes = outerNeeds;
     const isContinued = resolveContinues(reading, target);
 
@@ -947,6 +994,13 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
         leaves: isTested && canThrow ? Leaving.throws : flow.possible.leaves,
     );
     return Flow(possible, exitsOfDo(flow.assumed, truth, canThrow));
+}
+
+
+// For D, the condition of a `do` is not in the loop.
+private Flow bodyOfDo(Reading)(ref Reading reading, in NodeIndex node) {
+    scope inLoop = reading.startLoop;
+    return statement(reading, node);
 }
 
 

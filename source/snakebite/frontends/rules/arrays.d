@@ -27,6 +27,7 @@ package Value elementsAssignment(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.assignments: canChange;
+    import snakebite.frontends.rules.constructors: setsFirst;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.value: Assignment;
 
@@ -38,7 +39,8 @@ package Value elementsAssignment(Reading)(
     if (reading.isInvalid)
         return Value.init;
     const element = elaboration.nextOf(target.slice.type);
-    if (!canChange(reading, element, node))
+    if (!setsFirst(reading, parts.target)
+            && !canChange(reading, element, node))
         return reading.invalid;
 
     if (hasLifetime(reading, element))
@@ -146,7 +148,7 @@ private void assignElements(Reading)(
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
-        copyElements(reading, target.slice, from, node);
+        copyElements(reading, target.slice, from, valueNode, node);
     }
 
     if (reading.node(valueNode).kind == Node.Kind.arrayLiteral) {
@@ -285,15 +287,23 @@ private Value literalAsElements(Reading)(
 }
 
 
-// Copies the elements of `source` to those of `target`. The program ends with
+// Copies the elements of `source`, the expression at `sourceNode`, to those of
+// `target`. The program ends with
 // an error when they do not have one length, or have common memory.
 private void copyElements(Reading)(
     ref Reading reading,
     in Value target,
     in Value source,
+    in NodeIndex sourceNode,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.strings: canBePartOfLiteral, isCharacter;
+
     if (!target.canHaveLengthOf(source)) {
+        const element = reading.elaboration.nextOf(source.type);
+        // dmd gives such a slice its length only when the program runs.
+        if (element.isCharacter && canBePartOfLiteral(reading, sourceNode))
+            reading.notImplemented(node, "a string with another length");
         reading.invalid;
         return;
     }
@@ -343,6 +353,8 @@ package Value valueFor(Reading)(
     if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
             || reading.node(node).kind == Node.Kind.arrayLiteral)
         return converted(reading, node, type);
+    // The value can be the one of each element.
+    reading.takeWanted;
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
         return Value.init;
@@ -380,8 +392,8 @@ package Value valueFor(Reading)(
                 node,
                 "an array whose elements are copies of a new value",
             );
-        if (each.isShared)
-            finishCopy(reading, StoredValue(type, array.place, node));
+        // D copies the value to each element, also when it is `S.init`.
+        finishCopy(reading, StoredValue(type, array.place, node));
     }
     addUnowned(reading, array, node);
     return array;
@@ -448,11 +460,15 @@ private Value structFor(Reading)(
         );
     if (constructor == Meaning.unset)
         return implicitlyConverted(reading, value, type, node);
-    if (wanted.taker == Wanted.Taker.returnedVariable && value.isNew
-            && value.isAt(reading.returnPlace))
+    const isThere = value.isNew
+        && ((wanted.taker == Wanted.Taker.returnedVariable
+                && value.isAt(reading.returnPlace))
+            || (wanted.taker == Wanted.Taker.field
+                && value.isAt(wanted.place)));
+    if (isThere)
         reading.notImplemented(
             node,
-            "a returned variable that a constructor makes from a struct",
+            "a variable or a field that a constructor makes from a struct",
         );
     return constructedFrom(reading, node, type, constructor, value, wanted);
 }
@@ -496,7 +512,8 @@ private Value arrayOfSlice(Reading)(
     auto array =
         Value.ofNew(reading.reserveVariable(reading.factsOf(type)), type);
     array.points = source.points;
-    copyElements(reading, wholeSlice(reading, array, type, node), source, node);
+    const target = wholeSlice(reading, array, type, node);
+    copyElements(reading, target, source, node, node);
     if (reading.isInvalid)
         return Value.init;
     if (hasLifetime(reading, type))

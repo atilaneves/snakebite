@@ -142,7 +142,7 @@ package Meaning outerMeaning(Lookup)(
     in NameIndex name,
     in NodeIndex node,
 ) {
-    if (scope_.localImports.length != 0
+    if (scope_.hasLocalImports
             && scope_.declarationOf(name).isNone) {
         const meaning = localMeaning(elaboration, scope_, name, node);
         if (meaning != Meaning.unset)

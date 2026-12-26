@@ -103,7 +103,7 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
         target: target,
     ));
     // `auto`: a `break` adds to it.
-    auto flow = statement(reading, parts.body_);
+    auto flow = bodyOf(reading, parts.body_);
     if (reading.isInvalid)
         return Flow.init;
     // `auto`: it loses its jumps.
@@ -138,6 +138,13 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
         flow.add(Flow.of(ending));
     result.follow(flow);
     return result;
+}
+
+
+// The body of a `switch`, which D takes for one of a loop.
+private Flow bodyOf(Reading)(ref Reading reading, in NodeIndex node) {
+    scope inLoop = reading.startLoop;
+    return statement(reading, node);
 }
 
 
@@ -328,6 +335,7 @@ package Flow caseStatement(Reading)(ref Reading reading, in NodeIndex node) {
             "a case that another statement of the `switch` is around",
         );
     const place = reading.targetHere;
+    reading.addLabel;
     // `auto`: a loop goes over it.
     auto children = reading.children(node);
     // `auto`: as `children`.

@@ -10,7 +10,7 @@ import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.order: heldBefore, isStoredArray, placedBefore;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Assignment, Truth, Value;
+import snakebite.frontends.rules.value: Assignment, Truth, Unused, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -102,10 +102,14 @@ package Value lengthStep(Reading)(
         array,
         combined(reading, reading.node(node).operator, old, one),
     );
-    if (kept == Kept.newValue)
+    const isPostfix = reading.node(node).kind == Node.Kind.postfixStep;
+    if (!isPostfix)
         return result;
     reading.drop(result);
-    return old;
+    // Not `auto`, which is `const` here: dmd makes a variable for it.
+    Value variable = old;
+    variable.unused = Unused.ofTemporary;
+    return variable;
 }
 
 
