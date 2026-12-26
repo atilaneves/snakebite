@@ -54,27 +54,56 @@ package void conditionInParentheses(ref Parser parser) @safe {
 
 // Reads a declaration of the module of the program.
 package void moduleDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.skimmer: readImport;
+    import snakebite.frontends.syntax.mixins:
+        readsMixedText, templateMixin;
+    import snakebite.frontends.syntax.moduleblocks:
+        moduleImport, moduleStaticForeach, moduleStaticIf, moduleVersion;
 
-    if (parser.token == Keyword.import_) {
-        parser.readWith!readImport;
-        return;
-    }
+    if (parser.token == Keyword.import_)
+        return moduleImport(parser);
+    if (parser.token == Keyword.version_)
+        return moduleVersion(parser);
     if (parser.token == Keyword.static_ && parser.peek == Keyword.assert_) {
         staticAssert(parser);
         return;
     }
+    if (parser.token == Keyword.static_ && parser.peek == Keyword.if_)
+        return moduleStaticIf(parser);
+    if (parser.token == Keyword.static_ && (parser.peek == Keyword.foreach_
+            || parser.peek == Keyword.foreach_reverse_))
+        return moduleStaticForeach(parser);
+    if (readsMixedText(parser))
+        return;
     const start = parser.token.start;
     const node = parser.nextNode;
+    if (startsTemplateMixin(parser)) {
+        const name = templateMixin(parser);
+        if (!parser.isInvalid && !name.isNone)
+            declare(parser, name, start, node);
+        return;
+    }
     moduleMember(parser);
     if (parser.isInvalid)
         return;
+    declare(parser, nameAt(parser, node), start, node);
+}
+
+
+// Adds the declaration at `node`, whose text starts at the byte `start`, to the
+// module.
+private void declare(
+    ref Parser parser,
+    in NameIndex name,
+    in uint start,
+    in NodeIndex node,
+) @safe {
     const declaration = Declaration(
-        name: nameAt(parser, node),
+        name: name,
         start: start,
         node: node,
+        condition: parser.moduleCondition,
     );
-    parser.declare(declaration);
+    parser.syntax.declare(declaration);
 }
 
 
@@ -85,10 +114,17 @@ private void moduleMember(ref Parser parser) @safe {
     const isKnown = knownDeclaration(parser);
     if (isKnown)
         return;
-    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
-            || parser.token == Keyword.mixin_)
+    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_)
         parser.missingAtToken("this declaration");
     functionDeclaration(parser);
+}
+
+
+// Whether a mixin of a template is at the position, and not a declaration of a
+// template or a mixin of a text.
+private bool startsTemplateMixin(ref Parser parser) @safe {
+    return parser.token == Keyword.mixin_ && parser.peek != Keyword.template_
+        && parser.peek != Token.Kind.parenOpen;
 }
 
 
@@ -110,7 +146,9 @@ private bool knownDeclaration(ref Parser parser) @safe {
         aliasDeclaration(parser);
     else if (parser.token == Keyword.enum_)
         enumDeclaration(parser);
-    else if (parser.token == Keyword.template_)
+    else if (parser.token == Keyword.template_
+            || (parser.token == Keyword.mixin_
+                && parser.peek == Keyword.template_))
         blockTemplate(parser);
     else if (parser.token == Keyword.struct_ || parser.token == Keyword.union_)
         aggregate(parser);
@@ -129,9 +167,21 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 }
 
 
+// The declarations up to the end of the text of a mixin.
+package void declarationsUntilEnd(ref Parser parser) @safe {
+    while (parser.token != Token.Kind.end) {
+        if (parser.token == Token.Kind.braceClose)
+            return parser.fail;
+        declaration(parser);
+    }
+}
+
+
 // One declaration of a template or of a function.
 package void declaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: startsFunction;
+    import snakebite.frontends.syntax.mixins:
+        readsMixedText, templateMixin;
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     if (isVisibility(parser.token)) {
@@ -170,8 +220,18 @@ package void declaration(ref Parser parser) @safe {
         && startsEnumType(parser);
     if (!isLocalEnum && knownDeclaration(parser))
         return;
+    if (!isInFunction && readsMixedText(parser))
+        return;
+    if (startsTemplateMixin(parser)) {
+        templateMixin(parser);
+        return;
+    }
     if (!isInFunction && startsFunction(parser))
         return memberFunction(parser);
+    // The mixin can be in a function.
+    if (parser.templatePosition.mixinLevel != 0 && !isInFunction
+            && parser.startsVariables)
+        return parser.variables;
 
     parser.addMissing(
         "this declaration in a template or a function",
@@ -217,9 +277,10 @@ private void blockOrDeclaration(ref Parser parser) @safe {
     if (parser.templatePosition.isFunction)
         return parser.branchOfStaticIf;
     const block = parser.open(Node.Kind.compound);
-    if (parser.accept(Token.Kind.braceOpen))
+    if (parser.accept(Token.Kind.braceOpen)) {
+        const braces = parser.enterBraces;
         declarationsUntilClose(parser);
-    else
+    } else
         someDeclaration(parser);
     parser.close(block);
 }
@@ -227,7 +288,7 @@ private void blockOrDeclaration(ref Parser parser) @safe {
 
 // Adds a parent for a declaration that starts with two keywords, and goes
 // after them.
-private NodeIndex openAfterTwoKeywords(
+package NodeIndex openAfterTwoKeywords(
     ref Parser parser,
     in Node.Kind kind,
 ) @safe {
@@ -241,16 +302,15 @@ private NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
-    blockOrDeclaration(parser);
-    if (parser.accept(Keyword.else_))
+    parser.branches((in isElse) {
+        const outer = parser.enterConditional;
         blockOrDeclaration(parser);
-    else
-        parser.absent;
+    });
     parser.close(staticIf);
 }
 
 
-private void staticForeach(ref Parser parser) @safe {
+package void staticForeach(ref Parser parser) @safe {
     if (parser.templatePosition.isFunction && !hasPlainLoopNames(parser)) {
         parser.addMissing(typedLoopName, parser.token.start);
         return parser.skipStatement;
@@ -309,9 +369,11 @@ package void loop(ref Parser parser, in bool isStatic) @safe {
     // The names are visible in the body, and not in the sequence.
     const slot = loopSlot(parser, element);
     const indexSlot = hasIndex ? loopSlot(parser, first) : MemberSlot.init;
-    if (!parser.templatePosition.isFunction)
+    if (!parser.templatePosition.isFunction) {
+        // Its names are not directly in the block, as for a `static if`.
+        const outer = parser.enterConditional;
         blockOrDeclaration(parser);
-    else if (isStatic)
+    } else if (isStatic)
         parser.unscopedStatements;
     else
         parser.bodyOfLoop;
@@ -480,7 +542,8 @@ private void templateAfterName(
     in NameIndex name,
     in Nullable!uint typeStart = Nullable!uint.init,
 ) @safe {
-    if (parser.templatePosition.isFunction)
+    if (parser.templatePosition.isFunction
+            && form != Template.Form.mixinTemplate)
         parser.missing("a template in a function");
     const template_ = templateDeclaration(parser, form, name, typeStart);
     // `auto`: it changes.
@@ -499,9 +562,11 @@ private void templateAfterName(
 
 private void blockTemplate(ref Parser parser) @safe {
     const template_ = parser.open(Node.Kind.template_);
+    const isMixin = parser.accept(Keyword.mixin_);
     parser.advance;
     const name = parser.plainName;
-    templateAfterName(parser, Template.Form.block, template_, name);
+    const form = isMixin ? Template.Form.mixinTemplate : Template.Form.block;
+    templateAfterName(parser, form, template_, name);
 }
 
 

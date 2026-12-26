@@ -39,10 +39,48 @@ package Meaning instanceMeaning(Lookup)(
         symbol,
         Arguments(first, elaboration.numHeld - first),
     );
+    const isMixin = result.isContainer
+        && elaboration.templateOf(result.instance).form
+            == Template.Form.mixinTemplate;
+    if (isMixin)
+        return Meaning.invalid;
     // D reads the body of each function that a program names with arguments.
     return result.isFunction && !demandBody(elaboration, result.function_)
         ? Meaning.invalid
         : result;
+}
+
+
+// The instance of the `mixin template` with arguments at `node`, or none when
+// it is not valid. It has the arguments, but not the meaning of the other names:
+// these depend on the place of the mixin.
+package InstanceIndex mixinDefinition(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    scope held = elaboration.startHolding;
+    const first = held.first;
+    const symbol = scope_.node(node).kind == Node.Kind.instance
+        ? holdRequest(elaboration, scope_, node)
+        : templateAt(elaboration, scope_, node);
+    if (!symbol.isSymbol)
+        return InstanceIndex.init;
+    const set = elaboration.symbolOf(symbol);
+    const form = elaboration.scopeOf(set.module_).template_(set.template_).form;
+    if (form != Template.Form.mixinTemplate)
+        scope_.notImplemented(
+            node,
+            "a mixin of a template that is no `mixin template`",
+        );
+    const result = requested(
+        elaboration,
+        scope_,
+        node,
+        symbol,
+        Arguments(first, elaboration.numHeld - first),
+    );
+    return result.isContainer ? result.instance : InstanceIndex.init;
 }
 
 
@@ -267,14 +305,19 @@ package Meaning holdArguments(Lookup)(
 private Meaning argumentMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
 
-    const meaning = meaningOf(elaboration, scope_, node);
+    const meaning = meaningOf(elaboration, scope_, written);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, written);
     if (!meaning.isRuntime)
         return meaning;
+    const node = unmixed(elaboration, scope_, written);
     const item = scope_.node(node);
     return item.kind == Node.Kind.call || item.isOperator
         ? withValue(elaboration, scope_, meaning, node)
@@ -398,6 +441,7 @@ private Meaning newMeaning(Lookup)(
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const chosen = choose(elaboration, symbol, arguments);
     if (!chosen.isNone)
         elaboration.checkDepth(scope_, node, symbol);
@@ -538,6 +582,7 @@ private Meaning resultOf(Lookup)(
         aliasedMeaning, constantMeaning;
     import snakebite.frontends.rules.functions: functionMeaning;
     import snakebite.failure.report: internalFailure;
+    import std.conv: text;
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
@@ -553,10 +598,13 @@ private Meaning resultOf(Lookup)(
             return aliasedMeaning(elaboration, scope_, template_.value);
         case block, struct_, union_:
             return memberOfBlock(elaboration, scope_);
+        case mixinTemplate:
+            readBlock(elaboration, scope_);
+            return Meaning(instance);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
-        case literal:
-            internalFailure("a function literal has no name");
+        case literal, mixedStatements, mixedDeclarations:
+            internalFailure(text(template_.form, " has no name"));
             return Meaning.invalid;
     }
 }
@@ -569,6 +617,7 @@ private Meaning memberOfBlock(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.mixins: textMeaning;
 
     readBlock(elaboration, scope_);
     const index = elaboration.instance(scope_.instance).template_;
@@ -580,9 +629,16 @@ private Meaning memberOfBlock(Lookup)(
     if (!declaresBlock(elaboration, scope_))
         return Meaning.invalid;
     const slot = template_.eponymousSlot;
-    const member = slot.isNone
+    const own = slot.isNone
         ? Meaning.unset
         : elaboration.meaningIn(scope_, slot);
+    const member = own == Meaning.unset
+        ? textMeaning(
+            elaboration,
+            scope_,
+            scope_.identifierOf(template_.name),
+        )
+        : own;
     // An instance can be without the member, as when it is in a `static if`.
     return member == Meaning.unset ? Meaning(scope_.instance) : member;
 }
@@ -609,5 +665,6 @@ private bool declaresBlock(Lookup)(
     import snakebite.frontends.rules.declarations: declare;
 
     const index = elaboration.instance(scope_.instance).template_;
+    const open = elaboration.openBlock(scope_.instance);
     return declare(elaboration, scope_, scope_.bodyOf(index));
 }

@@ -46,12 +46,13 @@ package struct Entity {
 
 // What the expression at `node` is.
 package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.expressions: valueAt = expression;
 
-    if (reading.isInvalid)
-        return Entity(Value.init);
     final switch (reading.node(node).kind) with (Node.Kind) {
+        case mixedPart:
+            return readPart!entityOf(reading, node, Entity(Value.init));
         case dot: {
             const parts = reading.parts!DotParts(node);
             const NamedMember named = {
@@ -85,16 +86,18 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 cast_, andAnd, orOr, not, assign, prefixStep, postfixStep,
                 comma:
             return Entity(valueAt(reading, node));
-        case name, slot, moduleScope, instance, null_, otherLiteral, string_,
-                functionLiteral, missing, arrayLiteral, is_,
-                basicType, obsoleteType, qualified, pointer, typeof_, vector:
+        case name, lateName, slot, moduleScope, instance, null_,
+                otherLiteral, string_, functionLiteral, missing, arrayLiteral,
+                is_, basicType, obsoleteType, qualified, pointer, typeof_,
+                vector:
         // The meaning at compile time stops at each of these.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, plainName,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -550,8 +553,13 @@ private Entity memberAt(Reading)(
             return Entity(Meaning.invalid);
         base = Entity(items[0]);
     }
-    if (!isRuntime(reading, base, named.name))
-        return Entity(ofMeaning(reading, base.meaning, node, named.name));
+    if (!isRuntime(reading, base, named.name)) {
+        const meaning = ofMeaning(reading, base.meaning, node, named.name);
+        // The mixin with the name `a` can be in a function.
+        return meaning.isLocal
+            ? Entity(localValue(reading, meaning, node))
+            : Entity(meaning);
+    }
     const name = named.name;
     if (!base.isValue && isTextOf(name))
         reading.notImplemented(node, "the text of what is not a value");
@@ -1301,7 +1309,7 @@ package void failBounds(Reading, size_t numPlaces)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const fileAndLine = reading.fileAndLine(
-        elaboration.fileNameAddress(reading.source.module_),
+        elaboration.fileNameAddress(reading.source, node),
         elaboration.lineOf(reading.source, node),
     );
     enum numBefore = fileAndLine.length;

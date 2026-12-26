@@ -83,6 +83,7 @@ package bool isFunctionTemplate(Lookup)(
 // What the callee at `node` of a call means. Holds its arguments when it is a
 // template with arguments.
 private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.frontends.rules.entities: entityOf;
     import snakebite.frontends.rules.plainfunctions: areFunctions;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
@@ -105,6 +106,8 @@ private Meaning calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
             callee.isSymbol && areFunctions(*reading.elaboration, callee);
         return isPlain ? Meaning.invalid : callee;
     }
+    if (kind == Node.Kind.mixedPart)
+        return readPart!calleeOf(reading, node, Meaning.invalid);
     const entity = entityOf(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;

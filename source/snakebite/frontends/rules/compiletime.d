@@ -23,10 +23,12 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
-    import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
+    import snakebite.frontends.rules.names:
+        lateMeaning, moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
@@ -34,8 +36,17 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            return ofPart!meaningOf(
+                elaboration,
+                scope_,
+                node,
+                Meaning.invalid,
+            );
         case slot:
             return slotMeaning(elaboration, scope_, node);
+        case lateName:
+            return lateMeaning(elaboration, scope_, node);
         case name:
             return moduleMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
@@ -134,7 +145,9 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                 uninitialized, compound, expression, if_, while_, do_, for_,
                 return_, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                staticIf, staticForeach, staticAssert, assert_,
+                expansion,
+                templateMixin:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -175,11 +188,21 @@ package Meaning oneMeaningOf(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
+    import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.frontends.rules.checking: ofLocal;
     import snakebite.frontends.rules.evaluation: evaluated, withValue;
 
-    if (scope_.node(node).kind == Node.Kind.call)
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
+    if (kind == Node.Kind.mixedPart)
+        return ofPart!oneMeaningOf(
+            elaboration,
+            scope_,
+            node,
+            Meaning.invalid,
+            wanted,
+        );
     const meaning = meaningOf(elaboration, scope_, node);
     // Most are one.
     if (meaning.isValue)
@@ -219,13 +242,29 @@ package Meaning valueMeaningOf(Lookup)(
 package enum fieldAlone = "a field with no value that has it";
 
 
+// As `oneMeaningOf`. Stops when a mixin after the text at `node` can give it a
+// meaning.
+package Meaning writtenMeaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
+
+    const meaning = oneMeaningOf(elaboration, scope_, node);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, node);
+    return meaning;
+}
+
+
 // The type at `node`, or null when it is not a valid type.
 package Nullable!Type typeAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const meaning = oneMeaningOf(elaboration, scope_, node);
+    const meaning = writtenMeaningOf(elaboration, scope_, node);
     return meaning.isType ? meaning.type.nullable : Nullable!Type.init;
 }
 
@@ -306,6 +345,8 @@ package Nullable!bool staticCondition(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.mixins: ofPart;
+
     const inside = scope_.reading(Reads.whatDecides);
     final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
         case not: {
@@ -323,6 +364,13 @@ package Nullable!bool staticCondition(Lookup)(
             const chosen = truth.get ? parts.first : parts.second;
             return staticCondition(elaboration, inside, chosen);
         }
+        case mixedPart:
+            return ofPart!staticCondition(
+                elaboration,
+                scope_,
+                node,
+                Nullable!bool.init,
+            );
         case boolean, is_, other:
             return truthOf(elaboration, inside, node);
     }
@@ -408,7 +456,7 @@ private bool cannotFail(in Scope scope_, in NodeIndex node)
                     return false;
             return true;
         }
-        case conditional, other:
+        case conditional, mixedPart, other:
             return false;
     }
 }
@@ -421,12 +469,16 @@ private Meaning typeOf(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D does not check the attributes of what a `typeof` calls.
     const outer = elaboration.isInTypeof.setUntilEnd(true);
-    const child = scope_.firstChild(node);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(true);
     const inside = scope_.reading(Reads.all);
+    const child = unmixed(elaboration, inside, scope_.firstChild(node));
+    if (child.isNone)
+        return Meaning.invalid;
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {
         const type = checkedType(elaboration, inside, child);

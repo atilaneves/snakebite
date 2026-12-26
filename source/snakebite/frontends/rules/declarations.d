@@ -6,7 +6,8 @@ private:
 
 import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
-import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
@@ -31,6 +32,8 @@ package Meaning moduleDeclaration(Lookup)(
     final switch (kind) with (Node.Kind) {
         case alias_, enumConstant, template_, aggregate, enumType:
             return declared(elaboration, scope_, node);
+        case templateMixin:
+            return namedMixin(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -43,9 +46,24 @@ package Meaning moduleDeclaration(Lookup)(
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 typeof_, vector, is_, traits, enumMember, field,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                staticAssert, assert_, lateName, mixedPart, expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
+}
+
+
+// The names of the mixin at `node`, a mixin of the module that has a name.
+private Meaning namedMixin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    foreach (index; elaboration.moduleMixins) {
+        const mixin_ = elaboration.mixinOf(index);
+        if (mixin_.module_ == scope_.module_ && mixin_.node == node)
+            return Meaning(index);
+    }
+    scope_.notImplemented(node, orderOfAnalysis);
 }
 
 
@@ -97,7 +115,9 @@ private Meaning declared(Lookup)(
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
                 field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, lateName, mixedPart,
+                expansion,
+                templateMixin:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -110,13 +130,18 @@ private Meaning declared(Lookup)(
 package Meaning aliasedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
     import snakebite.frontends.rules.properties: isEnumMember;
 
-    const meaning = meaningOf(elaboration, scope_, node);
+    const meaning = meaningOf(elaboration, scope_, written);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, written);
     if (!meaning.isValue)
         return meaning;
+    const node = unmixed(elaboration, scope_, written);
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.traits)
         scope_.notImplemented(node, "an alias of a value that a trait gives");
@@ -124,7 +149,7 @@ package Meaning aliasedMeaning(Lookup)(
     // know of an item if it was a name.
     if (kind == Node.Kind.index)
         scope_.notImplemented(node, "an alias of a value in a sequence");
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
+    const isName = scope_.node(node).isIdentifier
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
         || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
@@ -142,11 +167,15 @@ package Meaning constantMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = valueMeaningOf(elaboration, inside, valueNode);
-        const item = scope_.node(valueNode);
+        const part = unmixed(elaboration, scope_, valueNode);
+        if (part.isNone)
+            return Meaning.invalid;
+        const item = scope_.node(part);
         // Nothing asks for a constant of a function before the function does.
         const isCallOutside = item.kind == Node.Kind.call
             && (scope_.instance.isNone
@@ -231,8 +260,12 @@ package bool declareOne(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.mixins:
+        declareMixed, hasWaitingMixin, isSecondDeclaration;
     import std.conv: text;
 
+    if (isSecondDeclaration(elaboration, scope_, node))
+        return false;
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
         case alias_, enumConstant, importedName:
@@ -277,20 +310,31 @@ package bool declareOne(Lookup)(
         case staticAssert: {
             const condition = scope_.firstChild(node);
             const truth = staticCondition(elaboration, scope_, condition);
-            return !truth.isNull && truth.get;
+            const isTrue = !truth.isNull && truth.get;
+            // D reads it after all the declarations.
+            if (!isTrue && hasWaitingMixin(elaboration, scope_))
+                scope_.notImplemented(
+                    node,
+                    "a `static assert` that a later mixin can change",
+                );
+            return isTrue;
         }
+        case expansion, templateMixin:
+            return declareMixed(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
+        case variable, uninitialized:
+            scope_.notImplemented(node, "a variable in a mixin of this scope");
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, variable, uninitialized, compound,
+                functionLiteral, foreachForm, compound,
                 expression, if_, while_, do_, for_, return_, comma, assign,
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 typeof_, vector, is_, traits, enumMember, field,
-                templateParameter, assert_:
+                templateParameter, assert_, lateName, mixedPart:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
@@ -333,6 +377,7 @@ private bool declareMember(Lookup)(
     in NodeIndex node,
     in IsConditional isConditional,
 ) {
+    import snakebite.frontends.rules.mixins: secondDeclaration;
     import snakebite.frontends.rules.names: checkMissingName;
 
     const item = scope_.node(node);
@@ -362,14 +407,14 @@ private bool declareMember(Lookup)(
     if (isTemplate && !first.isNone
             && scope_.node(first).kind == Node.Kind.template_)
         return true;
+    // The one for each element of a loop is an overload too.
+    if (isTemplate)
+        scope_.notImplemented(node, "overloads that a loop declares");
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
         scope_.notImplemented(node, secondDeclaration);
     return false;
 }
-
-
-package enum secondDeclaration = "a second declaration of this name";
 
 
 // Stops when an instance can be without one of the overloads of the template
@@ -444,6 +489,8 @@ private bool isValidParameter(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
+
     const scope_ = parameters.scope_;
     const parts = scope_.parts!TemplateParameterParts(node);
     final switch (scope_.node(node).parameterUse.kind)
@@ -461,8 +508,12 @@ private bool isValidParameter(Lookup)(
             return true;
         case alias_:
             const pattern = parts.specialisation;
-            return scope_.isAbsent(pattern) || parameters.areIn(pattern)
-                || meaningOf(elaboration, scope_, pattern).isValid;
+            if (scope_.isAbsent(pattern) || parameters.areIn(pattern))
+                return true;
+            if (meaningOf(elaboration, scope_, pattern).isValid)
+                return true;
+            stopAtLaterMixin(elaboration, scope_, pattern);
+            return false;
         case sequence:
             return true;
     }
@@ -476,10 +527,14 @@ private bool isDependentOrType(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.names: stopAtLaterMixin;
+
     const scope_ = parameters.scope_;
     if (scope_.isAbsent(node) || parameters.areIn(node))
         return true;
     const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isValid)
+        stopAtLaterMixin(elaboration, scope_, node);
     return meaning.isType || meaning.isSequence;
 }
 
@@ -540,7 +595,11 @@ package Meaning demandMember(Lookup)(
     in MemberSlot slot,
 ) {
     const node = memberAt(elaboration, scope_, slot);
-    return node.isNone ? Meaning.unset : declareName(elaboration, scope_, node);
+    if (node.isNone)
+        return Meaning.unset;
+    if (scope_.node(node).kind == Node.Kind.templateMixin)
+        scope_.notImplemented(node, orderOfAnalysis);
+    return declareName(elaboration, scope_, node);
 }
 
 
@@ -567,7 +626,10 @@ package NodeIndex memberAt(Lookup)(
         return NodeIndex.init;
     foreach (node; scope_.children(body_)) {
         const item = scope_.node(node);
-        if (item.declaresMember && item.memberSlot == slot)
+        const isOwn = (item.declaresMember
+            || item.kind == Node.Kind.templateMixin)
+            && item.memberSlot == slot;
+        if (isOwn)
             return node;
     }
     return NodeIndex.init;

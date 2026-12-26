@@ -5,9 +5,10 @@ private:
 
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.mixins: MixedText;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber,
-    ImportIndex, ModuleIndex, TemplateIndex;
+    ImportIndex, ModuleIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation: Representation;
@@ -123,6 +124,8 @@ package(snakebite.frontends) struct Modules {
 
         // `auto`: it gets the lines.
         auto loaded = _modules[module_];
+        if (loaded.source.isMixed(position))
+            return loaded.source.lineOf(position);
         if (loaded._lineStarts.length == 0) {
             const text = loaded.text;
             loaded._lineStarts = new uint[1 + text.byCodeUnit.count('\n')];
@@ -344,6 +347,17 @@ package(snakebite.frontends) struct Modules {
         return isRead
             ? Validity.valid
             : parseTemplateBody(loaded._parser, index);
+    }
+
+    package(snakebite.frontends) MixedText readMixed(
+        in ModuleIndex module_,
+        in NodeIndex mixin_,
+        in TemplateIndex around,
+        in char[] text,
+    ) {
+        import snakebite.frontends.syntax.mixins: parseMixed;
+
+        return parseMixed(_modules[module_]._parser, mixin_, around, text);
     }
 
     // The files of the compiler have no error, so this frontend does not know

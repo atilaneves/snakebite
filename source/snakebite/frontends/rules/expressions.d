@@ -28,15 +28,18 @@ import snakebite.frontends.syntax.representation:
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import std.conv: text;
 
-    if (reading.isInvalid)
-        return Value.init;
     const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            // The part is in the place of the mixin.
+            reading.wanted = wanted;
+            return readPart!(.expression)(reading, node, Value.init);
         case integer:
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
@@ -72,8 +75,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, slot, dot, index, slice, moduleScope, instance, addressOf,
-                dereference, traits:
+        case name, lateName, slot, dot, index, slice, moduleScope, instance,
+                addressOf, dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
             reading.notImplemented(node, "an array literal in an expression");
@@ -86,7 +89,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -232,7 +236,12 @@ package Value converted(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    if (reading.node(node).kind == Node.Kind.arrayLiteral) {
+    import snakebite.frontends.rules.mixins: readPart;
+
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.mixedPart)
+        return readPart!converted(reading, node, Value.init, type);
+    if (kind == Node.Kind.arrayLiteral) {
         const literal = literalOf(reading, node, type);
         if (!literal.isNull)
             return literal.get;

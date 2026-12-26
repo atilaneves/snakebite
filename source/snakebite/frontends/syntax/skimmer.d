@@ -46,11 +46,16 @@ package Validity skipDeclaration(Representation* syntax, ref Lexer lexer)
 
 
 // Reads the import declaration at the start of the text of `lexer`, and moves
-// `lexer` after it. The names that it binds are declared in the module.
-package Validity readImport(Representation* syntax, ref Lexer lexer) @safe {
+// `lexer` after it. The names that it binds are declared in the module, which
+// has them when `condition` is true.
+package Validity readImport(
+    Representation* syntax,
+    ref Lexer lexer,
+    in ConditionIndex condition,
+) @safe {
     // `auto`: it goes over the text.
     auto skimmer = Skimmer(TokenReader(syntax, lexer));
-    return skimmer.readOne(lexer);
+    return skimmer.readOne(lexer, condition);
 }
 
 
@@ -87,9 +92,13 @@ private struct Skimmer {
 
     // Reads the declaration at the start of the text, and moves `lexer` after
     // it.
-    private Validity readOne(ref Lexer lexer) {
+    private Validity readOne(
+        ref Lexer lexer,
+        in ConditionIndex condition = ConditionIndex.init,
+    ) {
         advance;
-        Context context;
+        // `auto`: an attribute can change it.
+        auto context = Context(_condition: condition);
         declaration(context);
         lexer.moveTo(previousEnd);
         return validity;
@@ -315,12 +324,12 @@ private struct Skimmer {
         skipParentheses;
         const outer = context._condition;
         context._condition =
-            addCondition(Condition(start, /*isElse*/ false, outer));
+            addCondition(Condition(start: start, outer: outer));
         blockOrDeclaration(context);
         if (!accept(Keyword.else_))
             return;
         context._condition =
-            addCondition(Condition(start, /*isElse*/ true, outer));
+            addCondition(Condition(start: start, isElse: true, outer: outer));
         blockOrDeclaration(context);
     }
 

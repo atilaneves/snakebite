@@ -33,17 +33,20 @@ private Value targetOf(Reading)(
     in NodeIndex node,
     in NodeIndex assigned = NodeIndex.init,
 ) {
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            return readPart!targetOf(reading, node, Value.init, assigned);
         case binary: {
             // `size_t* p = null;` looks like an assignment to a product.
             const left = reading.parts!OperandParts(node).left;
             const kind = reading.node(left).kind;
-            if (kind == name || kind == instance || kind == dot
-                    || kind == moduleScope)
+            if (kind == name || kind == lateName || kind == instance
+                    || kind == dot || kind == moduleScope)
                 anyOperand(reading, left);
             break;
         }
@@ -63,7 +66,8 @@ private Value targetOf(Reading)(
         }
         case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
-        case name, slot, dot, moduleScope, index, slice, instance, call, null_,
+        case name, lateName, slot, dot, moduleScope, index, slice, instance,
+                call, null_,
                 otherLiteral, string_, dollar, functionLiteral, missing,
                 addressOf,
                 dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
@@ -91,7 +95,8 @@ private Value targetOf(Reading)(
                 typeKeyword, templateRecord, importedName, foreachForm,
                 alias_, enumConstant, enumType, enumMember, aggregate, field,
                 template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -129,7 +134,7 @@ package bool canChange(Reading)(
 // that changes more than one element.
 private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
     return item.kind == Node.Kind.dot || item.kind == Node.Kind.slice
-        || item.kind == Node.Kind.name || item.kind == Node.Kind.slot;
+        || item.isIdentifier;
 }
 
 

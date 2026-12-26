@@ -49,6 +49,14 @@ package struct Lexer {
         _position = position;
     }
 
+    // Goes to `position` in `source`, which got more text.
+    package void moveTo(in Source source, in uint position)
+        @safe @nogc nothrow pure
+    {
+        _text = source.text;
+        moveTo(position);
+    }
+
     private char at(in uint distance) const @safe @nogc nothrow pure {
         const index = _position + distance;
         return index < _text.length ? _text[index] : Source.end;
@@ -106,7 +114,7 @@ package struct Lexer {
                 case end:
                     return false;
                 case quote:
-                    if (!skipQuoted)
+                    if (!skipQuoted(prefixBefore(_position)))
                         return false;
                     continue;
                 case slash:
@@ -180,9 +188,10 @@ package struct Lexer {
             return malformedToken(start);
         }
         if (spelling == "q" && next == '{') {
-            if (!skipBlock(_position + 1))
-                return malformedToken(start);
-            return stringToken(start);
+            ++_position;
+            return skipTokens
+                ? stringToken(start)
+                : malformedToken(start);
         }
         // `__EOF__` ends the text.
         if (spelling == "__EOF__")
@@ -197,6 +206,31 @@ package struct Lexer {
         );
     }
 
+    // Moves from the byte after the `{` of a literal of tokens to the byte
+    // after its `}`. False if the text between them is not of tokens.
+    private bool skipTokens() @safe nothrow pure {
+        // `auto`: each start and each end of a block changes it.
+        auto depth = size_t(1);
+        while (depth != 0)
+            with (Token.Kind) switch (next.kind) {
+                case braceOpen:
+                    ++depth;
+                    break;
+                case braceClose:
+                    --depth;
+                    break;
+                case end, malformed:
+                    return false;
+                // D does not permit each such character.
+                case foreignIdentifier:
+                    _missing =
+                        "an identifier with a character that is not ASCII";
+                    return false;
+                default:
+            }
+        return true;
+    }
+
     private enum interpolatedString = "an interpolated string";
 
     private Token quoted(in uint start) @safe @nogc nothrow pure {
@@ -204,7 +238,8 @@ package struct Lexer {
             ? Token.Kind.character
             : Token.Kind.string_;
         const quote = _position;
-        if (!skipQuoted || !isWellFormed(start, quote))
+        const prefix = quote == start ? Source.end : _text[start];
+        if (!skipQuoted(prefix) || !isWellFormed(start, quote))
             return malformedToken(start);
         return kind == Token.Kind.string_
             ? stringToken(start)
@@ -266,13 +301,16 @@ package struct Lexer {
             .all!(c => c.isWhite || digitOf(c) < Base.hexadecimal);
     }
 
-    // Moves after the literal that starts with the quote at the position. A
-    // letter before the quote says how the literal is read. False if the
-    // literal has no end.
-    private bool skipQuoted() @safe @nogc nothrow pure {
+    // Moves after the literal that starts with the quote at the position.
+    // `prefix` is the letter before it that says how to read the literal, or
+    // `Source.end`. False if the literal has no end.
+    private bool skipQuoted(in char prefix) @safe @nogc nothrow pure {
         const quote = _text[_position];
-        const prefix = quote == '\'' ? Source.end : prefixBefore(_position);
         ++_position;
+        if (prefix == afterNumber) {
+            _missing = "a literal that a number comes directly before";
+            return false;
+        }
         if (prefix == 'i') {
             _missing = interpolatedString;
             return false;
@@ -299,19 +337,28 @@ package struct Lexer {
     }
 
     // The one letter that makes the word before the quote at `position`, or
-    // `Source.end`.
+    // `Source.end`. It is `afterNumber` when only the tokens before the quote
+    // can say if there is one.
     private char prefixBefore(in uint position) const
         @safe @nogc nothrow pure
     {
-        if (position == 0)
+        if (_text[position] == '\'')
             return Source.end;
-        if (position == 1)
-            return _text[0];
-        const twoBefore = classes[_text[position - 2]];
-        return twoBefore == Class.letter || twoBefore == Class.digit
-            ? Source.end
-            : _text[position - 1];
+        // Not `auto`, which is `const` here: it goes to the start of the word.
+        uint start = position;
+        while (start != 0 && (classes[_text[start - 1]] == Class.letter
+                || classes[_text[start - 1]] == Class.digit))
+            --start;
+        const length = position - start;
+        if (length == 1)
+            return _text[start];
+        // In `2r"a"` the word is a number and then the letter.
+        const isNumber = length != 0 && classes[_text[start]] == Class.digit;
+        return isNumber ? afterNumber : Source.end;
     }
+
+    // Is no prefix of a literal.
+    private enum char afterNumber = '0';
 
     // Moves after a `q"..."` literal, from the byte after its first quote.
     private bool skipDelimited() @safe @nogc nothrow pure {
@@ -429,15 +476,26 @@ package struct Lexer {
             }
             const digit = digitOf(c);
             // `9` is a digit after `0b` too, and then a wrong one.
-            if (digit >= max(base, Base.decimal))
+            if (digit >= max(base, Base.decimal)) {
+                // A letter of a hexadecimal digit is a wrong digit too, but
+                // not the first one after a single digit.
+                isWrong = isWrong || (digit < Base.hexadecimal
+                    && _position != start + 1 && !isFloating(base));
                 break;
+            }
             isWrong = isWrong || digit >= base;
             value = addu(mulu(value, base, isWrong), digit, isWrong);
             hasDigits = true;
             ++_position;
         }
-        if (isFloating(base))
+        if (isFloating(base)) {
+            // For D, only the `0` of `0b1f` is the literal.
+            if (base == Base.binary) {
+                _position = start + 1;
+                return Token(Token.Kind.floating, start, _position);
+            }
             return floatingLiteral(start, base);
+        }
 
         bool isUnsigned, isLong;
         while (true) {
@@ -527,7 +585,7 @@ package struct Lexer {
             ? c == 'p' || c == 'P'
             : c == 'e' || c == 'E';
         // `auto`: the exponent changes both.
-        auto isWrong = base == Base.binary || (isHexadecimal && !hasExponent);
+        auto isWrong = isHexadecimal && !hasExponent;
         auto exponent = uint(0);
         if (hasExponent) {
             ++_position;

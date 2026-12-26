@@ -57,12 +57,14 @@ package(snakebite.frontends) Validity parseTemplateBody(
 
 // Gives the names of the template that the text is in their meaning, for the
 // nodes from `first` on: they can use a name before its declaration.
-private void bindInBlock(ref Parser parser, in NodeIndex first) @safe {
+package void bindInBlock(ref Parser parser, in NodeIndex first) @safe {
     import snakebite.frontends.syntax.aliasassignments: checkAliasAssignments;
 
     if (parser.isInvalid)
         return;
     bindLaterNames(parser, first, parser.nextNode, /*depth*/ 0);
+    if (parser.hasOwnMixin)
+        delayNames(parser, first, parser.nextNode, /*depth*/ 0);
     checkAliasAssignments(parser, first);
 }
 
@@ -109,6 +111,37 @@ package void bindLaterNames(
 }
 
 
+// Makes each name from `index` to `end` one that the rules look for later when
+// the template that the text is in, whose block has a mixin, does not declare
+// it itself. `depth` is as for `bindLaterNames`.
+private void delayNames(
+    ref Parser parser,
+    NodeIndex index,
+    in NodeIndex end,
+    in uint depth,
+) @safe {
+    while (index != end) {
+        const node = parser.node(index);
+        if (node.kind == Node.Kind.template_) {
+            delayNames(
+                parser,
+                parser.firstChild(index),
+                node.end,
+                depth + 1,
+            );
+            index = node.end;
+            continue;
+        }
+        const isOutside = node.kind == Node.Kind.slot
+            && (node.slotUse.depth > depth || (node.slotUse.depth == depth
+                && isParameter(parser, node.slotUse.slot)));
+        if (isOutside || node.kind == Node.Kind.name)
+            parser.setNode(index, Node.ofLateName(node.name));
+        index = NodeIndex(index.value + 1);
+    }
+}
+
+
 // Adds the node of a use of `identifier` in a template.
 package void addName(
     ref Parser parser,
@@ -117,6 +150,10 @@ package void addName(
 ) @safe {
     const nameIndex = parser.nameOf(identifier);
     const name = parser.templateNameOf(identifier);
+    if (parser.isLate(identifier, name)) {
+        parser.add(Node.ofLateName(nameIndex), position);
+        return;
+    }
     if (name.isNull) {
         parser.add(Node.ofName(nameIndex), position);
         return;
@@ -141,10 +178,17 @@ package MemberSlot declaredSlot(
         // In the block it hides the parameter.
         if (isParameter(parser, own))
             parser.missing("a member with the name of a parameter");
+        const template_ = parser.templatePosition.template_;
+        parser.syntax.setDeclaresTwice(template_);
+        const isAfterConditional = !parser.isConditional
+            && parser.templateNameOf(identifier).get.kind
+                == TemplateName.Kind.conditional;
+        if (isAfterConditional)
+            parser.syntax.setCanHideRepeat(template_);
         return own;
     }
     const around = parser.templateNameOf(identifier);
-    const slot = newSlot(parser, identifier);
+    const slot = newSlot(parser, identifier, kindHere(parser));
     if (!around.isNull)
         hideInBlock(parser, identifier, around.get.level, slot);
     return slot;
@@ -157,9 +201,7 @@ private MemberSlot slotInFunction(
     ref Parser parser,
     in IdentifierNumber identifier,
 ) @safe {
-    const kind = parser.isConditional
-        ? TemplateName.Kind.conditional
-        : TemplateName.Kind.other;
+    const kind = kindHere(parser);
     const around = parser.templateNameOf(identifier);
     if (around.isNull || around.get.level != parser.templatePosition.level)
         return newSlot(parser, identifier, kind);
@@ -170,7 +212,19 @@ private MemberSlot slotInFunction(
         && around.get.kind == kind && parser.isInInnermostBlock(identifier);
     if (!isAlternative)
         parser.missing("a second declaration of this name in a function");
+    // An instance that has both is not valid.
+    const template_ = parser.templatePosition.template_;
+    parser.syntax.setDeclaresTwice(template_);
+    parser.syntax.setCanHideRepeat(template_);
     return around.get.slot;
+}
+
+
+// The kind of a name that a declaration at the position declares.
+private TemplateName.Kind kindHere(in ref Parser parser) @safe {
+    return parser.isConditional
+        ? TemplateName.Kind.conditional
+        : TemplateName.Kind.other;
 }
 
 
@@ -289,7 +343,8 @@ package TemplateIndex templateDeclaration(
     templateParameters(parser, record);
 
     // The short forms of `alias` and `enum` have no constraint.
-    const hasBlock = form == Template.Form.block || record.isAggregate;
+    const hasBlock = form == Template.Form.block
+        || form == Template.Form.mixinTemplate || record.isAggregate;
     if (hasBlock)
         constraint(parser, record);
     else {

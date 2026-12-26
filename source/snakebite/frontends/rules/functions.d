@@ -116,6 +116,11 @@ package Meaning functionMeaning(Lookup)(
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
+    if (!template_.outer.isNone && isInFunction(elaboration, instance))
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a function in a function",
+        );
     const attributes = template_.attributes;
     DeclaredFunction result = {
         instance: instance,
@@ -203,6 +208,20 @@ package Meaning functionMeaning(Lookup)(
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
+}
+
+
+// Whether the function `instance` is in another one: a mixin can be in it.
+private bool isInFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = elaboration.instance(instance).outer;
+    for (; !around.isNone; around = elaboration.instance(around).outer)
+        if (elaboration.templateOf(around).isFunction)
+            return true;
+    return false;
 }
 
 
@@ -411,6 +430,8 @@ private void compile(Lookup)(
     const numOutside = elaboration.numInProgress
         .setUntilEnd(elaboration.functionAt(index).numAround);
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const numBodiesOutside = elaboration.numBodiesInProgress
+        .setUntilEnd(elaboration.numBodiesInProgress + 1);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // `auto`: the reading moves the writer.
@@ -512,7 +533,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         const name =
             record.nameNode.isNone ? record.calledWith : record.nameNode;
         reading.trapAtEnd(
-            elaboration.fileNameOf(reading.source),
+            elaboration.fileNameOf(reading.source, name),
             elaboration.lineOf(reading.source, name),
         );
     } else if (flow.possible.falls)
