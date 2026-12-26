@@ -6,25 +6,21 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.layouts: Layout;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.members: Members, membersOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, NodeIndex, Number;
+import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     AggregateParts, BasicType, FieldParts, Node, TypeKeyword;
-
-
-// The place of a field in `Elaboration.fields`. The fields of an aggregate
-// follow each other there.
-package alias FieldIndex = Number!"field";
 
 
 // A field of a struct or of a union.
 package struct Field {
     package Type type;
     package IdentifierNumber name;
+    // The struct or the union that has it.
+    package Type owner;
     // The value that the declaration gives it, which can be absent.
     package NodeIndex initializer;
     // Known when the layout of the aggregate is.
@@ -166,14 +162,15 @@ package Aggregate.State readFields(Lookup)(
     }
 
     const first = elaboration.nextField;
-    // Not `auto`, which is `const` here: it goes from each member to the next.
-    uint each = held.first;
+    // `auto`: it goes from each member to the next.
+    auto each = held.first;
     foreach (member; members.nodes) {
         const fieldType = elaboration.heldFrom(each)[0].type;
         const parts = scope_.parts!FieldParts(member);
         const Field field = {
             type: fieldType,
             name: scope_.identifierAt(parts.name),
+            owner: type.unqualified,
             initializer: parts.initializer,
         };
         elaboration.addField(field);
@@ -213,6 +210,30 @@ package FieldIndex fieldNamed(Lookup)(
         if (elaboration.field(index).name == name)
             return index;
     return FieldIndex.init;
+}
+
+
+// The type of the field that `meaning` is.
+package Type typeOfField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    return elaboration.qualified(
+        elaboration.field(meaning.field).type,
+        meaning.fieldQualifiers,
+    );
+}
+
+
+// The fields of the struct or the union `type`.
+package Meaning fieldsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    scope held = elaboration.startHolding;
+    foreach (index; demandFields(elaboration, type).indices)
+        elaboration.hold(Meaning(index, type.qualifiers));
+    return elaboration.ofSequence(elaboration.heldFrom(held.first));
 }
 
 

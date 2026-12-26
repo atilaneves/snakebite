@@ -8,6 +8,7 @@ import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
+import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -22,17 +23,14 @@ package Meaning moduleDeclaration(Lookup)(
     in DeclarationIndex index,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.enums: declaredEnum = enumType;
     import std.conv: text;
 
     elaboration.demandDeclaration(scope_.module_, index);
     const node = scope_.declaration(index).node;
     const kind = scope_.node(node).kind;
     final switch (kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, aggregate:
+        case alias_, enumConstant, template_, aggregate, enumType:
             return declared(elaboration, scope_, node);
-        case enumType:
-            return declaredEnum(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -51,7 +49,7 @@ package Meaning moduleDeclaration(Lookup)(
 }
 
 
-// The meaning of the alias, the constant or the template at `node`.
+// The meaning of the alias, the constant, the type or the template at `node`.
 private Meaning declared(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -59,6 +57,7 @@ private Meaning declared(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: aggregateType;
+    import snakebite.frontends.rules.enums: declaredEnum = enumType;
     import std.conv: text;
 
     const kind = scope_.node(node).kind;
@@ -77,6 +76,8 @@ private Meaning declared(Lookup)(
         }
         case aggregate:
             return aggregateType(elaboration, scope_, node);
+        case enumType:
+            return declaredEnum(elaboration, scope_, node);
         case enumConstant: {
             const parts = scope_.parts!EnumConstantParts(node);
             return constantMeaning(
@@ -94,8 +95,8 @@ private Meaning declared(Lookup)(
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, is_, traits, enumType,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
+                qualified, pointer, typeof_, vector, is_, traits, enumMember,
+                field, templateParameter, aliasAssign, staticIf,
                 staticForeach, staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
@@ -111,14 +112,23 @@ package Meaning aliasedMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.properties: isEnumMember;
 
     const meaning = meaningOf(elaboration, scope_, node);
     if (!meaning.isValue)
         return meaning;
     const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.traits)
+        scope_.notImplemented(node, "an alias of a value that a trait gives");
+    // D permits it when the item is the name of a constant. The rules do not
+    // know of an item if it was a name.
+    if (kind == Node.Kind.index)
+        scope_.notImplemented(node, "an alias of a value in a sequence");
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
+        || (kind == Node.Kind.moduleScope
+            && propertyOfModule(elaboration, scope_, node) == Meaning.unset)
+        || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
         || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
     return isName ? meaning : Meaning.invalid;
@@ -133,7 +143,8 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
+    import snakebite.frontends.rules.checking:
+        checkedType, convertedMeaningAt, noValue;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     if (scope_.isAbsent(typeNode)) {
@@ -149,10 +160,17 @@ package Meaning constantMeaning(Lookup)(
                 valueNode,
                 "a constant with no value in a module that has a test",
             );
-        return value.isValue ? value : Meaning.invalid;
+        if (!value.isValue)
+            return noValue(elaboration, inside, value, valueNode);
+        const type = elaboration.valueOf(value).type;
+        // A trait does not see such a constant as a function.
+        if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+            scope_.notImplemented(valueNode, "a constant that is a function");
+        // Only a parameter or a variable of a function can be `inout`.
+        return elaboration.hasInout(type) ? Meaning.invalid : value;
     }
     const type = typeAt(elaboration, scope_, typeNode);
-    if (type.isNull)
+    if (type.isNull || elaboration.hasInout(type.get))
         return Meaning.invalid;
     return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
 }
@@ -211,12 +229,29 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.nesting: nestingAfterBlock;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import std.conv: text;
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, importedName:
+        case alias_, enumConstant, importedName:
             return declareMember(elaboration, scope_, node, isConditional);
+        case template_:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && isValidFunction(
+                    elaboration,
+                    scope_,
+                    node,
+                    templateOf(scope_, node),
+                );
+        case enumType:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && hasValidMembers(
+                    elaboration,
+                    elaboration.meaningIn(scope_, item.memberSlot).type,
+                );
         case aggregate:
             return declareMember(elaboration, scope_, node, isConditional)
                 && isValidAggregate(
@@ -242,7 +277,12 @@ package bool declareOne(Lookup)(
             return declareEach(elaboration, scope_, node);
         case staticAssert: {
             const condition = scope_.firstChild(node);
-            const truth = staticCondition(elaboration, scope_, condition);
+            const outer = scope_.isInCode
+                ? elaboration.nesting
+                : nestingAfterBlock(elaboration.nesting);
+            const nesting = elaboration.nesting.setUntilEnd(outer);
+            const truth =
+                staticCondition(elaboration, scope_.detached, condition);
             return !truth.isNull && truth.get;
         }
         case missing:
@@ -255,12 +295,39 @@ package bool declareOne(Lookup)(
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                typeof_, vector, is_, traits, enumType, enumMember, field,
+                typeof_, vector, is_, traits, enumMember, field,
                 templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
     }
+}
+
+
+// Whether the function `template_`, which the code at `node` declares, is
+// valid. True for a template, whose body only an instance has.
+package bool isValidFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.functions: demandBody;
+    import snakebite.frontends.rules.meanings: Symbol;
+    import snakebite.frontends.rules.plainfunctions: isRepeated;
+    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.syntax.representation: Template;
+
+    if (scope_.template_(template_).form != Template.Form.function_)
+        return true;
+    const set = Symbol(scope_.module_, template_, scope_.instance);
+    const meaning =
+        plainFunction(elaboration, scope_, node, set, template_);
+    if (!meaning.isValid)
+        return false;
+    if (isRepeated(elaboration, scope_, set, meaning.function_))
+        return false;
+    return demandBody(elaboration, meaning.function_);
 }
 
 
@@ -303,9 +370,12 @@ private bool declareMember(Lookup)(
         return true;
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
-        scope_.notImplemented(node, "a second declaration of this name");
+        scope_.notImplemented(node, secondDeclaration);
     return false;
 }
+
+
+package enum secondDeclaration = "a second declaration of this name";
 
 
 // Stops when an instance can be without one of the overloads of the template
@@ -355,6 +425,7 @@ package bool hasValidParameters(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
 
     const template_ = templateOf(scope_, node);
     // A use of a name in a parameter says how many templates are between it and
@@ -365,7 +436,8 @@ package bool hasValidParameters(Lookup)(
         template_: template_,
         outer: scope_.instance,
     );
-    const index = elaboration.addInstance(made, /*numSlots*/ 0);
+    const origin = originAround(elaboration, scope_.instance);
+    const index = elaboration.addInstance(made, /*numSlots*/ 0, origin);
     const parameters =
         Parameters(elaboration.scopeOf(index), scope_.parametersOf(template_));
     foreach (parameter; parameters.nodes.save)
@@ -396,9 +468,9 @@ private bool isValidParameter(Lookup)(
             checkParameterType(parameters, parts.type);
             return true;
         case alias_:
-            const special = parts.specialisation;
-            return scope_.isAbsent(special) || parameters.areIn(special)
-                || meaningOf(elaboration, scope_, special).isValid;
+            const pattern = parts.specialisation;
+            return scope_.isAbsent(pattern) || parameters.areIn(pattern)
+                || meaningOf(elaboration, scope_, pattern).isValid;
         case sequence:
             return true;
     }
@@ -431,15 +503,18 @@ private void checkParameterType(in Parameters parameters, in NodeIndex node)
         const use = scope_.node(parameter).parameterUse;
         if (use.kind != ParameterUse.Kind.type
                 && parameters.isIn(use.slot, node))
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
     }
     foreach (item; scope_.tree(node))
         if (item.kind != Node.Kind.slot && item.kind != Node.Kind.qualified
                 && item.kind != Node.Kind.pointer
                 && item.kind != Node.Kind.slice
                 && item.kind != Node.Kind.absent)
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
 }
+
+
+private enum typeOfValueParameter = "this type of a value parameter";
 
 
 // Gives the slot of the declaration at `node` its meaning.
@@ -451,6 +526,7 @@ private Meaning declareName(Lookup)(
     import snakebite.frontends.rules.names: boundMeaning;
 
     const item = scope_.node(node);
+    elaboration.checkStack(scope_, node);
     elaboration.bind(scope_, item.memberSlot, Meaning.inProgress);
     const meaning = item.kind == Node.Kind.importedName
         ? boundMeaning(
@@ -513,22 +589,21 @@ private bool declareEach(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.compiletime: itemInExpression, ofSize;
 
     const parts = scope_.parts!StaticForeachParts(node);
     const sequence = meaningOf(elaboration, scope_, parts.sequence);
     if (!sequence.isValid)
         return false;
     if (!scope_.isAbsent(parts.end))
-        scope_.notImplemented(
-            parts.end,
-            "a `static foreach` over a range of numbers",
-        );
+        return declareEachNumber(elaboration, scope_, node, sequence);
     if (!sequence.isSequence)
         scope_.notImplemented(
             node,
             "a `static foreach` over something that is not a sequence",
         );
+
+    checkPart(elaboration, scope_, parts.sequence, sequence);
 
     const form = scope_.node(parts.form).foreachUse;
     const slot = scope_.node(node).memberSlot;
@@ -536,7 +611,7 @@ private bool declareEach(Lookup)(
     const length = elaboration.itemsOf(sequence).length;
     foreach (step; 0 .. length) {
         const index = form.isReverse ? length - 1 - step : step;
-        const element = elaboration.itemsOf(sequence)[index];
+        const element = itemInExpression(elaboration, sequence, index);
         elaboration.bind(scope_, slot, element);
         if (form.hasIndex)
             elaboration.bind(scope_, indexSlot, ofSize(elaboration, index));
@@ -544,4 +619,112 @@ private bool declareEach(Lookup)(
             return false;
     }
     return true;
+}
+
+
+// As `declareEach`, for each number of a range that starts with `first`.
+private bool declareEachNumber(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning first,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.meanings: TypedValue;
+    import snakebite.frontends.rules.types:
+        commonTypeOfArms, factsOf, isCharacter, normalised, promoted;
+    import snakebite.frontends.rules.typetable: Type;
+    import snakebite.frontends.syntax.representation: BasicType;
+
+    const parts = scope_.parts!StaticForeachParts(node);
+    const last = oneMeaningOf(elaboration, scope_, parts.end);
+    if (!last.isValid)
+        return false;
+    const form = scope_.node(parts.form).foreachUse;
+    const areIntegers = isInteger(elaboration, first)
+        && isInteger(elaboration, last) && !form.hasIndex;
+    if (!areIntegers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over this range",
+        );
+    const start = elaboration.valueOf(first);
+    const end = elaboration.valueOf(last);
+    const isOneType = start.type.basic == end.type.basic;
+    // D has no next value for a `bool`.
+    if (isOneType && start.type.basic == BasicType.bool_)
+        return false;
+    const own = start.type.basic.isCharacter
+        ? start.type.basic
+        : start.type.basic.promoted;
+    const type = isOneType
+        ? own
+        : commonTypeOfArms(start.type.basic, end.type.basic);
+    const from = start.bits.normalised(type);
+    const to = end.bits.normalised(type);
+    const isEmpty = type.factsOf.isUnsigned
+        ? from >= to
+        : cast(long) from >= cast(long) to;
+    const length = isEmpty ? 0 : to - from;
+    // dmd makes an array of all the numbers first. If it can do so depends on
+    // the memory of the machine.
+    enum maxNumbers = 1 << 24;
+    if (length > maxNumbers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over so many numbers",
+        );
+    const slot = scope_.node(node).memberSlot;
+    foreach (step; 0 .. length) {
+        const bits = form.isReverse ? to - 1 - step : from + step;
+        const value = TypedValue(Type(type), bits.normalised(type));
+        elaboration.bind(scope_, slot, elaboration.ofValue(value));
+        if (!declare(elaboration, scope_, parts.body_, IsConditional.yes))
+            return false;
+    }
+    return true;
+}
+
+
+private bool isInteger(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.syntax.representation:
+        BasicType, isOfFunctions;
+
+    if (!meaning.isValue)
+        return false;
+    const type = elaboration.valueOf(meaning).type;
+    return type.isBasic && type.basic.isOfFunctions
+        && type.basic != BasicType.void_;
+}
+
+
+// Stops when `sequence`, which the expression at `node` is, is a part of a
+// sequence and dmd reads an item of it in another manner than as an item of
+// `sequence`: see `itemInExpression`.
+private void checkPart(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning sequence,
+) {
+    import snakebite.frontends.rules.typetable: isDeclaredByName;
+    import snakebite.frontends.syntax.representation: Qualifiers;
+    import std.algorithm.searching: all, any;
+
+    if (scope_.node(node).kind != Node.Kind.slice)
+        return;
+    const hasQualified = elaboration.itemsOf(sequence).any!(
+        item => item.isType && item.type.qualifiers != Qualifiers.none
+            && elaboration.kindOf(item.type).isDeclaredByName
+    );
+    if (!hasQualified)
+        return;
+    const whole = meaningOf(elaboration, scope_, scope_.firstChild(node));
+    const isOfTypes = whole.isSequence
+        && elaboration.itemsOf(whole).all!(item => item.isType);
+    if (!isOfTypes)
+        scope_.notImplemented(node, "a part of a sequence with a value");
 }

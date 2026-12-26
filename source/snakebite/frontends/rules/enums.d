@@ -4,10 +4,12 @@ module snakebite.frontends.rules.enums;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.members: membersOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.declarations: emptyEnum;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, EnumMemberParts, EnumTypeParts, Node, Qualifiers;
@@ -40,12 +42,13 @@ private Nullable!Type baseOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
+    import snakebite.frontends.rules.checking: noValue;
+    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     const typeNode = scope_.parts!EnumTypeParts(node).type;
     const members = scope_.childrenAfter(node, typeNode);
     if (members.empty)
-        scope_.notImplemented(node, "an enum with no members");
+        scope_.notImplemented(node, emptyEnum);
     if (!scope_.isAbsent(typeNode)) {
         const type = typeAt(elaboration, scope_, typeNode);
         // dmd: "enum base type must not be `void`".
@@ -58,10 +61,12 @@ private Nullable!Type baseOf(Lookup)(
     if (scope_.isAbsent(first.value))
         return Type(BasicType.int_).nullable;
     checkNames(elaboration, scope_, members, first.value);
-    const value = meaningOf(elaboration, scope_, first.value);
-    return value.isValue
-        ? elaboration.valueOf(value).type.nullable
-        : Nullable!Type.init;
+    const value = oneMeaningOf(elaboration, scope_, first.value);
+    if (!value.isValue) {
+        noValue(elaboration, scope_, value, first.value);
+        return Nullable!Type.init;
+    }
+    return elaboration.valueOf(value).type.nullable;
 }
 
 
@@ -137,6 +142,19 @@ package bool hasValidMembers(Lookup)(
 }
 
 
+// The names of the members of `enum_`.
+package auto namesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+) {
+    import std.algorithm.iteration: map;
+
+    const members = membersOf!EnumTypeParts(elaboration, enum_);
+    const scope_ = members.scope_;
+    return members.nodes.save.map!(node => nameOfMember(scope_, node));
+}
+
+
 private IdentifierNumber nameOfMember(in Scope scope_, in NodeIndex member)
     @safe @nogc nothrow pure
 {
@@ -168,10 +186,20 @@ private Meaning valueWhere(Lookup, IsWanted)(
     // the type of the values. A member with no value has the ones of the member
     // before it, and the first member has none.
     Qualifiers qualifiers;
+    size_t numDone;
     foreach (member; members.nodes) {
+        const number = numDone++;
+        const known = elaboration.declaredType(enum_).values;
+        const isKnown = number < known.length;
         const valueNode = scope_.parts!EnumMemberParts(member).value;
-        if (!scope_.isAbsent(valueNode)) {
+        if (isKnown) {
+            next = known[number].bits;
+            qualifiers = known[number].type.qualifiers;
+        } else if (!scope_.isAbsent(valueNode)) {
             checkNames(elaboration, scope_, members.nodes, valueNode);
+            // dmd reads only the member that the other enum asks for.
+            if (elaboration.setReadingValue(enum_, /*isReading*/ true))
+                scope_.notImplemented(valueNode, orderOfAnalysis);
             const value = convertedMeaning(
                 elaboration,
                 scope_,
@@ -179,6 +207,7 @@ private Meaning valueWhere(Lookup, IsWanted)(
                 base,
                 valueNode,
             );
+            elaboration.setReadingValue(enum_, /*isReading*/ false);
             if (!value.isValue)
                 return Meaning.invalid;
             next = elaboration.valueOf(value).bits;
@@ -188,10 +217,12 @@ private Meaning valueWhere(Lookup, IsWanted)(
                 member,
                 "an enum member whose value does not follow from another one",
             );
-        if (isWanted(nameOfMember(scope_, member))) {
-            const type = elaboration.qualified(enum_.unqualified, qualifiers);
-            return elaboration.ofValue(TypedValue(type, next.get));
-        }
+        const type = elaboration.qualified(enum_.unqualified, qualifiers);
+        const value = TypedValue(type, next.get);
+        if (!isKnown)
+            elaboration.addValue(enum_, number, value);
+        if (isWanted(nameOfMember(scope_, member)))
+            return elaboration.ofValue(value);
         next = following(base, next.get);
     }
     return Meaning.unset;

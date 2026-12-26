@@ -88,6 +88,37 @@ private Meaning meaningAround(Lookup)(
 }
 
 
+// What `identifier`, which the node `node` of `user` names, means as a member
+// of the instance `index`, or `Meaning.unset` when the instance has no such
+// member. The parameters of the template are no members.
+package Meaning declaredIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope user,
+    in NodeIndex node,
+    in InstanceIndex index,
+    in IdentifierNumber identifier,
+) {
+    const scope_ = elaboration.scopeOf(index);
+    const template_ = elaboration.instance(index).template_;
+    foreach (name; scope_.namesOf(template_)) {
+        if (!name.isVisibleAs(identifier))
+            continue;
+        if (name.isParameter)
+            return Meaning.unset;
+        if (name.isPrivate && user.module_ != scope_.module_)
+            user.notImplemented(node, "a private member of an instance");
+    }
+    foreach (item; scope_.tree(scope_.bodyOf(template_))) {
+        if (item.kind != Node.Kind.importedName)
+            continue;
+        const binding = scope_.declaration(item.importedDeclaration);
+        if (scope_.identifierOf(binding.name) == identifier)
+            user.notImplemented(node, "a member that is an import");
+    }
+    return meaningAround(elaboration, index, identifier);
+}
+
+
 // What `name`, which `node` uses, means at the level of the module of
 // `scope_`.
 package Meaning moduleMeaning(Lookup)(
@@ -116,6 +147,7 @@ package Meaning moduleMeaningAt(Lookup)(
         scope_.notImplementedAt(position, orderOfAnalysis);
     if (known != Meaning.unset)
         return known;
+    elaboration.checkStackAt(scope_, position);
     elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const meaning = found(elaboration, scope_, name, position);
     elaboration.bindName(scope_.module_, name, meaning);
@@ -130,6 +162,8 @@ private Meaning found(Lookup)(
     in NameIndex name,
     in uint position,
 ) {
+    import snakebite.frontends.rules.modulenames: startOfImport;
+
     const outermost = elaboration.scopeOf(scope_.module_);
     const own = declaredMeaning(elaboration, outermost, name);
     if (own != Meaning.unset)
@@ -138,6 +172,10 @@ private Meaning found(Lookup)(
         scope_.notImplementedAt(position, hiddenName);
 
     const identifier = scope_.identifierOf(name);
+    const start =
+        startOfImport(elaboration, outermost, identifier, position);
+    if (start != Meaning.unset)
+        return start;
     if (elaboration.startsModuleName(identifier))
         scope_.notImplementedAt(position, "the name of a module or a package");
     const imported =
@@ -201,8 +239,11 @@ private Meaning declaredMeaning(Lookup)(
         // dmd refuses the same constant.
         const isSame = isFirstImported && !declaration.import_.isNone
             && result == meaning;
-        if (isSame && !meaning.isValue)
+        if (isSame && !meaning.isValue) {
+            if (meaning.isSymbol)
+                elaboration.noteImportedTwice(meaning);
             continue;
+        }
         if (!result.isValid || !meaning.isValid)
             return Meaning.invalid;
         if (!isFirstTemplate || !isTemplate)
@@ -226,7 +267,7 @@ private bool declaresTemplate(in Scope scope_, in Declaration declaration)
 
 
 // Whether the module has what is in `condition`, which can be none.
-private bool isActive(Lookup)(
+package bool isActive(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in ConditionIndex condition,
@@ -318,7 +359,7 @@ private Meaning importedMeaning(Lookup)(
 
 // What `identifier` means in the module `from` for the module `user`, which
 // imports it. `Meaning.unset` when `user` does not see such a name.
-private Meaning publicMeaning(Lookup)(
+package Meaning publicMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex user,
     in ModuleIndex from,

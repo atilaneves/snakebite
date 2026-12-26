@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
-import snakebite.frontends.rules.overloads: Arguments;
+import snakebite.frontends.rules.overloads: Arguments, AutoRefs;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
@@ -69,6 +69,10 @@ package Meaning calledMeaning(Lookup)(
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
             checkSlice(elaboration, scope_, argument.node, symbol);
         const value = argument.value;
+        const isText = value.isConstant
+            && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
+        if (isText)
+            checkText(elaboration, scope_, argument.node, symbol);
         const isNewArray = value.isConstant
             && elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
         if (isNewArray)
@@ -106,9 +110,11 @@ private void checkImmutable(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
-    bool isImmutableSlice(in Scope module_, in NodeIndex type) {
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    bool isImmutableSlice(in Scope module_, in NodeIndex parameter) {
         // Not `auto`, which is `const` here: it goes to the inner types.
-        NodeIndex each = type;
+        NodeIndex each = module_.parts!ParameterParts(parameter).type;
         bool isSlice;
         bool isImmutable;
         while (true) {
@@ -122,7 +128,7 @@ private void checkImmutable(Lookup)(
             each = module_.firstChild(each);
         }
     }
-    if (anyParameterType!isImmutableSlice(elaboration, symbol))
+    if (anyParameter!isImmutableSlice(elaboration, symbol))
         scope_.notImplemented(node, "a new static array as this slice");
 }
 
@@ -136,33 +142,61 @@ private void checkSlice(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
-    import snakebite.frontends.rules.deduction: withoutQualifiers;
-
-    bool isStaticArray(in Scope module_, in NodeIndex type) {
-        const inner = withoutQualifiers(module_, type).node;
-        return module_.node(inner).kind == Node.Kind.index;
-    }
-    if (anyParameterType!isStaticArray(elaboration, symbol))
+    if (anyParameter!isStaticArray(elaboration, symbol))
         scope_.notImplemented(node, "a slice as a static array");
 }
 
 
-// Whether `predicate` is true for the type of a parameter of a function that
-// `symbol` means.
-private bool anyParameterType(alias predicate, Lookup)(
+// As `checkSlice`, when the slice is a string literal. One function whose type
+// has the length gives no choice, and what goes to it is known.
+private void checkText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    import std.algorithm.searching: any;
+    import std.range: dropOne;
+
+    const isOneOfMore = !elaboration
+        .overloadsOf(elaboration.symbolOf(symbol)).dropOne.empty;
+    bool isOpen(in Scope module_, in NodeIndex parameter) {
+        const isCertain = !isOneOfMore
+            && !module_.node(parameter).passedAs.isRef
+            && !module_.tree(parameter).any!(
+                item => item.kind == Node.Kind.slot,
+            );
+        return !isCertain && isStaticArray(module_, parameter);
+    }
+    if (anyParameter!isOpen(elaboration, symbol))
+        scope_.notImplemented(node, "a string literal as a static array");
+}
+
+
+private bool isStaticArray(in Scope module_, in NodeIndex parameter)
+    @safe @nogc nothrow pure
+{
+    import snakebite.frontends.rules.deduction: withoutQualifiers;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const type = module_.parts!ParameterParts(parameter).type;
+    const inner = withoutQualifiers(module_, type).node;
+    return module_.node(inner).kind == Node.Kind.index;
+}
+
+
+// Whether `predicate` is true for a parameter of a function that `symbol`
+// means.
+private bool anyParameter(alias predicate, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
 ) {
-    import snakebite.frontends.syntax.representation: ParameterParts;
-
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
     foreach (each; elaboration.overloadsOf(set))
-        foreach (parameter; module_.calledWith(each)) {
-            const type = module_.parts!ParameterParts(parameter).type;
-            if (predicate(module_, type))
+        foreach (parameter; module_.calledWith(each))
+            if (predicate(module_, parameter))
                 return true;
-        }
     return false;
 }
 
@@ -199,7 +233,14 @@ private Meaning requested(Lookup)(
     if (known.isNone) {
         const request = elaboration.addRequest(hash, symbol, first);
         elaboration.checkStack(scope_, node);
-        return newMeaning(elaboration, symbol, request, arguments);
+        return newMeaning(
+            elaboration,
+            scope_,
+            node,
+            symbol,
+            request,
+            arguments,
+        );
     }
     const instance = elaboration.instanceOf(known);
     if (instance.isNone)
@@ -231,12 +272,15 @@ package Meaning holdArguments(Lookup)(
     in Meaning symbol,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import std.algorithm.searching: any;
 
     const templateNode = scope_.firstChild(node);
     if (symbol.isSequence)
         scope_.notImplemented(templateNode, "a sequence as a template");
     if (!symbol.isSymbol)
         return Meaning.invalid;
+    const first = elaboration.numHeld;
+    bool canHaveFields;
     foreach (argument; scope_.childrenAfter(node, templateNode)) {
         const meaning = meaningOf(elaboration, scope_, argument);
         if (!meaning.isValid)
@@ -247,8 +291,43 @@ package Meaning holdArguments(Lookup)(
                 "an argument of a template that is a part of a function",
             );
         elaboration.holdEach(meaning);
+        canHaveFields |= meaning.isField || meaning.isSequence;
     }
+    if (canHaveFields && elaboration.heldFrom(first).any!(m => m.isField))
+        holdFields(elaboration, scope_, node, first);
     return symbol;
+}
+
+
+// Makes each field that is held from `first` on the declaration alone, which
+// has no qualifiers. dmd refuses an instance with fields of two structs in some
+// cases.
+private void holdFields(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in uint first,
+) {
+    import snakebite.frontends.rules.typetable: Type;
+
+    // `auto`: each field gives it a value.
+    auto owner = Nullable!Type.init;
+    foreach (i; 0 .. elaboration.numHeld - first) {
+        const held = elaboration.heldFrom(first)[i];
+        if (!held.isField)
+            continue;
+        const own = elaboration.field(held.field).owner;
+        if (!owner.isNull && owner.get != own)
+            scope_.notImplemented(
+                node,
+                "an instance with the fields of two structs",
+            );
+        owner = own;
+        elaboration.replaceHeld(
+            first + i,
+            Meaning(held.field, Qualifiers.none),
+        );
+    }
 }
 
 
@@ -322,46 +401,82 @@ private Meaning unfinished(Lookup)(
 // `symbol`, with `arguments`.
 private Meaning newMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Meaning symbol,
     in RequestIndex request,
     in Arguments arguments,
 ) {
-    import snakebite.frontends.rules.overloads: choose, refsOf;
+    import snakebite.frontends.rules.nesting:
+        checkOrigin, countedFunction, nestingOfBlock, originIn;
+    import snakebite.frontends.rules.overloads: autoRefsOf, choose;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
-
-    // D stops the compile at this number of instances that are in each other.
-    enum maxNested = 500;
 
     // An instance is not in the function that asks for it.
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
-    const chosen = choose(elaboration, symbol, arguments);
-    const isTooDeep = elaboration.numInProgress == maxNested;
-    if (isTooDeep)
-        elaboration.hasEndlessTemplate = true;
-    if (chosen.isNone || isTooDeep) {
+    const origin = originIn(elaboration, scope_);
+    const chosen = choose(elaboration, symbol, arguments, origin);
+    const isOfFunction = !chosen.isNone && elaboration.templateOf(chosen).form
+        == Template.Form.functionTemplate;
+    const isValid = !chosen.isNone && (!isOfFunction
+        || !arguments.numCalled.isNull || !needsCall(elaboration, chosen));
+    if (!isValid) {
         // The instance only keeps the answer.
         const failed = Instance(symbol: symbol, result: Meaning.invalid);
-        const index = elaboration.addInstance(failed, /*numSlots*/ 0);
+        const index =
+            elaboration.addInstance(failed, /*numSlots*/ 0, origin);
         elaboration.answer(request, index);
         return Meaning.invalid;
     }
 
-    const refs = refsOf(elaboration, chosen, arguments);
-    const same = sameInstance(elaboration, symbol, request, chosen, refs);
+    // The rules read it before the request had this origin.
+    if (isOfFunction)
+        elaboration.setOrigin(chosen, origin);
+    const autoRefs = isOfFunction
+        ? autoRefsOf(elaboration, chosen, arguments)
+        : AutoRefs.init;
+    const same = sameInstance(elaboration, symbol, request, chosen, autoRefs);
     elaboration.answer(request, same);
     if (same != chosen)
         return elaboration.instance(same).result;
 
-    const numOutside =
-        elaboration.numInProgress.setUntilEnd(elaboration.numInProgress + 1);
+    const outerNesting = elaboration.nesting.setUntilEnd(
+        nestingOfBlock(elaboration, scope_, node, chosen),
+    );
+    const outerCount = countedFunction(elaboration, scope_, node, chosen);
     const outerSequence =
         elaboration.indexedSequence.setUntilEnd(Meaning.unset);
-    const result = resultOf(elaboration, chosen, refs);
+    const result = resultOf(elaboration, chosen, autoRefs.refs);
     elaboration.finish(chosen, result);
+    if (result.isValid)
+        checkOrigin(elaboration, scope_, node, chosen, result);
     return result;
+}
+
+
+// Whether D refuses the instance `chosen` of a function template with no call:
+// only an argument says what an `auto ref` parameter is.
+private bool needsCall(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex chosen,
+) {
+    import snakebite.frontends.rules.functions: defaultOfAutoRef;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+    import std.algorithm.searching: any;
+
+    const scope_ = elaboration.scopeOf(chosen);
+    const parameters =
+        scope_.calledWith(elaboration.instance(chosen).template_);
+    if (!parameters.save.any!(node => scope_.node(node).passedAs.isAuto))
+        return false;
+    // dmd then permits it in some places.
+    foreach (node; parameters.save)
+        if (!scope_.isAbsent(scope_.parts!ParameterParts(node).default_))
+            scope_.notImplemented(node, defaultOfAutoRef);
+    return true;
 }
 
 
@@ -372,7 +487,7 @@ private InstanceIndex sameInstance(Lookup)(
     in Meaning symbol,
     in RequestIndex request,
     in InstanceIndex chosen,
-    in ulong refs,
+    in AutoRefs autoRefs,
 ) {
     import snakebite.frontends.rules.compiletime: ofSize;
 
@@ -382,15 +497,16 @@ private InstanceIndex sameInstance(Lookup)(
     const first = held.first;
     foreach (slot; 0 .. template_.numParameters)
         elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
-    // An `auto ref` parameter makes two functions of one template.
-    if (refs != 0) {
+    // An `auto ref` parameter makes two functions of one template. Neither is
+    // what the arguments of the template mean with no call.
+    if (autoRefs.hasAny) {
         elaboration.hold(Meaning.open);
-        elaboration.hold(ofSize(elaboration, refs));
+        elaboration.hold(ofSize(elaboration, autoRefs.refs));
     }
     const set = elaboration.symbolOf(symbol);
     const index = elaboration.instance(chosen).template_;
-    const isOnly = set.template_ == index && template_.nextOverload.isNone
-        && !hasSpecialisation(scope_, index);
+    const isOnly =
+        elaboration.hasOneTemplate(set) && !hasSpecialisation(scope_, index);
     if (isOnly
             && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
         return chosen;
@@ -495,12 +611,8 @@ private Meaning memberOfBlock(Lookup)(
     const member = slot.isNone
         ? Meaning.unset
         : elaboration.meaningIn(scope_, slot);
-    if (member == Meaning.unset)
-        scope_.notImplementedAt(
-            scope_.positionOf(template_.parameters),
-            "a template with no member that has its name",
-        );
-    return member;
+    // An instance can be without the member, as when it is in a `static if`.
+    return member == Meaning.unset ? Meaning(scope_.instance) : member;
 }
 
 

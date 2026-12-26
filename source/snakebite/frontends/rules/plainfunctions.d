@@ -9,6 +9,7 @@ import snakebite.frontends.rules.elaboration:
     CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning, Symbol;
+import snakebite.frontends.rules.overloads: twoMatches;
 import snakebite.frontends.rules.requests: plainFunction;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.value: Addressable;
@@ -88,10 +89,7 @@ package Meaning chosenFunction(Lookup)(
         }
     }
     if (numExact > 1 || (numExact == 0 && numPossible > 1))
-        scope_.notImplemented(
-            node,
-            "the choice between two functions that both match",
-        );
+        scope_.notImplemented(node, twoMatches);
     return numExact == 0 ? possibleOne : exactOne;
 }
 

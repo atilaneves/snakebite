@@ -109,7 +109,6 @@ private struct Compilation {
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
         return checkModule(elaboration, Modules.root) == Validity.invalid
-                || elaboration.hasEndlessTemplate
             ? Validity.invalid
             : addStartData(elaboration);
     }
@@ -294,7 +293,6 @@ private struct Compilation {
     private string moduleName() {
         import std.array: join;
         import std.algorithm.iteration: map;
-        import std.path: baseName, stripExtension;
 
         const root = modules.syntaxOf(Modules.root);
         const declared = root.moduleName
@@ -304,6 +302,6 @@ private struct Compilation {
             .join(".");
         return declared.length
             ? declared
-            : root.fileName.baseName.stripExtension;
+            : root.nameOfFile;
     }
 }

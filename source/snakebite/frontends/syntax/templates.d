@@ -11,7 +11,7 @@ import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Node, ParameterUse, SlotUse, Template, TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
-import snakebite.frontends.syntax.types: aliased;
+import snakebite.frontends.syntax.types: aliased, checkQualifiers;
 
 
 // Reads the block of `template_`, or the body of the function that it is.
@@ -313,9 +313,10 @@ package TemplateIndex templateDeclaration(
             parser.missing("a function whose type is `enum`");
         parser.expect(Token.Kind.assign);
         record.value = parser.nextNode;
-        if (form == Template.Form.alias_)
+        if (form == Template.Form.alias_) {
+            checkQualifiers(parser);
             parser.aliased;
-        else
+        } else
             parser.wholeAssignment;
         endOfDeclaration(parser);
     }
@@ -455,8 +456,12 @@ private ParameterUse parameter(alias slotOf)(
 
     const identifier = parser.identifier;
     use.slot = slotOf(parser, identifier);
-    if (parser.accept(Token.Kind.ellipsis))
+    if (parser.accept(Token.Kind.ellipsis)) {
+        // `alias a...` and `int a...` are no parameters.
+        if (use.kind != ParameterUse.Kind.type)
+            parser.fail;
         use.kind = ParameterUse.Kind.sequence;
+    }
     if (use.kind != ParameterUse.Kind.sequence
             && parser.accept(Token.Kind.colon))
         specialisation(parser, use.kind);

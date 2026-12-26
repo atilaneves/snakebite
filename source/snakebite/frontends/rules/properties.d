@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.meanings:
+    InstanceIndex, Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
@@ -15,19 +16,19 @@ import snakebite.frontends.syntax.representation: BasicType;
 private alias WellKnown = Identifiers.WellKnown;
 
 
-// What `a.b` at `node` means, where `base` is what `a` means.
-package Meaning memberMeaning(Lookup)(
+// The member `name`, which the node `node` asks for, of `base`.
+package Meaning memberNamed(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Meaning base,
+    in IdentifierNumber name,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.calls: isFunctionTemplate;
     import snakebite.frontends.rules.compiletime: ofSize;
-    import snakebite.frontends.syntax.representation: DotParts;
+    import snakebite.frontends.rules.modulenames: partOfPackage;
 
-    const parts = scope_.parts!DotParts(node);
-    const name = scope_.identifierAt(parts.name);
     final switch (base.kind) with (Meaning.Kind) {
         case none:
             return Meaning.invalid;
@@ -50,11 +51,124 @@ package Meaning memberMeaning(Lookup)(
             return ofType(elaboration, scope_, node, type, name);
         }
         case symbol:
-            scope_.notImplemented(node, "a member of a template");
+            // D can call a function with no `()`, and gives each template a
+            // name.
+            const isHard = isTextOf(name)
+                || isFunctionTemplate(elaboration, base)
+                || elaboration.isImportedTwice(base);
+            if (isHard)
+                scope_.notImplemented(node, "a member of a template");
+            return Meaning.invalid;
+        case container:
+            return memberOfInstance(
+                elaboration,
+                scope_,
+                node,
+                base.instance,
+                name,
+            );
+        case field:
+            return ofField(elaboration, scope_, node, base, name);
+        case module_:
+            return ofModule(elaboration, scope_, node, base, name);
+        case package_:
+            if (isOfEachType(name))
+                scope_.notImplemented(node, "this property of a package");
+            return partOfPackage(
+                elaboration,
+                scope_,
+                node,
+                elaboration.packageOf(base),
+                name,
+            );
         case function_, local, runtime:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
+}
+
+
+// The member `name`, which the node `node` asks for, of a module.
+private Meaning ofModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning module_,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.names: publicMeaning;
+
+    if (isOfType(name))
+        return Meaning.invalid;
+    if (isOfEachType(name))
+        scope_.notImplemented(node, "this property of a module");
+    return demanded(
+        scope_,
+        node,
+        publicMeaning(elaboration, scope_.module_, module_.module_, name),
+    );
+}
+
+
+// The `member` that the node `node` asks for, which is invalid when there is
+// none.
+private Meaning demanded(
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning member,
+) @safe {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
+
+    if (member == Meaning.inProgress)
+        scope_.notImplemented(node, orderOfAnalysis);
+    return member == Meaning.unset ? Meaning.invalid : member;
+}
+
+
+// The member `name`, which the node `node` asks for, of the field `field`.
+private Meaning ofField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning field,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.aggregates: typeOfField;
+    import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.layouts: layoutOf;
+
+    if (name == WellKnown.offsetof_) {
+        const owner = elaboration.field(field.field).owner;
+        // The layout gives each field its offset.
+        layoutOf(elaboration, scope_, node, owner);
+        return ofSize(elaboration, elaboration.field(field.field).offset);
+    }
+    if (!isOfType(name))
+        scope_.notImplemented(node, "a member of a field with no value");
+    const type = typeOfField(elaboration, field);
+    return ofType(elaboration, scope_, node, type, name);
+}
+
+
+// The member `name`, which the node `node` asks for, of the instance `index`.
+private Meaning memberOfInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex index,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.names: declaredIn;
+
+    if (isOfType(name))
+        return Meaning.invalid;
+    if (isOfEachType(name))
+        scope_.notImplemented(node, "this property of an instance");
+    return demanded(
+        scope_,
+        node,
+        declaredIn(elaboration, scope_, node, index, name),
+    );
 }
 
 
@@ -92,11 +206,13 @@ package Meaning ofType(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldNamed;
+    import snakebite.frontends.rules.aggregates: fieldNamed, fieldsOf;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.enums: memberOf;
     import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.strings: textMeaning;
     import snakebite.frontends.rules.typeconversions: isFloating;
+    import snakebite.frontends.rules.typenames: nameOf;
 
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.enum_) {
@@ -104,8 +220,11 @@ package Meaning ofType(Lookup)(
         if (member != Meaning.unset)
             return member;
     }
-    if (kind.isAggregate && !fieldNamed(elaboration, type, name).isNone)
-        scope_.notImplemented(node, "a member of a struct");
+    if (kind.isAggregate) {
+        const field = fieldNamed(elaboration, type, name);
+        if (!field.isNone)
+            return Meaning(field, type.qualifiers);
+    }
     if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
         const next = elaboration.nextOf(type);
         if (mayHaveMember(elaboration, scope_, node, next, name))
@@ -151,8 +270,18 @@ package Meaning ofType(Lookup)(
             if (type.isBasic)
                 return Meaning.invalid;
             break;
-        case mangleof_.value, stringof_.value, tupleof_.value,
-                offsetof_.value, classinfo_.value:
+        case tupleof_.value:
+            if (kind.isAggregate)
+                return fieldsOf(elaboration, type);
+            if (type.isBasic)
+                return Meaning.invalid;
+            break;
+        case stringof_.value:
+            return textMeaning(
+                elaboration,
+                nameOf(elaboration, scope_, node, type),
+            );
+        case mangleof_.value, offsetof_.value, classinfo_.value:
             break;
         default:
             // No other name is a member of a type of the language.
@@ -199,6 +328,13 @@ private bool isOfEachType(in IdentifierNumber name)
     return name == WellKnown.init_ || name == WellKnown.sizeof_
         || name == WellKnown.alignof_ || name == WellKnown.offsetof_
         || name == WellKnown.mangleof_ || name == WellKnown.stringof_;
+}
+
+
+// Whether the property `name` is a text that D makes from its base, which it
+// does not run or call.
+package bool isTextOf(in IdentifierNumber name) @safe @nogc nothrow pure {
+    return name == WellKnown.mangleof_ || name == WellKnown.stringof_;
 }
 
 

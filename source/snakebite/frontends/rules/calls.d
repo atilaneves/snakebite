@@ -43,26 +43,40 @@ package Value callValue(Reading)(
     auto callee = calleeOf(reading, calleeNode);
     if (reading.isInvalid)
         return Value.init;
+    // Not `auto`, which is `const` here: the arguments of a template that is no
+    // function are not for the call.
+    uint firstExplicit = firstHeld;
     if (reading.node(calleeNode).kind == Node.Kind.instance
-            && isAggregateTemplate(*elaboration, callee))
+            && !isFunctionTemplate(*elaboration, callee)) {
         callee = meaningOf(*elaboration, reading.source, calleeNode);
+        firstExplicit = elaboration.numHeld;
+        // The function in the template can take the rest of the arguments of
+        // the template from the call.
+        if (!callee.isValid)
+            reading.notImplemented(node, callOfTemplate);
+    }
     if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
         return structLiteral(reading, node, calleeNode, callee.type, wanted);
     if (!readArguments(reading, node, calleeNode, callee, firstCalled))
         return Value.init;
-    return callOf(reading, node, callee, firstHeld, firstCalled);
+    return callOf(reading, node, callee, firstExplicit, firstCalled);
 }
 
 
-private bool isAggregateTemplate(Lookup)(
+private enum callOfTemplate = "a call of this template";
+
+
+// Whether `callee` is a function or a template of one. True for what is no
+// template.
+package bool isFunctionTemplate(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning callee,
 ) {
     if (!callee.isSymbol)
-        return false;
+        return true;
     const symbol = elaboration.symbolOf(callee);
     return elaboration.scopeOf(symbol.module_)
-        .template_(symbol.template_).isAggregate;
+        .template_(symbol.template_).isFunction;
 }
 
 
@@ -126,7 +140,7 @@ private bool readArguments(Reading)(
     in Meaning callee,
     in uint firstCalled,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: valueOperand;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -135,7 +149,8 @@ private bool readArguments(Reading)(
             if (elaboration.callArguments[i].value.isShared)
                 keepBefore(reading, callee, firstCalled, i, argument);
         const value =
-            reading.readFolded(argument, () => anyOperand(reading, argument));
+            reading
+            .readFolded(argument, () => valueOperand(reading, argument));
         if (reading.isInvalid)
             return false;
         if (value.isAddressUnknown)
@@ -265,9 +280,12 @@ package Value callWithoutParentheses(Reading)(
         const argument = CallArgument(receiver.get, reading.firstChild(node));
         elaboration.addCallArgument(argument);
     }
-    if (node == reading.target
-            && canTakeMore(*elaboration, callee, numArguments))
+    if (node == reading.target && !reading.assigned.isNone
+            && canTakeMore(*elaboration, callee, numArguments)
+            && takesAssigned(reading, node, callee, firstCalled))
         reading.notImplemented(node, "an assignment that calls a function");
+    if (reading.isInvalid)
+        return Value.init;
     return callOf(reading, node, callee, elaboration.numHeld, firstCalled);
 }
 
@@ -295,6 +313,58 @@ private bool canTakeMore(Lookup)(
 }
 
 
+// Whether a function that `callee` means takes the value of the assignment to
+// the expression at `node` as its last argument. `Elaboration.callArguments`
+// has the other ones from `firstCalled` on.
+private bool takesAssigned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning callee,
+    in uint firstCalled,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: valueOperand;
+    import snakebite.frontends.rules.requests: calledMeaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // The assignment reads the value again: only its type counts here.
+    // `auto`: the rules change it.
+    auto checking = checkingOf(*elaboration, reading.source);
+    const value = valueOperand(checking, reading.assigned);
+    if (checking.isInvalid) {
+        reading.invalid;
+        return false;
+    }
+    const truncated = elaboration.startCallArguments;
+    elaboration.addCallArgument(CallArgument(value, reading.assigned));
+    const called = callee.isFunction
+        ? callee
+        : calledMeaning(
+            *elaboration,
+            reading.source,
+            node,
+            callee,
+            elaboration.numHeld,
+            firstCalled,
+        );
+    if (!called.isFunction)
+        return called.isValid;
+    const function_ = elaboration.functionAt(called.function_);
+    const numGiven = elaboration.callArguments.length - firstCalled;
+    if (function_.numParameters < numGiven)
+        return false;
+    const actual = inoutOf(checking, node, function_, firstCalled);
+    foreach (i; 0 .. numGiven) {
+        const parameter = elaboration.parametersOf(function_)[i];
+        const type = withActual(*elaboration, parameter.type, actual);
+        const argument = elaboration.callArguments[firstCalled + i];
+        passed(checking, argument, type, parameter.isRef);
+    }
+    return !checking.isInvalid;
+}
+
+
 // The value of the call at `node` of `callee` with the arguments that
 // `Elaboration.callArguments` has from `firstCalled` on, and with the
 // arguments for the template that are held from `firstHeld` on.
@@ -315,6 +385,8 @@ private Value callOf(Reading)(
         return invoked(reading, node, callee.function_, firstCalled);
     if (!callee.isSymbol)
         return reading.invalid;
+    if (!isFunctionTemplate(*elaboration, callee))
+        reading.notImplemented(node, callOfTemplate);
     const called = calledMeaning(
         *elaboration,
         reading.source,
@@ -323,8 +395,6 @@ private Value callOf(Reading)(
         firstHeld,
         firstCalled,
     );
-    if (called.isValid && !called.isFunction)
-        reading.notImplemented(node, "a call of this template");
     return called.isValid
         ? invoked(reading, node, called.function_, firstCalled)
         : reading.invalid;
@@ -683,6 +753,10 @@ package Nullable!Match matchOf(Lookup)(
     // `immutable`, also when it is an array that converts to a slice.
     const kind = elaboration.kindOf(from);
     const wanted = elaboration.kindOf(to);
+    // A member of an enum can go where its value can.
+    if (kind == TypeTable.Kind.enum_ && wanted != kind
+            && match == Match.none)
+        return matchOf(elaboration, elaboration.nextOf(from), to, isRef);
     const isSliced = kind == TypeTable.Kind.staticArray
         && wanted == TypeTable.Kind.dynamicArray;
     // A string literal has the type that its use needs.

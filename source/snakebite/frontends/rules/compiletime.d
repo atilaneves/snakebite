@@ -7,11 +7,13 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    isDeclaredByName, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, IndexParts, IsParts, isOfFunctions, Node,
-    OperandParts, SliceParts, Template;
+    OperandParts, Qualifiers, SliceParts, Template;
+import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: nullable, Nullable;
 
 
@@ -24,6 +26,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
+    import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
@@ -36,6 +39,9 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case name:
             return moduleMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
+            const property = propertyOfModule(elaboration, scope_, node);
+            if (property != Meaning.unset)
+                return property;
             const nameNode = scope_.firstChild(node);
             const name = scope_.node(nameNode).name;
             return moduleMeaning(elaboration, scope_, name, nameNode);
@@ -56,11 +62,13 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             return Meaning(Type(item.type));
         case qualified: {
             const child = scope_.firstChild(node);
-            const type = typeAt(elaboration, scope_, child);
+            // It is read one time: each level of a type that is read two times
+            // makes the time for the inner one twice as long.
+            const inner = oneMeaningOf(elaboration, scope_, child);
             checkTables(scope_, node);
-            if (!type.isNull)
+            if (inner.isType)
                 return Meaning(
-                    elaboration.qualified(type.get, item.qualifiers),
+                    elaboration.qualified(inner.type, item.qualifiers),
                 );
             // dmd accepts some of these, such as `const(void[int]*)`, although
             // it refuses `void[int]*`.
@@ -69,17 +77,21 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                     node,
                     "a qualifier on a type that is not valid",
                 );
+            // dmd reads a name in the parentheses as a value in some places.
+            if (inner.isValid)
+                scope_.notImplemented(node, "a qualifier on a value");
             return Meaning.invalid;
         }
         case pointer: {
             const child = scope_.firstChild(node);
+            const inner = meaningOf(elaboration, scope_, child);
             // D has no pointer to a sequence, also not to one type in it.
-            if (meaningOf(elaboration, scope_, child).isSequence)
+            if (inner.isSequence)
                 return Meaning.invalid;
-            const next = typeAt(elaboration, scope_, child);
-            return next.isNull
-                ? Meaning.invalid
-                : Meaning(elaboration.pointerTo(next.get));
+            const next = asOneMeaning(elaboration, scope_, inner, child);
+            return next.isType
+                ? Meaning(elaboration.pointerTo(next.type))
+                : Meaning.invalid;
         }
         case typeof_:
             return typeOf(elaboration, scope_, node);
@@ -167,20 +179,39 @@ package Meaning oneMeaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    const meaning = meaningOf(elaboration, scope_, node);
+    return asOneMeaning(elaboration, scope_, meaning, node);
+}
+
+
+// As `oneMeaningOf`, where `meaning` is what the node at `node` means.
+private Meaning asOneMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.checking: ofLocal;
 
-    const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
+    if (meaning.isField)
+        scope_.notImplemented(node, fieldAlone);
     if (meaning.isRuntime)
         scope_.notImplemented(
             node,
-            "a value at compile time that a function gives",
+            valueOfFunction,
         );
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
         : meaning;
 }
+
+
+package enum valueOfFunction = "a value at compile time that a function gives";
+
+
+package enum fieldAlone = "a field with no value that has it";
 
 
 // The type at `node`, or null when it is not a valid type.
@@ -201,15 +232,22 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.checking: noValue;
+
     const meaning = oneMeaningOf(elaboration, scope_, node);
     checkOperand(scope_, meaning, node);
-    if (!meaning.isValue)
+    if (!meaning.isValue) {
+        noValue(elaboration, scope_, meaning, node);
         return Nullable!bool.init;
+    }
     const value = elaboration.valueOf(meaning);
     if (!value.type.isBasic || value.type.basic > BasicType.dchar_)
-        scope_.notImplemented(node, "a condition that is not an integer");
+        scope_.notImplemented(node, conditionOfOther);
     return nullable(value.bits != 0);
 }
+
+
+private enum conditionOfOther = "a condition that is not an integer";
 
 
 // Stops when `operand`, which is what the operand at `node` means, is a type.
@@ -236,6 +274,9 @@ private void checkBrackets(Lookup)(
 ) {
     if (scope_.node(node).isInExpression && isOfAggregates(elaboration, type))
         scope_.notImplemented(node, "an array type in an expression");
+    // D has no array of functions, but it has one of pointers to them.
+    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+        scope_.notImplemented(node, "an array of functions");
 }
 
 
@@ -334,7 +375,7 @@ private bool isValidDropped(Lookup)(
         return false;
     if (!type.get.isBasic || !type.get.basic.isOfFunctions
             || type.get.basic == BasicType.void_)
-        scope_.notImplemented(node, "a condition that is not an integer");
+        scope_.notImplemented(node, conditionOfOther);
     return true;
 }
 
@@ -377,13 +418,14 @@ private Meaning typeOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.checking: checkedType;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D does not check the attributes of what a `typeof` calls.
     const outer = elaboration.isInTypeof.setUntilEnd(true);
     const child = scope_.firstChild(node);
-    const inside = scope_.reading(Reads.all);
+    const inside = scope_.reading(Reads.all).inTypeof;
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {
         const type = checkedType(elaboration, inside, child);
@@ -404,19 +446,25 @@ private Meaning typeOf(Lookup)(
     }
     const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
-        case none, type:
+        case none, type, module_, package_:
             return Meaning.invalid;
         case value:
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
             if (isPlainFunction(elaboration, meaning))
-                scope_.notImplemented(node, "the type of a function");
+                scope_.notImplemented(node, functionTypeMessage);
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
+        case container:
+            return Meaning(Type(BasicType.void_));
         case sequence:
-            scope_.notImplemented(node, "the types of a sequence");
+            return typesOf(elaboration, scope_, node, meaning);
+        case field:
+            return Meaning(typeOfField(elaboration, meaning));
         case function_:
-            return Meaning(functionType(elaboration, scope_, node));
+            return isProperty(elaboration, meaning)
+                ? Meaning(elaboration.functionAt(meaning.function_).returnType)
+                : Meaning(functionType(elaboration, scope_, node));
         case local:
             return Meaning(elaboration.locals[meaning.local].type);
         case runtime:
@@ -425,16 +473,51 @@ private Meaning typeOf(Lookup)(
 }
 
 
+// The types of the items of `sequence`, which `node` asks for.
+private Meaning typesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning sequence,
+) {
+    import snakebite.frontends.rules.aggregates: typeOfField;
+
+    scope held = elaboration.startHolding;
+    foreach (i; 0 .. elaboration.itemsOf(sequence).length) {
+        const item = elaboration.itemsOf(sequence)[i];
+        if (!item.isValue && !item.isField)
+            scope_.notImplemented(node, "the types of a sequence");
+        const type = item.isValue
+            ? elaboration.valueOf(item).type
+            : typeOfField(elaboration, item);
+        elaboration.hold(Meaning(type));
+    }
+    return elaboration.ofSequence(elaboration.heldFrom(held.first));
+}
+
+
 // Whether `meaning` is a function that is no template.
-private bool isPlainFunction(Lookup)(
+package bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    if (!meaning.isSymbol)
+        return false;
     const symbol = elaboration.symbolOf(meaning);
     return elaboration
         .scopeOf(symbol.module_)
         .template_(symbol.template_)
         .form == Template.Form.function_;
+}
+
+
+// Whether `function_` has the attribute `@property`.
+private bool isProperty(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning function_,
+) {
+    const instance = elaboration.functionAt(function_.function_).instance;
+    return elaboration.templateOf(instance).attributes.isProperty;
 }
 
 
@@ -460,6 +543,7 @@ package Meaning indexed(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
+    import snakebite.frontends.rules.checking: noValue;
     import std.range.primitives: empty;
 
     const parts = scope_.parts!IndexParts(node);
@@ -471,7 +555,9 @@ package Meaning indexed(Lookup)(
             return Meaning.invalid;
         const items = elaboration.itemsOf(base);
         if (place.get < items.length)
-            return items[place.get];
+            return scope_.node(node).isInExpression
+                ? itemInExpression(elaboration, base, place.get)
+                : items[place.get];
         // dmd accepts it, as long as nothing uses it.
         const isAfterType = place.get == items.length
             && (items.empty || items[$ - 1].isType)
@@ -483,7 +569,7 @@ package Meaning indexed(Lookup)(
     if (base.isValue)
         scope_.notImplemented(node, "an index at compile time");
     if (!base.isType)
-        return Meaning.invalid;
+        return noValue(elaboration, scope_, base, parts.base);
     checkBrackets(elaboration, scope_, base.type, node);
 
     const index = meaningOf(elaboration, scope_, parts.index);
@@ -491,6 +577,9 @@ package Meaning indexed(Lookup)(
     if (index.isSequence)
         return Meaning.invalid;
     if (index.isType) {
+        if (scope_.node(node).isValueAsked)
+            return Meaning.invalid;
+        checkBrackets(elaboration, scope_, index.type, node);
         // Neither the keys nor the values of a table can be `void`.
         const isTable = !base.type.isAny(BasicType.void_)
             && !index.type.isAny(BasicType.void_);
@@ -504,6 +593,27 @@ package Meaning indexed(Lookup)(
     if (isTooLarge(elaboration, scope_, node, base.type, length.get))
         return Meaning.invalid;
     return Meaning(elaboration.staticArrayOf(base.type, length.get));
+}
+
+
+// The item `index` of `sequence` where D reads the sequence as an expression.
+// An item that is a type becomes an expression too when another item is no
+// type. dmd then takes a declared type by its declaration, which has no
+// qualifiers.
+package Meaning itemInExpression(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning sequence,
+    in size_t index,
+) {
+    import std.algorithm.searching: all;
+
+    const item = elaboration.itemsOf(sequence)[index];
+    if (!item.isType || item.type.qualifiers == Qualifiers.none
+            || !elaboration.kindOf(item.type).isDeclaredByName)
+        return item;
+    return elaboration.itemsOf(sequence).all!(each => each.isType)
+        ? item
+        : Meaning(item.type.unqualified);
 }
 
 
@@ -646,12 +756,14 @@ package Meaning dereferenced(Lookup)(
     in NodeIndex node,
     in Meaning operand,
 ) {
+    import snakebite.frontends.rules.checking: noValue;
+
     if (operand.isSequence)
         scope_.notImplemented(node, "`*` before a sequence");
     if (operand.isType && canBeDereferenced(elaboration, operand.type))
         checkOperand(scope_, operand, node);
     if (!operand.isValue)
-        return Meaning.invalid;
+        return noValue(elaboration, scope_, operand, node);
     const type = elaboration.valueOf(operand).type;
     // The value itself cannot be read at compile time: only its type is.
     if (type.isAny(BasicType.null_))

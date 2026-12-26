@@ -247,6 +247,27 @@ private void assignElements(Reading)(
 }
 
 
+// Whether D gives each element of a variable of `type` the value at `node`,
+// which is known to be valid for it.
+package bool isForEachElement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
+            || reading.node(node).kind == Node.Kind.arrayLiteral)
+        return false;
+    // Nothing runs it a second time. `Value.init` is never read.
+    Value value;
+    reading.readDropped({ value = anyOperand(reading, node); });
+    return isElement(reading, value, elaboration.nextOf(type));
+}
+
+
 // Whether D gives each element of the type `element` the whole `value`.
 private bool isElement(Reading)(
     ref Reading reading,
@@ -388,6 +409,14 @@ package Value valueFor(Reading)(
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
         return Value.init;
+    // Such a value can be a slice.
+    const kind = elaboration.kindOf(value.type);
+    const canBeSlice = value.type.isAny(BasicType.null_)
+        || (kind == TypeTable.Kind.enum_
+            && !elaboration.valuesOf(value.type).isBasic);
+    if (canBeSlice && value.type != type
+            && value.type != elaboration.nextOf(type))
+        reading.notImplemented(node, "this value for a static array");
     // `auto`: in a new array of arrays, each inner element can get the value.
     auto element = elaboration.nextOf(type);
     while (isInitial

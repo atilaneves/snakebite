@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.nesting: Origin;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, ModuleIndex, Number, TemplateIndex;
@@ -27,6 +28,9 @@ package struct Instance {
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
+    private Origin _origin;
+    // The first request that it is for, or none.
+    private RequestIndex _request;
     // The first of its slots in `Instances`, and how many it has.
     private uint _firstSlot;
     private uint _numSlots;
@@ -71,8 +75,19 @@ package struct Instances {
         _index = HashIndex!RequestIndex(numExpected);
     }
 
-    package Instance instance(in InstanceIndex index) const @nogc {
+    // The instance stays where it is only until a new one comes.
+    package ref const(Instance) instance(in InstanceIndex index) const @nogc
+        return
+    {
         return _items[index];
+    }
+
+    package Origin originOf(in InstanceIndex index) const @nogc {
+        return _items[index]._origin;
+    }
+
+    package void setOrigin(in InstanceIndex index, in Origin origin) @nogc {
+        _items[index]._origin = origin;
     }
 
     // The instance that is `depth` instances out of `instance`.
@@ -85,7 +100,12 @@ package struct Instances {
     }
 
     // Adds `instance` with `numSlots` slots, which have no meaning.
-    package InstanceIndex addInstance(Instance instance, in uint numSlots) {
+    package InstanceIndex addInstance(
+        Instance instance,
+        in uint numSlots,
+        in Origin origin,
+    ) {
+        instance._origin = origin;
         instance._firstSlot = _slots.length;
         instance._numSlots = numSlots;
         const index = _items.put(instance);
@@ -184,6 +204,17 @@ package struct Instances {
         @nogc
     {
         _requests[index]._instance = instance;
+        if (_items[instance]._request.isNone)
+            _items[instance]._request = index;
+    }
+
+    // The arguments in the source that made the instance. D keeps those of the
+    // first request.
+    package const(Meaning)[] givenTo(in InstanceIndex index) const @nogc
+        return
+    {
+        const request = _items[index]._request;
+        return request.isNone ? null : argumentsOf(request);
     }
 
     // The instance that the request is for, or none when the template is not

@@ -4,6 +4,7 @@ module snakebite.frontends.rules.checking;
 private:
 
 
+import snakebite.frontends.rules.compiletime: fieldAlone;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.nocode: NoCode;
@@ -97,7 +98,7 @@ package Meaning convertedMeaning(Lookup)(
     if (meaning.isRuntime || meaning.isFunction)
         stopAtRuntime(scope_, node);
     if (!meaning.isValue)
-        return Meaning.invalid;
+        return noValue(elaboration, scope_, meaning, node);
     if (elaboration.valueOf(meaning).type == type)
         return meaning;
     if (type.isAny(BasicType.void_))
@@ -119,6 +120,25 @@ package Meaning convertedMeaning(Lookup)(
             "a conversion of a value to this type at compile time",
         );
     return ofValue(elaboration, value);
+}
+
+
+// The value of the expression at `node`, which means `meaning`: a function with
+// no `()` gives one, and everything else that is no value gives none.
+package Meaning noValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.calls: isFunctionTemplate;
+    import snakebite.frontends.rules.compiletime: valueOfFunction;
+
+    const isFunction = meaning.isFunction
+        || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
+    if (isFunction)
+        scope_.notImplemented(node, valueOfFunction);
+    return Meaning.invalid;
 }
 
 
@@ -239,6 +259,42 @@ package Meaning readMeaning(Lookup)(
 }
 
 
+// Stops when the expression at `node` is a template, a module or a package that
+// stands alone, after it made the program not valid. For D it is an expression
+// of the type `void`. The caller read it in one of the places that take one:
+// see also `stopAtTemplateIn`.
+package void stopAtTemplate(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid && reading.elaboration.loneTemplate == node)
+        reading.notImplemented(
+            node,
+            "a template or a module in the place of a value",
+        );
+}
+
+
+// As `stopAtTemplate`, for the operands of the `&&`, `||` or `?:` at `node`
+// that can have the type `void`.
+package void stopAtTemplateIn(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid)
+        stopAtOperandOf(reading, node);
+}
+
+
+// As `stopAtTemplateIn`, in a program that is not valid.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private void stopAtOperandOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.syntax.representation:
+        ConditionalParts, OperandParts;
+
+    if (reading.node(node).kind != Node.Kind.conditional)
+        return stopAtTemplate(reading, reading.parts!OperandParts(node).right);
+    const parts = reading.parts!ConditionalParts(node);
+    stopAtTemplate(reading, parts.first);
+    stopAtTemplate(reading, parts.second);
+}
+
+
 // What the rules for expressions know of `meaning`, which is what `node`
 // means. It has no value when the meaning is not one.
 package Value knownValue(Lookup)(
@@ -253,8 +309,14 @@ package Value knownValue(Lookup)(
         scope_.notImplemented(node, "a sequence in an expression");
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
         stopAtRuntime(scope_, node);
-    if (!meaning.isValue)
+    if (meaning.isField)
+        scope_.notImplemented(node, fieldAlone);
+    if (!meaning.isValue) {
+        noValue(elaboration, scope_, meaning, node);
+        if (meaning.isValid && !meaning.isType)
+            elaboration.loneTemplate = node;
         return Value.init;
+    }
     const value = elaboration.valueOf(meaning);
     if (value.type.isBasic && value.type.basic.isOfFunctions) {
         // `auto`: it gets the qualifiers.

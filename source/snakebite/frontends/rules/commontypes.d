@@ -1,0 +1,401 @@
+module snakebite.frontends.rules.commontypes;
+
+
+private:
+
+
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.typeconversions:
+    conversionOf, isArithmetic, Match;
+import snakebite.frontends.rules.typetable: combined, isAggregate, Type,
+    TypeTable;
+import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+import std.typecons: Nullable;
+
+
+// One arm of a `?:`. The type changes while the rules look for a common one.
+private struct Arm {
+    private Type _type;
+    // Whether D sees the arm as `null`, of whatever type.
+    private bool _isNull;
+}
+
+
+// The type that D gives the `?:` at `node` with the arms `first` and `second`,
+// or null when it has none for them.
+package Nullable!Type commonTypeOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Value first,
+    in Value second,
+) {
+    const left = first.type;
+    const right = second.type;
+    if (left == right || right.isAny(BasicType.noreturn_))
+        return left.found;
+    if (left.isAny(BasicType.noreturn_))
+        return right.found;
+    if (left.isAny(BasicType.void_) || right.isAny(BasicType.void_))
+        return Type(BasicType.void_).found;
+    if (first.isText || second.isText || first.isNew || second.isNew)
+        scope_.notImplemented(
+            node,
+            "a `?:` of a literal and a value of another type",
+        );
+    // The initial value of a static array is a literal too.
+    const isStatic = elaboration.kindOf(left) == TypeTable.Kind.staticArray
+        && elaboration.kindOf(right) == TypeTable.Kind.staticArray;
+    if (isStatic && (first.isConstant || second.isConstant))
+        scope_.notImplemented(
+            node,
+            "a `?:` of two static arrays with different types",
+        );
+    return merged(
+        elaboration,
+        scope_,
+        node,
+        Arm(left, isNull(elaboration, first)),
+        Arm(right, isNull(elaboration, second)),
+    );
+}
+
+
+// `type` as the answer of a search. `nullable` would keep the `const`.
+private Nullable!Type found(in Type type) @safe @nogc nothrow pure {
+    return Nullable!Type(type);
+}
+
+
+private bool isNull(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Value value,
+) {
+    final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
+        case pointer, dynamicArray, associativeArray:
+            return value.isConstant;
+        case basic:
+            return value.type.isAny(BasicType.null_);
+        case staticArray, enum_, struct_, union_, functionLiteral, placeholder:
+            return false;
+    }
+}
+
+
+private Nullable!Type merged(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    Arm first,
+    Arm second,
+) {
+    const isSameEnum = first._type.unqualified == second._type.unqualified
+        && elaboration.kindOf(first._type) == TypeTable.Kind.enum_;
+    if (isSameEnum)
+        return elaboration.qualified(
+            first._type.unqualified,
+            mergedQualifiers(first._type, second._type),
+        ).found;
+
+    // The type of the first arm, when the two arms become the same in the
+    // course of the search.
+    // `auto`: a change of the arm changes it.
+    auto own = elaboration.valuesOf(first._type);
+    first._type = own;
+    second._type = elaboration.valuesOf(second._type);
+    // Each change gives both arms the same qualifiers, or ends the search.
+    while (true) {
+        const left = first._type;
+        const right = second._type;
+        if (left.isBasic && right.isBasic && left.basic.isArithmetic
+                && right.basic.isArithmetic)
+            return commonTypeOfNumbers(elaboration, left, right);
+        if (left == right)
+            return own.found;
+
+        const leftKind = elaboration.kindOf(left);
+        const rightKind = elaboration.kindOf(right);
+        if (leftKind == TypeTable.Kind.functionLiteral
+                || rightKind == TypeTable.Kind.functionLiteral)
+            scope_.notImplemented(node, "a `?:` with a function as an arm");
+        demandAliases(elaboration, left);
+        demandAliases(elaboration, right);
+        if (left.isAny(BasicType.null_) || right.isAny(BasicType.null_))
+            return ofNull(elaboration, left, right);
+        const arePointers = leftKind == TypeTable.Kind.pointer
+            && rightKind == TypeTable.Kind.pointer;
+        if (arePointers) {
+            const common = ofPointers(elaboration, own, left, right);
+            if (!common.isNull)
+                return common;
+            const isLast = elaboration.nextOf(left).qualifiers
+                == elaboration.nextOf(right).qualifiers;
+            if (isLast)
+                return Nullable!Type.init;
+        } else {
+            const common = ofArrays(elaboration, first, second);
+            if (!common.isNull)
+                return common;
+        }
+
+        if (leftKind.isAggregate && left.unqualified == right.unqualified) {
+            if (!canMerge(left, right))
+                return Nullable!Type.init;
+            const both = mergedQualifiers(left, right);
+            return elaboration.qualified(left.unqualified, both).found;
+        }
+        const haveNext = leftKind.isReference && rightKind.isReference
+            && elaboration.nextOf(left).qualifiers
+                != elaboration.nextOf(right).qualifiers;
+        if (!haveNext)
+            return ofLast(elaboration, first, second);
+        const qualifiers = sharedQualifiers(elaboration, first, second);
+        if (qualifiers.isNull)
+            return Nullable!Type.init;
+        first._type = withNext(elaboration, left, qualifiers.get);
+        second._type = withNext(elaboration, right, qualifiers.get);
+        own = first._type;
+    }
+}
+
+
+// The type of a `?:` with arms of these types, which are numbers, characters or
+// `bool`s, or null when D has none.
+package Nullable!Type commonTypeOfNumbers(
+    ref TypeTable types,
+    in Type left,
+    in Type right,
+) @safe nothrow pure {
+    return left == right
+        ? left.found
+        : commonTypeOfTwoNumbers(types, left, right);
+}
+
+
+// As `commonTypeOfNumbers`, for two types that are not the same.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private Nullable!Type commonTypeOfTwoNumbers(
+    ref TypeTable types,
+    in Type left,
+    in Type right,
+) @safe nothrow pure {
+    import snakebite.frontends.rules.types:
+        commonTypeOfArms, isCharacter, promoted;
+
+    const areCharacters = left.basic.isCharacter && right.basic.isCharacter;
+    if (areCharacters && left.basic == right.basic) {
+        if (!canMerge(left, right))
+            return Nullable!Type.init;
+        return types.qualified(
+            left.unqualified,
+            mergedQualifiers(left, right),
+        ).found;
+    }
+    if (left.basic != right.basic)
+        return Type(commonTypeOfArms(left.basic, right.basic)).found;
+    // D promotes two small integers with different qualifiers.
+    const isBool = left.basic == BasicType.bool_;
+    return Type(isBool ? left.basic : left.basic.promoted).found;
+}
+
+
+// Stops when `type` is a struct that can have an `alias this`, through which D
+// looks for a common type too.
+private void demandAliases(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: demandFields;
+
+    if (elaboration.kindOf(type).isAggregate)
+        demandFields(elaboration, type);
+}
+
+
+// The common type when one of the types is the one of `null`.
+private Nullable!Type ofNull(ref TypeTable types, in Type left, in Type right)
+    @safe nothrow pure
+{
+    if (left.isAny(BasicType.null_) && right.isAny(BasicType.null_))
+        return types.qualified(
+            left.unqualified,
+            mergedQualifiers(left, right),
+        ).found;
+    const other = left.isAny(BasicType.null_) ? right : left;
+    final switch (types.kindOf(other)) with (TypeTable.Kind) {
+        case pointer, dynamicArray, associativeArray:
+            return other.found;
+        case basic, staticArray, enum_, struct_, union_, functionLiteral,
+                placeholder:
+            return Nullable!Type.init;
+    }
+}
+
+
+// The common type of two pointers. It is null when there is none, or when the
+// rules for the qualifiers of what they point to can give one.
+private Nullable!Type ofPointers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type own,
+    in Type left,
+    in Type right,
+) {
+    const next = elaboration.nextOf(left);
+    const other = elaboration.nextOf(right);
+    if (next == other)
+        return own.found;
+    if (next.isAny(BasicType.void_))
+        return left.found;
+    if (other.isAny(BasicType.void_))
+        return right.found;
+    const converted = ofConversion(elaboration, left, right);
+    if (!converted.isNull || next.qualifiers != other.qualifiers)
+        return converted;
+    return ofConversion(
+        elaboration,
+        elaboration
+            .pointerTo(elaboration.qualified(next, Qualifiers.const_)),
+        elaboration
+            .pointerTo(elaboration.qualified(other, Qualifiers.const_)),
+    );
+}
+
+
+// The one of the two types that D converts the other one to, or null.
+private Nullable!Type ofConversion(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type left,
+    in Type right,
+) {
+    if (conversionOf(elaboration, left, right) != Match.none)
+        return right.found;
+    return conversionOf(elaboration, right, left) != Match.none
+        ? left.found
+        : Nullable!Type.init;
+}
+
+
+// The common type when one of the arms is an array or a slice that converts to
+// the type of the other one, or null.
+private Nullable!Type ofArrays(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Arm first,
+    in Arm second,
+) {
+    const isLeftArray = elaboration.kindOf(first._type).isArray;
+    const isRightArray = elaboration.kindOf(second._type).isArray;
+    if (isLeftArray && conversionOf(elaboration, first._type, second._type)
+            != Match.none)
+        return second._type.found;
+    if (isRightArray && conversionOf(elaboration, second._type, first._type)
+            != Match.none)
+        return first._type.found;
+    return Nullable!Type.init;
+}
+
+
+// The common type when no qualifier is between the two types.
+private Nullable!Type ofLast(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Arm first,
+    in Arm second,
+) {
+    // `null` converts to the same type with any qualifiers.
+    const isAlike = elaboration.qualified(first._type, Qualifiers.immutable_)
+        == elaboration.qualified(second._type, Qualifiers.immutable_);
+    if (isAlike && first._isNull)
+        return second._type.found;
+    if (isAlike && second._isNull)
+        return first._type.found;
+    const areStatic =
+        elaboration.kindOf(first._type) == TypeTable.Kind.staticArray
+        && elaboration.kindOf(second._type) == TypeTable.Kind.staticArray;
+    if (!areStatic)
+        return Nullable!Type.init;
+    const slice = elaboration.arrayOf(elaboration.nextOf(first._type));
+    if (conversionOf(elaboration, second._type, slice) != Match.none)
+        return slice.found;
+    const other = elaboration.arrayOf(elaboration.nextOf(second._type));
+    return conversionOf(elaboration, first._type, other) != Match.none
+        ? other.found
+        : Nullable!Type.init;
+}
+
+
+private bool isArray(in TypeTable.Kind kind) @safe @nogc nothrow pure {
+    return kind == TypeTable.Kind.dynamicArray
+        || kind == TypeTable.Kind.staticArray;
+}
+
+
+private bool isReference(in TypeTable.Kind kind) @safe @nogc nothrow pure {
+    return kind == TypeTable.Kind.pointer || kind.isArray;
+}
+
+
+// The qualifiers that what both arms refer to gets, or null when D has none.
+private Nullable!Qualifiers sharedQualifiers(
+    ref TypeTable types,
+    in Arm first,
+    in Arm second,
+) @safe nothrow pure {
+    const left = types.nextOf(first._type);
+    const right = types.nextOf(second._type);
+    // Nothing is behind a `null`.
+    if (first._isNull != second._isNull)
+        return Nullable!Qualifiers(
+            first._isNull ? right.qualifiers : left.qualifiers,
+        );
+    return canMerge(left, right)
+        ? Nullable!Qualifiers(mergedQualifiers(left, right))
+        : Nullable!Qualifiers.init;
+}
+
+
+// The pointer or the slice `type` when what it refers to has `qualifiers` and
+// none of its own.
+private Type withNext(
+    ref TypeTable types,
+    in Type type,
+    in Qualifiers qualifiers,
+) @safe nothrow pure {
+    const next =
+        types.qualified(types.nextOf(type).unqualified, qualifiers);
+    return types.kindOf(type) == TypeTable.Kind.pointer
+        ? types.pointerTo(next)
+        : types.arrayOf(next);
+}
+
+
+// Whether D has a common type for two types that differ in their qualifiers:
+// not when only one of them is `shared` and none is `immutable`.
+private bool canMerge(in Type left, in Type right) @safe @nogc nothrow pure {
+    const either = left.qualifiers | right.qualifiers;
+    return (either & Qualifiers.immutable_) != 0
+        || (left.qualifiers & Qualifiers.shared_)
+            == (right.qualifiers & Qualifiers.shared_);
+}
+
+
+// The qualifiers of the common type of two types that differ in no other
+// thing.
+private Qualifiers mergedQualifiers(in Type left, in Type right)
+    @safe @nogc nothrow pure
+{
+    with (Qualifiers) {
+        if (left.qualifiers == right.qualifiers)
+            return left.qualifiers;
+        const isShared = ((left.qualifiers | right.qualifiers) & shared_) != 0;
+        static bool isPlain(in Qualifiers qualifiers) {
+            const rest = qualifiers & ~shared_;
+            return rest == none || rest == const_;
+        }
+        const areOther =
+            !isPlain(left.qualifiers) && !isPlain(right.qualifiers);
+        const result = areOther ? const_ | inout_ : const_;
+        return cast(Qualifiers) (isShared ? result | shared_ : result);
+    }
+}

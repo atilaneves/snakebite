@@ -86,8 +86,8 @@ private Owner storeField(Reading)(
     in NodeIndex argument,
     in size_t place,
 ) {
-    import snakebite.frontends.rules.aggregates: FieldIndex;
     import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.meanings: FieldIndex;
     import snakebite.frontends.rules.reading: placeAt;
 
     const field = reading.elaboration.field(FieldIndex(index));

@@ -47,6 +47,18 @@ package(snakebite) struct Source {
 
         .notImplemented(construct, text(fileName, "(", lineOf(position), ")"));
     }
+
+    // Ends the process with the error `message` in the program, which is at
+    // `position`. It is for an error after which dmd does not go on.
+    package(snakebite.frontends) noreturn refuse(
+        in uint position,
+        in char[] message,
+    ) const @safe {
+        import std.conv: text;
+
+        const place = text(fileName, "(", lineOf(position), ")");
+        endWith(text("snakebite: ", place, ": ", message));
+    }
 }
 
 
