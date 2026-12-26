@@ -272,6 +272,7 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
                 holdRequest(*reading.elaboration, reading.source, node),
                 node,
             );
+        checkMixed(reading, node, callee.meaning);
         if (reading.source.childrenAfter(node, template_).empty)
             checkDefaults(reading, node, callee.meaning);
         // Such a function takes no arguments of a template.
@@ -297,6 +298,27 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (entity.isValue)
         reading.notImplemented(node, "a call of a value");
     return ofThis(reading, entity.meaning, node);
+}
+
+
+// Stops when `callee`, which has arguments of a template at `node`, stands for
+// functions and for other templates. dmd can then take the arguments before it
+// looks at the call, and no function gets it.
+private void checkMixed(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning callee,
+) {
+    import snakebite.frontends.rules.plainfunctions: isMixed;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (callee.isSymbol
+            && isMixed(*elaboration, elaboration.symbolOf(callee)))
+        reading.notImplemented(
+            node,
+            "a function that shares its name with another template",
+        );
 }
 
 

@@ -120,6 +120,11 @@ private const(char)[] mangledFunction(Lookup)(
         return null;
     const index = function_.function_;
     const instance = elaboration.functionAt(index).instance;
+    if (needsCall(elaboration, instance))
+        scope_.notImplemented(
+            node,
+            "the symbol of a template that only a call makes a function of",
+        );
     if (isInferred(elaboration, index)) {
         if (!readNow(elaboration, index))
             return null;
@@ -129,6 +134,30 @@ private const(char)[] mangledFunction(Lookup)(
             "the symbol of a function in an instance of a template",
         );
     return symbolOf(elaboration, elaboration.functionAt(index));
+}
+
+
+// Whether dmd can make no function of the function template of `instance`
+// before a call: the arguments of the call can add to those of the template, or
+// choose another template (`needsTypeInference` in `expressionsem.d`). The
+// symbol is then that of the template with its arguments.
+private bool needsCall(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import std.algorithm.searching: any;
+
+    const template_ = &elaboration.templateOf(instance);
+    if (template_.form != Template.Form.functionTemplate)
+        return false;
+    const scope_ = elaboration.scopeOf(instance);
+    const made = elaboration.instance(instance);
+    const set = elaboration.symbolOf(made.symbol);
+    const isOnly = set.template_ == made.template_
+        && (set.isAlone || template_.nextOverload.isNone);
+    return !isOnly || template_.isVariadic || scope_
+        .calledWith(made.template_)
+        .any!(node => scope_.node(node).passedAs.isAuto);
 }
 
 
@@ -280,16 +309,15 @@ private struct Mangler(Lookup) {
     }
 
     // Stops when `meaning`, the argument for the `alias` parameter at `node`,
-    // is a declaration that is also its default argument. `a!S` and `a!()` are
-    // then one instance. For its symbol, dmd takes the type `S` or the
-    // declaration `S`, as the first of them that it reads says.
+    // is also its default argument. `a!b` and `a!()` are then one instance. For
+    // its symbol, dmd takes the type or the value of `b`, or the declaration
+    // `b`, as the first of them that it reads says.
     private void checkDefault(
         in Scope scope_,
         in NodeIndex node,
         in Meaning meaning,
     ) {
         import snakebite.frontends.rules.arguments: defaultMeaning;
-        import snakebite.frontends.rules.typetable: isDeclaredByName;
         import snakebite.frontends.syntax.representation:
             ParameterUse, TemplateParameterParts;
 
@@ -297,13 +325,7 @@ private struct Mangler(Lookup) {
         if (scope_.node(node).parameterUse.kind != ParameterUse.Kind.alias_
                 || scope_.isAbsent(default_))
             return;
-        const isEnumMember = meaning.isValue && _elaboration
-            .kindOf(_elaboration.valueOf(meaning).type)
-                == TypeTable.Kind.enum_;
-        const isDeclared = isEnumMember || (meaning.isType
-            && _elaboration.kindOf(meaning.type).isDeclaredByName);
-        if (isDeclared
-                && defaultMeaning(*_elaboration, scope_, node) == meaning)
+        if (defaultMeaning(*_elaboration, scope_, node) == meaning)
             scope_.notImplemented(
                 default_,
                 "the symbol of a template with this default argument",

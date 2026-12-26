@@ -399,6 +399,9 @@ private void returnPlace(Reading)(
         return;
     if (value.isAddressUnknown)
         reading.notImplemented(node, "a `ref` to this expression");
+    // dmd converts the value first, and the result can have another address.
+    if (value.type != reading.findings.returnType.get)
+        reading.notImplemented(node, "a `ref` to a value of another type");
     if (!value.hasAddress || value.owner == Owner.function_) {
         reading.invalid;
         return;
@@ -410,8 +413,6 @@ private void returnPlace(Reading)(
         );
     if (value.owner == Owner.caller && !givesEachPlace(reading))
         reading.findings.safe = Finding.unknown;
-    if (value.type != reading.findings.returnType.get)
-        reading.notImplemented(node, "a `ref` to a value of another type");
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
