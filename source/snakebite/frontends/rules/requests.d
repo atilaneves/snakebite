@@ -520,6 +520,11 @@ private Meaning newMeaning(Lookup)(
         return Meaning.invalid;
     }
 
+    const numInChain = numAround(elaboration, scope_.instance) + 1;
+    // dmd refuses it, but it starts some chains again.
+    if (numInChain > maxNested)
+        scope_.notImplemented(node, "so many instances that ask for each other");
+    elaboration.putInChain(chosen, numInChain);
     const refs = refsOf(elaboration, chosen, arguments);
     const same = sameInstance(elaboration, symbol, request, chosen, refs);
     elaboration.answer(request, same);
@@ -533,6 +538,22 @@ private Meaning newMeaning(Lookup)(
     const result = resultOf(elaboration, chosen, refs);
     elaboration.finish(chosen, result);
     return result;
+}
+
+
+// The length of the chain of instances up to the one of a template that
+// `instance` is in, or 0.
+private uint numAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    InstanceIndex instance,
+) {
+    while (!instance.isNone) {
+        const around = elaboration.instance(instance);
+        if (around.numInChain != 0)
+            return around.numInChain;
+        instance = around.outer;
+    }
+    return 0;
 }
 
 

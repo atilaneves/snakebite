@@ -27,6 +27,9 @@ package struct Instance {
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
+    // How many instances of templates are in the chain in which each one asked
+    // for the next one, up to this one. 0 when this is no such instance.
+    package uint numInChain;
     // The first of its slots in `Instances`, and how many it has.
     private uint _firstSlot;
     private uint _numSlots;
@@ -95,6 +98,10 @@ package struct Instances {
         const index = _items.put(instance);
         addSlots(numSlots);
         return index;
+    }
+
+    package void putInChain(in InstanceIndex index, in uint numInChain) @nogc {
+        _items[index].numInChain = numInChain;
     }
 
     private void addSlots(in uint numSlots) {

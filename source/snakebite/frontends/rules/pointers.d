@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.expressions: castTo;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators:
@@ -144,6 +145,10 @@ private Value difference(Reading)(
     if (operands.left.type.unqualified != operands.right.type.unqualified
             || operands.areConstant)
         reading.notImplemented(node, "a difference of these pointers");
+    reading.addComparison(
+        node,
+        canPointToText(*reading.elaboration, operands.left.type),
+    );
     writeArithmetic(
         reading,
         Operator.subtract,
@@ -236,6 +241,18 @@ package void stopWithoutTruth(Reading)(
         || kind == TypeTable.Kind.dynamicArray;
     if (!hasTruth)
         reading.notImplemented(node, "a condition of this type");
+}
+
+
+// Whether a pointer of `type` can have the address of a text with no cast.
+package bool canPointToText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.strings: isCharacter;
+
+    const target = elaboration.nextOf(type);
+    return target.isAny(BasicType.void_) || target.isCharacter;
 }
 
 

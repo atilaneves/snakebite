@@ -411,6 +411,16 @@ private Nullable!Match matchedCall(Lookup)(
                 return Nullable!Match.init;
             if (number >= numCalled) {
                 if (scope_.isAbsent(parts.default_)) {
+                    // `T[] a...` can get no argument.
+                    const takesRest = template_.extraArguments
+                            == Template.ExtraArguments.typed
+                        && numDone == template_.numCalledWith;
+                    if (takesRest)
+                        scope_.notImplemented(
+                            node,
+                            "a call of a variadic function with nothing for "
+                                ~ "the last parameter",
+                        );
                     stopAtSequence(elaboration, scope_, index);
                     return Match.none.nullable;
                 }

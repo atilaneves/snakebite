@@ -43,6 +43,10 @@ package Value comparisonOfOthers(Reading)(
     const same = sameTypes(reading, node, operands, isIdentity);
     if (reading.isInvalid)
         return Value.init;
+    const isKnown = same.left.isConstant || same.right.isConstant;
+    const type = same.left.type;
+    if (!isKnown && comparesAddresses(*reading.elaboration, type, isIdentity))
+        reading.addComparison(node, /*isOfText*/ true);
     // dmd reads the value of an empty struct only for an operand with an
     // effect.
     const isTrivial = !canAssign(reading, node);
@@ -52,6 +56,21 @@ package Value comparisonOfOthers(Reading)(
     if (operator == Operator.notEqual || operator == Operator.notIdentical)
         reading.reduceToNot(place, bool.sizeof);
     return Value.ofPlace(place, BasicType.bool_);
+}
+
+
+// Whether a comparison of two values of `type`, with `is` or `==`, can compare
+// addresses. A `==` of arrays compares only the elements.
+private bool comparesAddresses(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in bool isIdentity,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+
+    const isWhole = isIdentity || elaboration.kindOf(type).isAggregate;
+    const compared = isWhole ? type : elaboration.nextOf(type);
+    return hasPointers(elaboration, compared);
 }
 
 

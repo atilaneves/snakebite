@@ -226,6 +226,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package(snakebite.frontends) bool hasEndlessTemplate;
     // The address of the stack where the compile started.
     private size_t _stackStart;
+    // An expression of `addComparison`.
+    private static struct Comparison {
+        private Scope scope_;
+        private NodeIndex node;
+    }
+    private Nullable!Comparison _comparison;
+    // As `_comparison`, where the types do not permit a text.
+    private Nullable!Comparison _otherComparison;
+    // Whether a cast can give the address of a text another type.
+    package bool hasCastOfText;
 
     // What the names of one module mean.
     private static struct Names {
@@ -351,6 +361,40 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in imported!"snakebite.frontends.syntax.numbers".TextIndex text,
     ) {
         return _lookup.textAddress(text, textAt(text));
+    }
+
+    // The address of the text at `text` where code has it as a pointer. dmd
+    // keeps those apart from the ones of slices and of static data.
+    package auto addressOfPointedText(
+        in imported!"snakebite.frontends.syntax.numbers".TextIndex text,
+    ) {
+        return _lookup.pointedTextAddress(text, textAt(text));
+    }
+
+    // The code of the expression at `node` can show how two addresses compare.
+    // `isOfText` says whether the types permit that they are of texts.
+    package void addComparison(
+        in Scope scope_,
+        in NodeIndex node,
+        in bool isOfText,
+    ) @safe @nogc nothrow pure {
+        // `auto`: it gets the first one.
+        auto comparison = isOfText ? &_comparison : &_otherComparison;
+        if (comparison.isNull)
+            *comparison = Comparison(scope_, node);
+    }
+
+    // Stops at an expression that can show how the addresses of two texts
+    // compare, if there is one.
+    package(snakebite.frontends) void stopAtComparison(in string construct) {
+        const comparison = _comparison.isNull && hasCastOfText
+            ? _otherComparison
+            : _comparison;
+        if (!comparison.isNull)
+            comparison.get.scope_.notImplemented(
+                comparison.get.node,
+                construct,
+            );
     }
 
     // The address of a copy of `text` that no other use of it has.
@@ -545,6 +589,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         @safe nothrow pure
     {
         return _instances.addInstance(instance, numSlots);
+    }
+
+    // Says how long the chain of instances up to `index` is.
+    package void putInChain(in InstanceIndex index, in uint numInChain)
+        @safe @nogc nothrow pure
+    {
+        _instances.putInChain(index, numInChain);
     }
 
     package void extend(in InstanceIndex index, in uint numSlots)
