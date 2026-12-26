@@ -119,7 +119,7 @@ private Value compilingFlag(Reading)(ref Reading reading) {
     if (Reading.hasCode && reading.function_.isNone)
         return reading.invalid;
     const place = reading.temporary(BasicType.bool_);
-    reading.loadWord(place, /*word*/ 0);
+    reading.store(Value.ofConstant(false, BasicType.bool_), place);
     return Value.ofPlace(place, BasicType.bool_);
 }
 
