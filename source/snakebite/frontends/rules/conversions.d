@@ -98,24 +98,44 @@ private bool isEnumOfIntegers(in Type type) @safe @nogc nothrow pure {
 }
 
 
-// The enum that D converts `value` to after a cast to the integer type `type`.
-package EnumTarget enumTargetAfterCast(in Value value, in BasicType type)
+// The enum that D converts the integer `value` to after a cast to `type`: see
+// `castTo` in `dcast.d` of dmd.
+package EnumTarget enumTargetAfterCast(in Value value, in Type type)
     @safe @nogc nothrow pure
 {
-    const own = value.type;
-    // dmd then changes the type of the expression and makes no cast.
-    if (own.isEnumOfIntegers && own.plain == Type(type))
+    if (value.type == type)
         return value.conversions.enum_;
     const target = enumTargetOf(value);
     if (target.isNone)
         return target;
-    // dmd replaces a cast of a constant that is itself a cast, and then the
-    // enum is lost: that depends on what it has looked for before.
-    const isInner = value.isConstant && own.isBasic;
-    return target.with_(min(
-        target.match,
-        isInner ? EnumTarget.Match.undecided : EnumTarget.Match.converts,
-    ));
+    with (EnumTarget.Match) {
+        // D casts each arm of a `?:` alone. Only the arm that it always chooses
+        // is known here.
+        if (value.isChoice)
+            return target.with_(
+                target.isFolded && !isCopied(target.type, type)
+                    ? converts
+                    : undecided
+            );
+        if (isCopied(value.type, type))
+            return value.conversions.enum_;
+        // dmd replaces a cast of a constant that is itself a cast, and then the
+        // enum is lost: that depends on what it has looked for before.
+        const isInner = value.isConstant && value.type.isBasic;
+        return target.with_(
+            min(target.match, isInner ? undecided : converts),
+        );
+    }
+}
+
+
+// Whether dmd makes no cast of an integer of the type `from` to the type `to`,
+// but changes the type of the expression.
+private bool isCopied(in Type from, in Type to) @safe @nogc nothrow pure {
+    return from.plain == to.plain
+        || to == from.withQualifiers(
+            cast(Qualifiers) (from.qualifiers | Qualifiers.const_),
+        );
 }
 
 
@@ -128,7 +148,7 @@ package EnumTarget enumTargetOfOperand(
 ) @safe @nogc nothrow pure {
     return isKept
         ? enumTargetOf(value).withoutFolded
-        : enumTargetAfterCast(value, type).withoutFolded;
+        : enumTargetAfterCast(value, Type(type)).withoutFolded;
 }
 
 
@@ -181,7 +201,7 @@ package Conversions conversionsAfterCast(in Value value, in Value result)
     @safe @nogc nothrow pure
 {
     const before = conversionsOf(value);
-    const enum_ = enumTargetAfterCast(value, result.basic);
+    const enum_ = enumTargetAfterCast(value, Type(result.basic));
     const type = targetsOfType(result.basic);
     if (!value.isChoice) {
         Conversions after;
