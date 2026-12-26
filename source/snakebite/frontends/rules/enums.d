@@ -68,7 +68,8 @@ private Nullable!Type baseOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime:
+        checkCallable, meaningOf, typeAt;
 
     const typeNode = scope_.parts!EnumTypeParts(node).type;
     const members = scope_.childrenAfter(node, typeNode);
@@ -87,6 +88,7 @@ private Nullable!Type baseOf(Lookup)(
         return Type(BasicType.int_).nullable;
     checkNames(elaboration, scope_, members, first.value);
     const value = meaningOf(elaboration, scope_, first.value);
+    checkCallable(scope_, value, first.value);
     return value.isValue
         ? elaboration.valueOf(value).type.nullable
         : Nullable!Type.init;
@@ -308,7 +310,7 @@ private Nullable!ulong givenValue(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.compiletime: checkCallable, meaningOf;
     import snakebite.frontends.rules.elaboration: With;
 
     const inside = With(
@@ -317,10 +319,12 @@ private Nullable!ulong givenValue(Lookup)(
         enumValue: With.Text(scope_.module_, node, scope_.after(node)).nullable,
     );
     const inBody = elaboration.startWith(inside);
+    const meaning = meaningOf(elaboration, scope_, node);
+    checkCallable(scope_, meaning, node);
     const value = convertedMeaning(
         elaboration,
         scope_,
-        meaningOf(elaboration, scope_, node),
+        meaning,
         elaboration.nextOf(enum_),
         node,
     );

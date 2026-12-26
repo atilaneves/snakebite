@@ -140,7 +140,7 @@ package Meaning convertedMeaningAt(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.compiletime: checkCallable, oneMeaningOf;
     import snakebite.frontends.rules.expressions: converted;
 
     const item = scope_.node(node);
@@ -150,6 +150,7 @@ package Meaning convertedMeaningAt(Lookup)(
         && !type.isAny(BasicType.void_);
     if (!isWritten) {
         const meaning = oneMeaningOf(elaboration, scope_, node);
+        checkCallable(scope_, meaning, node);
         return convertedMeaning(elaboration, scope_, meaning, type, node);
     }
     // `auto`: the rules change it.
