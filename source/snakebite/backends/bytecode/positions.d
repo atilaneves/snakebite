@@ -96,6 +96,12 @@ package struct Positions {
         return cast(uint) (_variables.length - 1);
     }
 
+    // Whether a call that runs, or that ended, gave a variable a position.
+    pragma(inline, true)
+    package bool hasSaved() const @safe @nogc nothrow pure {
+        return _numSaved != 0;
+    }
+
     // The call of `frame` runs, and each call after it has ended: their
     // variables get back the positions that they had.
     pragma(inline, true)

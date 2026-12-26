@@ -93,6 +93,12 @@ package struct Homes {
         _hasSharedElements = false;
     }
 
+    // Whether a call that runs, or that ended, has a home.
+    pragma(inline, true)
+    package bool hasHomes() const @safe @nogc nothrow pure {
+        return _numHomes != 0;
+    }
+
     // The call of `frame` runs, and each call after it has ended.
     pragma(inline, true)
     package void endAfter(const(ubyte)* frame) @nogc nothrow {

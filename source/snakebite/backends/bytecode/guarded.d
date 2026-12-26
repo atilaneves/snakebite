@@ -209,6 +209,12 @@ package(snakebite) struct GuardedHost {
 
     private Homes _homes;
 
+    // Whether a call that runs, or that ended, has a position or a home.
+    pragma(inline, true)
+    private bool hasPlaces() const {
+        return _positions.hasSaved || _homes.hasHomes;
+    }
+
     // The homes, when the call of `frame` runs and each later one has ended.
     private ref Homes homesIn(const(ubyte)* frame) return {
         _homes.endAfter(frame);
@@ -526,6 +532,8 @@ package(snakebite) struct GuardedFunction {
     private bool _takesElements;
     // Whether the storage of the arguments of its calls can have one.
     private bool _givesAddresses;
+    // Whether a call of it gives a variable a position or a home.
+    private bool _hasEntry;
 
     // What the host tells of a function.
     package(snakebite) struct Facts {
@@ -571,6 +579,7 @@ package(snakebite) struct GuardedFunction {
         _parameters = _parameters
             .filter!(each => each.isReference || !each.number.isNull)
             .array;
+        _hasEntry = _parameters.length != 0 || _homed.length != 0;
     }
 
     private void addAddressSlots() {
@@ -1033,13 +1042,24 @@ package(snakebite) struct GuardedFunction {
     // Makes `instruction` read the addresses of its operands where its check
     // `check` writes them.
     private void moveAddresses(ref Instruction instruction, ref Check check) {
-        foreach (field; [EnumMembers!Field]) {
+        foreach (i, field; [EnumMembers!Field]) {
             if (!(check.places & 1 << field))
                 continue;
             // `auto`: it gets the other slot.
             auto operand = instruction.operandOf(field);
             check.slots[field] = cast(uint) (*operand).addressSlotOf;
-            *operand = (*operand).withAddressSlot(addressSlotFor(field));
+            // One address can be that of two operands, as in `*p += 1`. The
+            // check then finds it one time.
+            // Not `auto`, which is `const` here: the loop changes it.
+            Field first = field;
+            foreach (earlier; [EnumMembers!Field][0 .. i])
+                if (check.places & 1 << earlier
+                        && check.slots[earlier] == check.slots[field]) {
+                    first = earlier;
+                    check.places &= ~(1 << field);
+                    break;
+                }
+            *operand = (*operand).withAddressSlot(addressSlotFor(first));
         }
     }
 
@@ -1289,21 +1309,27 @@ package(snakebite) struct GuardedFunction {
                     frame,
                 );
                 address = cast(size_t) place;
-                const isInStruct = (*pc).addressKindOf != AddressOf.place;
                 if (place !is null)
-                    _host._homes.addTaken(place, isInStruct);
+                    noteTaken(place, (*pc).addressKindOf);
                 break;
             }
         }
         if (address == 0)
             return Outcome.refused;
-        if ((*pc).addressKindOf == AddressOf.field)
-            _host._fields.add(cast(const(ubyte)*) address);
         // `auto`: it gets the address.
         auto destination = cast(size_t*)
             storageOf(check, Field.destination, pc, frame);
         *destination = address;
         return Outcome.permitted;
+    }
+
+    // The program takes the address `place` of what `kind` says. The address of
+    // a full variable does not pay for this.
+    pragma(inline, false)
+    private void noteTaken(const(ubyte)* place, in AddressOf kind) {
+        _host._homes.addTaken(place, /*isInStruct*/ kind != AddressOf.place);
+        if (kind == AddressOf.field)
+            _host._fields.add(place);
     }
 
     private Outcome outcomeOfResult(
@@ -1422,19 +1448,11 @@ package(snakebite) struct GuardedFunction {
         if (stays)
             run.keepTo(end);
         run.enter(activation);
-        // The new frame can have the address of one that ended.
-        // `auto`: the parameters change it.
-        auto positions = &_host.positionsIn(frame);
-        if (callee._parameters.length != 0)
-            callee.enterParameters(
-                *positions,
-                cast(ubyte*) place + facts.frameOffset,
-            );
-        // `auto`: as above.
-        auto homes = &_host.homesIn(frame);
-        if (callee._homed.length != 0)
-            callee.enterHomes(
-                *homes,
+        // The new frame can have the address of one that ended. Most functions
+        // and most runs have nothing to do here.
+        if (callee._hasEntry || _host.hasPlaces)
+            callee.enterVariables(
+                frame,
                 cast(ubyte*) place + facts.frameOffset,
                 start,
             );
@@ -1448,6 +1466,24 @@ package(snakebite) struct GuardedFunction {
             activation,
             cast(ubyte*) place - scratchSize,
         );
+    }
+
+    // Starts the variables of a new call, of `frame`, that dmd knows by their
+    // names or that have a home. The call of `caller` is the one that makes it,
+    // with its arguments at `window`.
+    pragma(inline, true)
+    private void enterVariables(
+        const(ubyte)* caller,
+        ubyte* frame,
+        const(ubyte)* window,
+    ) {
+        // `auto`: the parameters change it.
+        auto positions = &_host.positionsIn(caller);
+        if (_parameters.length != 0)
+            enterParameters(*positions, frame);
+        // Most runs have no home.
+        if (_homed.length != 0 || _host._homes.hasHomes)
+            enterHomes(_host.homesIn(caller), frame, window);
     }
 
     // The function that `site` calls, for its first call. `windowsEnd` is the
@@ -1485,6 +1521,15 @@ package(snakebite) struct GuardedFunction {
     ) {
         const end = check.guardStart + check.numGuards;
         foreach (ref guard; _guards[check.guardStart .. end]) {
+            // Most guards of a run are of a variable that has a name.
+            if (guard.kind == Guard.Kind.declared) {
+                _host.positionsIn(frame).enter(guard.variable, frame);
+                continue;
+            }
+            if (guard.kind == Guard.Kind.initialised) {
+                _host.positionsIn(frame).setValue(guard.variable);
+                continue;
+            }
             const next = afterGuard(guard, pc, active, frame);
             if (next !is pc)
                 return next;
@@ -1492,7 +1537,8 @@ package(snakebite) struct GuardedFunction {
         return pc;
     }
 
-    // As above, for one guard.
+    // As above, for one guard that is not of a name.
+    pragma(inline, false)
     private const(Instruction)* afterGuard(
         ref const Guard guard,
         const(Instruction)* pc,
@@ -1521,12 +1567,6 @@ package(snakebite) struct GuardedFunction {
                 return isEmpty(guard, frame) ? pc + guard.numInstructions : pc;
             case skipped:
                 return pc + guard.numInstructions;
-            case declared:
-                _host.positionsIn(frame).enter(guard.variable, frame);
-                return pc;
-            case initialised:
-                _host.positionsIn(frame).setValue(guard.variable);
-                return pc;
             case reference: {
                 // The call ends, so nothing else reads the parameter.
                 // `auto`: it gets the variable.
@@ -1567,6 +1607,8 @@ package(snakebite) struct GuardedFunction {
             case hidden:
                 stopSharing("an address in a static array that is copied");
                 return null;
+            case declared, initialised:
+                internalFailure("the guard of a name has no other step");
             case compiling, first, holder:
                 internalFailure("a run has a guard that is not for it");
         }
@@ -1982,6 +2024,7 @@ package(snakebite) struct GuardedFunction {
 
     // Gives the variables of a new call of this function, of `frame`, their
     // homes. `window` is where the call window has what the frame starts with.
+    pragma(inline, false)
     private void enterHomes(
         ref Homes homes,
         ubyte* frame,
@@ -1999,7 +2042,8 @@ package(snakebite) struct GuardedFunction {
             if (variable.isParameter && homes.hasArguments)
                 homes.startParameter(home, window + variable.offset);
         }
-        homes.dropArguments(window);
+        if (_homed.length != 0)
+            homes.dropArguments(window);
     }
 
     private static ulong extended(
