@@ -296,9 +296,42 @@ private struct Mangler(Lookup) {
                     "the symbol of an instance of a specialised template",
                 );
             const slot = MemberSlot(numDone++);
-            argument(scope_, node, _elaboration.meaningIn(scope_, slot));
+            const meaning = _elaboration.meaningIn(scope_, slot);
+            checkDefault(scope_, node, meaning);
+            argument(scope_, node, meaning);
         }
         output.put('Z');
+    }
+
+    // Stops when `meaning`, the argument for the `alias` parameter at `node`,
+    // is a declaration that is also its default argument. `a!S` and `a!()` are
+    // then one instance. For its symbol, dmd takes the type `S` or the
+    // declaration `S`, as the first of them that it reads says.
+    private void checkDefault(
+        in Scope scope_,
+        in NodeIndex node,
+        in Meaning meaning,
+    ) {
+        import snakebite.frontends.rules.arguments: defaultMeaning;
+        import snakebite.frontends.rules.typetable: isDeclaredByName;
+        import snakebite.frontends.syntax.representation:
+            ParameterUse, TemplateParameterParts;
+
+        const default_ = scope_.parts!TemplateParameterParts(node).default_;
+        if (scope_.node(node).parameterUse.kind != ParameterUse.Kind.alias_
+                || scope_.isAbsent(default_))
+            return;
+        const isEnumMember = meaning.isValue && _elaboration
+            .kindOf(_elaboration.valueOf(meaning).type)
+                == TypeTable.Kind.enum_;
+        const isDeclared = isEnumMember || (meaning.isType
+            && _elaboration.kindOf(meaning.type).isDeclaredByName);
+        if (isDeclared
+                && defaultMeaning(*_elaboration, scope_, node) == meaning)
+            scope_.notImplemented(
+                default_,
+                "the symbol of a template with this default argument",
+            );
     }
 
     // The argument `meaning` for the parameter of a template at `node`.

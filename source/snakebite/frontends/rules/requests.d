@@ -523,7 +523,10 @@ private Meaning newMeaning(Lookup)(
     const numInChain = numAround(elaboration, scope_.instance) + 1;
     // dmd refuses it, but it starts some chains again.
     if (numInChain > maxNested)
-        scope_.notImplemented(node, "so many instances that ask for each other");
+        scope_.notImplemented(
+            node,
+            "so many instances that ask for each other",
+        );
     elaboration.putInChain(chosen, numInChain);
     const refs = refsOf(elaboration, chosen, arguments);
     const same = sameInstance(elaboration, symbol, request, chosen, refs);

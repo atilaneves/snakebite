@@ -612,8 +612,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // The code casts a pointer of the type `from`, which can be the one of `null`,
-// to one of the type `to`. After it, the address of a text can have another type
-// and code can read one behind the pointer as a number.
+// to one of the type `to`. After it, the address of a text can have another
+// type, and code can read one behind the pointer as a number.
 private void addPointerCast(Reading)(
     ref Reading reading,
     in Type from,

@@ -286,6 +286,8 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
                 holdRequest(*reading.elaboration, reading.source, node),
                 node,
             );
+        if (reading.source.childrenAfter(node, template_).empty)
+            checkDefaults(reading, node, callee.meaning);
         // Such a function takes no arguments of a template.
         const isPlain = callee.meaning.isSymbol
             && areFunctions(*reading.elaboration, callee.meaning);
@@ -380,6 +382,27 @@ private void checkParts(Reading)(
             node,
             "a call of a function with this parameter or result",
         );
+}
+
+
+// Stops when `callee`, a template with `!()` at `node`, gets all its arguments
+// from its defaults and not from the call. A request does not say that `!()` is
+// there.
+private void checkDefaults(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning callee,
+) {
+    import snakebite.frontends.rules.overloads: hasAllArguments;
+
+    if (!callee.isSymbol)
+        return;
+    const set = reading.elaboration.symbolOf(callee);
+    const scope_ = reading.elaboration.scopeOf(set.module_);
+    const template_ = &scope_.template_(set.template_);
+    if (template_.numParameters != 0 && template_.numCalledWith != 0
+            && hasAllArguments(*reading.elaboration, set, /*numArguments*/ 0))
+        reading.notImplemented(node, "`!()` that takes default arguments");
 }
 
 
