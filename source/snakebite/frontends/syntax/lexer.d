@@ -597,8 +597,9 @@ package struct Lexer {
                 ? digitOf(at(1)) < base
                 : base != Base.binary && at(1) != '.'
                     && classes[at(1)] != Class.letter;
+        // D takes the exponent only after `0x`.
         if (c == 'p' || c == 'P')
-            return base == Base.hexadecimal;
+            return true;
         if (c == 'L')
             return at(1) == 'i';
         return c == 'i' || (base != Base.hexadecimal
@@ -616,9 +617,9 @@ package struct Lexer {
         auto lexer = this;
         while (true) {
             const c = lexer._text[lexer._position];
-            const isEnd = c != '_' && digitOf(c) >= Base.hexadecimal;
-            if (isEnd || lexer.isFloating(base))
-                return c == 'p' || c == 'P' || lexer.isFloating(base);
+            const isFloating = lexer.isFloating(base);
+            if (isFloating || (c != '_' && digitOf(c) >= Base.hexadecimal))
+                return isFloating;
             ++lexer._position;
         }
     }

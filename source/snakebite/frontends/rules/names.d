@@ -209,7 +209,7 @@ private void checkOrder(Lookup)(
                 || elaboration.meaningIn(scope_, name.slot) == Meaning.unset)
             continue;
         const isLater = name.kind == TemplateName.Kind.conditional
-            && isDeclaredAfter(scope_, template_, name, position);
+            && name.isDeclaredAfter(position);
         if (!isLater)
             return;
         isAfter = true;
@@ -219,42 +219,6 @@ private void checkOrder(Lookup)(
             position,
             "a use of a name that a later mixin or `static if` declares",
         );
-}
-
-
-// Whether D can come to a declaration of `name`, which can be a mixin, in the
-// block of the template at `index` after the text at the byte `position`.
-package bool isDeclaredAfter(
-    in Scope scope_,
-    in TemplateIndex index,
-    in TemplateName name,
-    in uint position,
-) @safe {
-    // More than one `static if` can declare it, or each element of a loop.
-    if (name.start > position || !scope_.template_(index).canDeclareTwice)
-        return name.start > position;
-    const body_ = scope_.bodyOf(index);
-    // The end of the loop that has the text at `position`, or none.
-    NodeIndex endOfLoop;
-    const end = NodeIndex(body_.value + cast(uint) scope_.tree(body_).length);
-    foreach (value; body_.value .. end.value) {
-        const node = NodeIndex(value);
-        const item = scope_.node(node);
-        const isAfter = scope_.positionOf(node) > position;
-        const isInLoop = !endOfLoop.isNone && value < endOfLoop.value;
-        if (item.kind == Node.Kind.staticForeach && !isAfter && !isInLoop) {
-            const next =
-                NodeIndex(value + cast(uint) scope_.tree(node).length);
-            if (next == end || scope_.positionOf(next) > position)
-                endOfLoop = next;
-        }
-        const hasSlot = item.declaresMember || item.kind == Node.Kind.expansion
-            || item.kind == Node.Kind.templateMixin;
-        const isOther = hasSlot && item.memberSlot == name.slot;
-        if (isOther && (isAfter || isInLoop))
-            return true;
-    }
-    return false;
 }
 
 

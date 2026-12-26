@@ -828,8 +828,6 @@ package bool isMixedBefore(Lookup)(
     in IdentifierNumber identifier,
     in uint position,
 ) {
-    import snakebite.frontends.rules.names: isDeclaredAfter;
-
     if (!elaboration.hasMixins)
         return true;
     // `auto`: a range.
@@ -838,12 +836,8 @@ package bool isMixedBefore(Lookup)(
     if (places.empty)
         return true;
     foreach (place; places)
-        if (!isDeclaredAfter(
-            scope_,
-            elaboration.instance(scope_.instance).template_,
-            slotOf(elaboration, scope_, place.mixin_),
-            position,
-        ))
+        if (!slotOf(elaboration, scope_, place.mixin_)
+                .isDeclaredAfter(position))
             return true;
     return false;
 }

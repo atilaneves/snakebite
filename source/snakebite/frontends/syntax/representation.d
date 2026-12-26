@@ -1189,9 +1189,8 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) BlockIndex block;
     package(snakebite.frontends) uint numSlots;
     // Whether the text of the block, which is none of a function, declares a
-    // name two times or has a `static foreach`, which can. An instance can
-    // still be without one of them.
-    package(snakebite.frontends) bool canDeclareTwice;
+    // name two times. An instance can still be without one of them.
+    package bool declaresTwice;
     // Whether the rules for the members of that block do not see each second
     // declaration: it has a variable or a mixin with a name, or it declares a
     // name first in a `static if` and then outside it.
@@ -1202,7 +1201,7 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) bool hasHiddenRepeat() const
         @safe @nogc nothrow pure
     {
-        return canDeclareTwice && canHideRepeat;
+        return declaresTwice && canHideRepeat;
     }
     // The slot of the member that has the name of the template, or none.
     package(snakebite.frontends) MemberSlot eponymousSlot;
@@ -1262,6 +1261,10 @@ package(snakebite.frontends) struct TemplateName {
     // the byte `end`.
     package(snakebite.frontends) uint start;
     package(snakebite.frontends) uint end = noEnd;
+    // The byte of the last declaration of the name in the text of the template,
+    // or of the end of the `static foreach` that this is in: another element
+    // of the loop can declare the name again.
+    package uint last;
     // Whether another module cannot use it as a member of an instance.
     package(snakebite.frontends) bool isPrivate;
     // Whether the text that sees the name can be before its declaration in a
@@ -1274,6 +1277,14 @@ package(snakebite.frontends) struct TemplateName {
         @safe @nogc nothrow pure
     {
         return start <= position && position < end;
+    }
+
+    // Whether D can come to a declaration of the name after the text at the
+    // byte `position`.
+    package(snakebite.frontends) bool isDeclaredAfter(in uint position) const
+        @safe @nogc nothrow pure
+    {
+        return last > position;
     }
 
     package(snakebite.frontends) bool isParameter() const
@@ -1811,10 +1822,10 @@ package(snakebite.frontends) struct Representation {
         _templates[index] = template_;
     }
 
-    package void setCanDeclareTwice(in TemplateIndex index)
+    package void setDeclaresTwice(in TemplateIndex index)
         @safe @nogc nothrow pure
     {
-        _templates[index].canDeclareTwice = true;
+        _templates[index].declaresTwice = true;
     }
 
     package void setCanHideRepeat(in TemplateIndex index)

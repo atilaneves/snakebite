@@ -137,8 +137,7 @@ private Node boundUse(
     const name = parser.templateNameOf(identifier).get;
     const isAhead = name.kind == TemplateName.Kind.conditional
         && !parser.templatePosition.isFunction
-        && (name.start > parser.syntax.positionOf(node)
-            || parser.ownTemplate.canDeclareTwice);
+        && name.isDeclaredAfter(parser.syntax.positionOf(node));
     return isAhead
         ? Node.ofLateName(use.name)
         : useOf(SlotUse(depth, slot), use.name);
@@ -222,8 +221,9 @@ package MemberSlot declaredSlot(
         // In the block it hides the parameter.
         if (isParameter(parser, own))
             parser.missing("a member with the name of a parameter");
+        parser.declareAgain(identifier);
         const template_ = parser.templatePosition.template_;
-        parser.syntax.setCanDeclareTwice(template_);
+        parser.syntax.setDeclaresTwice(template_);
         const isAfterConditional = !parser.isConditional
             && parser.templateNameOf(identifier).get.kind
                 == TemplateName.Kind.conditional;
@@ -258,7 +258,7 @@ private MemberSlot slotInFunction(
         parser.missing("a second declaration of this name in a function");
     // An instance that has both is not valid.
     const template_ = parser.templatePosition.template_;
-    parser.syntax.setCanDeclareTwice(template_);
+    parser.syntax.setDeclaresTwice(template_);
     parser.syntax.setCanHideRepeat(template_);
     return around.get.slot;
 }

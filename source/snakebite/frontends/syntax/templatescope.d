@@ -214,7 +214,7 @@ package struct TemplateScope {
     ) const @nogc {
         name.isAhead = name.kind == TemplateName.Kind.conditional
             && !template_.isFunction && _isMixedText
-            && (name.start > position || template_.canDeclareTwice);
+            && name.isDeclaredAfter(position);
         return name;
     }
 
@@ -390,6 +390,7 @@ package struct TemplateScope {
             level: _position.level,
             kind: kind,
             start: start,
+            last: start,
         };
         put(name);
         return slot;
@@ -406,6 +407,23 @@ package struct TemplateScope {
     }
 
     // The text from the byte `end` on cannot use the name with `slot`.
+    // The name `identifier` of the template that the text is in has another
+    // declaration, at the byte `position`.
+    package void declareAgain(
+        in IdentifierNumber identifier,
+        in uint position,
+    ) @nogc {
+        _names[_latest[identifier]].last = position;
+    }
+
+    // The text at the byte `end` is after a loop that starts at the byte
+    // `start`. Each element of the loop declares the names in it.
+    package void endLoop(in uint start, in uint end) @nogc {
+        foreach (ref name; _names.items[ownStart.value .. $])
+            if (name.last > start)
+                name.last = end;
+    }
+
     package void hide(in MemberSlot slot, in uint end) @nogc {
         foreach_reverse (ref name; _names.items)
             if (name.level == _position.level && name.slot == slot) {

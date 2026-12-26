@@ -218,6 +218,16 @@ package(snakebite.frontends) struct Parser {
         _templates.show(slot, token.start);
     }
 
+    // The token declares `identifier`, a name of the template, again.
+    package void declareAgain(in IdentifierNumber identifier) {
+        _templates.declareAgain(identifier, token.start);
+    }
+
+    // The token is after a loop that starts at the byte `start`.
+    package void endLoop(in uint start) {
+        _templates.endLoop(start, token.start);
+    }
+
     package void hideSlot(in MemberSlot slot) {
         _templates.hide(slot, token.start);
     }

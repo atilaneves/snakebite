@@ -393,7 +393,10 @@ private bool declareMember(Lookup)(
         ? memberAt(elaboration, scope_, item.memberSlot)
         : node;
     const isSecond = isConditional ? isKnown || !first.isNone : first != node;
-    if (isConditional || elaboration.hasNotedUses)
+    // The names of a module are not noted, and only a mixin adds to them.
+    const canBeUsed = elaboration.hasNotedUses
+        || (isConditional && elaboration.hasMixins);
+    if (canBeUsed)
         checkUses(elaboration, scope_, node);
     if (!isSecond) {
         if (isKnown || declareName(elaboration, scope_, node).isValid)
