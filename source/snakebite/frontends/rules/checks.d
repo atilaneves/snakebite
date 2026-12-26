@@ -54,6 +54,9 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
             elaboration.stopAt(scope_, index);
     }
 
+    // D evaluates each condition, also one with nothing in its branches.
+    foreach (condition; scope_.conditionIndices)
+        isActive(elaboration, scope_, condition);
     if (hasConflict(elaboration, scope_))
         return Validity.invalid;
     foreach (index; scope_.declarationIndices) {

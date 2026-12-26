@@ -2011,6 +2011,10 @@ package(snakebite.frontends) struct Representation {
         return _declarations.indices;
     }
 
+    package(snakebite.frontends) auto conditionIndices() const @safe {
+        return _conditions.indices;
+    }
+
     package(snakebite.frontends) auto nodeIndices() const @safe {
         return _nodes.indices;
     }

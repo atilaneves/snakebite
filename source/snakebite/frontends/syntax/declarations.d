@@ -253,9 +253,12 @@ private void staticIfOfModule(ref Parser parser) @safe {
     const node = parser.nextNode;
     conditionInParentheses(parser);
     void branch(in bool isElse) {
-        const condition = parser.outerCondition.setUntilEnd(
-            parser.addCondition(Condition(start, isElse, outer, node)),
-        );
+        // dmd does not evaluate a condition in a branch of a `version` that is
+        // not taken.
+        const own = parser.isDiscarded
+            ? outer
+            : parser.addCondition(Condition(start, isElse, outer, node));
+        const condition = parser.outerCondition.setUntilEnd(own);
         branchOfModule(parser, /*isBeforeElse*/ !isElse);
     }
     branch(/*isElse*/ false);
