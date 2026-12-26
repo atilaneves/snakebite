@@ -240,6 +240,9 @@ private struct Check {
     // The operands that are at an address that the program computed, as a bit
     // mask of `1 << Field`.
     private ubyte places;
+    // The operands that are at an address with no mark that says so, because
+    // the handler has them nowhere else, as such a mask.
+    private ubyte cleared;
     private Hazard hazard;
     // Whether the right operand is a value and not the place of one.
     private bool isRightConstant;
@@ -324,6 +327,7 @@ package(snakebite) struct GuardedFunction {
             Check check = {
                 handler: cast(Instruction.Handler) form.plain,
                 places: placesOf(instruction, *form),
+                cleared: form.cleared,
                 hazard: form.hazard,
                 isRightConstant: !(form.storage & 1 << Field.right),
                 isResultInFrame: form.general is &opReturn,
@@ -479,7 +483,10 @@ package(snakebite) struct GuardedFunction {
         final switch (check.hazard) with (Hazard) {
             case signedDivision:
                 return isDivision(
-                    loadSigned(operandStorage(frame, pc.source), pc.width),
+                    loadSigned(
+                        storageOf(check, Field.source, pc, frame),
+                        pc.width,
+                    ),
                     loadSigned(rightOf(check, pc, frame), pc.width),
                     pc.width,
                 );
@@ -488,13 +495,14 @@ package(snakebite) struct GuardedFunction {
                     ? Outcome.refused
                     : Outcome.permitted;
             case shift:
-                return loadUnsigned(rightOf(check, pc, frame), pc.width)
+                // D converts the count to `int` before the shift.
+                return loadUnsigned(rightOf(check, pc, frame), int.sizeof)
                         >= pc.width * numBitsPerByte
                     ? Outcome.refused
                     : Outcome.permitted;
             case assertion:
                 return loadUnsigned(
-                        operandStorage(frame, pc.destination),
+                        storageOf(check, Field.destination, pc, frame),
                         pc.width,
                     ) == 0
                     ? Outcome.refused
@@ -517,7 +525,22 @@ package(snakebite) struct GuardedFunction {
     ) {
         return check.isRightConstant
             ? cast(const(ubyte)*) pc.sourceWidth
-            : operandStorage(frame, pc.sourceWidth);
+            : storageOf(check, Field.right, pc, frame);
+    }
+
+    // Where the operand `field` is.
+    private static const(ubyte)* storageOf(
+        in Check check,
+        in Field field,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        const operand = *(*pc).operandOf(field);
+        const isCleared = (check.cleared & 1 << field) != 0;
+        return operandStorage(
+            frame,
+            isCleared ? operand | indirectBit : operand,
+        );
     }
 
     private static Outcome isDivision(
@@ -659,7 +682,7 @@ package(snakebite) struct GuardedFunction {
         ubyte* frame,
     ) {
         const value = check.isResultInFrame
-            ? operandStorage(frame, pc.source)
+            ? storageOf(check, Field.source, pc, frame)
             : cast(const(ubyte)*) active.returnPlace;
         Outcome outcome;
         void visit(const(void)* pointer, in bool isElement) {
