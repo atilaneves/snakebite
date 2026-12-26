@@ -207,8 +207,22 @@ package Value converted(Reading)(
 
 
 // The value `value` of the expression at `node`, converted to `type` as D does
-// with no cast.
+// with no cast. Most values have the type already.
+pragma(inline, true)
 package Value implicitlyConverted(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    return value.type == type && !reading.isInvalid
+        ? value
+        : convertedToOther(reading, value, type, node);
+}
+
+
+// As above, when the type of `value` is not `type`.
+private Value convertedToOther(Reading)(
     ref Reading reading,
     in Value value,
     in Type type,
@@ -219,8 +233,6 @@ package Value implicitlyConverted(Reading)(
 
     if (reading.isInvalid)
         return Value.init;
-    if (value.type == type)
-        return value;
     const isInteger = isPlainInteger(type);
     if (isInteger && value.isConstant && reading.elaboration
             .kindOf(value.type) == TypeTable.Kind.enum_) {

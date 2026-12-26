@@ -19,7 +19,7 @@ import snakebite.frontends.rules.meanings:
     Symbol, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
-import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
+import snakebite.frontends.rules.typetable: DeclaredIndex, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.column: Column;
@@ -145,6 +145,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // The parameters of the function types that the rules are reading, the
+    // innermost last.
+    package Column!(TypeTable.ParameterType) typeParameters;
     // What the functions that the rules are reading have to destroy, the
     // innermost last.
     package Column!Live lives;

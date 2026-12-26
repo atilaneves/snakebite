@@ -48,11 +48,12 @@ package struct Entity {
 package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.variables: variableValue;
 
-    const entity = namedEntity(reading, node);
-    if (entity.isValue || !entity.meaning.isVariable)
-        return entity;
-    const variable = entity.meaning.variable;
-    return Entity(variableValue(reading, variable, node));
+    // `auto`: a variable is replaced with its value.
+    auto entity = namedEntity(reading, node);
+    if (!entity.isValue && entity.meaning.isVariable)
+        entity =
+            Entity(variableValue(reading, entity.meaning.variable, node));
+    return entity;
 }
 
 

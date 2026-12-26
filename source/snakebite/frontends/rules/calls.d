@@ -996,12 +996,12 @@ private bool keepsPlace(Lookup)(
 
     const scope_ = elaboration.scopeOf(function_.instance);
     const template_ = elaboration.instance(function_.instance).template_;
-    const attributes = &scope_.template_(template_).attributes;
-    if (!attributes.givesObject && !saysWhere(scope_, template_))
+    if (!isConstructor(scope_, template_))
         return false;
-    const isOne = isConstructor(scope_, template_);
-    return isOne && (attributes.givesObject || elaboration
-        .parametersOf(function_).dropOne.any!(each => each.isRef));
+    if (scope_.template_(template_).attributes.givesObject)
+        return true;
+    return saysWhere(scope_, template_) && elaboration
+        .parametersOf(function_).dropOne.any!(each => each.isRef);
 }
 
 

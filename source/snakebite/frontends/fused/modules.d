@@ -130,20 +130,21 @@ package(snakebite.frontends) struct Modules {
         in ModuleIndex module_,
         in uint position,
     ) {
-        import std.algorithm.searching: count;
+        import std.algorithm.searching: count, countUntil;
         import std.range: assumeSorted;
-        import std.utf: byCodeUnit;
+        import std.string: representation;
 
         // `auto`: it gets the lines.
         auto loaded = _modules[module_];
         if (loaded._lineStarts.length == 0) {
-            const text = loaded.text;
-            loaded._lineStarts = new uint[1 + text.byCodeUnit.count('\n')];
+            const text = loaded.text.representation;
+            loaded._lineStarts = new uint[1 + text.count('\n')];
             // The first line starts at the byte 0.
-            uint numDone = 1;
-            foreach (place, c; text)
-                if (c == '\n')
-                    loaded._lineStarts[numDone++] = cast(uint) (place + 1);
+            uint place;
+            foreach (ref start; loaded._lineStarts[1 .. $]) {
+                place += cast(uint) text[place .. $].countUntil('\n') + 1;
+                start = place;
+            }
         }
         const starts = loaded._lineStarts;
         return starts.length
