@@ -120,7 +120,7 @@ private Operand operandOf(Reading)(
     if (reading.node(node).kind == Node.Kind.arrayLiteral) {
         const isArray = canBeLiteral(reading, node, type);
         if (!isArray && !canBeLiteral(reading, node, element))
-            return Operand(Operand.Kind.none);
+            return literalByType(reading, node, type);
         return Operand(
             isArray ? Operand.Kind.array : Operand.Kind.element,
             literalOf(reading, node, isArray ? type : element).get(Value.init),
@@ -278,4 +278,38 @@ private void addCharacter(Reading)(
         arguments[1] = Arg(value, offset, dchar.sizeof);
         reading.callHook(elaboration.planOf(hook), arguments);
     }
+}
+
+
+// The array literal at `node`, which has an element that does not convert to
+// the one of the array `type`. dmd still takes it when the type of its elements
+// converts, whatever their values are, and the size is the same.
+private Operand literalByType(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.arrayliterals: literalValue;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.syntax.representation: isFloating;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const element = elaboration.nextOf(type);
+    const literal = literalValue(reading, node);
+    if (reading.isInvalid)
+        return Operand.init;
+    const from = elaboration.nextOf(literal.type);
+    const isTaken = !from.isAny(BasicType.void_)
+        && conversionOf(*elaboration, from, element) != Match.none
+        && reading.factsOf(from).size == reading.factsOf(element).size;
+    if (!isTaken)
+        return Operand(Operand.Kind.none);
+    if (!from.isBasic || !element.isBasic || from.basic.isFloating
+            || element.basic.isFloating)
+        reading.notImplemented(
+            node,
+            "an append of an array literal whose elements do not fit",
+        );
+    return Operand(Operand.Kind.array, literal.reinterpreted(type));
 }
