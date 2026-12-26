@@ -255,6 +255,7 @@ private Value baseValueOf(Reading)(
     import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.plainfunctions: checkNoFunction;
 
     if (entity.isValue) {
         const value = entity.value;
@@ -276,6 +277,8 @@ private Value baseValueOf(Reading)(
             reading.elaboration.loneTemplate = node;
         return result;
     }
+    if (meaning.isSymbol)
+        checkNoFunction(*reading.elaboration, reading.source, node, meaning);
     const value =
         knownValue(*reading.elaboration, reading.source, meaning, node);
     if (!value.isUsable)

@@ -260,12 +260,15 @@ private Meaning valueOfFunction(Lookup)(
 ) {
     import snakebite.frontends.rules.calls: isFunctionTemplate;
     import snakebite.frontends.rules.evaluation: evaluated;
+    import snakebite.frontends.rules.plainfunctions: checkNoFunction;
 
     const isFunction = meaning.isFunction
         || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
-    return isFunction
-        ? evaluated(elaboration, scope_, node, wanted)
-        : meaning;
+    if (isFunction)
+        return evaluated(elaboration, scope_, node, wanted);
+    if (meaning.isSymbol)
+        checkNoFunction(elaboration, scope_, node, meaning);
+    return meaning;
 }
 
 

@@ -43,8 +43,27 @@ package void checkNoTemplate(Lookup)(
         if (scope_.template_(each).form != Template.Form.function_)
             scope_.notImplemented(
                 scope_.template_(each).parameters,
-                "a function and a template with one name",
+                functionAndTemplate,
             );
+}
+
+
+private enum functionAndTemplate = "a function and a template with one name";
+
+
+// Stops at `node`, which uses `symbol` as a value, when one of its overloads is
+// a function and the first one is another template: D calls the function.
+package void checkNoFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    const set = elaboration.symbolOf(symbol);
+    const module_ = elaboration.scopeOf(set.module_);
+    foreach (each; elaboration.overloadsOf(set))
+        if (module_.template_(each).isFunction)
+            scope_.notImplemented(node, functionAndTemplate);
 }
 
 

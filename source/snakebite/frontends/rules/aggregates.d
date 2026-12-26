@@ -295,7 +295,7 @@ package Meaning initialOf(Lookup)(
     in FieldIndex index,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.properties: initialValue;
 
     const field = elaboration.field(index);
@@ -309,7 +309,7 @@ package Meaning initialOf(Lookup)(
         );
     // D reads it after the declarations around the type.
     const later = elaboration.readLater;
-    const value = oneMeaningOf(elaboration, scope_, field.initializer);
+    const value = valueMeaningOf(elaboration, scope_, field.initializer);
     return convertedMeaning(
         elaboration,
         scope_,
