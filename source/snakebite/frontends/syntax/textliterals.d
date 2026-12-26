@@ -165,11 +165,12 @@ private Nullable!dchar takeCharacter(ref const(char)[] rest)
     import std.typecons: Yes;
     import std.utf: decodeFront, replacementDchar;
 
-    enum numReplacementUnits = "\uFFFD".length;
-
+    const before = rest;
     size_t numUnits;
     const c = decodeFront!(Yes.useReplacementDchar)(rest, numUnits);
-    const isReplaced = c == replacementDchar && numUnits != numReplacementUnits;
+    // A text can have the replacement character itself.
+    const isReplaced = c == replacementDchar
+        && before[0 .. numUnits] != "\uFFFD";
     return isReplaced ? Nullable!dchar.init : Nullable!dchar(c);
 }
 
