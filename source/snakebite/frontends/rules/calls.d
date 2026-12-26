@@ -307,7 +307,7 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid)
         return Callee(Meaning.invalid);
     if (entity.isValue)
-        return calledValue(reading, node, entity.value);
+        return calledValue(reading, node, entity.value, isBehind);
     if (!isBehind)
         return ofThis(reading, entity.meaning, node);
     if (entity.meaning.isVariable)
@@ -315,21 +315,33 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
             reading,
             node,
             storedVariable(reading, entity.meaning.variable, node),
+            isBehind,
         );
     reading.notImplemented(node, "a call of what is behind this pointer");
 }
 
 
-// The callee `value`, which the expression at `node` gives.
+// The callee that the expression at `node` gives: `value`, or what is behind it
+// when `isBehind`.
 private Callee calledValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Value value,
+    in bool isBehind = false,
 ) {
+    import snakebite.frontends.rules.entities: behind;
+    import snakebite.frontends.rules.pointers: isPointer;
     import snakebite.frontends.rules.functiontypes: functionOfType;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    if (isBehind && isPointer(reading, value)
+            && elaboration.isFunctionPointer(elaboration.nextOf(value.type)))
+        return calledValue(
+            reading,
+            node,
+            behind(reading, value, node),
+        );
     if (!elaboration.isFunctionPointer(value.type))
         reading.notImplemented(node, "a call of a value");
     const type = elaboration.nextOf(value.type);

@@ -235,7 +235,7 @@ private bool isInParts(Lookup)(
         case dynamicArray:
             return kind == Node.Kind.arrayLiteral;
         case pointer:
-            return kind == Node.Kind.string_;
+            return kind == Node.Kind.string_ || kind == Node.Kind.addressOf;
         case basic, enum_, associativeArray, functionLiteral, function_,
                 parameter, placeholder:
             return false;
@@ -444,12 +444,15 @@ private bool demandAddress(Lookup)(
             elaboration.scopeOf(variable),
             variable.type,
         ));
-        if (!writeInitialOf(elaboration, index, cast(ubyte[]) own.bytes))
-            return false;
     }
+    // The value can point to a function that uses the variable.
     elaboration.variableAt(index)._address =
         elaboration.addressOfStorage(index, own);
-    return true;
+    if (own.ptr is null
+            || writeInitialOf(elaboration, index, cast(ubyte[]) own.bytes))
+        return true;
+    elaboration.variableAt(index)._address = Address.init;
+    return false;
 }
 
 
@@ -568,6 +571,8 @@ private bool writeValue(Lookup)(
         case pointer:
             if (scope_.node(node).kind == Node.Kind.string_)
                 return writePointer(elaboration, scope_, node, type, bytes);
+            if (scope_.node(node).kind == Node.Kind.addressOf)
+                return writeAddress(elaboration, scope_, node, type, bytes);
             break;
         case basic, enum_, associativeArray, functionLiteral, function_,
                 parameter, placeholder:
@@ -856,5 +861,51 @@ private bool writePointer(Lookup)(
     if (!isSameCharacter)
         scope_.notImplemented(node, "a string with other characters");
     writeWord(elaboration.addressOfText(value.text).word, bytes);
+    return true;
+}
+
+
+// As `writeValue`, for the `&a` at `node` and the pointer `type`.
+private bool writeAddress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.checking: checkingOf, stopAtRuntime;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.entities: pointedFunction;
+    import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.initials: writeWord;
+    import snakebite.frontends.rules.nativecalls: addressOf;
+    import snakebite.frontends.rules.plainfunctions: areFunctions;
+
+    const operand = scope_.firstChild(node);
+    const kind = scope_.node(operand).kind;
+    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
+        || kind == Node.Kind.moduleScope;
+    if (!isName)
+        stopAtRuntime(scope_, node);
+    const meaning = meaningOf(elaboration, scope_, operand);
+    if (!meaning.isValid)
+        return false;
+    const isFunction = meaning.isFunction
+        || (meaning.isSymbol && areFunctions(elaboration, meaning));
+    if (!isFunction)
+        stopAtRuntime(scope_, node);
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const pointed = pointedFunction(reading, node, meaning);
+    if (reading.isInvalid)
+        return false;
+    const pointer = Value.ofPlace(reading.temporary(pointed.type), pointed.type);
+    implicitlyConverted(reading, pointer, type, node);
+    if (reading.isInvalid)
+        return false;
+    // The word of a compiled function is known only after the linker.
+    if (elaboration.functionAt(pointed.function_).isCompiled)
+        scope_.notImplemented(node, "the address of a compiled function");
+    writeWord(addressOf(elaboration, pointed.function_).word, bytes);
     return true;
 }

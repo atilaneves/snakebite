@@ -6,7 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.functions: Finding;
-import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
+import snakebite.frontends.rules.meanings: FieldIndex, FunctionIndex, Meaning;
 import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.properties: isOfNumber, isOfType;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -463,9 +463,37 @@ private Value addressOfFunction(Reading)(
     in NodeIndex node,
     in Meaning callee,
 ) {
+    import snakebite.frontends.rules.nativecalls: addressOf;
+
+    const pointed = pointedFunction(reading, node, callee);
+    if (reading.isInvalid)
+        return Value.init;
+    const place = reading.temporary(pointed.type);
+    static if (Reading.hasCode)
+        reading.loadFixedAddress(
+            place,
+            addressOf(*reading.elaboration, pointed.function_),
+        );
+    return Value.ofPlace(place, pointed.type);
+}
+
+
+// A function whose address the source takes.
+package struct PointedFunction {
+    package FunctionIndex function_;
+    // Of the pointer to it.
+    package Type type;
+}
+
+
+// The function in the `&f` at `node`, where `callee` is what `f` means.
+package PointedFunction pointedFunction(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning callee,
+) {
     import snakebite.frontends.rules.calls: isKnown;
     import snakebite.frontends.rules.functiontypes: typeOfFunction;
-    import snakebite.frontends.rules.nativecalls: addressOf;
     import snakebite.frontends.rules.plainfunctions: isOneFunction;
     import snakebite.frontends.rules.requests: plainFunction;
 
@@ -490,23 +518,21 @@ private Value addressOfFunction(Reading)(
             set.template_,
         );
     }
-    if (!function_.isFunction)
-        return reading.invalid;
+    if (!function_.isFunction) {
+        reading.invalid;
+        return PointedFunction.init;
+    }
     const index = function_.function_;
     if (!elaboration.functionAt(index).notRunnable.isNone)
         reading.notImplemented(node, "the address of this function");
-    if (!isKnown(reading, node, index, /*needsAttributes*/ true))
-        return reading.invalid;
+    if (!isKnown(reading, node, index, /*needsAttributes*/ true)) {
+        reading.invalid;
+        return PointedFunction.init;
+    }
     const type = elaboration.pointerTo(
         typeOfFunction(*elaboration, reading.source, node, index),
     );
-    const place = reading.temporary(type);
-    static if (Reading.hasCode)
-        reading.loadFixedAddress(
-            place,
-            addressOf(*elaboration, index),
-        );
-    return Value.ofPlace(place, type);
+    return PointedFunction(index, type);
 }
 
 
