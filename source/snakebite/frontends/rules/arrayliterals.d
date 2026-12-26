@@ -33,23 +33,23 @@ package Nullable!Value literalOf(Reading)(
         return Nullable!Value.init;
     const wanted = reading.takeWanted;
     Choice choice;
-    choice.type = type;
+    choice._type = type;
     const level = 0;
     return typedLiteral(reading, node, choice, level, type, wanted)
-        .value.nullable;
+        ._value.nullable;
 }
 
 
 // The value of the array literal at `node`, whose use does not say its type.
 package Value literalValue(Reading)(ref Reading reading, in NodeIndex node) {
-    return literalOfOne(reading, node, []);
+    return literalAsOneOf(reading, node, []);
 }
 
 
 // The value of the array literal at `node` as one of the first type of
 // `candidates` that D converts it to, or with the type of its elements when
 // there is no such type.
-package Value literalOfOne(Reading)(
+package Value literalAsOneOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type[] candidates,
@@ -59,18 +59,19 @@ in (candidates.length <= maxCandidates)
     // `auto`: the elements choose the type.
     auto choice = choiceFor(reading, node, candidates);
     const level = 0;
-    if (choice.type.isNull)
-        return outerLiteral(reading, node, choice, level).value;
-    const type = choice.type.get;
-    return typedLiteral(reading, node, choice, level, type, Wanted.init).value;
+    if (choice._type.isNull)
+        return outerLiteral(reading, node, choice, level)._value;
+    const type = choice._type.get;
+    return typedLiteral(reading, node, choice, level, type, Wanted.init)
+        ._value;
 }
 
 
 // An array literal that the rules read.
 private struct Literal {
-    private Value value;
+    private Value _value;
     // The type that the elements give it, whatever its use needs.
-    private Type own;
+    private Type _own;
 }
 
 
@@ -110,9 +111,9 @@ private struct Choice {
     // How many array literals are around it.
     private uint _depth;
     // Null until it is known.
-    private Nullable!Type type;
+    private Nullable!Type _type;
     // Whether the elements alone gave the type.
-    private bool isOwn;
+    private bool _isOwn;
 
     // The type of a literal with `level` others around it.
     private Type typeAt(Lookup)(
@@ -120,7 +121,7 @@ private struct Choice {
         in uint level,
     ) const {
         // Not `auto`, which is `const` here: it goes to the inner types.
-        Type result = type.get;
+        Type result = _type.get;
         foreach (_; 0 .. level)
             result = elaboration.nextOf(result);
         return result;
@@ -135,7 +136,7 @@ private struct Choice {
         scope Converts converts,
     ) {
         foreach (candidate; _candidates[0 .. _numCandidates]) {
-            type = candidate;
+            _type = candidate;
             const target = elaboration.nextOf(typeAt(elaboration, _depth - 1));
             if (target.isVoid || converts(target))
                 return;
@@ -151,8 +152,8 @@ private struct Choice {
         Type result = element;
         foreach (_; 0 .. _depth)
             result = elaboration.arrayOf(result);
-        type = result;
-        isOwn = true;
+        _type = result;
+        _isOwn = true;
     }
 }
 
@@ -165,13 +166,13 @@ private Choice choiceFor(Reading)(
     Choice choice;
     choice._leaf = firstLeaf(reading, node, /*level*/ 1, choice._depth);
     if (choice._leaf.isNone)
-        choice._depth = numOfEmpty(reading, node);
+        choice._depth = depthOfEmpty(reading, node);
     foreach (candidate; candidates) {
         const form = formOf(reading, node, choice, candidate);
         if (form == Form.other)
             continue;
         if (form == Form.converts && choice._numCandidates == 0) {
-            choice.type = candidate;
+            choice._type = candidate;
             return choice;
         }
         choice._candidates[choice._numCandidates++] = candidate;
@@ -206,9 +207,9 @@ private NodeIndex firstLeaf(Reading)(
 
 // How many array literals are in each other at `node`, from the first element
 // of each one on. There is nothing else in them.
-private uint numOfEmpty(Reading)(ref Reading reading, in NodeIndex node) {
+private uint depthOfEmpty(Reading)(ref Reading reading, in NodeIndex node) {
     const elements = reading.children(node);
-    return elements.empty ? 1 : 1 + numOfEmpty(reading, elements.front);
+    return elements.empty ? 1 : 1 + depthOfEmpty(reading, elements.front);
 }
 
 
@@ -293,7 +294,7 @@ private Literal outerLiteral(Reading)(
         return Literal.init;
     const type = choice.typeAt(*reading.elaboration, level);
     const storage = storageFor(reading, node, type, isOnStack, Wanted.init);
-    return written(
+    return writeElements(
         reading,
         node,
         type,
@@ -331,14 +332,14 @@ private Literal innermostLiteral(Reading)(
     if (reading.isInvalid)
         return Literal.init;
     const isNumber = first.isNumber;
-    const truncated = elaboration.heldNumbers.truncatedAtEnd;
+    scope truncated = elaboration.heldNumbers.truncatedAtEnd;
     const held = isNumber
         ? holdNumbers(reading, node, leaf, first)
         : HeldNumbers.init;
     const value = isNumber ? first : reading.settled(first);
     if (reading.isInvalid)
         return Literal.init;
-    const own = isNumber ? held.common : first.type;
+    const own = isNumber ? held._common : first.type;
     choice.decide(
         *elaboration,
         own,
@@ -353,8 +354,8 @@ private Literal innermostLiteral(Reading)(
         elaboration.nextOf(type).isVoid ? elaboration.arrayOf(own) : type;
     const storage = storageFor(reading, node, typed, isOnStack, Wanted.init);
     const literal = isNumber
-        ? stored(reading, node, typed, storage, held)
-        : written(
+        ? writeNumbers(reading, node, typed, storage, held)
+        : writeElements(
             reading,
             node,
             typed,
@@ -364,8 +365,8 @@ private Literal innermostLiteral(Reading)(
             Nullable!Literal(Literal(value, own)),
         );
     return Literal(
-        implicitlyConverted(reading, literal.value, type, node),
-        literal.own,
+        implicitlyConverted(reading, literal._value, type, node),
+        literal._own,
     );
 }
 
@@ -401,7 +402,7 @@ private Literal typedLiteral(Reading)(
     const storage = storageFor(reading, node, type, isOnStack, wanted);
     return reading.isInvalid
         ? Literal.init
-        : written(
+        : writeElements(
             reading,
             node,
             type,
@@ -416,9 +417,9 @@ private Literal typedLiteral(Reading)(
 // Where the elements of an array literal go.
 private struct Storage {
     // The literal: a new static array, or a slice.
-    private Value value;
+    private Value _value;
     // The place of the first element.
-    private size_t elements;
+    private size_t _elements;
 }
 
 
@@ -498,7 +499,7 @@ private Storage storageFor(Reading)(
 // Writes the elements of the array literal at `node`, of the type `type`, to
 // `storage`. `first` is the first one that is not `[]` when the rules read it
 // already.
-private Literal written(Reading)(
+private Literal writeElements(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type type,
@@ -525,7 +526,7 @@ private Literal written(Reading)(
     foreach (child; reading.children(node)) {
         if (reading.isInvalid)
             return Literal.init;
-        const place = CodeWriter.placeAfter(storage.elements, offset);
+        const place = CodeWriter.placeAfter(storage._elements, offset);
         const isLiteral = isLiteral(reading, child);
         const isEmpty = isLiteral && reading.children(child).empty;
         // `auto`: it gets the element.
@@ -548,32 +549,32 @@ private Literal written(Reading)(
                 );
             else {
                 reading.wanted = wanted;
-                part.value =
+                part._value =
                     reading.readFolded(child, () => anyOperand(reading, child));
-                part.own = part.value.type;
+                part._own = part._value.type;
             }
         }
         if (reading.isInvalid)
             return Literal.init;
-        if (part.value.isNumber && !hasEmpty && common.isNull) {
-            const truncated = elaboration.heldNumbers.truncatedAtEnd;
-            const held = holdNumbers(reading, node, child, part.value);
+        if (part._value.isNumber && !hasEmpty && common.isNull) {
+            scope truncated = elaboration.heldNumbers.truncatedAtEnd;
+            const held = holdNumbers(reading, node, child, part._value);
             // The literal beside this one gave the type.
-            if (choice.isOwn && held.common != element)
+            if (choice._isOwn && held._common != element)
                 stopAtTwoTypes(reading, child);
             return reading.isInvalid
                 ? Literal.init
-                : stored(reading, node, type, storage, held);
+                : writeNumbers(reading, node, type, storage, held);
         }
         // `[]` takes the type of the other elements.
         hasEmpty = hasEmpty || isEmpty;
         if (!isEmpty) {
-            if (part.value.isNumber
-                    || (!common.isNull && common.get != part.own))
+            if (part._value.isNumber
+                    || (!common.isNull && common.get != part._own))
                 stopAtTwoTypes(reading, child);
-            common = part.own;
+            common = part._own;
         }
-        const value = implicitlyConverted(reading, part.value, element, child);
+        const value = implicitlyConverted(reading, part._value, element, child);
         if (reading.isInvalid)
             return Literal.init;
         constructPart(reading, value, place, child);
@@ -584,7 +585,7 @@ private Literal written(Reading)(
     const own = common.get(hasEmpty ? elaboration.arrayOf(none) : none);
     checkOwn(reading, node, choice, element, own, hasEmpty);
     return Literal(
-        finished(reading, node, storage, points),
+        completed(reading, node, storage, points),
         elaboration.arrayOf(own),
     );
 }
@@ -605,7 +606,7 @@ private void checkOwn(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const isEmpty = own == elaboration.arrayOf(Type(BasicType.void_));
-    if (choice.isOwn && !own.isVoid && !isEmpty && own != element)
+    if (choice._isOwn && !own.isVoid && !isEmpty && own != element)
         stopAtTwoTypes(reading, node);
     // D gives `[]` the type of the others, and then it is no literal that
     // converts to another type.
@@ -645,7 +646,7 @@ private Literal innerLiteral(Reading)(
 
 // The value of the array literal at `node`, whose elements are in `storage`.
 // `points` is the owner of what they refer to.
-private Value finished(Reading)(
+private Value completed(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Storage storage,
@@ -654,7 +655,7 @@ private Value finished(Reading)(
     import snakebite.frontends.rules.lifetimes: addUnowned;
 
     // Not `auto`, which is `const` here: it gets the owner.
-    Value result = storage.value;
+    Value result = storage._value;
     result.points = points;
     if (result.isNew)
         addUnowned(reading, result, node);
@@ -667,7 +668,7 @@ private struct HeldNumbers {
     private uint _first;
     private uint _end;
     // The type of a `?:` with all of them.
-    private Type common;
+    private Type _common;
     // Whether they have more than one type.
     private bool _isMixed;
 
@@ -705,10 +706,10 @@ private struct HeldNumbers {
             isCast = number.merged.get != value.basic;
             value = castTo(reading, value, number.merged.get);
         }
-        if (_isMixed && common.basicOfValues != value.basic) {
+        if (_isMixed && _common.basicOfValues != value.basic) {
             value = isCast
-                ? castTo(reading, value, common.basic)
-                : implicitlyConverted(reading, value, common, number.node);
+                ? castTo(reading, value, _common.basic)
+                : implicitlyConverted(reading, value, _common, number.node);
             isCast = true;
         }
         if (reading.isInvalid || value.type == type)
@@ -754,7 +755,7 @@ private HeldNumbers holdNumbers(Reading)(
         stopAtTwoTypes(reading, node);
     HeldNumbers held;
     held._first = elaboration.heldNumbers.length;
-    held.common = value.type;
+    held._common = value.type;
     // Known when a variable needs it.
     Nullable!NodeIndex lastChange;
     foreach (child; reading.children(node)) {
@@ -767,10 +768,10 @@ private HeldNumbers holdNumbers(Reading)(
         if (reading.isInvalid)
             return HeldNumbers.init;
         auto merged = Nullable!BasicType.init;
-        if (number.type != held.common) {
-            held.common = mergedType(reading, held.common, number, child);
+        if (number.type != held._common) {
+            held._common = mergedType(reading, held._common, number, child);
             held._isMixed = true;
-            merged = held.common.basic;
+            merged = held._common.basic;
         }
         const kept = keptNumber(reading, node, child, number, lastChange);
         elaboration.heldNumbers.put(HeldNumber(kept, child, merged));
@@ -811,7 +812,7 @@ private Value keptNumber(Reading)(
 
 // Writes `held`, the elements of the array literal at `node`, of the type
 // `type`, to `storage`.
-private Literal stored(Reading)(
+private Literal writeNumbers(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type type,
@@ -833,14 +834,14 @@ private Literal stored(Reading)(
         constructPart(
             reading,
             value.get,
-            CodeWriter.placeAfter(storage.elements, offset),
+            CodeWriter.placeAfter(storage._elements, offset),
             reading.elaboration.heldNumbers[index].node,
         );
         offset += size;
     }
     return Literal(
-        finished(reading, node, storage, Owner.other),
-        reading.elaboration.arrayOf(held.common),
+        completed(reading, node, storage, Owner.other),
+        reading.elaboration.arrayOf(held._common),
     );
 }
 
@@ -857,10 +858,7 @@ private Type mergedType(Reading)(
     import snakebite.frontends.rules.types: commonType;
 
     if (!before.isNumber || !value.isNumber)
-        reading.notImplemented(
-            node,
-            "an array literal with elements of two types",
-        );
+        stopAtTwoTypes(reading, node);
     const known = Value.ofPlace(/*place*/ 0, before);
     return known.isInteger && value.isInteger
         ? choiceType(reading, known, value, node)

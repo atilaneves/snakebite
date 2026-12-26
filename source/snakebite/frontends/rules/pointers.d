@@ -207,7 +207,7 @@ package Value asCondition(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
-    import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+    import snakebite.native.value: TypeFacts;
 
     if (reading.isInvalid || value.isInteger)
         return value;
@@ -230,14 +230,15 @@ package Value asCondition(Reading)(
             node,
             "a slice as a condition with values to destroy",
         );
+    const slice = reading.placeOf(value);
     Value wordAt(in size_t offset) {
         return Value.ofPlace(
-            CodeWriter.placeAfter(reading.placeOf(value), offset),
+            CodeWriter.placeAfter(slice, offset),
             BasicType.ulong_,
         );
     }
-    const words =
-        Operands(wordAt(arrayLengthOffset), wordAt(arrayPointerOffset));
+    const truth = TypeFacts.Truth.ofArray;
+    const words = Operands(wordAt(truth.offset), wordAt(truth.secondOffset));
     const isUnsigned = true;
     writeCombination(
         reading,

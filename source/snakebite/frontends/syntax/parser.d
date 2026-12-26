@@ -2078,9 +2078,15 @@ package(snakebite.frontends) struct Parser {
         }
         if (token == Keyword.class_)
             missing("a class with no name");
+        const type = _nodes.next;
         typeOfNew;
-        if (token == Token.Kind.parenOpen)
+        if (token == Token.Kind.parenOpen) {
+            const firstArgument = _nodes.next;
             arguments;
+            // The rules have to see the parentheses of `new int[2]()`.
+            if (_nodes.next == firstArgument && _nodes.isIndexedType(type))
+                absent;
+        }
         _nodes.close(new_);
         if (!hasPlace || isInvalid)
             return;

@@ -542,7 +542,7 @@ private bool readArguments(Reading)(
     in uint firstCalled,
     in Callee callee,
 ) {
-    import snakebite.frontends.rules.arrayliterals: literalOfOne;
+    import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.lifetimes: isDestroyed;
     import snakebite.frontends.rules.order: canAssign;
@@ -577,7 +577,7 @@ private bool readArguments(Reading)(
         // `auto`: the call can get a copy.
         auto value = parameter.isNull
             ? reading.readFolded(argument, () => anyOperand(reading, argument))
-            : literalOfOne(reading, argument, [parameter.get]);
+            : literalAsOneOf(reading, argument, [parameter.get]);
         if (reading.isInvalid)
             return false;
         // An array can become a slice of itself, which is no copy.

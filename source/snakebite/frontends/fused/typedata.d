@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.program: Module, Program;
 import snakebite.native.address: Address;
+import snakebite.native.value: TypeFacts;
 
 
 // Writes type information into the data of `_module`: the `Data` of
@@ -17,7 +18,6 @@ package struct TypeData {
     public T newObject(T)() if (is(T == class)) {
         import snakebite.language.statics.typedata: vtableSymbol;
         import snakebite.native.address: Target;
-        import snakebite.native.value: TypeFacts;
 
         const initial = T.classinfo.m_init;
         // `auto`: it gets its bytes.
@@ -42,7 +42,7 @@ package struct TypeData {
     // The initial value of an enum of `size` bytes, which `write` sets.
     public void storeInitial(Write)(
         ref void[] place,
-        in imported!"snakebite.native.value".TypeFacts facts,
+        in TypeFacts facts,
         scope Write write,
     ) {
         // `auto`: it gets its bytes.

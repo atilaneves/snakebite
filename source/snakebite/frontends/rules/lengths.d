@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.assignments: canChange, Kept;
 import snakebite.frontends.rules.entities: lengthOf;
 import snakebite.frontends.rules.functions: Finding;
-import snakebite.frontends.rules.order: heldBefore, isArrayPart, placedBefore;
+import snakebite.frontends.rules.order: heldBefore, isStoredArray, placedBefore;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Assignment, Value;
@@ -18,8 +18,9 @@ import snakebite.frontends.syntax.representation:
 
 
 // Whether the expression at `node` is `a.length`, where `a` is a dynamic array
-// that is a variable or a field of one. A change of it changes the array. The
-// rules for assignments stop at the length of another array.
+// that is a variable, or a field, an element or the target of a pointer. A
+// change of it changes the array. The rules for assignments stop at the length
+// of another array.
 package bool isLengthOfArray(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -29,7 +30,7 @@ package bool isLengthOfArray(Reading)(
     const parts = reading.parts!DotParts(node);
     return reading.source.identifierAt(parts.name)
             == Identifiers.WellKnown.length_
-        && isArrayPart(reading, parts.base);
+        && isStoredArray(reading, parts.base);
 }
 
 
@@ -41,10 +42,18 @@ package Value lengthAssignment(Reading)(
     import snakebite.frontends.rules.expressions: converted;
 
     const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
     const array = arrayOf(reading, parts.target, parts.value);
     if (reading.isInvalid)
         return Value.init;
+    // dmd takes the place of the array two times for a length of 0.
+    const hasEffect = reading.hasEffectSince(start);
     const length = converted(reading, parts.value, Type(BasicType.ulong_));
+    if (hasEffect && length.isConstant && length.constant == 0)
+        reading.notImplemented(
+            node,
+            "a length of 0 for an array whose place has an effect",
+        );
     return resized(reading, node, array, length);
 }
 
@@ -107,6 +116,7 @@ private Value arrayOf(Reading)(
     in NodeIndex target,
     in NodeIndex later,
 ) {
+    import snakebite.frontends.rules.aggregates: hasDefault;
     import snakebite.frontends.rules.expressions: anyOperand;
 
     const node = reading.parts!DotParts(target).base;
@@ -114,6 +124,10 @@ private Value arrayOf(Reading)(
     if (reading.isInvalid)
         return Value.init;
     if (!array.hasAddress || !canChange(reading, array.type, node))
+        return reading.invalid;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (!hasDefault(*elaboration, elaboration.nextOf(array.type)))
         return reading.invalid;
     return placedBefore(reading, array, later);
 }

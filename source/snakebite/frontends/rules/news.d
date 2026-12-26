@@ -10,7 +10,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, IndexParts, Node;
+    BasicType, Children, IndexParts, Node, Qualifiers;
 import snakebite.language.call.druntimehook: ObjectMember;
 
 
@@ -21,17 +21,27 @@ package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const typeNode = reading.firstChild(node);
-    if (reading.node(typeNode).kind == Node.Kind.index) {
+    // `new const int[3]` is a new `const(int)[]`.
+    auto qualifiers = Qualifiers.none;
+    // Not `auto`, which is `const` here: it goes to the type without them.
+    NodeIndex plainNode = typeNode;
+    while (reading.node(plainNode).kind == Node.Kind.qualified) {
+        qualifiers |= reading.node(plainNode).qualifiers;
+        plainNode = reading.firstChild(plainNode);
+    }
+    if (reading.node(plainNode).kind == Node.Kind.index) {
         // D reads `new int[2](3)` as a call of the array.
         if (!reading.source.childrenAfter(node, typeNode).empty)
             return reading.invalid;
-        const parts = reading.parts!IndexParts(typeNode);
+        const parts = reading.parts!IndexParts(plainNode);
         if (isType(reading, parts.index))
             reading.notImplemented(node, "a new associative array");
         const element = typeAt(*elaboration, reading.source, parts.base);
-        return element.isNull
-            ? reading.invalid
-            : newArray(reading, node, element.get, parts.index);
+        if (element.isNull)
+            return reading.invalid;
+        const type =
+            elaboration.arrayOf(elaboration.qualified(element.get, qualifiers));
+        return newArray(reading, node, type, parts.index);
     }
     const type = typeAt(*elaboration, reading.source, typeNode);
     if (type.isNull)
@@ -111,19 +121,19 @@ private Value newArrayWith(Reading)(
         return reading.invalid;
     const element = reading.elaboration.nextOf(type);
     if (lengths.save.walkLength == 1)
-        return newArray(reading, node, element, lengths.front);
+        return newArray(reading, node, type, lengths.front);
     if (reading.elaboration.kindOf(element) != TypeTable.Kind.dynamicArray)
         return reading.invalid;
     reading.notImplemented(node, "a new array of arrays with their lengths");
 }
 
 
-// An array with elements of the type `element`, and with the length that the
-// expression at `lengthNode` is.
+// An array of the type `type`, with the length that the expression at
+// `lengthNode` is.
 private Value newArray(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Type element,
+    in Type type,
     in NodeIndex lengthNode,
 ) {
     import snakebite.frontends.rules.aggregates: hasDefault;
@@ -131,7 +141,7 @@ private Value newArray(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const type = elaboration.arrayOf(element);
+    const element = elaboration.nextOf(type);
     checkRunnable(reading, Value.ofInitial(type), node);
     if (!hasDefault(*elaboration, element))
         return reading.invalid;

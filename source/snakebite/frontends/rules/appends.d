@@ -8,11 +8,11 @@ import snakebite.frontends.rules.assignments: targetOf;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.order: withOwnPlace;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Assignment, Value;
+import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node;
-import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
+import snakebite.language.call.druntimehook: dcharAppendHook, ObjectMember;
 
 
 // `a ~= b` at `node`.
@@ -24,10 +24,8 @@ package Value appendAssignment(Reading)(
     const target = reading.node(parts.target);
     if (target.kind == Node.Kind.slice)
         reading.notImplemented(node, "an append to a slice of an array");
-    // `auto`: it gets what D knows of the assignment.
-    auto result = appended(reading, node);
+    const result = appended(reading, node);
     reading.addEffect;
-    result.assignment = Assignment.itself;
     return reading.isInvalid ? Value.init : result;
 }
 
@@ -61,11 +59,11 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid)
         return Value.init;
     target = settled;
+    const isElement = operand._kind == Operand.Kind.element;
+    if (isElement)
+        operand._value = beforeGrowth(reading, operand._value, parts.value);
     if (isSeen) {
-        const isElement = operand.kind == Operand.Kind.element;
-        operand.value = isElement
-            ? withOwnPlace(reading, operand.value)
-            : reading.settled(operand.value);
+        operand._value = reading.settled(operand._value);
         const operandCode = reading.codeSince(beforeOperand);
         if (isElement)
             reading.exchange(targetCode.first, targetCode.end);
@@ -73,19 +71,39 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
         if (!isElement)
             reading.exchange(operandCode.first, operandCode.end);
     }
-    final switch (operand.kind) with (Operand.Kind) {
+    final switch (operand._kind) with (Operand.Kind) {
         case array:
-            addArray(reading, node, target, operand.value);
+            addArray(reading, node, target, operand._value);
             return target;
         case element:
-            addElement(reading, node, target, operand.value);
+            addElement(reading, node, target, operand._value);
             return target;
         case character:
-            addCharacter(reading, target, operand.value);
+            addCharacter(reading, target, operand._value);
             return target;
         case none:
             return reading.invalid;
     }
+}
+
+
+// The element `value`, the expression at `node`, for use after the array has
+// the place for it. dmd takes the value before that, as in `a ~= a.length`. For
+// an expression with an address it takes the address, and a variable stays the
+// variable.
+private Value beforeGrowth(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isVariable;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
+    if (!value.isShared || isVariable(reading, node))
+        return value;
+    return value.hasAddress || hasLifetime(reading, value.type)
+        ? withOwnPlace(reading, value)
+        : reading.owned(value);
 }
 
 
@@ -101,9 +119,9 @@ private struct Operand {
         none,
     }
 
-    private Kind kind;
+    private Kind _kind;
     // After its conversion.
-    private Value value;
+    private Value _value;
 }
 
 
@@ -114,7 +132,7 @@ private Operand operandOf(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.arrayliterals: literalOfOne;
+    import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
     import snakebite.frontends.rules.expressions: anyOperand,
         implicitlyConverted;
     import snakebite.frontends.rules.reading: canConvert;
@@ -124,7 +142,7 @@ private Operand operandOf(Reading)(
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(type);
     if (reading.node(node).kind == Node.Kind.arrayLiteral) {
-        const literal = literalOfOne(reading, node, [type, element]);
+        const literal = literalAsOneOf(reading, node, [type, element]);
         if (reading.isInvalid)
             return Operand.init;
         if (literal.type == type)
@@ -270,11 +288,8 @@ private void addCharacter(Reading)(
 
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
-        const isOfChar =
-            elaboration.nextOf(target.type).basic == BasicType.char_;
-        const hook = isOfChar
-            ? DruntimeHook.arrayAppendChar
-            : DruntimeHook.arrayAppendWchar;
+        const element = elaboration.nextOf(target.type);
+        const hook = dcharAppendHook(reading.factsOf(element).size);
         const value = reading.placeOf(reading.settled(character));
         const address = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadAddress(address, target.place);
@@ -310,17 +325,22 @@ private Operand literalByType(Reading)(
     const areBasic = from.isBasic && element.isBasic;
     // A cast of a constant to the type of all the elements can make it fit.
     if (converts && areBasic && element.basic.isFloating)
-        reading.notImplemented(
-            node,
-            "an append of an array literal whose elements do not fit",
-        );
+        stopAtElements(reading, node);
     if (!converts
             || reading.factsOf(from).size != reading.factsOf(element).size)
         return Operand(Operand.Kind.none);
     if (!areBasic)
-        reading.notImplemented(
-            node,
-            "an append of an array literal whose elements do not fit",
-        );
+        stopAtElements(reading, node);
     return Operand(Operand.Kind.array, literal.reinterpreted(type));
+}
+
+
+private noreturn stopAtElements(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    reading.notImplemented(
+        node,
+        "an append of an array literal whose elements do not fit",
+    );
 }
