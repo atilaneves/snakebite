@@ -157,6 +157,40 @@ package(snakebite) struct GuardedHost {
     private ref Run run() return {
         return *_run;
     }
+
+    // D refuses the innermost run.
+    private void refuse() {
+        _run.refuse;
+    }
+
+    // As `Run.unusedAfter`, for the innermost run.
+    private const(ubyte)* unusedAfter(const(ubyte)* address) const {
+        return _run.unusedAfter(address);
+    }
+
+    // The running activations after the first `numBefore` ones.
+    private Activation*[] activationsFrom(in size_t numBefore) return {
+        return _active.items[numBefore .. $];
+    }
+
+    private void enter(Activation* activation) {
+        _active.put(activation);
+    }
+
+    // The activations after the first `numBefore` ones have ended.
+    private void endActivationsFrom(in size_t numBefore) {
+        _active.truncate(numBefore);
+    }
+
+    // The number of a variable of `function_` that the program takes by its
+    // name.
+    private uint numberFor(
+        const(GuardedFunction)* function_,
+        in bool isReference,
+        in size_t offset,
+    ) {
+        return _positions.add(function_, isReference, offset);
+    }
 }
 
 
@@ -211,7 +245,7 @@ package(snakebite) struct Run {
     }
 
     ~this() {
-        _host._active.truncate(_firstActive);
+        _host.endActivationsFrom(_firstActive);
         _host.positionsIn(_start);
         _frames.releaseTo(_start);
     }
@@ -255,7 +289,7 @@ package(snakebite) struct Run {
     }
 
     private Activation*[] active() return {
-        return _host._active.items[_firstActive .. $];
+        return _host.activationsFrom(_firstActive);
     }
 
     private size_t numActive() {
@@ -263,7 +297,7 @@ package(snakebite) struct Run {
     }
 
     private void enter(Activation* activation) {
-        _host._active.put(activation);
+        _host.enter(activation);
     }
 
     // Whether no storage that has to stay is at `address` or after it.
@@ -293,10 +327,10 @@ package(snakebite) struct Run {
         auto running = active;
         while (running.length != 0 && running[$ - 1] !is current)
             running = running[0 .. $ - 1];
-        _host._active.truncate(_firstActive + running.length);
+        _host.endActivationsFrom(_firstActive + running.length);
         // The first activation is not made by a call of the guest.
         if (running.length == 0)
-            _host._active.put(current);
+            _host.enter(current);
     }
 }
 
@@ -691,7 +725,7 @@ package(snakebite) struct GuardedFunction {
         auto parameters = _parameters.find!(each => each.offset == offset);
         const isReference =
             parameters.length != 0 && parameters[0].isReference;
-        const number = _host._positions.add(&this, isReference, offset);
+        const number = _host.numberFor(&this, isReference, offset);
         _named ~= NamedVariable(offset, number);
         if (parameters.length != 0)
             parameters[0].number = number;
@@ -727,7 +761,7 @@ package(snakebite) struct GuardedFunction {
                 return Outcome.refused;
         final switch (check.hazard) with (Hazard) {
             case signedDivision:
-                return isDivision(
+                return outcomeOfDivision(
                     loadSigned(
                         storageOf(check, Field.source, pc, frame),
                         pc.width,
@@ -798,7 +832,7 @@ package(snakebite) struct GuardedFunction {
         );
     }
 
-    private static Outcome isDivision(
+    private static Outcome outcomeOfDivision(
         in long left,
         in long right,
         in size_t width,
@@ -1039,7 +1073,7 @@ package(snakebite) struct GuardedFunction {
         state.current = active;
         const mark = state.frames.mark;
         state.frames
-            .raiseTo(cast(ubyte*) _host.run.unusedAfter(windowsEnd));
+            .raiseTo(cast(ubyte*) _host.unusedAfter(windowsEnd));
         // `auto`: it runs.
         auto callee = _host.functionFor(site.calleeNumber);
         state.frames.release(mark);
@@ -1200,7 +1234,7 @@ package(snakebite) struct GuardedFunction {
         Activation* active,
         DispatchState* state,
     ) {
-        _host.run.refuse;
+        _host.refuse;
         return endDispatch(active, state);
     }
 }

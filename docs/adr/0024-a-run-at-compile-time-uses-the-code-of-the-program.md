@@ -48,6 +48,10 @@ runs when the program does.
   in a program that runs.
 - An assignment to a full static array that has an address. dmd gives the
   variable new elements, and an older slice keeps the old ones.
+- An assignment to all the elements of a `ref` to a static array. dmd makes the
+  `ref` and the array on the right one array.
+- An assignment to elements of what a call or an assignment gives. dmd finds
+  that array one more time after the value.
 - The return of a slice with a by-name pointer in an element, when dmd refuses
   that pointer in an array. An address does not say if the pointer is in an
   array or in a slice of one.
