@@ -1507,6 +1507,9 @@ package AssignedSlice assignedSlice(Reading)(
         reading.invalid;
         return AssignedSlice.init;
     }
+    // While dmd compiles, it runs the expression again after the value.
+    if (reading.runsOnceSince(start))
+        stopNext(reading, node, StoppedOperation.targetWithEffect);
     AssignedSlice result;
     result._node = node;
     result._start = reading.codeSince(start).first;

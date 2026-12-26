@@ -134,8 +134,14 @@ private ElementsTarget startElements(Reading)(
     const isSeen = isOrderSeen(reading, target, parts.value)
         || changesFirst(reading, target)
         || reading.node(reading.firstChild(target)).kind == Node.Kind.assign;
-    if (!isSeen)
-        return ElementsTarget(reading.settled(sliceToAssign(reading, target)));
+    if (!isSeen) {
+        const start = reading.mark;
+        const slice = reading.settled(sliceToAssign(reading, target));
+        // As for `assignedSlice`.
+        if (reading.runsOnceSince(start))
+            stopNext(reading, node, StoppedOperation.targetWithEffect);
+        return ElementsTarget(slice);
+    }
     scope safety = reading.keepSafety;
     // `auto`: the target keeps it and changes it.
     auto assigned = assignedSlice(reading, target);
@@ -226,6 +232,7 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
+        refuseWholeFill(reading, reading.parts!AssignParts(node).target);
         reading.fillElements(
             reading.placeOf(target.slice),
             reading.placeOf(loaded),
@@ -246,6 +253,36 @@ private void assignElements(Reading)(
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");
     copy(source);
+}
+
+
+// Makes a run refuse the code that follows, which gives each element of the
+// slice at `node` one value, if the slice is all of a `ref` variable with a
+// static array. dmd has a defect there: it reports an unknown error.
+private void refuseWholeFill(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.backends.bytecode.guarded: Guard;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.entities: hasBounds;
+
+    static if (Reading.hasCode) {
+        if (hasBounds(reading, node))
+            return;
+        const base = reading.firstChild(node);
+        if (reading.node(base).kind != Node.Kind.slot)
+            return;
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const meaning = meaningOf(*elaboration, reading.source, base);
+        if (!meaning.isLocal)
+            return;
+        const variable = elaboration.locals[meaning.local];
+        if (variable.isRef && elaboration.kindOf(variable.type)
+                == TypeTable.Kind.staticArray)
+            reading.guardNext(Guard.Kind.refused);
+    }
 }
 
 
