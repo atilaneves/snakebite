@@ -175,8 +175,7 @@ package Meaning oneMeaningOf(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
-    import snakebite.frontends.rules.checking: ofLocal;
-    import snakebite.frontends.rules.evaluation: evaluated, withValue;
+    import snakebite.frontends.rules.evaluation: evaluated;
 
     if (scope_.node(node).kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
@@ -184,6 +183,23 @@ package Meaning oneMeaningOf(Lookup)(
     // Most are one.
     if (meaning.isValue)
         return meaning;
+    return otherMeaningOf(elaboration, scope_, meaning, node, wanted);
+}
+
+
+// As above, for the expression at `node` that means `meaning`, which is no
+// value.
+pragma(inline, false)
+private Meaning otherMeaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+    in Nullable!Type wanted,
+) {
+    import snakebite.frontends.rules.checking: ofLocal;
+    import snakebite.frontends.rules.evaluation: withValue;
+
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
@@ -202,12 +218,26 @@ package Meaning valueMeaningOf(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
+    const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
+    return meaning.isValue
+        ? meaning
+        : valueOfFunction(elaboration, scope_, meaning, node, wanted);
+}
+
+
+// What the function that the expression at `node` means, `meaning`, gives, or
+// `meaning` if it is none.
+pragma(inline, false)
+private Meaning valueOfFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+    in Nullable!Type wanted,
+) {
     import snakebite.frontends.rules.calls: isFunctionTemplate;
     import snakebite.frontends.rules.evaluation: evaluated;
 
-    const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
-    if (meaning.isValue)
-        return meaning;
     const isFunction = meaning.isFunction
         || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
     return isFunction

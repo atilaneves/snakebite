@@ -4,6 +4,7 @@ module snakebite.frontends.rules.arrays;
 private:
 
 
+import snakebite.frontends.rules.assignments: Kept;
 import snakebite.frontends.rules.entities: AssignedSlice;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
@@ -71,6 +72,7 @@ package imported!"std.typecons".Nullable!Value literalOf(Reading)(
 package Value elementsAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in Kept kept,
 ) {
     import snakebite.frontends.rules.assignments: canChange;
     import snakebite.frontends.rules.value: Assignment;
@@ -88,7 +90,7 @@ package Value elementsAssignment(Reading)(
     if (!canChange(reading, element, node))
         return reading.invalid;
 
-    assignElements(reading, target, parts.value, node);
+    assignElements(reading, target, parts.value, node, kept);
     if (reading.isInvalid)
         return Value.init;
     reading.addEffect;
@@ -126,11 +128,10 @@ private ElementsTarget startElements(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.entities: assignedSlice;
-    import snakebite.frontends.rules.order: isOrderSeen, ReadPart, stopIfSeen;
+    import snakebite.frontends.rules.order: isOrderSeen;
 
     const parts = reading.parts!AssignParts(node);
     const target = sliceOf(reading, parts.target);
-    stopIfSeen(reading, target, ReadPart.place, parts.value);
     const isSeen = isOrderSeen(reading, target, parts.value)
         || changesFirst(reading, target)
         || reading.node(reading.firstChild(target)).kind == Node.Kind.assign;
@@ -186,6 +187,7 @@ private void assignElements(Reading)(
     ref ElementsTarget target,
     in NodeIndex valueNode,
     in NodeIndex node,
+    in Kept kept,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
 
@@ -201,7 +203,7 @@ private void assignElements(Reading)(
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
-        copyElements(reading, target.slice, from, node);
+        copyElements(reading, target.slice, from, node, kept);
     }
 
     if (reading.node(valueNode).kind == Node.Kind.arrayLiteral) {
@@ -226,6 +228,7 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
+        refuseWholeFill(reading, reading.parts!AssignParts(node).target);
         reading.fillElements(
             reading.placeOf(target.slice),
             reading.placeOf(loaded),
@@ -246,6 +249,33 @@ private void assignElements(Reading)(
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");
     copy(source);
+}
+
+
+// Makes a run refuse the code that follows, which gives each element of the
+// slice at `node` one value, if the slice is all of a `ref` variable with a
+// static array. dmd has a defect there: it reports an unknown error.
+private void refuseWholeFill(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.backends.bytecode.guarded: Guard;
+    import snakebite.frontends.rules.entities: hasBounds;
+    import snakebite.frontends.rules.order: variableAt;
+
+    static if (Reading.hasCode) {
+        if (hasBounds(reading, node))
+            return;
+        const local = variableAt(reading, reading.firstChild(node));
+        if (local.isNull)
+            return;
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const variable = elaboration.locals[local.get];
+        if (variable.isRef && elaboration.kindOf(variable.type)
+                == TypeTable.Kind.staticArray)
+            reading.guardNext(Guard.Kind.refused);
+    }
 }
 
 
@@ -355,12 +385,14 @@ private Value literalAsElements(Reading)(
 
 
 // Copies the elements of `source` to those of `target`. The program ends with
-// an error when they do not have one length, or have common memory.
+// an error when they do not have one length, or have common memory. `kept` says
+// if the program uses the value of the assignment at `node`.
 private void copyElements(Reading)(
     ref Reading reading,
     in Value target,
     in Value source,
     in NodeIndex node,
+    in Kept kept,
 ) {
     if (!target.canHaveLengthOf(source)) {
         reading.invalid;
@@ -377,6 +409,12 @@ private void copyElements(Reading)(
         const to = reading.placeOf(target);
         const from = reading.placeOf(source);
         const conforms = reading.temporary(target.type);
+        if (kept != Kept.none)
+            reading.stopIfEmpty(
+                to,
+                node.value,
+                StoppedOperation.emptyTarget,
+            );
         const start = reading.position;
         reading.copyConformingElements(to, from, size, conforms, () {
             CodeWriter.PendingJumps valid;
@@ -389,6 +427,7 @@ private void copyElements(Reading)(
             failBounds(reading, DruntimeHook.rangeError, noPlaces, node);
             reading.resolveHere(valid);
         });
+        reading.skipIfEmpty(start, to);
         // dmd copies structs one by one while it compiles, in the order that
         // reads each one before it changes.
         const inner = innermost(reading.elaboration.types, element);
@@ -518,7 +557,8 @@ private Value arrayOfSlice(Reading)(
     auto array =
         Value.ofNew(reading.reserveVariable(reading.factsOf(type)), type);
     array.points = source.points;
-    copyElements(reading, wholeSlice(reading, array, type, node), source, node);
+    const elements = wholeSlice(reading, array, type, node);
+    copyElements(reading, elements, source, node, Kept.none);
     return reading.isInvalid ? Value.init : array;
 }
 

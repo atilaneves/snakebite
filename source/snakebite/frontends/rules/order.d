@@ -22,8 +22,12 @@
 // an index and the comparison of memory are calls.
 //
 // While dmd compiles, it runs the parts in the order of the source, one time
-// each. The code has the order above, so a run stops where the program can see
-// the difference (`stopIfSeen`).
+// each (`interpretAssignCommon`, `resolveIndexing` and `interpretCommon` of
+// `dinterpret.d`). It takes an operand at its turn: a number as it is, and an
+// array or a place as where it is. The code has the order above. Where a part
+// has an effect, the writer notes what a run has to do first
+// (`CodeWriter.runFirst`) and what it does not do again
+// (`CodeWriter.repeatWhenRun`).
 //
 // The rules write no code for an operand that is a variable: its value stays
 // where it is, and an instruction reads it there later. The rules read each
@@ -37,6 +41,8 @@ module snakebite.frontends.rules.order;
 private:
 
 
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.reading: CodeTurn;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -87,84 +93,51 @@ package bool isOrderSeen(Reading)(
 }
 
 
-// What the code after an expression needs of it.
-package enum ReadPart {
-    // The address of the variable or the element that it is.
-    place,
-    // The address of the elements of the array that it is.
-    elements,
+// What dmd takes of a part of an expression when its turn comes, while it
+// compiles.
+package enum Taken {
+    // The value. For a slice, that is where its elements are.
     value,
+    // Where the storage is.
+    place,
 }
 
 
-// Stops a run while the program compiles that comes to the code that follows,
-// if the code of the expression at `changing` can change what that of the one
-// at `read` reads to find `part` of it. Native code can run the two in another
-// order than the source has.
-package void stopIfSeen(Reading)(
+// The part `value` for use after the code since `later`, that of the parts that
+// follow it in the source. A run while the program compiles gets it as it was
+// when its turn came; native code reads it now.
+package Value takenInTurn(Taken taken, Reading)(
     ref Reading reading,
-    in NodeIndex read,
-    in ReadPart part,
-    in NodeIndex changing,
+    in Value value,
+    in CodeTurn later,
 ) {
-    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
-    import snakebite.frontends.rules.meanings: Meaning;
-
-    static if (Reading.hasCode) {
-        // Nothing changes where a variable is.
-        const isFixed = part == ReadPart.place
-            && reading.node(read).kind == Node.Kind.slot;
-        if (isFixed || !canAssign(reading, changing))
-            return;
-        // Only the address of a variable lets the other expression change it
-        // in a different way than by its name.
-        void stopIfAddressed(in Meaning variable) {
-            .stopIfAddressed(
-                reading,
-                variable,
-                read,
-                StoppedOperation.seenOrder,
-            );
-        }
-        bool isSeen;
-        void compare(in Meaning changed) {
-            void find(in Meaning variable) {
-                isSeen = isSeen || variable == changed;
-            }
-            if (eachRead(reading, read, part, &find))
-                stopIfAddressed(changed);
-        }
-        const changesOther = eachChanged(reading, changing, &compare);
-        if (changesOther) {
-            const readsOther = eachRead(reading, read, part, &stopIfAddressed);
-            isSeen = isSeen || readsOther;
-        }
-        if (isSeen)
-            stopNext(reading, read, StoppedOperation.seenOrder);
-    }
+    return takenInTurn!taken(reading, value, later, reading.position);
 }
 
 
-// As above, for the store in the place that the expression at `target` is.
-// Native code finds the place again after it.
-package void stopIfStoreSeen(Reading)(
+// As above, when the code of the value itself is after that of the later parts
+// too. It starts at `start`.
+package Value takenInTurn(Taken taken, Reading)(
     ref Reading reading,
-    in NodeIndex target,
+    in Value value,
+    in CodeTurn later,
+    in CodeWriter.Position start,
 ) {
-    import snakebite.frontends.rules.evaluation: StoppedOperation;
-    import snakebite.frontends.rules.meanings: Meaning;
+    if (!Reading.hasCode || !reading.canChangeSince(later))
+        return value;
+    const result = taken == Taken.place
+        ? withOwnAddress(reading, value)
+        : value.isShared ? reading.owned(value) : value;
+    reading.runFirst(later.place, start);
+    return result;
+}
 
-    static if (Reading.hasCode) {
-        void stopIfAddressed(in Meaning variable) {
-            .stopIfAddressed(
-                reading,
-                variable,
-                target,
-                StoppedOperation.seenOrder,
-            );
-        }
-        eachRead(reading, target, ReadPart.place, &stopIfAddressed);
-    }
+
+// `value` with an address that the program cannot change.
+package Value withOwnAddress(Reading)(ref Reading reading, in Value value) {
+    return value.access == Access.behindVariable
+        ? value.withFixedAddress(reading.withOwnAddress(value.place))
+        : value;
 }
 
 
@@ -212,99 +185,19 @@ private void stopIfAddressed(Reading, Variable)(
 }
 
 
-// Calls `visit` with each variable that the expression at `node` assigns to by
-// its name, and returns whether it can change anything else.
-private bool eachChanged(Reading, Visitor)(
-    ref Reading reading,
-    in NodeIndex node,
-    scope Visitor visit,
-) {
-    const item = reading.node(node);
-    if (!item.assigns)
-        return false;
-    bool changesOther;
-    if (item.kind == Node.Kind.assign || item.kind == Node.Kind.prefixStep
-            || item.kind == Node.Kind.postfixStep) {
-        const target = rootOf(reading, reading.firstChild(node));
-        if (target.isNull)
-            changesOther = true;
-        else
-            visit(target.get);
-    } else if (!item.isOperator)
-        changesOther = true;
-    foreach (child; reading.children(node))
-        if (eachChanged(reading, child, visit))
-            changesOther = true;
-    return changesOther;
-}
+// The variable of a function that the expression at `node` is, or null.
+package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
+    variableAt(Reading)(ref Reading reading, in NodeIndex node)
+{
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.meanings: LocalIndex;
 
-
-// Calls `visit` with each variable that the code of the expression at `node`
-// reads by its name to find `part` of it, and returns whether it reads anything
-// else that can change.
-private bool eachRead(Reading, Visitor)(
-    ref Reading reading,
-    in NodeIndex node,
-    in ReadPart part,
-    scope Visitor visit,
-) {
-    if (part == ReadPart.elements) {
-        const type = partType(reading, node);
-        const isPlace = !type.isNull && reading.elaboration.kindOf(type.get)
-            == TypeTable.Kind.staticArray;
-        const partOfArray = isPlace ? ReadPart.place : ReadPart.value;
-        return eachRead(reading, node, partOfArray, visit);
-    }
-
-    const isValue = part == ReadPart.value;
-    switch (reading.node(node).kind) with (Node.Kind) {
-        case integer, boolean, null_, string_, otherLiteral, dollar, absent,
-                basicType:
-            return false;
-        case slot, dot: {
-            if (isValue) {
-                const root = rootOf(reading, node);
-                if (!root.isNull) {
-                    visit(root.get);
-                    return false;
-                }
-            }
-            if (reading.node(node).kind == slot)
-                return isValue;
-            const base = reading.firstChild(node);
-            const type = partType(reading, base);
-            const isPointer = !type.isNull
-                && reading.elaboration.kindOf(type.get)
-                    == TypeTable.Kind.pointer;
-            const partOfBase = isPointer ? ReadPart.value : ReadPart.place;
-            return eachRead(reading, base, partOfBase, visit) || isValue;
-        }
-        case dereference: {
-            const pointer = reading.firstChild(node);
-            return eachRead(reading, pointer, ReadPart.value, visit) || isValue;
-        }
-        case index, slice: {
-            // `auto`: only the first one is the array.
-            auto partOfChild = ReadPart.elements;
-            // The value of a slice is where its elements are.
-            bool readsOther =
-                isValue && reading.node(node).kind == Node.Kind.index;
-            foreach (child; reading.children(node)) {
-                if (eachRead(reading, child, partOfChild, visit))
-                    readsOther = true;
-                partOfChild = ReadPart.value;
-            }
-            return readsOther;
-        }
-        default: {
-            // Each expression that is not an operator can read any memory.
-            bool readsOther = !reading.node(node).isOperator;
-            foreach (child; reading.children(node))
-                if (eachRead(reading, child, ReadPart.value, visit))
-                    readsOther = true;
-            return readsOther;
-        }
-    }
+    if (reading.node(node).kind != Node.Kind.slot)
+        return Nullable!LocalIndex.init;
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
+    return meaning.isLocal
+        ? Nullable!LocalIndex(meaning.local)
+        : Nullable!LocalIndex.init;
 }
 
 
@@ -342,7 +235,7 @@ package Value placedBefore(Reading)(
     in NodeIndex later,
 ) {
     return value.access == Access.behindVariable && canAssign(reading, later)
-        ? value.withFixedAddress(reading.withOwnAddress(value.place))
+        ? withOwnAddress(reading, value)
         : reading.settled(value);
 }
 

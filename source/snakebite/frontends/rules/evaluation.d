@@ -162,12 +162,13 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     pointerOrder,
     pointerArithmetic,
     uninitializedVariable,
-    seenOrder,
     sharedArray,
     replacedArray,
     variableOfLoop,
     untypedAddress,
     nestedElement,
+    emptyTarget,
+    assignedStruct,
 }
 
 
@@ -224,9 +225,12 @@ package(snakebite.frontends) void stopAt(
             case nestedElement:
                 return "the address of an element of an array in an array at"
                     ~ " compile time";
-            case seenOrder:
-                return "an expression at compile time that changes what the"
-                    ~ " part before it reads";
+            case assignedStruct:
+                return "the value of an assignment of a struct at compile"
+                    ~ " time";
+            case emptyTarget:
+                return "the value of an assignment at compile time to the"
+                    ~ " elements of an empty slice";
         }
     }
 

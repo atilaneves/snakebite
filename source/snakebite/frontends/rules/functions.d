@@ -27,6 +27,9 @@ package struct Findings {
     package bool isPure = true;
     package bool isNothrow = true;
     package bool isNogc = true;
+    // Whether a `return` gives an address in the argument of a `ref` parameter.
+    // D infers then that it is a `return` parameter.
+    package bool givesArgument;
 
     // The body calls a function with the attributes `called`.
     package void addCall(in Findings called) @safe @nogc nothrow pure {

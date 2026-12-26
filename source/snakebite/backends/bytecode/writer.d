@@ -302,15 +302,22 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
-    // Gives the code since `start` a guard: it is the `is` of two values of the
-    // type that the host knows by `type`.
-    package(snakebite) void guardIdentity(in Position start, in uint type) {
+    // Gives the code since `start` a guard: it is the `is` of the values at
+    // `left` and `right`, whose type the host knows by `type`.
+    package(snakebite) void guardIdentity(
+        in Position start,
+        in size_t left,
+        in size_t right,
+        in uint type,
+    ) {
         const first = start._numInstructions;
         Guard guard = {
             kind: Guard.Kind.identical,
             instruction: cast(uint) first,
             numInstructions: cast(uint) (numInstructions - first),
             type: type,
+            target: left,
+            value: Guard.Operand(/*isConstant*/ false, right),
         };
         _guards ~= guard;
     }
@@ -359,10 +366,69 @@ package(snakebite) struct CodeWriter {
     // Writes the code in `part` again. dmd does not run it again while it
     // compiles.
     package(snakebite) void repeatWhenRun(in Part part) {
-        const first = numInstructions;
+        const start = position;
         repeatInstructions(part);
+        skipWhileCompiling(start);
+    }
+
+    // The code since `middle` finds a part of an expression that comes in the
+    // source before the part whose code is from `first` to there. Native code
+    // finds it where it is. While the program compiles, it is the first of the
+    // two. Each is complete, as for `exchange`.
+    package(snakebite) void runFirst(in Position first, in Position middle) {
+        const numFirst = numInstructions - middle._numInstructions;
+        const numLater = middle._numInstructions - first._numInstructions;
+        if (numFirst == 0 || numLater == 0)
+            return;
+        // It is at its last instruction, so the guards stay in order.
+        Guard guard = {
+            kind: Guard.Kind.first,
+            instruction: cast(uint) lastInstruction,
+            numInstructions: cast(uint) numFirst,
+            numBefore: cast(uint) numLater,
+        };
+        _guards ~= guard;
+    }
+
+    // As `guardNext` with the kind `stopIfEmpty`, for the slice at `slice`.
+    package(snakebite) void stopIfEmpty(
+        in size_t slice,
+        in uint node,
+        in ubyte construct,
+    ) {
+        Guard guard = {
+            kind: Guard.Kind.stopIfEmpty,
+            construct: construct,
+            instruction: cast(uint) numInstructions,
+            node: node,
+            target: slice,
+        };
+        _guards ~= guard;
+    }
+
+    // The code since `start` copies the elements of a slice to those of the one
+    // at `target`. dmd does nothing for a target with none while it compiles.
+    package(snakebite) void skipIfEmpty(in Position start, in size_t target) {
+        const first = start._numInstructions;
+        Guard guard = {
+            kind: Guard.Kind.skippedIfEmpty,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            target: target,
+        };
+        _guards ~= guard;
+    }
+
+    // The code since `start` finds a part of an expression again. dmd does not
+    // do that while it compiles.
+    package(snakebite) void skipWhileCompiling(in Position start) {
+        const first = start._numInstructions;
         if (numInstructions == first)
             return;
+        // No run comes to the other guards of the code.
+        while (_guards.length != 0
+                && _guards.data[$ - 1].instruction > first)
+            _guards.truncate(_guards.length - 1);
         Guard guard = {
             kind: Guard.Kind.skipped,
             instruction: cast(uint) first,

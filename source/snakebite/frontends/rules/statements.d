@@ -448,7 +448,8 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
-        if (reading.elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+        if (!type.isBasic && reading.elaboration.kindOf(type)
+                == TypeTable.Kind.staticArray)
             stopIfShared(reading, value, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
@@ -935,8 +936,9 @@ private void stopIfReturnShared(Reading)(
 
     const isOwn = value.isVariable
         && reading.node(node).kind == Node.Kind.slot;
-    const isArray =
-        reading.elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
+    const isArray = !value.type.isBasic
+        && reading.elaboration.kindOf(value.type)
+            == TypeTable.Kind.staticArray;
     if (isArray && !isOwn)
         stopIfShared(reading, value, node);
 }
@@ -971,23 +973,39 @@ private void returnValue(Reading)(
     in NodeIndex node,
     in Value value,
 ) {
+    import snakebite.frontends.rules.functions: isInferred;
     import snakebite.native.value: TypeFacts;
 
     if (reading.isInvalid)
         return;
     const type = value.type;
     if (!reading.returnsPlace) {
-        const isSlice = reading.elaboration.kindOf(type)
-            == TypeTable.Kind.dynamicArray;
-        if (value.points == Owner.function_ && isSlice) {
-            reading.invalid;
-            return;
+        final switch (value.points) with (Owner) {
+            case function_:
+                reading.invalid;
+                return;
+            case unknown:
+                reading.notImplemented(
+                    node,
+                    "a function that returns the address of what a call gives",
+                );
+            case caller:
+                // D infers that the parameter is a `return` one, so the
+                // function can still be `@safe`.
+                const isSlice = reading.elaboration.kindOf(type)
+                    == TypeTable.Kind.dynamicArray;
+                if (isSlice
+                        && isInferred(*reading.elaboration, reading.function_))
+                    reading.notImplemented(
+                        node,
+                        "a function with an inferred type or in a template"
+                            ~ " that returns a slice of its `ref` parameter",
+                    );
+                reading.findings.givesArgument = true;
+                break;
+            case other:
+                break;
         }
-        if (value.points != Owner.other)
-            reading.notImplemented(
-                node,
-                "a function that returns a slice of its parameter",
-            );
         reading.returnValue(value);
         return;
     }

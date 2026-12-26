@@ -106,7 +106,7 @@ package Value assigned(Reading)(
         return compoundAssignment(reading, node, kept);
     const target = reading.node(reading.firstChild(node));
     if (target.kind == Node.Kind.slice)
-        return elementsAssignment(reading, node);
+        return elementsAssignment(reading, node, kept);
     return kept == Kept.none
         ? assignment(reading, node, kept)
         : usedAssignment(reading, node);

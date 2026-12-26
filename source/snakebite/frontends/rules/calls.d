@@ -452,9 +452,31 @@ private Value invoked(Reading)(
     const place = writeCall(reading, index, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;
-    return function_.returnsPlace
-        ? ofPlaceReturned(place, type, isOfOwn)
-        : reading.lastResult(type);
+    if (function_.returnsPlace)
+        return ofPlaceReturned(place, type, isOfOwn);
+    // `auto`: it gets the owner of what it refers to.
+    auto result = reading.lastResult(type);
+    if (isOfOwn && canGiveArgument(*elaboration, index))
+        result.points = Owner.unknown;
+    return result;
+}
+
+
+// Whether D takes the result of the function `index` as one that can refer to
+// the argument of a `ref` parameter. The body says it, or a `return` parameter.
+private bool canGiveArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.functions: DeclaredFunction, isInferred;
+
+    const function_ = elaboration.functionAt(index);
+    const attributes = elaboration.templateOf(function_.instance).attributes;
+    if (attributes.hasMore || attributes.isReturn)
+        return true;
+    const canGive = function_.findings.givesArgument
+        || function_.state == DeclaredFunction.State.inProgress;
+    return canGive && isInferred(elaboration, index);
 }
 
 
@@ -709,7 +731,8 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
-        if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+        if (!type.isBasic
+                && elaboration.kindOf(type) == TypeTable.Kind.staticArray)
             stopIfShared(reading, value, argument.node);
         return implicitlyConverted(reading, value, type, argument.node);
     }

@@ -218,7 +218,12 @@ private size_t equalAs(Reading)(
             const start = reading.position;
             compared(left, right);
             if (!identityType.isNull)
-                reading.guardIdentity(start, identityType.get.number);
+                reading.guardIdentity(
+                    start,
+                    left,
+                    right,
+                    identityType.get.number,
+                );
             return left;
         }
     }

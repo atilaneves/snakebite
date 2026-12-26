@@ -36,6 +36,15 @@ package struct Code {
 }
 
 
+// The turn of a part of an expression: where its code starts, and what the code
+// before it does.
+package struct CodeTurn {
+    package CodeWriter.Position place;
+    // The number of effects and calls.
+    private size_t _numChanges;
+}
+
+
 // What the rules give an instruction for the place of a result that
 // `Reading.store` places later.
 package enum unplaced = CodeWriter.Destination.init;
@@ -225,6 +234,11 @@ package struct Reading(Lookup, Writer) {
         private size_t _numPureCalls;
         private size_t _numThrowing;
         private size_t _numHidden;
+
+        // The turn of the part that starts here.
+        package CodeTurn turn() const @safe @nogc nothrow pure {
+            return CodeTurn(_code.position, _numEffects + _numPureCalls);
+        }
     }
 
     package Mark mark() {
@@ -244,6 +258,17 @@ package struct Reading(Lookup, Writer) {
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
         _numHidden = mark._numHidden;
+    }
+
+    package CodeTurn turn() const @safe @nogc nothrow pure {
+        return CodeTurn(writer.position, _numEffects + _numPureCalls);
+    }
+
+    // Whether the code since `turn` can change a variable.
+    package bool canChangeSince(in CodeTurn turn) const
+        @safe @nogc nothrow pure
+    {
+        return _numEffects + _numPureCalls != turn._numChanges;
     }
 
     // The code since `mark`.
