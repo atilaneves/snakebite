@@ -492,7 +492,7 @@ private Meaning typesOf(Lookup)(
 
 
 // Whether `meaning` is a function that is no template.
-private bool isPlainFunction(Lookup)(
+package bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {

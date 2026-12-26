@@ -4,6 +4,7 @@ module snakebite.frontends.rules.declarations;
 private:
 
 
+import snakebite.frontends.rules.aliases: aliasedMeaning;
 import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
@@ -108,28 +109,6 @@ private Meaning declared(Lookup)(
                 text(kind, " declares no alias, constant or template"),
             );
     }
-}
-
-
-// What the node at `node`, which an `alias` gives a name to, means. It can be a
-// value only when it is a name of one: `alias a = b.sizeof;` is an error.
-package Meaning aliasedMeaning(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.properties: isDeclaredMember;
-
-    const meaning = meaningOf(elaboration, scope_, node);
-    if (!meaning.isValue)
-        return meaning;
-    const kind = scope_.node(node).kind;
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
-        || kind == Node.Kind.functionLiteral
-        || (kind == Node.Kind.dot
-            && isDeclaredMember(elaboration, scope_, node));
-    return isName ? meaning : Meaning.invalid;
 }
 
 

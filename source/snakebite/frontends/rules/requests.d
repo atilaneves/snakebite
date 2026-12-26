@@ -548,8 +548,8 @@ private Meaning resultOf(Lookup)(
     in InstanceIndex instance,
     in ulong refs,
 ) {
-    import snakebite.frontends.rules.declarations:
-        aliasedMeaning, constantMeaning;
+    import snakebite.frontends.rules.aliases: aliasedMeaning;
+    import snakebite.frontends.rules.declarations: constantMeaning;
     import snakebite.frontends.rules.functions: functionMeaning;
     import snakebite.failure.report: internalFailure;
 
