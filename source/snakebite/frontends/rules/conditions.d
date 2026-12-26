@@ -79,6 +79,19 @@ package enum ConditionOf {
 }
 
 
+// Checks that `node`, the condition of a statement, is no assignment in the
+// text. D refuses each one there, also one that it does not see as such later.
+package void checkWritten(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.syntax.representation: Operator;
+
+    const item = reading.node(node);
+    if (item.kind == Node.Kind.comma)
+        checkWritten(reading, reading.parts!OperandParts(node).right);
+    else if (item.kind == Node.Kind.assign && item.operator == Operator.none)
+        reading.invalid;
+}
+
+
 // Checks that D takes `value` as a condition.
 package void checkCondition(Reading)(
     ref Reading reading,

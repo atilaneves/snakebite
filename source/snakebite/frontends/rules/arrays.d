@@ -194,7 +194,8 @@ private void assignElements(Reading)(
 }
 
 
-// Whether D gives each element of the type `element` the whole `value`.
+// Whether D gives each element of the type `element` the whole `value`. Only
+// `null` can be each element of an array of `void[]`.
 private bool isElement(Reading)(
     ref Reading reading,
     in Value value,
@@ -204,6 +205,12 @@ private bool isElement(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    // Not `auto`, which is `const` here: it goes to what is in the slices.
+    Type leaf = element;
+    while (elaboration.kindOf(leaf) == TypeTable.Kind.dynamicArray)
+        leaf = elaboration.nextOf(leaf);
+    if (leaf.isAny(BasicType.void_) && !value.type.isAny(BasicType.null_))
+        return false;
     const kind = elaboration.kindOf(value.type);
     const isArray = kind == TypeTable.Kind.dynamicArray
         || kind == TypeTable.Kind.staticArray;

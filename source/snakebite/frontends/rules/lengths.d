@@ -10,7 +10,7 @@ import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.order: heldBefore, isStoredArray, placedBefore;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Assignment, Value;
+import snakebite.frontends.rules.value: Assignment, Truth, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -49,7 +49,7 @@ package Value lengthAssignment(Reading)(
     // dmd takes the place of the array two times for a length of 0.
     const hasEffect = reading.hasEffectSince(start);
     const length = converted(reading, parts.value, Type(BasicType.ulong_));
-    if (hasEffect && length.isConstant && length.constant == 0)
+    if (hasEffect && length.truth == Truth.alwaysFalse)
         reading.notImplemented(
             node,
             "a length of 0 for an array whose place has an effect",
@@ -161,28 +161,32 @@ private Value resized(Reading)(
     in Value length,
 ) {
     import snakebite.frontends.rules.calls: callOfObject;
+    import snakebite.frontends.rules.ranges: Range;
     import snakebite.language.call.druntimehook: ObjectMember;
     import snakebite.native.value: arrayLengthOffset;
 
     if (reading.isInvalid)
         return Value.init;
     reading.addEffect;
-    // Not `auto`, which is `const` here: it gets what D knows of the
-    // assignment.
-    Value result = length;
-    // dmd makes a slice of the array here, which allocates nothing.
-    if (length.isConstant && length.constant == 0)
-        reading.loadWord(array.place + arrayLengthOffset, length.constant);
-    else {
-        reading.findings.nogc = Finding.broken;
-        const Value[2] arguments = [array, reading.settled(length)];
-        result = callOfObject(
-            reading,
-            node,
-            ObjectMember._d_arraysetlengthT,
-            arguments,
-        );
+    // dmd makes `a = a[0 .. 0], 0` here, which allocates nothing. It is no
+    // assignment, and D knows its value.
+    if (length.truth == Truth.alwaysFalse) {
+        const zero = 0;
+        reading.loadWord(array.place + arrayLengthOffset, zero);
+        // `auto`: it gets its range.
+        auto result = reading.owned(length).withTruth(length.truth);
+        result.range = Range.ofConstant(zero, BasicType.ulong_);
+        return result;
     }
+    reading.findings.nogc = Finding.broken;
+    const Value[2] arguments = [array, reading.settled(length)];
+    // `auto`: it gets what D knows of the assignment.
+    auto result = callOfObject(
+        reading,
+        node,
+        ObjectMember._d_arraysetlengthT,
+        arguments,
+    );
     result.assignment = Assignment.itself;
     return reading.isInvalid ? Value.init : result;
 }

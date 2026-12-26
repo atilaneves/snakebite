@@ -277,7 +277,13 @@ package ulong bitsOf(in TextIndex text) @safe @nogc nothrow pure {
 }
 
 
-// The text whose bits `bitsOf` gives, or none.
+// This bit is set beside those of `bitsOf` for a string constant that keeps its
+// type, as after a slice or a cast: D converts it as any other array, and not
+// to a pointer or to other characters as it does a literal.
+package enum ulong keptTypeBit = 1UL << 63;
+
+
+// The text whose bits `bitsOf` gives, also with `keptTypeBit`, or none.
 package TextIndex textOfBits(in ulong bits) @safe @nogc nothrow pure {
     return bits == 0 ? TextIndex.init : TextIndex(cast(uint) (bits - 1));
 }

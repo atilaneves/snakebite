@@ -229,6 +229,9 @@ package enum Unused : ubyte {
     // It is a static member of a value, for which dmd makes `value, member`. D
     // permits it, also below a cast.
     ofComma,
+    // It is the length or the pointer of an array: an error, also when the
+    // array is what a call gives.
+    ofProperty,
 }
 
 
@@ -463,6 +466,25 @@ package(snakebite.frontends) struct Value {
     package bool isText() const {
         return isConstant && !basic.isNumberOrVoid
             && _payload != 0;
+    }
+
+    // Whether this is a string constant that keeps its type: see
+    // `keptTypeBit`.
+    package bool keepsType() const {
+        import snakebite.frontends.rules.meanings: keptTypeBit;
+
+        return isText && (_payload & keptTypeBit) != 0;
+    }
+
+    // This value, which keeps its type from now on if it is a string constant.
+    package Value withKeptType() const {
+        import snakebite.frontends.rules.meanings: keptTypeBit;
+
+        // Not `auto`, which is `const` here: it gets the bit.
+        Value kept = this;
+        if (isText)
+            kept._payload |= keptTypeBit;
+        return kept;
     }
 
     // The place of the text of a string constant.

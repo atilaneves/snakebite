@@ -15,7 +15,7 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
-import snakebite.frontends.rules.news: newValue;
+import snakebite.frontends.rules.news: convertsAsNew, newValue;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
@@ -354,20 +354,24 @@ private Value otherConverted(Reading)(
         if (reading.node(node).kind == Node.Kind.conditional)
             reading.notImplemented(node, "the arms of a `?:` as an integer");
     }
-    if (match == Match.none) {
+    const isNew = reading.node(node).kind == Node.Kind.new_;
+    if (match == Match.none
+            && !(isNew && convertsAsNew(reading, value.type, type, node))) {
         // A new value can become `immutable`, dmd looks for an enum in the
         // operands of an expression, and a slice with a known length can become
         // a static array. D converts each arm of a `?:` that has string
         // literals.
-        const isUnknown = (to == TypeTable.Kind.enum_ && !value.isInteger
-                && canHaveEnum(reading.node(node)))
+        const isUnknown = !isNew && ((to == TypeTable.Kind.enum_
+                && !value.isInteger && canHaveEnum(reading.node(node)))
             || to == TypeTable.Kind.staticArray
             || (from == TypeTable.Kind.dynamicArray
                 && reading.node(node).kind == Node.Kind.conditional)
             || (from == to
                 && withNoQualifiers(*elaboration, value.type)
                     == withNoQualifiers(*elaboration, type))
-            || (from == TypeTable.Kind.staticArray && !value.hasAddress);
+            || (from == TypeTable.Kind.staticArray && !value.hasAddress)
+            || canBeUnique(reading, value, type, node)
+            || isSliceOfLiteral(reading, value, type, node));
         if (isUnknown && !value.type.isAny(BasicType.void_))
             reading.notImplemented(node, "this conversion of a value");
         return reading.invalid;
@@ -404,6 +408,63 @@ private Value otherConverted(Reading)(
     if (from != to)
         reading.notImplemented(node, "this conversion of a value");
     return value.reinterpreted(type);
+}
+
+
+// Whether dmd can convert `value`, a pointer or a slice of the expression at
+// `node`, to `type`, which has other qualifiers: nothing else can refer to what
+// a pure call gives, and dmd looks into a cast.
+private bool canBeUnique(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isOfVariable;
+    import snakebite.frontends.rules.typeconversions:
+        conversionOf, Match, withNoQualifiers;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = elaboration.kindOf(value.type);
+    const isReference = kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray;
+    if (!isReference || value.isText || isOfVariable(reading, value, node))
+        return false;
+    return conversionOf(
+        *elaboration,
+        withNoQualifiers(*elaboration, value.type),
+        withNoQualifiers(*elaboration, type),
+    ) != Match.none;
+}
+
+
+// Whether the expression at `node` is a part of a string literal and `type` a
+// pointer to characters. dmd converts it in an assignment, and not where it
+// folds the slice first.
+private bool isSliceOfLiteral(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isVariable;
+    import snakebite.frontends.rules.strings: isCharacter;
+    import snakebite.frontends.syntax.representation: SliceParts;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isPossible = elaboration.kindOf(type) == TypeTable.Kind.pointer
+        && elaboration.nextOf(type).isCharacter
+        && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray
+        && elaboration.nextOf(value.type).isCharacter;
+    if (!isPossible || reading.node(node).kind != Node.Kind.slice)
+        return false;
+    // Not `auto`, which is `const` here: it goes to the base of each slice.
+    NodeIndex base = node;
+    while (reading.node(base).kind == Node.Kind.slice)
+        base = reading.parts!SliceParts(base).base;
+    return !isVariable(reading, base);
 }
 
 
@@ -591,7 +652,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         if (!converts)
             reading.findings.safe = Finding.broken;
         // Not `auto`, which is `const` here: it gets the type.
-        Value same = value;
+        Value same = value.withKeptType;
         if (value.isInteger)
             same.conversions.enum_ = enumTargetAfterCast(value, type.get);
         same.type = type.get;

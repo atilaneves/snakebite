@@ -61,9 +61,14 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, prefixStep:
+        case assign, prefixStep: {
             reading.unusedAssignment = node;
-            return dropped(Use.effect);
+            const result = dropped(Use.effect);
+            // `a.length = 0` is `a = a[0 .. 0], 0` for dmd.
+            return result.value.truth == Truth.unknown
+                ? result
+                : Discarded(result.value, Use.accepted);
+        }
         case new_:
             return dropped(Use.effect);
         case call, name, slot, dot, moduleScope, instance:
@@ -158,13 +163,16 @@ private Discarded discardedValue(Reading)(
     // A part of a value and a literal have none, whatever the code for them
     // does.
     const isPart = value.isShared && !value.isOfCall;
-    if (value.unused != Unused.refused)
-        return Discarded(
-            unused,
-            value.unused == Unused.ofComma
-                ? Use.acceptedInCast
-                : Use.accepted,
-        );
+    final switch (value.unused) with (Unused) {
+        case ofComma:
+            return Discarded(unused, Use.acceptedInCast);
+        case ofTemporary:
+            return Discarded(unused, Use.accepted);
+        case ofProperty:
+            return Discarded(unused, Use.useless);
+        case refused:
+            break;
+    }
     if (isPart || value.isLiteral)
         return Discarded(unused, Use.useless);
     if (reading.isPureCall(node))

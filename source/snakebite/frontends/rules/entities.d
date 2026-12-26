@@ -595,6 +595,40 @@ private void checkHasMembers(Reading)(
 }
 
 
+// Whether `value`, that of the expression at `node`, is what a variable holds,
+// or all or a part of the array in one.
+package bool isOfVariable(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    final switch (reading.node(node).kind) with (Node.Kind) {
+        case name, slot, dot, moduleScope, index, dereference:
+            return value.isShared && !value.isOfCall;
+        case slice:
+            return isVariable(reading, reading.parts!SliceParts(node).base);
+        case integer, boolean, null_, floating_, string_, dollar,
+                functionLiteral, binary, unary, conditional, cast_, andAnd,
+                orOr, not, assign, prefixStep, postfixStep, comma, call,
+                addressOf, instance, arrayLiteral, is_, traits, typeid_,
+                fileName, lineNumber, new_, missing, namedArgument, basicType,
+                obsoleteType, qualified, pointer, functionType, parameterType,
+                typeof_, vector:
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, return_, plainName,
+                with_, typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
+        case Node.Kind.expression:
+            return false;
+    }
+}
+
+
 // Whether the expression at `node` is the name of a variable or a parameter. In
 // D, `this` is not one.
 package bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
@@ -766,6 +800,11 @@ private Entity memberAt(Reading)(
             node,
             "the length of an array literal with a side effect",
         );
+    const isStatic = reading.elaboration.kindOf(value.type)
+        == TypeTable.Kind.staticArray;
+    // dmd takes the length from the type, and drops the array and its effects.
+    if (isStatic && name == Identifiers.WellKnown.length_)
+        reading.discardSince(start);
     if (isProperty(reading, value, name, node))
         return property(reading, reading.withoutEnum(value), name, node);
     return Entity(callWithoutParentheses(
@@ -1071,6 +1110,7 @@ private Entity property(Reading)(
     // `auto`: it gets the owner. An assignment to it is one that this frontend
     // does not have, so it has no address.
     auto part = Value.ofPlace(place, type).withStorageOf(value);
+    part.unused = Unused.ofProperty;
     part.points = isPointer ? value.points : Owner.other;
     return Entity(part);
 }
@@ -1851,7 +1891,7 @@ private Value wholeOf(Reading)(
     return isSliceValue(reading, array)
         ? array.reinterpreted(
             elaboration.arrayOf(elaboration.nextOf(array.type)),
-        )
+        ).withKeptType
         : sliceOfArray(reading, array, node);
 }
 

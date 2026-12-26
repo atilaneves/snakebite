@@ -94,6 +94,8 @@ package Nullable!Value convertedText(Reading)(
     // `auto`: a literal can get other characters.
     auto text = value.text;
     if (elaboration.nextOf(value.type).basic != element.basic) {
+        if (value.keepsType)
+            return reading.invalid.nullable;
         const item = reading.node(node);
         if (item.kind != Node.Kind.string_)
             reading.notImplemented(node, "a conversion of this string");
@@ -107,7 +109,11 @@ package Nullable!Value convertedText(Reading)(
         if (text.isNone)
             return reading.invalid.nullable;
     }
-    const slice = Value.ofText(text, elaboration.arrayOf(element));
+    Value ofType(in Type type) {
+        const converted = Value.ofText(text, type);
+        return value.keepsType ? converted.withKeptType : converted;
+    }
+    const slice = ofType(elaboration.arrayOf(element));
     if (isArray) {
         const isLonger =
             reading.lengthOfText(slice) > elaboration.lengthOf(type);
@@ -117,14 +123,12 @@ package Nullable!Value convertedText(Reading)(
                 node,
                 "a string that is longer than its static array",
             );
-        return Value.ofText(text, type).nullable;
+        return ofType(type).nullable;
     }
     if (kind != TypeTable.Kind.pointer)
-        return Value.ofText(text, type).nullable;
-    // dmd converts it when it folds the slice to a literal of its own. For
-    // `"a"[]` it does not.
-    if (reading.node(node).kind == Node.Kind.slice)
-        reading.notImplemented(node, "a slice of a string as a pointer");
+        return ofType(type).nullable;
+    if (value.keepsType)
+        return reading.invalid.nullable;
     return pointerTo(reading, slice, type).nullable;
 }
 

@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
+import snakebite.frontends.rules.conditions:
+    branchOn, checkWritten, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.expressions: converted, expression;
@@ -749,6 +750,7 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const start = reading.mark;
     CodeWriter.PendingJumps toElse;
     beginExpression(reading);
+    checkWritten(reading, parts.condition);
     const truth = branchOn(
         reading,
         parts.condition,
@@ -842,6 +844,8 @@ private Flow loopWithTest(Reading)(
     const beforeCondition = reading.mark;
     CodeWriter.PendingJumps toEnd;
     beginExpression(reading);
+    if (!reading.isAbsent(condition))
+        checkWritten(reading, condition);
     const truth = reading.isAbsent(condition)
         ? Truth.alwaysTrue
         : branchOn(
@@ -917,6 +921,7 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
     void readCondition() {
         const beforeCondition = reading.mark;
         beginExpression(reading);
+        checkWritten(reading, parts.condition);
         truth = branchOn(
             reading,
             parts.condition,

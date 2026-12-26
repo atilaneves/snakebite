@@ -362,9 +362,35 @@ package Meaning holdArguments(Lookup)(
                 argument,
                 "an argument of a template that is a part of a function",
             );
-        elaboration.holdEach(meaning);
+        elaboration.holdEach(asArgument(elaboration, scope_, meaning, argument));
     }
     return symbol;
+}
+
+
+// What `meaning`, that of the argument of a template at `node`, is there. A
+// slice of a string constant gives a literal.
+private Meaning asArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.meanings: bitsOf;
+
+    if (!meaning.isValue)
+        return meaning;
+    const value = valueOfTyped(elaboration.valueOf(meaning));
+    if (!value.keepsType)
+        return meaning;
+    // An instance has the type that its first use gives the constant.
+    if (scope_.node(node).kind != Node.Kind.slice)
+        scope_.notImplemented(
+            node,
+            "a string constant that keeps its type, for a template",
+        );
+    return elaboration.ofValue(TypedValue(value.type, bitsOf(value.text)));
 }
 
 

@@ -35,8 +35,31 @@ package Nullable!Value literalOf(Reading)(
     Choice choice;
     choice._type = type;
     const level = 0;
-    return typedLiteral(reading, node, choice, level, type, wanted)
-        ._value.nullable;
+    // `auto`: a `Nullable` of a `const` value has another type.
+    auto literal = typedLiteral(reading, node, choice, level, type, wanted);
+    if (reading.isInvalid && canBeEach(reading, node, type))
+        reading.notImplemented(node, "an array literal for each element");
+    return literal._value.nullable;
+}
+
+
+// Whether dmd can give the array literal at `node` to each element of `type`,
+// as in `int[][2] a = [1, 2];`, when it is no value of `type`.
+private bool canBeEach(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(type) != TypeTable.Kind.staticArray)
+        return false;
+    const kind = elaboration.kindOf(elaboration.nextOf(type));
+    const isOfArrays = kind == TypeTable.Kind.dynamicArray
+        || kind == TypeTable.Kind.staticArray;
+    const elements = reading.children(node);
+    return isOfArrays && !elements.empty
+        && reading.node(elements.front).kind != Node.Kind.arrayLiteral;
 }
 
 

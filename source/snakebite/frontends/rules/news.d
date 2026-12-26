@@ -77,6 +77,45 @@ package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Whether D converts the `new` at `node`, of the type `from`, to `type` because
+// nothing else refers to what is new: only the qualifiers are different
+// (`visitNew` of `dcast.d` of dmd). No conversion of the types alone applies.
+package bool convertsAsNew(Reading)(
+    ref Reading reading,
+    in Type from,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+    import snakebite.frontends.rules.traits: startsAsZero;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const match = conversionOf(
+        *elaboration,
+        elaboration.qualified(from, Qualifiers.immutable_),
+        elaboration.qualified(type, Qualifiers.immutable_),
+    );
+    if (match == Match.none
+            || elaboration.nextOf(type).qualifiers & Qualifiers.inout_)
+        return false;
+    const item = elaboration.nextOf(from);
+    // The initial value and the arguments have to convert too. Without a
+    // pointer in them, they do.
+    if (!hasPointers(*elaboration, item))
+        return true;
+    const isArray =
+        elaboration.kindOf(from) == TypeTable.Kind.dynamicArray;
+    const typeNode = reading.firstChild(node);
+    const isInitial =
+        isArray || reading.source.childrenAfter(node, typeNode).empty;
+    if (!isInitial || !startsAsZero(*elaboration, reading.source, node, item))
+        reading.notImplemented(node, "this conversion of a value");
+    return true;
+}
+
+
 // Whether the expression at `node` is a type and no value.
 private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: meaningOf;
@@ -159,13 +198,14 @@ private Value newArray(Reading)(
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm: Arg;
         import snakebite.frontends.rules.traits: startsAsZero;
+        import snakebite.frontends.rules.typeconversions: withNoQualifiers;
         import snakebite.frontends.rules.typeids: typeInfoOf;
         import snakebite.language.call.druntimehook: newArrayHook;
         import snakebite.native.value: TypeFacts;
 
         // The array has the type of the hook, which D gives elements with no
         // qualifier.
-        const plain = element.unqualified;
+        const plain = withNoQualifiers(*elaboration, element);
         const isZero =
             startsAsZero(*elaboration, reading.source, node, plain);
         const settled = reading.placeOf(reading.settled(length));
@@ -277,9 +317,10 @@ private Value allocated(Reading)(
     in Type type,
 ) {
     import snakebite.frontends.rules.calls: callOfObject;
+    import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 
     // dmd makes one instance for a type with and without qualifiers.
-    const Type[1] types = [type.unqualified];
+    const Type[1] types = [withNoQualifiers(*reading.elaboration, type)];
     const Value[0] none;
     const memory = callOfObject(
         reading,
