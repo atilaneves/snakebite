@@ -86,8 +86,18 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 cast_, andAnd, orOr, not, assign, prefixStep, postfixStep,
                 comma:
             return Entity(valueAt(reading, node));
+        case arrayLiteral: {
+            import snakebite.frontends.rules.expressions: literalInExpression;
+
+            const meaning =
+                meaningOf(*reading.elaboration, reading.source, node);
+            // The rules know the value of a constant element only.
+            if (!meaning.isValid)
+                reading.notImplemented(node, literalInExpression);
+            return Entity(meaning);
+        }
         case name, slot, moduleScope, instance, null_, otherLiteral, string_,
-                functionLiteral, missing, arrayLiteral, is_,
+                functionLiteral, missing, is_,
                 basicType, obsoleteType, qualified, pointer, typeof_, vector:
         // The meaning at compile time stops at each of these.
         case parameter, absent, break_, continue_, variable, uninitialized,
