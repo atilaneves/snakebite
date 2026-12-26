@@ -354,23 +354,71 @@ private Nullable!ulong startOf(Lookup)(
 }
 
 
-// The value of a member of an enum with no name that the source gives no value.
-// The `successor` at `node` has the one of the member before it.
+// The value of a member of an enum with no name that the source gives no value,
+// for which the parser writes the `successor` at `node`.
 package Meaning successorAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.syntax.representation: SuccessorParts;
 
-    const before = oneMeaningOf(elaboration, scope_, scope_.firstChild(node));
+    const parts = scope_.parts!SuccessorParts(node);
+    if (!scope_.isAbsent(parts.base)) {
+        const base = typeAt(elaboration, scope_, parts.base);
+        // dmd: "base type is an enum; provide an explicit value".
+        if (base.isNull
+                || elaboration.kindOf(base.get) == TypeTable.Kind.enum_)
+            return Meaning.invalid;
+    }
+    const before = oneMeaningOf(elaboration, scope_, parts.before);
     if (!before.isValue)
         return Meaning.invalid;
     const value = elaboration.valueOf(before);
-    const bits = following(elaboration, scope_, node, value.type, value.bits);
+    const type = value.type;
+    const bits = elaboration.kindOf(type) == TypeTable.Kind.enum_
+        ? followingInEnum(elaboration, scope_, node, type, value.bits)
+        : following(elaboration, scope_, node, type, value.bits);
     return bits.isNull
         ? Meaning.invalid
-        : elaboration.ofValue(TypedValue(value.type, bits.get));
+        : elaboration.ofValue(TypedValue(type, bits.get));
+}
+
+
+// The value of the first member of an enum with no name whose values have the
+// type `type`, when the source gives it none.
+package Meaning firstOfType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const bits = startOf(elaboration, type);
+    return bits.isNull
+        ? Meaning.invalid
+        : elaboration.ofValue(TypedValue(type, bits.get));
+}
+
+
+// As `following`, for the type `enum_`.
+private Nullable!ulong followingInEnum(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type enum_,
+    in ulong bits,
+) {
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    const max = memberOf(elaboration, enum_, Identifiers.WellKnown.max_);
+    if (max != Meaning.unset)
+        scope_.notImplemented(
+            node,
+            "an enum member after one of an enum that has a member `max`",
+        );
+    const limit = limitOf(elaboration, enum_, /*isGreatest*/ true);
+    return !limit.isValue || elaboration.valueOf(limit).bits == bits
+        ? Nullable!ulong.init
+        : Nullable!ulong(bits + 1);
 }
 
 

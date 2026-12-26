@@ -226,8 +226,8 @@ package(snakebite.frontends) struct Node {
         enumConstant,    // `EnumConstantParts`
         enumType,        // `EnumTypeParts`, enumMember...
         enumMember,      // `EnumMemberParts`
-        successor,       // expression: the value of the enum member before one
-                         // that the source gives no value
+        successor,       // `SuccessorParts`: the value of an enum member that
+                         // the source gives none
         aggregate,       // `AggregateParts`
         field,           // `FieldParts`; `memberSlot`
         // A variable that is not in the frame of a function.
@@ -928,9 +928,17 @@ package(snakebite.frontends) struct AliasParts {
 
 
 package(snakebite.frontends) struct EnumConstantParts {
-    package(snakebite.frontends) NodeIndex type; // can be absent
+    package(snakebite.frontends) NodeIndex type;  // can be absent
     package(snakebite.frontends) NodeIndex name;
-    package(snakebite.frontends) NodeIndex value;
+    package(snakebite.frontends) NodeIndex value; // absent for the first member
+                                                  // of an enum with a type
+}
+
+
+package(snakebite.frontends) struct SuccessorParts {
+    package(snakebite.frontends) NodeIndex before; // the member before it
+    package(snakebite.frontends) NodeIndex base;   // the type of the values of
+                                                   // the enum; can be absent
 }
 
 

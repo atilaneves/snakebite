@@ -152,6 +152,7 @@ package Meaning constantMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.enums: firstOfType;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
@@ -171,7 +172,9 @@ package Meaning constantMeaning(Lookup)(
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull)
         return Meaning.invalid;
-    return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
+    return scope_.isAbsent(valueNode)
+        ? firstOfType(elaboration, type.get)
+        : convertedMeaningAt(elaboration, scope_, valueNode, type.get);
 }
 
 
