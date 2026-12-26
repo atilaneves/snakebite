@@ -260,7 +260,10 @@ package struct Loading {
             return locations
                 .map!placeOf
                 .filter!(place => place._fileName in roots)
-                .map!(place => RootPosition(roots[place._fileName], place._offset))
+                .map!(place => RootPosition(
+                    roots[place._fileName],
+                    place._offset,
+                ))
                 .array;
         }
         loaded.decidingStatements = positionsOf(_neededStatements[]);
@@ -610,9 +613,9 @@ private struct Search {
 }
 
 
-// Whether this build of dmd says what it takes from a position or a clock. A build for an
-// LDC target does (`vendor/ldc-frontend`), and one for a dmd target has the
-// frontend as it is in its package.
+// Whether this build of dmd says what it takes from a position or a clock. A
+// build for an LDC target does (`vendor/ldc-frontend`), and one for a dmd
+// target has the frontend as it is in its package.
 package enum hasObserver =
     __traits(compiles, imported!"dmd.location".Observer.init);
 

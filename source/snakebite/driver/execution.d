@@ -344,7 +344,7 @@ public struct FusedPreparation {
 
 // A program whose imported modules have no error that dmd finds
 // (`SavedCheck`): the constructor throws such an error, or the compile does
-// when it finds a module that the check did not see. So the error comes before
+// when it finds a module that dmd did not check. So the error comes before
 // each message about what the fused frontend does not have in that module.
 public struct CheckedProgram {
     import core.time: Duration;
