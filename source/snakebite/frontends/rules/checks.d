@@ -380,12 +380,22 @@ private bool isValid(Lookup)(
     in Scope scope_,
     in Declaration declaration,
 ) {
+    import snakebite.frontends.rules.declarations: hasTest;
     import snakebite.frontends.rules.meanings: Meaning;
+    import std.algorithm.searching: any;
 
     const before = elaboration.meaningOfName(scope_.module_, declaration.name);
     if (isValidNow(elaboration, scope_, declaration))
         return true;
-    if (before != Meaning.unset)
+    // A test can hide the error of another declaration that this one uses.
+    bool isOtherWrong(in DeclarationIndex index) {
+        const name = scope_.declaration(index).name;
+        return name != declaration.name && elaboration
+            .meaningOfName(scope_.module_, name) == Meaning.invalid;
+    }
+    const isHidden = before != Meaning.unset
+        || (scope_.hasTest && scope_.declarationIndices.any!isOtherWrong);
+    if (isHidden)
         scope_.notImplementedAt(
             declaration.start,
             "an error in a declaration that something used before it",
