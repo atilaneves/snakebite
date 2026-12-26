@@ -89,9 +89,9 @@ private Owner writeEach(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.expressions:
-        anyOperand, converted, implicitlyConverted;
+        anyOperand, converted;
     import snakebite.frontends.rules.lifetimes: constructPart;
-    import snakebite.frontends.rules.reading: canConvert, Wanted;
+    import snakebite.frontends.rules.reading: Wanted;
     import snakebite.frontends.rules.value: joined;
 
     const size = reading.factsOf(element).size;
@@ -113,13 +113,16 @@ private Owner writeEach(Reading)(
             value =
                 reading.readFolded(child, () => anyOperand(reading, child));
             value = conversions.applied(reading, value, child);
-            // The type of all the elements can make a constant fit.
-            if (!conversions.isKnown && !reading.isInvalid && value.isNumber
-                    && !canConvert(reading, value, element, child)) {
+            const own =
+                conversions.convertedTo(reading, value, element, child);
+            if (own.isNull) {
+                // The type of all the elements can make a constant fit.
+                if (conversions.isKnown)
+                    reading.invalid;
                 conversions.isMixed = true;
                 return points;
             }
-            value = implicitlyConverted(reading, value, element, child);
+            value = own.get;
         }
         if (reading.isInvalid)
             return points;
@@ -191,6 +194,8 @@ private struct ElementConversions {
     private Nullable!Type _merged;
     // Whether `applied` got elements of more than one type.
     private bool isMixed;
+    // Whether `applied` changed the type of the last element.
+    private bool _isCast;
 
     private this(in Type common) @safe @nogc nothrow pure {
         _common = common;
@@ -201,31 +206,64 @@ private struct ElementConversions {
         return !_common.isNull;
     }
 
-    // `value`, the next element, after these conversions.
+    // `value`, the next element at `node`, after these conversions.
     private Value applied(Reading)(
         ref Reading reading,
         in Value value,
         in NodeIndex node,
     ) {
-        import snakebite.frontends.rules.expressions: castTo;
+        import snakebite.frontends.rules.expressions:
+            castTo, implicitlyConverted;
 
+        _isCast = false;
         if (reading.isInvalid)
             return value;
-        if (_merged.isNull || _merged.get == value.type) {
+        // Not `auto`, which is `const` here: it gets the conversions.
+        Value result = value;
+        if (_merged.isNull || _merged.get == value.type)
             _merged = value.type;
-            return inCommon(reading, value);
+        else {
+            isMixed = true;
+            _merged = mergedType(reading, _merged.get, value, node);
+            _isCast = _merged.get.basic != value.basic;
+            result = castTo(reading, value, _merged.get.basic);
         }
-        isMixed = true;
-        _merged = mergedType(reading, _merged.get, value, node);
-        return inCommon(reading, castTo(reading, value, _merged.get.basic));
+        if (_common.isNull || !_common.get.isNumber
+                || _common.get.basicOfValues == result.basic)
+            return result;
+        result = _isCast
+            ? castTo(reading, result, _common.get.basic)
+            : implicitlyConverted(reading, result, _common.get, node);
+        _isCast = true;
+        return result;
     }
 
-    private Value inCommon(Reading)(ref Reading reading, in Value value) {
-        import snakebite.frontends.rules.expressions: castTo;
+    // `value`, which `applied` gave for the element at `node`, as one of the
+    // type `element`, or null when it does not convert to it.
+    private Nullable!Value convertedTo(Reading)(
+        ref Reading reading,
+        in Value value,
+        in Type element,
+        in NodeIndex node,
+    ) {
+        import snakebite.frontends.rules.expressions:
+            castTo, implicitlyConverted;
+        import snakebite.frontends.rules.reading: canConvert;
+        import snakebite.frontends.syntax.representation: isFloating;
 
-        return _common.isNull || !_common.get.isNumber
-            ? value
-            : castTo(reading, value, _common.get.basic);
+        if (reading.isInvalid || value.type == element)
+            return Nullable!Value(value);
+        // D looks at the value of a constant, but not of a cast of one.
+        if (_isCast && value.isInteger && element.isBasic
+                && element.basic.isFloating) {
+            // `auto`: it gets the qualifiers.
+            auto number = castTo(reading, value, element.basic);
+            number.type = element;
+            return number.nullable;
+        }
+        return value.isNumber && !canConvert(reading, value, element, node)
+            ? Nullable!Value.init
+            : implicitlyConverted(reading, value, element, node).nullable;
     }
 }
 
