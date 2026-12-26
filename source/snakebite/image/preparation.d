@@ -6,6 +6,7 @@ private:
 
 import snakebite.failure.report: internalFailure;
 import snakebite.image.dependency: DependencyImage, loadImage;
+import snakebite.image.record: publishRecord;
 import snakebite.host.runtimeentry: RuntimeEntry;
 
 
@@ -573,21 +574,9 @@ public struct ProjectImageCache {
             return Nullable!string.init;
         if (rootChanged) {
             record["roots"] = roots;
-            publish(record.toString);
+            publishRecord(_path, record.toString);
         }
         return Nullable!string(record["image"].str);
-    }
-
-    private void publish(in string contents) const {
-        import std.file: mkdirRecurse, rename, write;
-        import std.path: dirName;
-        import std.uuid: randomUUID;
-        import std.conv: text;
-
-        _path.dirName.mkdirRecurse;
-        const temporary = text(_path, ".", randomUUID);
-        temporary.write(contents);
-        rename(temporary, _path);
     }
 
     // `path` is empty for a project that needs no image.
@@ -602,7 +591,7 @@ public struct ProjectImageCache {
         record["inputs"] = fileStamps(inputs ~ [_compiler] ~ image);
         record["source"] = sourceDigest(source);
         record["image"] = path;
-        publish(record.toString);
+        publishRecord(_path, record.toString);
     }
 }
 
@@ -665,21 +654,15 @@ private imported!"std.json".JSONValue fileStamps(in string[] paths) {
 }
 
 
-// ctime and inode catch same-size edits with restored mtimes and atomic
-// replacements. Access time is excluded because reads must not invalidate us.
 private string fileStamp(in string path) {
-    import core.sys.posix.sys.stat: stat, stat_t;
     import core.stdc.errno: errno, ENOENT, ENOTDIR;
+    import snakebite.image.record: FileStamp;
     import std.exception: errnoEnforce;
-    import std.string: toStringz;
-    import std.conv: text;
+    import std.format: format;
 
-    stat_t info;
-    const status = stat(path.toStringz, &info);
-    if (status != 0 && (errno == ENOENT || errno == ENOTDIR))
+    const stamp = FileStamp.of(path);
+    if (stamp.isNull && (errno == ENOENT || errno == ENOTDIR))
         return "missing";
-    errnoEnforce(status == 0, "Cannot inspect image input " ~ path);
-    return text(info.st_dev, ":", info.st_ino, ":", info.st_size, ":",
-        info.st_mtim.tv_sec, ":", info.st_mtim.tv_nsec, ":",
-        info.st_ctim.tv_sec, ":", info.st_ctim.tv_nsec);
+    errnoEnforce(!stamp.isNull, "Cannot inspect image input " ~ path);
+    return format!"%(%s:%)"([stamp.get.tupleof]);
 }

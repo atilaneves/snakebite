@@ -124,11 +124,11 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             elaboration.stopAt(scope_, node);
 
         case parameter, plainName, absent, break_, continue_, typeKeyword,
-                templateRecord, importedName, foreachForm, variable,
+                templateRecord, importedName, fullImport, foreachForm, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
-                return_, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                return_, alias_, enumConstant, enumType, enumMember, aggregate,
+                field, template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
     }
 }

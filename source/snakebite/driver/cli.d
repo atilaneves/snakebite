@@ -43,8 +43,8 @@ public int run(string[] args) {
     import snakebite.image.preparation: Optimise;
     import snakebite.project.dub: fetchProject;
     import snakebite.driver.execution:
-        executeBackend, executeBuilt, executeFused, executeLoaded,
-        prepareFused, PreparationReport, prepareSources, runProject,
+        CheckedProgram, executeBackend, executeBuilt, executeFused,
+        executeLoaded, PreparationReport, prepareSources, runProject,
         saveProgram;
     import snakebite.failure.report: internalFailure;
     import snakebite.project.loading: EndsProcess;
@@ -80,8 +80,6 @@ public int run(string[] args) {
             _statistics = Statistics(true, PreparationReport.init, report);
             return report.status;
         }
-        if (parsed.options.frontend == Frontend.fused)
-            stopAtFrontendOption(parsed.options);
         selectFrontendMemory(parsed.options.lowmem);
         // The project directory is where the compile runs: a relative path
         // of the caller must be absolute before that.
@@ -121,10 +119,11 @@ public int run(string[] args) {
             (directory, sources, discovery, enterWorkingDirectory) {
                 const usesFused = parsed.options.frontend == Frontend.fused;
                 if (usesFused) {
+                    // `auto`: the preparation gets its sources as mutable.
+                    auto checked = CheckedProgram(directory, sources);
+                    stopAtFrontendOption(parsed.options);
                     // `auto`: a run changes the program.
-                    auto fused = prepareFused(
-                        directory,
-                        sources,
+                    auto fused = checked.prepareFused(
                         discovery,
                         JitSetting(!parsed.options.noJit),
                     );

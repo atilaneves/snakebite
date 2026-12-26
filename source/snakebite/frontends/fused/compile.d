@@ -17,13 +17,16 @@ import snakebite.native.value: TypeFacts;
 // Compiles the program whose one source file is `path` into `program`, which
 // `runner` runs. `fileName` is the name of that file as the program sees it.
 // The files of the modules that it imports are in `importPaths`, and
-// `versionIdentifiers` are the ones that the compile defines. The result says
+// `versionIdentifiers` are the ones that the compile defines. It calls
+// `onImportedFile` with the name of the file of each imported module before it
+// reads the file, or with null when no file has the module. The result says
 // whether the program is valid; `program` is complete only when it is.
 package(snakebite) Validity compile(
     in string path,
     in string fileName,
     in string[] importPaths,
     in string[] versionIdentifiers,
+    void delegate(string) onImportedFile,
     ref Program program,
     ref Runner runner,
 ) {
@@ -36,6 +39,7 @@ package(snakebite) Validity compile(
         path,
         importPaths,
         versionIdentifiers,
+        onImportedFile,
     );
     return Compilation(modules, fileName, &program, &runner)
         .compileProgram;

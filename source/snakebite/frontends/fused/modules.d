@@ -46,6 +46,11 @@ package(snakebite.frontends) struct Modules {
     private const(string)[] _importPaths;
     private const(Versions.Set)* _versions;
     private Column!(Loaded*, ModuleIndex) _modules;
+    // Gets the name of the file of each imported module before the read of it,
+    // or null when no file has the module.
+    // A delegate: with a template parameter, the modules and each user of them
+    // would be templates.
+    private void delegate(string) _onImportedFile;
     // The module `object`, or none when nothing asked for it yet.
     private ModuleIndex _object;
 
@@ -56,11 +61,13 @@ package(snakebite.frontends) struct Modules {
         in string fileName,
         in string[] importPaths,
         in string[] versionIdentifiers,
+        void delegate(string) onImportedFile,
     ) {
         import std.path: baseName, stripExtension;
 
         _identifiers = identifiers;
         _importPaths = importPaths;
+        _onImportedFile = onImportedFile;
         // `auto`: it gets the version identifiers.
         auto versions = new Versions.Set;
         foreach (spelling; versionIdentifiers) {
@@ -206,6 +213,7 @@ package(snakebite.frontends) struct Modules {
         if (!known.isNone)
             return known;
         const fileName = fileNameOf(path);
+        _onImportedFile(fileName);
         if (fileName is null)
             return ModuleIndex.init;
         const index = add(fileName, path.dup);

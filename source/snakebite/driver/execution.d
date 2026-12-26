@@ -342,69 +342,107 @@ public struct FusedPreparation {
 }
 
 
-// Compiles the bare directory `directory`, whose sources are `sources`, with
-// the fused frontend. It has one source file. It reports no error of the
-// program: the caller lets dmd print them.
-public FusedPreparation prepareFused(
-    in string directory,
-    imported!"snakebite.project.dub".SourceSet sources,
-    in imported!"core.time".Duration discovery,
-    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
-) {
-    import snakebite.failure.report: SnakebiteException;
-    import snakebite.frontend.compiler: compilerPath;
-    import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
-    import snakebite.frontends.fused.compile: compile;
-    import snakebite.frontends.syntax.parser: Validity;
-    import snakebite.frontends.syntax.source: notImplemented;
-    import snakebite.project.loading: isDubProject, Project;
-    import core.memory: GC;
-    import std.datetime.stopwatch: AutoStart, StopWatch;
+// A program whose imported modules have no error that dmd finds
+// (`SavedCheck`): the constructor throws such an error, or the compile does
+// when it finds a module that the check did not see. So the error comes before
+// each message about what the fused frontend does not have in that module.
+public struct CheckedProgram {
+    import core.time: Duration;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
+    import snakebite.project.dub: SourceSet;
+    import snakebite.project.savedcheck: SavedCheck;
+    import std.datetime.stopwatch: StopWatch;
 
-    const stopWatch = StopWatch(AutoStart.yes);
-    if (isDubProject(directory))
-        notImplemented("a dub project", directory);
-    if (sources.files.length != 1)
-        notImplemented(
-            "a program that does not have one source file",
+    private string _directory;
+    private SourceSet _sources;
+    private const(string)[] _hostImportPaths;
+    private SavedCheck _check;
+    // Runs since the start of the check.
+    private StopWatch _stopWatch;
+
+    public this(in string directory, SourceSet sources) {
+        import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
+        import std.datetime.stopwatch: AutoStart;
+
+        _stopWatch = StopWatch(AutoStart.yes);
+        _directory = directory;
+        _sources = sources;
+        _hostImportPaths = hostCompiler.hostImportPaths;
+        // As the dmd frontend loads the program (`prepareSources`).
+        const nativeDependencies = true;
+        _check = SavedCheck(
             directory,
+            sources,
+            _hostImportPaths,
+            () => cast(void) loadedProject(
+                directory,
+                sources,
+                nativeDependencies,
+            ),
+        );
+        _check.ensure;
+    }
+
+    // Compiles the program with the fused frontend. It must be a bare
+    // directory with one source file. The caller lets dmd print the errors of
+    // the program.
+    public FusedPreparation prepareFused(
+        in Duration discovery,
+        in JitSetting jit,
+    ) {
+        import snakebite.frontend.compiler: compilerPath;
+        import snakebite.frontend.hostcompiler: hostCompiler;
+        import snakebite.frontends.fused.compile: compile;
+        import snakebite.frontends.syntax.parser: Validity;
+        import snakebite.frontends.syntax.source: notImplemented;
+        import snakebite.project.loading: isDubProject, Project;
+        import core.memory: GC;
+
+        if (isDubProject(_directory))
+            notImplemented("a dub project", _directory);
+        if (_sources.files.length != 1)
+            notImplemented(
+                "a program that does not have one source file",
+                _directory,
+            );
+
+        // The compile keeps almost all that it allocates until its end, so a
+        // collection would cost time and give almost no memory back. The
+        // program runs with the GC on.
+        GC.disable;
+        scope(exit) GC.enable;
+        const fileName = _sources.files[0];
+        // `auto`: the compile and the run change the program.
+        auto made = newProgram(/*image*/ null, jit);
+        scope(failure) made.runner.end;
+        // The unit tests of the program are on, as with the dmd frontend.
+        const validity = compile(
+            fileName,
+            compilerPath(fileName, _directory),
+            _hostImportPaths,
+            hostCompiler.versionIdentifiers ~ "unittest",
+            &_check.ensureModule,
+            *made.program,
+            *made.runner,
         );
 
-    // The compile keeps almost all that it allocates until its end, so a
-    // collection would cost time and give almost no memory back. The program
-    // runs with the GC on.
-    GC.disable;
-    scope(exit) GC.enable;
-    const host = hostCompiler;
-    // `auto`: the compile and the run change the program.
-    auto made = newProgram(/*image*/ null, jit);
-    scope(failure) made.runner.end;
-    // The unit tests of the program are on, as with the dmd frontend.
-    const validity = compile(
-        sources.files[0],
-        compilerPath(sources.files[0], directory),
-        host.hostImportPaths,
-        host.versionIdentifiers ~ "unittest",
-        *made.program,
-        *made.runner,
-    );
-
-    FusedPreparation result;
-    result.report = PreparationReport(
-        Project(directory, sources),
-        discovery,
-        stopWatch.peek,
-    );
-    if (validity == Validity.valid)
-        result.program = made;
-    else
-        made.runner.end;
-    return result;
+        FusedPreparation result;
+        result.report = PreparationReport(
+            Project(_directory, _sources),
+            discovery,
+            _stopWatch.peek,
+        );
+        if (validity == Validity.valid)
+            result.program = made;
+        else
+            made.runner.end;
+        return result;
+    }
 }
 
 
-// Runs the program that `prepareFused` made, as `executeLoaded` runs one from
-// a file.
+// Runs the program that `CheckedProgram.prepareFused` made, as `executeLoaded`
+// runs one from a file.
 public ExecutionReport executeFused(
     LoadedProgram program,
     in string[] arguments,

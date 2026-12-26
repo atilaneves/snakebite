@@ -125,8 +125,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
-        case alias_, enumConstant, importedName, template_, aggregate,
-                staticAssert:
+        case alias_, enumConstant, importedName, fullImport, template_,
+                aggregate, staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
@@ -165,11 +165,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
                 otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, functionLiteral, foreachForm, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumType, enumMember, field, templateParameter, aliasAssign,
-                staticForeach:
+                templateRecord, functionLiteral, foreachForm,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, qualified, pointer, typeof_, vector, is_,
+                traits, enumType, enumMember, field, templateParameter,
+                aliasAssign, staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
 }
