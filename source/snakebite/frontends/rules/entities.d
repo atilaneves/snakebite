@@ -57,9 +57,10 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
 
 // As above, but a variable that is not in the frame is the variable itself.
 package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.calls: calledInstance;
+    import snakebite.frontends.rules.calls: calledInstance, isOneOfProperties;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.expressions: valueAt = expression;
+    import snakebite.frontends.rules.requests: instanceMeaning, templateAt;
 
     if (reading.isInvalid)
         return Entity(Value.init);
@@ -79,10 +80,24 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 arrayLiteral, typeid_, new_:
             return Entity(valueAt(reading, node));
         case instance: {
-            const call = calledInstance(reading, node);
-            if (!call.isNull)
-                return Entity(call.get);
-            goto case;
+            const template_ = reading.firstChild(node);
+            const isMember = reading.node(template_).kind == Node.Kind.dot;
+            const symbol = isMember
+                ? Meaning.unset
+                : templateAt(*reading.elaboration, reading.source, template_);
+            if (isMember || isOneOfProperties(*reading.elaboration, symbol)) {
+                const call = calledInstance(reading, node);
+                if (!call.isNull)
+                    return Entity(call.get);
+                goto case;
+            }
+            const meaning = instanceMeaning(
+                *reading.elaboration,
+                reading.source,
+                node,
+                symbol,
+            );
+            return entityWith(reading, meaning, node);
         }
         case name, slot, moduleScope, null_, floating_, string_,
                 functionLiteral, missing, fileName, lineNumber, is_, traits,
@@ -101,14 +116,24 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
-            if (meaning.isRuntime)
-                return Entity(compilingFlag(reading));
-            if (meaning.isLocal)
-                return Entity(localValue(reading, meaning));
-            return meaning.isField
-                ? ofField(reading, meaning, node)
-                : Entity(meaning);
+            return entityWith(reading, meaning, node);
     }
+}
+
+
+// The entity that the source at `node` names, which has `meaning`.
+private Entity entityWith(Reading)(
+    ref Reading reading,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    if (meaning.isRuntime)
+        return Entity(compilingFlag(reading));
+    if (meaning.isLocal)
+        return Entity(localValue(reading, meaning));
+    return meaning.isField
+        ? ofField(reading, meaning, node)
+        : Entity(meaning);
 }
 
 

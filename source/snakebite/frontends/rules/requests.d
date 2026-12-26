@@ -25,13 +25,25 @@ package Meaning instanceMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    const symbol = templateAt(elaboration, scope_, scope_.firstChild(node));
+    return instanceMeaning(elaboration, scope_, node, symbol);
+}
+
+
+// As above, when `template_` is what the source before the arguments means.
+package Meaning instanceMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning template_,
+) {
     import snakebite.frontends.rules.aggregates: demandBodies;
     import snakebite.frontends.rules.functions: demandBody;
     import snakebite.frontends.rules.typetable: isAggregate;
 
     scope held = elaboration.startHolding;
     const first = held.first;
-    const symbol = holdRequest(elaboration, scope_, node);
+    const symbol = holdArguments(elaboration, scope_, node, template_);
     if (!symbol.isValid)
         return symbol;
     const result = requested(
@@ -323,7 +335,7 @@ package InstanceIndex knownInstance(Lookup)(
 // The template that the arguments at the use at `node` are for. In a
 // template, its own name with arguments is the template, not the member with
 // that name.
-private Meaning templateAt(Lookup)(
+package Meaning templateAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,

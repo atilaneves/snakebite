@@ -451,17 +451,15 @@ private Nullable!Value receiverFor(Reading)(
 }
 
 
-// The value of the template with arguments at `node` when it is a function
-// that is called with no parentheses on a value, as in `a.b!int`, or one of
-// more than one `@property`, where the call decides which one. Else null.
+// The value of the template with arguments at `node`, a function that is called
+// with no parentheses. It is a member, or `isOneOfProperties` is true for it.
+// Null when it is a member that is not called on a value.
 package Nullable!Value calledInstance(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    const template_ = reading.firstChild(node);
-    const isMember = reading.node(template_).kind == Node.Kind.dot;
-    if (!isMember && !isOneOfProperties(reading, template_))
-        return Nullable!Value.init;
+    const isMember =
+        reading.node(reading.firstChild(node)).kind == Node.Kind.dot;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
@@ -477,29 +475,18 @@ package Nullable!Value calledInstance(Reading)(
 }
 
 
-// Whether the source at `node` names more than one function, and the first one
-// is a `@property`.
-private bool isOneOfProperties(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
+// Whether `template_` is more than one function, and the first one is a
+// `@property`: then a call decides which one a name with no parentheses means.
+package bool isOneOfProperties(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning template_,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-
-    // The member of a template that has the name of the template, in its own
-    // declaration: it is no function, and the name is that of the template.
-    const item = reading.node(node);
-    if (item.kind == Node.Kind.slot && reading.elaboration
-            .meaningOfUse(reading.source, item.slotUse) == Meaning.inProgress)
+    if (!template_.isSymbol)
         return false;
-    const meaning = meaningOf(*reading.elaboration, reading.source, node);
-    if (!meaning.isSymbol)
-        return false;
-    const set = reading.elaboration.symbolOf(meaning);
-    if (set.isAlone)
-        return false;
-    const first = &reading.elaboration.scopeOf(set.module_)
-        .template_(set.template_);
-    return first.isFunction && first.attributes.isProperty
+    const set = elaboration.symbolOf(template_);
+    const first =
+        &elaboration.scopeOf(set.module_).template_(set.template_);
+    return first.isFunction && !set.isAlone && first.attributes.isProperty
         && !first.nextOverload.isNone;
 }
 
