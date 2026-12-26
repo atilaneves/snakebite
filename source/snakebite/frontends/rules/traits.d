@@ -75,14 +75,19 @@ private Meaning compiles(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
+    import snakebite.frontends.rules.checking: uncalledMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
     const inside = scope_.reading(Reads.all);
-    foreach (argument; arguments.save)
-        if (!meaningOf(elaboration, inside, argument).isValid)
+    foreach (argument; arguments.save) {
+        const isValid = uncalledMeaning(elaboration, inside, argument)
+                != Meaning.unset
+            || meaningOf(elaboration, inside, argument).isValid;
+        if (!isValid)
             return Meaning.ofBool(false);
+    }
     return Meaning.ofBool(!arguments.empty);
 }
 
@@ -215,6 +220,8 @@ private Nullable!Type typeOfArgument(Lookup)(
             return elaboration.locals[meaning.local].type.nullable;
         case runtime:
             return meaning.runtimeType.nullable;
+        case field:
+            return Nullable!Type(elaboration.field(meaning.field).type);
         case none, symbol, sequence, function_:
             return Nullable!Type.init;
     }

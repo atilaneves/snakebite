@@ -7,14 +7,39 @@ private:
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.lexer: Lexer;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, IdentifierNumber, NameIndex, NodeIndex;
+    BlockIndex, IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, PassedAs, Safety, Template;
+    Block, FunctionAttributes, Node, PassedAs, Qualifiers, Safety, Template,
+    Visibility;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import std.typecons: Nullable;
+
+
+// What the text says of a function before its parameters.
+package struct FunctionHead {
+    // The type of what the function returns.
+    package enum Result {
+        // The text does not say it.
+        inferred,
+        // The type is at the byte `typeStart`.
+        typed,
+        // The function is a constructor or another one that can have no type.
+        nothing,
+    }
+
+    package NodeIndex nameNode;
+    package FunctionAttributes attributes;
+    package Result result;
+    package uint typeStart;
+    // Whether the text after the name is `(this)`, which is no parameter.
+    package bool isPostblit;
+    // The keywords before the name.
+    package SeenKeywords seen;
+}
 
 
 // Reads a function of a module, with its attributes, up to the end of its
@@ -25,16 +50,16 @@ package void functionDeclaration(ref Parser parser) @safe {
 
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
-    FunctionAttributes attributes;
-    SeenKeywords seen;
-    const last = readAttributes(parser, attributes, seen, Place.before);
+    FunctionHead head;
+    const last =
+        readAttributes(parser, head.attributes, head.seen, Place.before);
     const hasAttributes = last != Attribute.none;
     if (hasAttributes && parser.token == Token.Kind.colon)
         parser.missing("an attribute for all declarations after it");
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, "a variable of a module");
-    const typeStart = parser.token.start;
+    head.typeStart = parser.token.start;
     const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
         if (!startsDeclaration(parser))
@@ -48,11 +73,12 @@ package void functionDeclaration(ref Parser parser) @safe {
         const type = parser.nextNode;
         parser.wholeType;
         parser.takeBack(type);
+        head.result = FunctionHead.Result.typed;
     } else if (last != Attribute.storageClass)
         return parser.fail;
 
-    const nameNode = parser.nextNode;
-    const name = parser.plainName;
+    head.nameNode = parser.nextNode;
+    parser.plainName;
     if (parser.isInvalid)
         return;
     with (Token.Kind) switch (parser.token.kind) {
@@ -65,7 +91,7 @@ package void functionDeclaration(ref Parser parser) @safe {
         default:
             return parser.fail;
     }
-    functionAfterName(parser, nameNode, attributes, seen, hasType, typeStart);
+    functionAfterName(parser, head);
     parser.close(node);
 }
 
@@ -86,46 +112,63 @@ private bool startsDeclaration(ref Parser parser) @safe {
 }
 
 
-// The rest of the declaration of the function whose name is at `nameNode`, from
-// its parameters on. The type that it returns, if it has one, is at the byte
-// `typeStart`. `seen` has the keywords before the name.
-private void functionAfterName(
+// The rest of the declaration of the function `head`, from its parameters on.
+// Returns the function.
+package TemplateIndex functionAfterName(
     ref Parser parser,
-    in NodeIndex nameNode,
-    in FunctionAttributes attributes,
-    SeenKeywords seen,
-    in bool hasType,
-    in uint typeStart,
+    in FunctionHead head,
 ) @safe {
+    import snakebite.frontends.syntax.representation: BasicType;
+    import snakebite.frontends.syntax.templates: thisIdentifier;
+
     // `auto`: `skipGroup` moves it.
     auto lexer = parser.lexerAfterToken;
     const isTemplate = lexer.skipGroup && lexer.next == Token.Kind.parenOpen;
     const form = isTemplate
         ? Template.Form.functionTemplate
         : Template.Form.function_;
-    const template_ = addTemplate(parser, form, parser.node(nameNode).name);
+    const isMember = parser.isInMembers;
+    const template_ =
+        addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
     const outer = parser.enterTemplate(template_);
     // Not `auto`, which is `const` here: it gets what the text says. The names
     // of the function go into it at the end.
     Template record = parser.template_(template_);
-    record.nameNode = nameNode;
-    record.attributes = attributes;
+    record.nameNode = head.nameNode;
+    record.attributes = head.attributes;
     if (isTemplate)
         templateParameters(parser, record);
     else
         record.parameters = record.parametersEnd = parser.nextNode;
 
+    if (isMember && !head.attributes.isStatic)
+        record.thisSlot = newSlot(parser, thisIdentifier);
+
     record.type = parser.nextNode;
-    if (hasType)
-        parser.typeAt(typeStart);
-    else
-        parser.absent;
+    final switch (head.result) with (FunctionHead.Result) {
+        case inferred:
+            parser.absent;
+            break;
+        case typed:
+            parser.typeAt(head.typeStart);
+            break;
+        case nothing:
+            parser.open(Node.ofType(BasicType.void_));
+            break;
+    }
     if (isTemplate && !parser.isInvalid)
         bindTemplateParameters(parser, record.parameters);
 
-    calledWith(parser, record);
-    readAttributes(parser, record.attributes, seen, Place.after);
+    if (head.isPostblit) {
+        record.calledWith = record.calledWithEnd = parser.nextNode;
+        parser.skipGroup;
+    } else
+        calledWith(parser, record);
+    const place = isMember ? Place.afterMember : Place.after;
+    // Not `auto`, which is `const` here: it gets the keywords after the name.
+    SeenKeywords seen = head.seen;
+    readAttributes(parser, record.attributes, seen, place);
     if (isTemplate)
         constraint(parser, record);
     else {
@@ -133,13 +176,17 @@ private void functionAfterName(
         parser.absent;
     }
     record.block = functionBlock(parser);
-    // D takes the text for a variable whose type is the name.
-    if (!hasType && !isTemplate && record.block.isNone)
+    // Without a body, nothing says what it returns. D permits that only for a
+    // template.
+    const hasNoResult =
+        head.result == FunctionHead.Result.inferred && record.block.isNone;
+    if (hasNoResult && !isTemplate)
         parser.fail;
 
     parser.setTemplate(template_, record);
     finish(parser);
     parser.leaveTemplate(outer);
+    return template_;
 }
 
 
@@ -177,6 +224,85 @@ private enum Place {
     before,
     // After the parameters, where D has less of them.
     after,
+    // The same for a member of a struct, which can have a qualifier there.
+    afterMember,
+}
+
+
+// The attributes and the qualifiers at the position, of a function or a field
+// of a struct. False when there is one that this frontend does not have.
+// `visibility` gets the one among them, if any, and D starts a new declaration
+// after it: `start` gets the byte of that declaration.
+package bool readAttributesOfMember(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    ref Nullable!Visibility visibility,
+    ref uint start,
+    ref SeenKeywords seen,
+) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    while (true) {
+        if (hasBareQualifier(parser))
+            readQualifier(parser, attributes, seen);
+        else if (readVisibility(parser, visibility))
+            start = parser.token.start;
+        else if (parser.token == Token.Kind.at_
+                && !isNamedAttribute(parser.peek))
+            return false;
+        else if (readAttribute(parser, attributes, seen, Place.before)
+                == Attribute.none)
+            return true;
+    }
+}
+
+
+// Reads the visibility at the position, if any, of a member of a struct.
+// `visibility` is the one that the member has before that: D does not permit
+// two of them.
+package bool readVisibility(
+    ref Parser parser,
+    ref Nullable!Visibility visibility,
+) @safe {
+    const isPrivate = parser.token == Keyword.private_;
+    if (!isPrivate && parser.token != Keyword.public_)
+        return false;
+    if (!visibility.isNull)
+        parser.fail;
+    visibility = isPrivate ? Visibility.private_ : Visibility.public_;
+    parser.advance;
+    return true;
+}
+
+
+// The qualifier at the position, of a member of a struct.
+private void readQualifier(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    ref SeenKeywords seen,
+) @safe {
+    import snakebite.frontends.syntax.types: qualifierOf;
+
+    const qualifier = qualifierOf(parser.token);
+    const both = cast(Qualifiers) (attributes.qualifiers | qualifier);
+    // Nothing can change an `immutable` value, so it is also `const`.
+    attributes.qualifiers = (both & Qualifiers.immutable_)
+        ? Qualifiers.immutable_
+        : both;
+    seen.add(parser);
+    parser.advance;
+}
+
+
+// Whether `@` and `name` are an attribute that this frontend has.
+private bool isNamedAttribute(in Token name) @safe @nogc nothrow pure {
+    with (Identifiers.WellKnown) switch (name.identifier.value) {
+        case safe_.value, trusted_.value, system_.value, nogc_.value,
+                property_.value, disable_.value:
+            return name.isName;
+        default:
+            return false;
+    }
 }
 
 
@@ -209,7 +335,7 @@ private Attribute readAttributes(
 
 // The keywords before and after the name of a declaration, or of a parameter.
 // D does not permit one of them two times.
-private struct SeenKeywords {
+package struct SeenKeywords {
     private bool[Keyword.max + 1] _isSeen;
 
     // Adds the token of `parser`, which is a keyword.
@@ -241,15 +367,22 @@ private Attribute readAttribute(
     ref SeenKeywords seen,
     in Place place,
 ) @safe {
+    import snakebite.frontends.syntax.types: qualifierOf;
+
     if (parser.token == Token.Kind.at_)
         return readNamedAttribute(parser, attributes);
     if (!parser.token.isKeyword)
         return Attribute.none;
-    const isElsewhere = place == Place.after
-        ? isOnlyBefore(parser.token)
-        : parser.token == Keyword.return_;
+    const isElsewhere = place == Place.before
+        ? parser.token == Keyword.return_
+        : isOnlyBefore(parser.token);
     if (isElsewhere)
         return Attribute.none;
+    if (place == Place.afterMember
+            && qualifierOf(parser.token) != Qualifiers.none) {
+        readQualifier(parser, attributes, seen);
+        return Attribute.storageClass;
+    }
     // `auto`: the keyword can change it.
     auto result = Attribute.storageClass;
     with (Keyword) switch (parser.token.keyword) {
@@ -265,19 +398,20 @@ private Attribute readAttribute(
         case auto_:
             attributes.isAuto = true;
             break;
-        // Only a use from another scope reads the visibility, which the
-        // skimmer has.
+        case static_:
+            attributes.isStatic = true;
+            break;
+        // `readVisibility` has the visibility of a member of a struct, and the
+        // skimmer has that of another function.
         case private_, public_:
             result = Attribute.visibility;
             break;
         case return_:
             attributes.isReturn = true;
+            attributes.isReturnScope = parser.peek == Keyword.scope_;
             break;
-        // It has no effect on a function that is not a member.
+        // It only says where an address can go.
         case scope_:
-            break;
-        case static_:
-            attributes.hasMore = true;
             break;
         default:
             return Attribute.none;
@@ -319,9 +453,11 @@ private Attribute readNamedAttribute(
         case nogc_.value:
             addAttribute(parser, attributes.isNogc);
             break;
-        // It has no effect on a call that is not an assignment.
         case property_.value:
             addAttribute(parser, attributes.isProperty);
+            break;
+        case disable_.value:
+            addAttribute(parser, attributes.isDisabled);
             break;
         default:
             parser.missing("this attribute of a function");
@@ -388,12 +524,23 @@ private void parameter(
     ref FunctionAttributes attributes,
 ) @safe {
     import snakebite.frontends.syntax.representation: TemplateName;
-    import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
+    import snakebite.frontends.syntax.types: qualifierOf, stopAtTwoQualifiers;
 
     PassedAs passedAs;
     const parameter = parser.open(Node.Kind.parameter);
     SeenKeywords seen;
-    while (readStorage(parser, passedAs, attributes, seen)) {}
+    // `auto`: the loop sets it. `const ref int a` is `ref const int a`.
+    auto early = Qualifiers.none;
+    while (true) {
+        if (readStorage(parser, passedAs, attributes, seen))
+            continue;
+        if (!hasStorageAfterQualifier(parser))
+            break;
+        if (early != Qualifiers.none)
+            parser.missing("a declaration with two qualifiers");
+        early = qualifierOf(parser.token);
+        parser.advance;
+    }
     // `(a) => a`: such a literal is a template.
     const isUntyped = parser.token.isName && isInLiteral(parser)
         && (parser.peek == Token.Kind.comma
@@ -402,7 +549,9 @@ private void parameter(
         parser.missing("a function literal with a parameter with no type");
 
     stopAtTwoQualifiers(parser);
-    if (parser.token.isKeyword || parser.token.isName)
+    if (early != Qualifiers.none)
+        typeWithQualifier(parser, early);
+    else if (parser.token.isKeyword || parser.token.isName)
         parser.wholeType;
     else if (parser.token == Token.Kind.foreignIdentifier
             || parser.token == Token.Kind.ellipsis
@@ -424,12 +573,39 @@ private void parameter(
     if (parser.isInvalid)
         return;
 
-    const slot = newSlot(parser, identifier, TemplateName.Kind.other);
+    const slot = newSlot(parser, identifier, TemplateName.Kind.variable);
     parser.hideSlot(slot);
     // `auto`: it gets what the text says.
     auto node = parser.node(parameter);
     node.passedAs(passedAs, slot);
     parser.setNode(parameter, node);
+}
+
+
+// Whether a qualifier with no parentheses is at the position, and after it what
+// `readStorage` reads.
+private bool hasStorageAfterQualifier(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: qualifierOf;
+
+    if (qualifierOf(parser.token) == Qualifiers.none)
+        return false;
+    const next = parser.peek;
+    return next == Keyword.ref_ || next == Keyword.auto_
+        || next == Keyword.scope_ || next == Keyword.return_;
+}
+
+
+// The type of a parameter that has `qualifier` before its `ref`.
+private void typeWithQualifier(ref Parser parser, in Qualifiers qualifier)
+    @safe
+{
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    if (hasBareQualifier(parser))
+        parser.missing("a declaration with two qualifiers");
+    const qualified = parser.open(Node.ofQualified(qualifier));
+    parser.wholeType;
+    parser.close(qualified);
 }
 
 
@@ -439,7 +615,7 @@ private bool isInLiteral(ref Parser parser) @safe {
 
 
 // Reads what is before the type of a parameter. Returns whether there was
-// something.
+// something. `attributes` are those of the function.
 private bool readStorage(
     ref Parser parser,
     ref PassedAs passedAs,
@@ -459,7 +635,7 @@ private bool readStorage(
             break;
         // They only say where the address in an argument can go.
         case scope_, return_:
-            attributes.hasMore = true;
+            attributes.saysWhere = true;
             break;
         case in_, out_, lazy_, final_, alias_, this_, static_:
             parser.missingAtToken("this parameter of a function");

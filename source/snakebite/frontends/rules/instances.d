@@ -71,7 +71,11 @@ package struct Instances {
         _index = HashIndex!RequestIndex(numExpected);
     }
 
-    package Instance instance(in InstanceIndex index) const @nogc {
+    // It is one read, so there is no call for it.
+    pragma(inline, true)
+    package ref const(Instance) instance(in InstanceIndex index) const return
+        @nogc
+    {
         return _items[index];
     }
 
@@ -157,8 +161,11 @@ package struct Instances {
     ) const @nogc {
         return _index.find(
             hash,
-            (in RequestIndex index) => _requests[index]._symbol == symbol
-                && argumentsOf(index) == arguments,
+            (in RequestIndex index) {
+                pragma(inline, true);
+                return _requests[index]._symbol == symbol
+                    && argumentsOf(index) == arguments;
+            },
         );
     }
 

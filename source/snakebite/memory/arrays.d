@@ -28,6 +28,9 @@ package(snakebite) struct Arrays(T) {
 
     // A copy of `items`.
     package(snakebite) T[] keep(Item: T)(Item[] items) @safe nothrow pure {
+        // Most functions of a program have none of some items.
+        if (items.length == 0)
+            return null;
         // `auto`: it gets the items.
         auto kept = take(items.length);
         kept[] = items[];

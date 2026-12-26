@@ -7,11 +7,13 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
+import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
 import snakebite.frontends.rules.ranges: Range;
+import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
 import snakebite.native.value: TypeFacts;
@@ -22,6 +24,89 @@ import std.typecons: Nullable;
 package struct Loop {
     package CodeWriter.PendingJumps breaks;
     package CodeWriter.PendingJumps continues;
+    // The first variable in `Elaboration.lives` that is in the loop.
+    package uint firstLive;
+}
+
+
+// The fields of `this` that a constructor gave a first value up to a place, as
+// dmd finds them (`ctorflow.d`). It has a bit for each of the first fields.
+package struct FieldsSet {
+    package enum maxNumFields = 64;
+
+    private ulong _fields;
+    // The code before the place has a `return`.
+    private bool _hasReturn;
+    // The code before the place has an `assert` that always fails.
+    private bool _hasHalt;
+
+    package bool has(in uint field) const @safe @nogc nothrow pure
+    in (field < maxNumFields)
+    {
+        return (_fields >> field & 1) != 0;
+    }
+
+    package void add(in uint field) @safe @nogc nothrow pure
+    in (field < maxNumFields)
+    {
+        _fields |= 1UL << field;
+    }
+
+    // Another constructor gave each field its value.
+    package void addEach() @safe @nogc nothrow pure {
+        _fields = ulong.max;
+    }
+
+    package void addReturn() @safe @nogc nothrow pure {
+        _hasReturn = true;
+    }
+
+    package void addHalt() @safe @nogc nothrow pure {
+        _hasHalt = true;
+    }
+
+    package bool isEmpty() const @safe @nogc nothrow pure {
+        return _fields == 0;
+    }
+
+    // What the code after two paths, this one and `other`, has: dmd takes the
+    // path that gets there (`mergeFieldInit`).
+    package FieldsSet joined(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        if (this == other)
+            return this;
+        if (_hasHalt && other._hasHalt)
+            return FieldsSet(/*_fields*/ 0, /*_hasReturn*/ false, _hasHalt);
+        if (other.leaves)
+            return !other._hasHalt || !_hasReturn ? this : other;
+        if (leaves)
+            return other;
+        return FieldsSet(_fields | other._fields);
+    }
+
+    private bool leaves() const @safe @nogc nothrow pure {
+        return _hasReturn || _hasHalt;
+    }
+
+    // Whether one of two paths, this one and `other`, leaves `field` with no
+    // value while the other one gives it one.
+    package bool isSkippedWith(in FieldsSet other, in uint field) const
+        @safe @nogc nothrow pure
+    {
+        const isSame = _hasReturn == other._hasReturn
+            && _hasHalt == other._hasHalt && has(field) == other.has(field);
+        if (isSame || (_hasHalt && other._hasHalt))
+            return false;
+        // The value counts only on a path that returns or that gets further.
+        if (!other._hasHalt && other._hasReturn)
+            return !other.has(field);
+        if (!_hasHalt && _hasReturn)
+            return !has(field);
+        if (other._hasHalt)
+            return !has(field);
+        return _hasHalt ? !other.has(field) : true;
+    }
 }
 
 
@@ -43,6 +128,30 @@ package CodeWriter.Destination placeAt(in size_t offset)
     @safe @nogc nothrow pure
 {
     return CodeWriter.Destination(offset);
+}
+
+
+// Where the value of an expression goes.
+package struct Wanted {
+    // What takes the value.
+    package enum Taker : ubyte {
+        // Something that has no place for it yet.
+        unknown,
+        // A field or an element of a new value: `Wanted.place` has its place.
+        part,
+        // A field that gets its first value in a constructor: `Wanted.place`
+        // has its place.
+        field,
+        // A variable that has no place yet.
+        variable,
+        // The variable that the function returns.
+        returnedVariable,
+        // The caller of the function.
+        caller,
+    }
+
+    package Taker taker;
+    package size_t place;
 }
 
 
@@ -72,6 +181,10 @@ package struct Reading(Lookup, Writer) {
     // The function whose body this reads, or none for an expression or a
     // function literal.
     package FunctionIndex function_;
+    // The body of that function, or none.
+    package NodeIndex body_;
+    // Whether this reads the body of a constructor.
+    package bool isOfConstructor;
     // The first of the locals that belong to the function or to the function
     // literal. Those before it belong to the functions around it.
     package LocalIndex firstOwn;
@@ -80,13 +193,32 @@ package struct Reading(Lookup, Writer) {
     // The expression that an assignment changes, or none. When it is a call
     // with no parentheses, D first looks for a function that takes the value.
     package NodeIndex target;
-    // Where the value of the next expression goes, or null: a literal is made
-    // there.
-    package CodeWriter.Destination wanted;
+    // Where the value of the next expression goes. See `placeForNew`.
+    package Wanted wanted;
     // The innermost loop, when the statement is in one.
     package Nullable!Loop loop;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
+    // The first parameter or variable of the function in `Elaboration.lives`.
+    package uint firstLive;
+    // The first one there that ends with the full expression.
+    package uint firstTemporary;
+    // The variable that has the place of the result of the function, or none.
+    package MemberSlot returnedSlot;
+    // What the `return` statements of the function return, after something
+    // asked for it.
+    package Nullable!Returns returns;
+    // How many expressions around the position have a part that the program
+    // can skip.
+    package uint numConditional;
+    // How many statements around the position have a part that the program can
+    // skip.
+    package uint numBranches;
+    // Whether the position is in a loop, with the condition and the increment
+    // of it, but not the condition of a `do`.
+    package bool isInLoop;
+    // The fields that the constructor gave a value.
+    package FieldsSet fieldsSet;
     // How many operations with a side effect the code has: an assignment or a
     // call. dmd drops some expressions that have none.
     private size_t _numEffects;
@@ -114,6 +246,91 @@ package struct Reading(Lookup, Writer) {
         _elaboration = elaboration;
         this.source = source;
         this.writer = writer;
+        firstLive = firstTemporary = numLives;
+    }
+
+    // The program can skip a part of the expression that is read until the
+    // result goes.
+    package auto startConditional() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return numConditional.setUntilEnd(numConditional + 1);
+    }
+
+    // The program can skip a part of the statement that is read until the
+    // result goes.
+    package auto startBranches() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return numBranches.setUntilEnd(numBranches + 1);
+    }
+
+    // The position is in a loop until the result goes.
+    package auto startLoop() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return isInLoop.setUntilEnd(true);
+    }
+
+    // Whether the program can skip the expression at the position when it runs
+    // the one around it.
+    package bool isConditional() const @safe @nogc nothrow pure {
+        return numConditional != 0;
+    }
+
+    // How many values the code up to now has to destroy, with those of the
+    // functions that are being read around this one.
+    package uint numLives() const @safe @nogc nothrow pure {
+        return _elaboration.lives.length;
+    }
+
+    package Live live(in uint index) const @safe @nogc nothrow pure {
+        return _elaboration.lives[index];
+    }
+
+    package void addLive(in Live live) {
+        elaboration.lives.put(live);
+    }
+
+    // The code has to destroy only the first `numKept` values.
+    package void dropLives(in uint numKept) {
+        elaboration.lives.truncate(numKept);
+    }
+
+    // The new value `value` of the full expression gets the state `state`.
+    // False when the expression has no such value.
+    package bool setState(in Value value, in Live.State state) {
+        foreach_reverse (i; firstTemporary .. numLives)
+            if (live(i).isNewOne(value)) {
+                elaboration.lives[i].state = state;
+                return true;
+            }
+        return false;
+    }
+
+    // The number of values to destroy that the code had at `mark`.
+    package uint numLivesAt(in Mark mark) const @safe @nogc nothrow pure {
+        return mark._numLives;
+    }
+
+    // Puts the `num` values to destroy from the one with the number `first` on
+    // after the others. Returns the number that the first one has now.
+    package uint exchangeLives(in uint first, in uint num) {
+        import std.algorithm.mutation: bringToFront;
+
+        // `auto`: the values change their places.
+        auto lives = elaboration.lives.items[first .. $];
+        bringToFront(lives[0 .. num], lives[num .. $]);
+        return numLives - num;
+    }
+
+    // Whether the full expression up to now has values to destroy.
+    package bool hasTemporaries() const @safe @nogc nothrow pure {
+        // Most expressions have none.
+        foreach (i; firstTemporary .. numLives)
+            if (live(i).state != Live.State.moved)
+                return true;
+        return false;
     }
 
     package Elaboration!Lookup* elaboration() {
@@ -220,6 +437,7 @@ package struct Reading(Lookup, Writer) {
         private size_t _numEffects;
         private size_t _numPureCalls;
         private size_t _numThrowing;
+        private uint _numLives;
         private size_t _numHidden;
     }
 
@@ -229,6 +447,7 @@ package struct Reading(Lookup, Writer) {
             _numEffects,
             _numPureCalls,
             _numThrowing,
+            numLives,
             _numHidden,
         );
     }
@@ -239,6 +458,7 @@ package struct Reading(Lookup, Writer) {
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
+        dropLives(mark._numLives);
         _numHidden = mark._numHidden;
     }
 
@@ -379,10 +599,10 @@ package struct Reading(Lookup, Writer) {
     }
 
     // Takes what `wanted` says, which is for one expression only.
-    package CodeWriter.Destination takeWanted() @safe @nogc nothrow pure {
-        const place = wanted;
-        wanted = unplaced;
-        return place;
+    package Wanted takeWanted() @safe @nogc nothrow pure {
+        const taken = wanted;
+        wanted = Wanted.init;
+        return taken;
     }
 
     // The value `value` as one that can go into a window that opens now.
@@ -504,7 +724,8 @@ package struct Reading(Lookup, Writer) {
     }
 
     // `value` with a place that stays when more code is written, or a
-    // constant.
+    // constant. Most values are that already, so there is no call for them.
+    pragma(inline, true)
     package Value settled(in Value value) {
         return value.isResult ? owned(value) : value;
     }
@@ -517,6 +738,15 @@ package struct Reading(Lookup, Writer) {
             return value;
         const place = temporary(value.type);
         store(value, place);
+        return movedTo(value, place);
+    }
+
+    // `value`, whose bytes the code puts at `place`.
+    package Value movedTo(in Value value, in size_t place) {
+        if (value.isResult)
+            foreach (i; firstTemporary .. numLives)
+                if (live(i).isNewOne(value))
+                    elaboration.lives[i].moveTo(place);
         return value.movedTo(place);
     }
 
