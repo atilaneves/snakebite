@@ -52,7 +52,8 @@ package(snakebite) struct Guard {
         // the contents of slices while it compiles.
         identical,
         // The instruction is the first one of a copy between the elements of
-        // two slices, which can have common memory while the program compiles.
+        // two slices. Structs can have common memory while the program compiles,
+        // and `result` is then the slice at `target` after the copy.
         moved,
         // As above, but only when the slice at `target` is empty.
         skippedIfEmpty,
@@ -78,7 +79,19 @@ package(snakebite) struct Guard {
         package(snakebite) size_t bits;
     }
 
+    // The value of a copy between the elements of two slices.
+    package(snakebite) enum Result : ubyte {
+        // The program does not use it.
+        none,
+        // New elements.
+        copy,
+        // The elements of the source.
+        source,
+    }
+
     package Kind kind;
+    package Result result;
+    package bool isOfStructs;
     package ubyte construct;
     package CompoundRule rule;
     package uint instruction;
@@ -1236,29 +1249,53 @@ package(snakebite) struct GuardedFunction {
         return pc + guard.numInstructions;
     }
 
-    // Does the copy at `pc`, which has the guard `guard`, when the slices have
-    // common memory. Returns the instruction after it, `pc` when they have
-    // none, or null when D refuses it.
+    // Does the copy at `pc`, which has the guard `guard`, when native code does
+    // something else. Returns the instruction after it, `pc` when the
+    // instructions do the same, or null when D refuses it.
     private const(Instruction)* moved(
         ref const Guard guard,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
         import core.stdc.string: memmove;
+        import snakebite.native.value: arrayPointerOffset;
 
-        const target = placeOf(guard.target, frame);
+        // `auto`: it gets the value of the copy.
+        auto target = placeOf(guard.target, frame);
         const source = placeOf(guard.value.bits, frame);
         if (target is null || source is null)
             return null;
         // `auto`: it gets the elements.
         auto to = *cast(ubyte[]*) target;
-        const from = *cast(const(ubyte)[]*) source;
+        // `auto`: the value can be these elements.
+        auto from = *cast(ubyte[]*) source;
         const numBytes = to.length * guard.numBytes;
         const isApart = to.ptr >= from.ptr + numBytes
             || from.ptr >= to.ptr + numBytes;
-        if (to.length != from.length || isApart)
+        // The instructions find what is not valid.
+        const isSame = guard.isOfStructs
+            ? isApart && guard.result == Guard.Result.none
+            : !isApart;
+        if (to.length != from.length || isSame)
             return pc;
         memmove(to.ptr, from.ptr, numBytes);
+        // `auto`: it gets the elements.
+        auto pointer = cast(void**) (target + arrayPointerOffset);
+        final switch (guard.result) with (Guard.Result) {
+            case none:
+                break;
+            case copy: {
+                // Memory for `void` can have pointers.
+                // `auto`: the program can change the elements.
+                auto elements = new void[](numBytes);
+                memmove(elements.ptr, to.ptr, numBytes);
+                *pointer = elements.ptr;
+                break;
+            }
+            case source:
+                *pointer = from.ptr;
+                break;
+        }
         return pc + guard.numInstructions;
     }
 
