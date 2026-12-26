@@ -47,9 +47,13 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         @safe @nogc nothrow pure
     {
         static if (is(Index == uint))
-            return items[index];
+            const place = index;
         else
-            return items[index.value];
+            const place = index.value;
+        // Not one of `items`, which makes D check two bounds: the rules read an
+        // item for each node.
+        assert(place < _length);
+        return _storage[place];
     }
 
     // Appends `item` and returns its index.

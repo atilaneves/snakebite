@@ -709,6 +709,7 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 
 
 package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.conditions: takeChosenEnum;
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
@@ -718,6 +719,8 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     if (operand.isFloating)
         return floatingUnary(reading, operator, operand);
     const type = operand.basic.promoted;
+    if (operator == Operator.plus)
+        takeChosenEnum(reading, node, reading.firstChild(node));
     // D puts the operand in the place of `+a`, after it converts it.
     if (operator == Operator.plus && operand.basic == type
             && !operand.isConstant)

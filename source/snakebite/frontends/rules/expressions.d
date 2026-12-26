@@ -9,7 +9,7 @@ import snakebite.frontends.rules.assignments:
     assignment, compoundAssignment, Kept, step;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
-    conditionalValue, logical, negation;
+    conditionalValue, logical, negation, takeChosenEnum;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
@@ -207,8 +207,22 @@ package Value converted(Reading)(
 
 
 // The value `value` of the expression at `node`, converted to `type` as D does
-// with no cast.
+// with no cast. Most values have the type already.
+pragma(inline, true)
 package Value implicitlyConverted(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    return value.type == type && !reading.isInvalid
+        ? value
+        : convertedToOther(reading, value, type, node);
+}
+
+
+// As above, when the type of `value` is not `type`.
+private Value convertedToOther(Reading)(
     ref Reading reading,
     in Value value,
     in Type type,
@@ -219,8 +233,6 @@ package Value implicitlyConverted(Reading)(
 
     if (reading.isInvalid)
         return Value.init;
-    if (value.type == type)
-        return value;
     const isInteger = isPlainInteger(type);
     if (isInteger && value.isConstant && reading.elaboration
             .kindOf(value.type) == TypeTable.Kind.enum_) {
@@ -495,6 +507,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (!qualifiers.isNull)
         type = reading.elaboration
             .qualified(value.type.unqualified, qualifiers.get).nullable;
+    if (value.type == type.get)
+        takeChosenEnum(reading, node, parts.operand);
     // It is the same variable, if it is one: see `castExpIsLvalue` of dmd.
     if (value.type.unqualified == type.get.unqualified) {
         const converts = conversionOf(

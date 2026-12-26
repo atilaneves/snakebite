@@ -56,6 +56,7 @@ package struct CaseJump {
 // Reads the `switch` at `node`. A case is known only when its text is read, so
 // the tests of the value come after the body.
 package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.conditions: foldedType;
     import snakebite.frontends.rules.expressions: anyOperand, castTo;
     import snakebite.frontends.rules.lifetimes: endExpression;
     import snakebite.frontends.rules.types: promoted;
@@ -79,6 +80,8 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
         );
     const type = own.basic.promoted;
     const value = type == own.basic ? own : castTo(reading, own, type);
+    // The cases have this type.
+    const valueType = foldedType(reading, parts.condition, value);
     const place = reading.reserveVariable(reading.factsOf(value.type));
     reading.store(value, place);
     endExpression(reading, reading.firstTemporary, node);
@@ -92,7 +95,7 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const index = elaboration.switches.length;
     const numOuter = elaboration.targets[target].firstLive;
     elaboration.switches.put(Switch(
-        type: value.type,
+        type: valueType,
         isFinal: isFinal,
         firstCase: elaboration.cases.length,
         firstJump: elaboration.caseJumps.length,
@@ -118,7 +121,7 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
         breakAtEnd(reading, target);
     reading.resolveHere(toTests);
     // `auto`: it gets the type.
-    auto stored = Value.ofStorage(place, value.type);
+    auto stored = Value.ofStorage(place, valueType);
     writeTests(reading, stored, *switch_);
     if (isFinal)
         failSwitch(reading, node);

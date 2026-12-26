@@ -21,7 +21,7 @@ import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.types:
     commonType, commonTypeOfArms, factsOf, isCharacter, promoted;
-import snakebite.frontends.rules.typetable: Type, withMerged;
+import snakebite.frontends.rules.typetable: Type, TypeTable, withMerged;
 import snakebite.frontends.rules.value:
     Addressable, Assignment, Conversions, doubted, Owner, Truth, truthOf,
     Value;
@@ -563,7 +563,7 @@ package Value conditionalValue(Reading)(
     if (condition.truth != Truth.unknown) {
         // dmd drops the condition, also when it has effects.
         reading.discardSince(start);
-        return chosenArm(reading, condition.truth, parts);
+        return chosenArm(reading, node, condition.truth, parts);
     }
 
     const first = expression(reading, parts.first);
@@ -716,18 +716,53 @@ private enum conditionalOfLives =
     "a `?:` of values that have a destructor or a postblit";
 
 
-// The value of `?:` when its condition has always the value `truth`.
+// The last `?:` of an integer type whose condition is constant and whose chosen
+// arm is of the enum `type`.
+package struct ChosenEnum {
+    private NodeIndex node;
+    private Type type;
+}
+
+
+// The type of the expression at `node` after dmd folds it, where `value` is its
+// value. For `true ? e : 0`, dmd drops the conversion of the arm to the type of
+// the `?:`, so the result is of the enum again.
+package Type foldedType(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+) {
+    const chosen = reading.chosenEnum;
+    return node == chosen.node ? chosen.type : value.type;
+}
+
+
+// For dmd, the expression at `outer` is its operand, the one at `node`: it is
+// `+a`, or a cast to the type that `a` has.
+package void takeChosenEnum(Reading)(
+    ref Reading reading,
+    in NodeIndex outer,
+    in NodeIndex node,
+) {
+    if (reading.chosenEnum.node == node)
+        reading.chosenEnum.node = outer;
+}
+
+
+// The value of the `?:` at `node` when its condition has always the value
+// `truth`.
 private Value chosenArm(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in Truth truth,
     in ConditionalParts parts,
 ) {
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
     const takesFirst = truth == Truth.alwaysTrue;
-    const chosen = reading.settled(
-        expression(reading, takesFirst ? parts.first : parts.second),
-    );
+    const chosenNode = takesFirst ? parts.first : parts.second;
+    const chosen = reading.settled(expression(reading, chosenNode));
+    const folded = foldedType(reading, chosenNode, chosen);
     Value other;
     const isOtherRefused = reading.readDropped({
         other = expression(reading, takesFirst ? parts.second : parts.first);
@@ -765,6 +800,14 @@ private Value chosenArm(Reading)(
     result.isChoice = true;
     result.addressable = chosen.addressable.doubted;
     result.type = type;
+    const isEnum = reading.elaboration.kindOf(folded) == TypeTable.Kind.enum_;
+    // `typeMerge` of dmd converts the arm in no other case: the promotion of an
+    // `int` does nothing.
+    const isKept = chosen.basic == other.basic
+        ? chosen.type.qualifiers == other.type.qualifiers
+        : chosen.basic == BasicType.int_;
+    if (isEnum && folded.plain == type && isKept)
+        reading.chosenEnum = ChosenEnum(node, folded);
     result.assignment = assignmentOfChosen(chosen, other, result.basic);
     result.conversions =
         Conversions(targets, targets, chosenConversions.folded);

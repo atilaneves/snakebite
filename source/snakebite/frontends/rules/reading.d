@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.conditions: ChosenEnum;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
 import snakebite.frontends.rules.jumps: Visible;
@@ -188,6 +189,7 @@ package struct Reading(Lookup, Writer) {
     package uint numConditional;
     // The last `?:` whose constant arms lose something when code stores them.
     package NodeIndex roundedChoice;
+    package ChosenEnum chosenEnum;
     // How many statements around the position have a part that the program can
     // skip.
     package uint numBranches;

@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.bound: Bound;
-import snakebite.frontends.syntax.representation: BasicType, Operator;
+import snakebite.frontends.syntax.representation:
+    BasicType, isIntegerOrVoid, Operator;
 
 
 // The values that an integer expression can have, as dmd finds them. D
@@ -42,7 +43,14 @@ package struct Range {
         return Bound(_greatestLow, _isGreatestNegative);
     }
 
+    // The values of `type`. Each new value asks it.
     package static Range of(in BasicType type) @safe @nogc nothrow pure {
+        return rangeOfEach[type];
+    }
+
+    private static Range computedOf(in BasicType type)
+        @safe @nogc nothrow pure
+    {
         const mask = maskOf(type);
         if (type == BasicType.dchar_)
             return Range(Bound.zero, Bound.notNegative(dchar.max));
@@ -529,6 +537,20 @@ private bool isUnsigned(in BasicType type) @safe @nogc nothrow pure {
 
     return type.factsOf.isUnsigned;
 }
+
+
+// A type that is no integer type has the values of `long` here: no rule reads
+// them.
+private immutable Range[BasicType.max + 1] rangeOfEach = () {
+    import std.traits: EnumMembers;
+
+    Range[BasicType.max + 1] result;
+    static foreach (type; EnumMembers!BasicType) {{
+        const isInteger = type.isIntegerOrVoid && type != BasicType.void_;
+        result[type] = Range.computedOf(isInteger ? type : BasicType.long_);
+    }}
+    return result;
+}();
 
 
 // The bits that a value of `type` can have.

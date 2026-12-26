@@ -40,19 +40,21 @@ package Meaning functionTypeAt(Lookup)(
         return Meaning.invalid;
     if (elaboration.hasInout(result.get))
         scope_.notImplemented(node, "`inout` in the type of a function");
-    TypeTable.ParameterType[] parameters;
+    const first = elaboration.typeParameters.length;
+    scope held = elaboration.typeParameters.truncatedAtEnd;
     foreach (child; scope_.childrenAfter(node, resultNode)) {
         const type = typeAt(elaboration, scope_, scope_.firstChild(child));
         if (type.isNull || type.get.isAny(BasicType.void_))
             return Meaning.invalid;
         if (elaboration.hasInout(type.get))
             scope_.notImplemented(node, "`inout` in the type of a function");
-        parameters ~= TypeTable.ParameterType(
+        elaboration.typeParameters.put(TypeTable.ParameterType(
             type.get,
             scope_.node(child).passing,
-        );
+        ));
     }
     const use = scope_.node(node).functionTypeUse;
+    const parameters = elaboration.typeParameters.items[first .. $];
     return Meaning(elaboration.functionOf(result.get, parameters, use));
 }
 
@@ -84,7 +86,8 @@ package Type typeOfFunction(Lookup)(
         || attributes.isLive || elaboration.hasInout(function_.returnType);
     if (isOther)
         scope_.notImplemented(node, "the address of this function");
-    TypeTable.ParameterType[] parameters;
+    const first = elaboration.typeParameters.length;
+    scope held = elaboration.typeParameters.truncatedAtEnd;
     // `auto`: it loses the nodes that are done.
     auto nodes = own.calledWith(
         elaboration.instance(function_.instance).template_,
@@ -96,10 +99,10 @@ package Type typeOfFunction(Lookup)(
         if (storage.isLazy || storage.isScope || storage.isReturn
                 || elaboration.hasInout(parameter.type))
             scope_.notImplemented(node, "the address of this function");
-        parameters ~= TypeTable.ParameterType(
+        elaboration.typeParameters.put(TypeTable.ParameterType(
             parameter.type,
             passingOf(passedAs, storage),
-        );
+        ));
     }
     const findings = function_.findings;
     const isTrusted = attributes.safety == Safety.trusted;
@@ -112,6 +115,7 @@ package Type typeOfFunction(Lookup)(
         findings.nothrow_ == Finding.kept,
         findings.nogc == Finding.kept,
     );
+    const parameters = elaboration.typeParameters.items[first .. $];
     return elaboration.functionOf(function_.returnType, parameters, use);
 }
 
