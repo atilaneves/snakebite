@@ -230,10 +230,13 @@ private void addNames(Lookup)(
         const outer = elaboration.instance(around).outer;
         const place = MixedNames.Place(around, member);
         const module_ = elaboration.mixinOf(around).module_;
-        foreach (name; inner.namesOf(template_))
-            if (name.isGivenByMixin)
-                elaboration
-                    .addMixedName(module_, outer, name.identifier, place);
+        foreach (name; inner.namesOf(template_)) {
+            if (!name.isGivenByMixin)
+                continue;
+            if (outer.isNone)
+                checkUse(elaboration, around, name.identifier);
+            elaboration.addMixedName(module_, outer, name.identifier, place);
+        }
         // The mixin can be in a block of a function, inside the text of
         // another mixin.
         const isInBlock = !outer.isNone
@@ -243,6 +246,28 @@ private void addNames(Lookup)(
             return;
         around = outer;
     }
+}
+
+
+// Stops when something before `mixin_`, a mixin at the level of a module, used
+// the name `identifier` of the module, which the mixin declares: its meaning
+// can be another one now.
+private void checkUse(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex mixin_,
+    in IdentifierNumber identifier,
+) {
+    const place = elaboration.mixinOf(mixin_);
+    const scope_ = elaboration.scopeOf(place.module_);
+    const name = elaboration.nameIn(place.module_, identifier);
+    const isUsed =
+        elaboration.meaningOfName(place.module_, name) != Meaning.unset
+        && elaboration.firstDeclaration(scope_, name).isNone;
+    if (isUsed)
+        scope_.notImplemented(
+            place.node,
+            "a mixin that declares a name that something before it uses",
+        );
 }
 
 
@@ -966,7 +991,6 @@ package bool declareTemplate(Lookup)(
         newInstance(elaboration, scope_, node, /*previous*/ InstanceIndex.init);
     if (instance.isNone)
         return false;
-    checkUses(elaboration, scope_, node, instance);
     elaboration.addModuleMixin(instance);
     elaboration.endWaiting(
         scope_.module_,
@@ -976,31 +1000,6 @@ package bool declareTemplate(Lookup)(
         .setUntilEnd(elaboration.numModuleMixinsInProgress + 1);
     return hasOwnNames(elaboration, instance)
         && declareIn(elaboration, instance);
-}
-
-
-// Stops when something before the mixin at `node` used a name that `instance`,
-// what the mixin made, declares: its meaning can be another one now.
-private void checkUses(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in InstanceIndex instance,
-) {
-    const inner = elaboration.scopeOf(instance);
-    foreach (own; inner.namesOf(elaboration.instance(instance).template_)) {
-        if (!own.isGivenByMixin)
-            continue;
-        const name = elaboration.nameIn(scope_.module_, own.identifier);
-        const isUsed =
-            elaboration.meaningOfName(scope_.module_, name) != Meaning.unset
-            && elaboration.firstDeclaration(scope_, name).isNone;
-        if (isUsed)
-            scope_.notImplemented(
-                node,
-                "a mixin that declares a name that something before it uses",
-            );
-    }
 }
 
 

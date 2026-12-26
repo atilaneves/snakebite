@@ -369,9 +369,11 @@ package void loop(ref Parser parser, in bool isStatic) @safe {
     // The names are visible in the body, and not in the sequence.
     const slot = loopSlot(parser, element);
     const indexSlot = hasIndex ? loopSlot(parser, first) : MemberSlot.init;
-    if (!parser.templatePosition.isFunction)
+    if (!parser.templatePosition.isFunction) {
+        // Its names are not directly in the block, as for a `static if`.
+        const outer = parser.enterConditional;
         blockOrDeclaration(parser);
-    else if (isStatic)
+    } else if (isStatic)
         parser.unscopedStatements;
     else
         parser.bodyOfLoop;

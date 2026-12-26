@@ -79,9 +79,9 @@ package(snakebite.frontends) struct Parser {
     // The names of the templates and the functions that the text is in.
     private TemplateScope _templates;
 
-    // The level of the template or the function that has the `static if` whose
-    // branch the text is in, or 0 when the text is in none, or in a block of a
-    // function in the branch.
+    // The level of the template or the function whose text is now in a branch of
+    // a `static if`, or of the block whose text is in a `static foreach`. It is
+    // 0 when the text is in neither, or in a block of a function in the branch.
     private uint _conditionalLevel;
 
     // Whether the text is in the first branch of a condition whose `else` could
@@ -483,8 +483,8 @@ package(snakebite.frontends) struct Parser {
         return _isElseAwaited.setUntilEnd(false);
     }
 
-    // Until the result goes, the text is in a branch of a `static if` in the
-    // template or the function at the position.
+    // Until the result goes, the text is in a branch of a `static if`, or in a
+    // `static foreach`, of the template or the function at the position.
     package auto enterConditional() return {
         return _conditionalLevel.setUntilEnd(templatePosition.level);
     }
