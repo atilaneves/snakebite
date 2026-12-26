@@ -323,19 +323,26 @@ private void checkMixed(Reading)(
 
 
 // Stops when `callee`, a template with `!()` at `node`, gets all its arguments
-// from its defaults and not from the call. A request does not say that `!()` is
-// there.
+// from its defaults and not from the call, or when functions that are no
+// templates have the same name: dmd can then take only the template. A request
+// does not say that `!()` is there.
 private void checkDefaults(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Meaning callee,
 ) {
     import snakebite.frontends.rules.overloads: hasAllArguments;
+    import snakebite.frontends.rules.plainfunctions: checkNoTemplate, isPlain;
+    import std.algorithm.searching: any;
 
     if (!callee.isSymbol)
         return;
-    const set = reading.elaboration.symbolOf(callee);
-    const scope_ = reading.elaboration.scopeOf(set.module_);
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const set = elaboration.symbolOf(callee);
+    const scope_ = elaboration.scopeOf(set.module_);
+    if (elaboration.overloadsOf(set).any!(each => isPlain(scope_, each)))
+        checkNoTemplate(*elaboration, scope_, callee);
     const template_ = &scope_.template_(set.template_);
     if (template_.numParameters != 0 && template_.numCalledWith != 0
             && hasAllArguments(*reading.elaboration, set, /*numArguments*/ 0))
