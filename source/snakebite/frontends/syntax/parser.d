@@ -952,14 +952,21 @@ package(snakebite.frontends) struct Parser {
 
     // The variable of the condition of an `if`, with no `;`. Returns its name.
     private IdentifierNumber variableOfCondition() {
+        import snakebite.frontends.syntax.representation: VariableParts;
+
         if (token == Keyword.scope_)
             missing("a `scope` variable in a condition");
         _isConditional = false;
         const first = nextNode;
         variableDeclaration(IsLast.yes);
-        return isInvalid
-            ? IdentifierNumber.init
-            : identifierOf(_syntax.node(first).memberSlot);
+        if (isInvalid)
+            return IdentifierNumber.init;
+        const value = _syntax.parts!VariableParts(first).initializer;
+        const item = _syntax.node(value);
+        // D refuses `=` as a condition, also as the value of the variable.
+        if (item.kind == Node.Kind.assign && item.operator == Operator.none)
+            missing("an assignment to a variable of a condition");
+        return identifierOf(_syntax.node(first).memberSlot);
     }
 
     // `version (a) b else c` or `debug b else c`. The names that a branch

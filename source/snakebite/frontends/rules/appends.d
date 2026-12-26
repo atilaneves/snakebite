@@ -300,13 +300,19 @@ private Operand literalByType(Reading)(
     if (reading.isInvalid)
         return Operand.init;
     const from = elaboration.nextOf(literal.type);
-    const isTaken = !from.isAny(BasicType.void_)
-        && conversionOf(*elaboration, from, element) != Match.none
-        && reading.factsOf(from).size == reading.factsOf(element).size;
-    if (!isTaken)
+    const converts = !from.isAny(BasicType.void_)
+        && conversionOf(*elaboration, from, element) != Match.none;
+    const areBasic = from.isBasic && element.isBasic;
+    // A cast of a constant to the type of all the elements can make it fit.
+    if (converts && areBasic && element.basic.isFloating)
+        reading.notImplemented(
+            node,
+            "an append of an array literal whose elements do not fit",
+        );
+    if (!converts
+            || reading.factsOf(from).size != reading.factsOf(element).size)
         return Operand(Operand.Kind.none);
-    if (!from.isBasic || !element.isBasic || from.basic.isFloating
-            || element.basic.isFloating)
+    if (!areBasic)
         reading.notImplemented(
             node,
             "an append of an array literal whose elements do not fit",
