@@ -182,7 +182,7 @@ private void readReturns(Reading)(
                 pointer, functionType, parameterType, typeof_, vector:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
-                field, templateParameter, aliasAssign, namedArgument:
+                successor, field, templateParameter, aliasAssign, namedArgument:
             internalFailure(text(kind, " is not in a statement"));
     }
 }

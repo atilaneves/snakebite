@@ -59,7 +59,7 @@ package bool isMerged(
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, arrayLiteral, typeof_, functionType,
                 parameterType, vector, is_, traits, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_:
             return false;
@@ -141,7 +141,7 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, arrayLiteral, typeof_, functionType,
                 parameterType, vector, is_, traits, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_:
             return false;
@@ -192,8 +192,8 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                     prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, moduleScope, dot, instance, arrayLiteral,
                     typeof_, functionType, parameterType, vector, is_, traits,
-                    alias_, enumConstant, enumType, enumMember, aggregate,
-                    field, template_, templateParameter, aliasAssign,
+                    alias_, enumConstant, enumType, enumMember, successor,
+                    aggregate, field, template_, templateParameter, aliasAssign,
                     staticVariable, staticIf, staticForeach, staticAssert,
                     assert_:
                 return;

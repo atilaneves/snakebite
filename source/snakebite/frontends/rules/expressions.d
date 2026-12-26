@@ -88,8 +88,9 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
                 with_, typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_:
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -498,6 +499,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             reading.findings.safe = Finding.broken;
         return value.reinterpreted(type.get);
     }
+    if (reading.elaboration.kindOf(type.get) == TypeTable.Kind.dynamicArray)
+        return castToSlice(reading, value, type.get, node);
     const basic = type.get.basicOfValues;
     if (!value.isNumber || !(basic.isIntegerOrVoid || basic.isFloating))
         reading.notImplemented(node, "a cast that is not one of numbers");
@@ -506,4 +509,42 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     result.type = type.get;
     result.addressable = Addressable.no;
     return result;
+}
+
+
+// The cast of `value` to the slice `type` at `node`.
+private Value castToSlice(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.pointers: isSafeCast;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // A later conversion of the text itself follows other rules after a cast.
+    if (value.isConstant && !value.type.isAny(BasicType.null_))
+        reading.notImplemented(node, "a cast of a constant to a slice");
+    if (conversionOf(*elaboration, value.type, type) != Match.none)
+        return implicitlyConverted(reading, value, type, node);
+    const kind = elaboration.kindOf(value.type);
+    const isStatic = kind == TypeTable.Kind.staticArray;
+    const isArray = isStatic || kind == TypeTable.Kind.dynamicArray;
+    const from = isArray ? elaboration.nextOf(value.type) : Type.init;
+    const to = elaboration.nextOf(type);
+    if (!isArray || from.unqualified != to.unqualified)
+        reading.notImplemented(node, "a cast to a slice of other elements");
+    const isSafe = isSafeCast(
+        reading,
+        elaboration.pointerTo(from),
+        elaboration.pointerTo(to),
+    );
+    if (!isSafe)
+        reading.findings.safe = Finding.broken;
+    if (!isStatic)
+        return value.reinterpreted(type);
+    const own = elaboration.arrayOf(from);
+    return implicitlyConverted(reading, value, own, node).reinterpreted(type);
 }

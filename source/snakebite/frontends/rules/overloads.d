@@ -767,9 +767,9 @@ private Meaning special(Lookup)(
                         call, addressOf, dereference, dot, instance,
                         arrayLiteral, typeof_, vector, is_, traits, alias_,
                         namedArgument, enumConstant, enumType, enumMember,
-                        aggregate, field, template_, templateParameter,
-                        aliasAssign, staticVariable, staticIf, staticForeach,
-                        staticAssert, assert_:
+                        successor, aggregate, field, template_,
+                        templateParameter, aliasAssign, staticVariable,
+                        staticIf, staticForeach, staticAssert, assert_:
                     scope_.notImplemented(
                         node,
                         "the order of two templates with such a"

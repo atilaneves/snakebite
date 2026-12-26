@@ -226,6 +226,8 @@ package(snakebite.frontends) struct Node {
         enumConstant,    // `EnumConstantParts`
         enumType,        // `EnumTypeParts`, enumMember...
         enumMember,      // `EnumMemberParts`
+        successor,       // expression: the value of the enum member before one
+                         // that the source gives no value
         aggregate,       // `AggregateParts`
         field,           // `FieldParts`; `memberSlot`
         // A variable that is not in the frame of a function.
@@ -447,9 +449,9 @@ package(snakebite.frontends) struct Node {
                     moduleScope, dot, instance, index, slice, arrayLiteral,
                     namedArgument, qualified, pointer, functionType,
                     parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert:
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, staticVariable, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert:
                 return true;
         }
     }
@@ -588,9 +590,9 @@ package(snakebite.frontends) struct Node {
                     dereference, moduleScope, dot, instance, index, slice,
                     arrayLiteral, qualified, pointer, functionType,
                     parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, staticVariable, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -632,9 +634,9 @@ package(snakebite.frontends) struct Node {
                     addressOf, dereference, moduleScope, dot, instance, index,
                     slice, arrayLiteral, qualified, pointer, functionType,
                     parameterType, typeof_, vector, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, staticVariable, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -701,8 +703,9 @@ package(snakebite.frontends) struct Node {
                     call, addressOf, dereference, moduleScope, dot, instance,
                     index, slice, arrayLiteral, qualified, pointer,
                     functionType, parameterType, typeof_, vector, is_, traits,
-                    enumMember, namedArgument, with_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    enumMember, successor, namedArgument, with_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_:
                 return false;
         }
     }

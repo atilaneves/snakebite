@@ -93,8 +93,8 @@ private Nullable!Type baseOf(Lookup)(
 }
 
 
-// Stops when a name in the value at `valueNode`, which gives the enum the type of
-// its values, is the one of a member of the enum.
+// Stops when a name in the value at `valueNode`, which gives the enum the type
+// of its values, is the one of a member of the enum.
 private void checkNames(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -351,6 +351,26 @@ private Nullable!ulong startOf(Lookup)(
                 functionLiteral, function_, parameter, placeholder:
             return Nullable!ulong.init;
     }
+}
+
+
+// The value of a member of an enum with no name that the source gives no value.
+// The `successor` at `node` has the one of the member before it.
+package Meaning successorAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+
+    const before = oneMeaningOf(elaboration, scope_, scope_.firstChild(node));
+    if (!before.isValue)
+        return Meaning.invalid;
+    const value = elaboration.valueOf(before);
+    const bits = following(elaboration, scope_, node, value.type, value.bits);
+    return bits.isNull
+        ? Meaning.invalid
+        : elaboration.ofValue(TypedValue(value.type, bits.get));
 }
 
 

@@ -318,6 +318,14 @@ package(snakebite.frontends) struct Parser {
         _nodes.takeBack(first);
     }
 
+    // Adds the node of an `int` that the source does not write.
+    package void addInteger(in ulong value, in uint position) {
+        import snakebite.frontends.syntax.representation: BasicType;
+
+        const literal = _syntax.addLiteral(value);
+        _nodes.add(Node.ofInteger(BasicType.int_, literal), position);
+    }
+
     // Adds a node for `construct`, which this frontend does not have. The
     // compile stops if something demands it.
     package void addMissing(in char[] construct, in uint position) {

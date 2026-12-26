@@ -100,9 +100,9 @@ private Nullable!Named namedAt(Lookup)(
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 dot, index, slice, arrayLiteral, namedArgument, qualified,
                 pointer, functionType, parameterType, typeof_, vector, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+                enumConstant, enumType, enumMember, successor, aggregate, field,
+                template_, templateParameter, aliasAssign, staticVariable,
+                staticIf, staticForeach, staticAssert, assert_:
             return Nullable!Named.init;
     }
 }

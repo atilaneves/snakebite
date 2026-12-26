@@ -96,9 +96,9 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, foreachReverse, return_, with_,
                 plainName, typeKeyword, templateRecord, importedName,
                 foreachForm, variableRecord, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);

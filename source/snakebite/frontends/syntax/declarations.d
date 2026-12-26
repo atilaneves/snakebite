@@ -15,10 +15,10 @@ import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
     StaticVariableParts, Template, TypeKeyword;
 import snakebite.frontends.syntax.templates:
-    declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
+    addName, declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased;
-import std.typecons: Nullable;
+import std.typecons: nullable, Nullable;
 
 
 // Reads the declaration `index` of a module that was skimmed.
@@ -540,10 +540,10 @@ private void enumDeclaration(ref Parser parser) @safe {
 private void enumType(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
+    if (!parser.peek.isName)
+        return enumWithNoName(parser);
     const enum_ = parser.open(Node.Kind.enumType);
     parser.advance;
-    if (!parser.token.isName)
-        return missingInstead(parser, enum_, "an enum with no name");
     const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
         // A qualifier needs parentheses here.
@@ -560,6 +560,91 @@ private void enumType(ref Parser parser) @safe {
     parser.expect(Token.Kind.braceClose);
     setSlot(parser, enum_, name);
     parser.close(enum_);
+}
+
+
+// `enum { a, b }`: each member is a constant of its own.
+private void enumWithNoName(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    // The text of the type is before the first member, which gets its nodes.
+    const first = parser.open(Node.Kind.enumConstant);
+    parser.advance;
+    const hasBase = parser.accept(Token.Kind.colon);
+    if (hasBase) {
+        // A qualifier needs parentheses here.
+        if (hasBareQualifier(parser))
+            return parser.fail;
+        parser.wholeType;
+    }
+    parser.expect(Token.Kind.braceOpen);
+    const firstName = constantOfEnum(
+        parser,
+        first,
+        hasBase,
+        Nullable!IdentifierNumber.init,
+    );
+    // Not `auto`, which is `const` here: each member with no value follows from
+    // the one before it.
+    IdentifierNumber before = firstName;
+    while (parser.token != Token.Kind.braceClose && !parser.isInvalid) {
+        const member = parser.open(Node.Kind.enumConstant);
+        if (hasBase) {
+            const type = parser.open(Node.Kind.typeof_);
+            addName(parser, firstName, parser.token.start);
+            parser.close(type);
+        }
+        before = constantOfEnum(parser, member, hasBase, nullable(before));
+    }
+    parser.expect(Token.Kind.braceClose);
+}
+
+
+// Reads one member of an enum with no name as the constant whose node is
+// `member`; returns its name. The member before it has the name `before`. The
+// node has its type already when the enum gives one.
+private IdentifierNumber constantOfEnum(
+    ref Parser parser,
+    in NodeIndex member,
+    in bool hasBase,
+    in Nullable!IdentifierNumber before,
+) @safe {
+    const start = parser.token.start;
+    const next = parser.peek;
+    const isAlone = parser.token.isName && (next == Token.Kind.assign
+        || next == Token.Kind.comma || next == Token.Kind.braceClose);
+    if (parser.token == Token.Kind.at_)
+        parser.missing("an attribute of an enum member");
+    // dmd: "type only allowed if anonymous enum and no enum type".
+    if (!isAlone && hasBase)
+        parser.fail;
+    if (!isAlone)
+        parser.wholeType;
+    else if (!hasBase)
+        parser.absent;
+    const identifier = parser.token.isName
+        ? parser.token.identifier
+        : IdentifierNumber.init;
+    const name = parser.plainName;
+    if (parser.accept(Token.Kind.assign))
+        parser.wholeAssignment;
+    else if (!isAlone)
+        // dmd: "if type, there must be an initializer".
+        parser.fail;
+    else if (before.isNull)
+        parser.addInteger(/*value*/ 0, start);
+    else {
+        const value = parser.open(Node.Kind.successor);
+        addName(parser, before.get, start);
+        parser.close(value);
+    }
+    if (parser.isInvalid)
+        return identifier;
+    setSlot(parser, member, name);
+    parser.close(member);
+    if (parser.token != Token.Kind.braceClose)
+        parser.expect(Token.Kind.comma);
+    return identifier;
 }
 
 

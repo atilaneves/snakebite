@@ -238,7 +238,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,
                 parameterType, typeof_, vector, is_, traits, namedArgument,
-                enumMember, field, templateParameter, aliasAssign,
+                enumMember, successor, field, templateParameter, aliasAssign,
                 staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
