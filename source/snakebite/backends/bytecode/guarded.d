@@ -408,6 +408,9 @@ package(snakebite) struct GuardedFunction {
     private uint _key;
     // Whether the storage of an activation can have an address.
     private bool _hasAddresses;
+    // Whether the program can take the address of an element that it finds with
+    // an index.
+    private bool _takesElements;
     // Whether the storage of the arguments of its calls can have one.
     private bool _givesAddresses;
 
@@ -440,6 +443,7 @@ package(snakebite) struct GuardedFunction {
                 isReference,
             );
         orderAsSource;
+        noteElements;
         addChecks(facts.givesPointers);
         _parameters = _parameters
             .filter!(each => each.isReference || !each.number.isNull)
@@ -489,6 +493,44 @@ package(snakebite) struct GuardedFunction {
             if (guards[i].kind == Guard.Kind.first)
                 putFirst(guards[i], guards[0 .. i]);
         _guards = guards;
+    }
+
+    // Finds out if the function takes the address of an element of a static
+    // array. An index finds the element, and another instruction writes its
+    // address where the program wants it.
+    private void noteElements() {
+        import std.algorithm.searching: any;
+
+        const forms = handlerForms;
+        const(HandlerForm)* formOf(in Instruction instruction) {
+            return forms.find(instruction.handler);
+        }
+        bool isElementAt(in Instruction instruction, in size_t slot) {
+            const form = formOf(instruction);
+            return form !is null && form.general is &opIndexStatic
+                && instruction.destination == slot;
+        }
+        bool takesElement(in Instruction instruction) {
+            const form = formOf(instruction);
+            if (form is null || form.hazard != Hazard.address
+                    || isInFrame(instruction, *form))
+                return false;
+            const slot = instruction.source.addressSlotOf;
+            return _function.instructions
+                .any!(each => isElementAt(each, slot));
+        }
+        _takesElements = _function.instructions.any!takesElement;
+        _hasAddresses = _takesElements;
+    }
+
+    // Whether the source of `instruction`, which has the form `form`, is in the
+    // frame.
+    private static bool isInFrame(
+        in Instruction instruction,
+        in HandlerForm form,
+    ) {
+        return instruction.source.isFrameOperand
+            && !(form.cleared & 1 << Field.source);
     }
 
     // Exchanges the part that `moved` is for with the code in front of it. The
@@ -615,16 +657,18 @@ package(snakebite) struct GuardedFunction {
     // first `numChecked` instructions have their check already.
     private bool hasAddressIn(in Guard guard, in size_t numChecked) const {
         foreach (i, ref instruction; _function.instructions) {
-            const isChecked = i < numChecked;
-            const form =
-                isChecked ? null : handlerForms.find(instruction.handler);
-            const isAddress = isChecked
-                ? _checks[i].handler is &takeAddress
-                : form !is null && form.hazard == Hazard.address;
-            const cleared = isChecked
-                ? _checks[i].cleared
-                : isAddress ? form.cleared : 0;
-            const isInFrame = isAddress && instruction.source.isFrameOperand
+            const isTaken = i < numChecked
+                && _checks[i].handler is &takeAddress;
+            const form = handlerForms.find(
+                i < numChecked ? _checks[i].handler : instruction.handler,
+            );
+            const isAddress = isTaken
+                || (form !is null && (form.hazard == Hazard.address
+                    || (_takesElements && form.general is &opIndexStatic)));
+            if (!isAddress)
+                continue;
+            const cleared = isTaken ? _checks[i].cleared : form.cleared;
+            const isInFrame = instruction.source.isFrameOperand
                 && !(cleared & 1 << Field.source);
             if (isInFrame && instruction.source - guard.target < guard.numBytes)
                 return true;
@@ -685,9 +729,7 @@ package(snakebite) struct GuardedFunction {
     // Notes which storage has to stay because of the address that `instruction`
     // writes.
     private void noteAddress(in Instruction instruction, in HandlerForm form) {
-        const isInFrame = instruction.source.isFrameOperand
-            && !(form.cleared & 1 << Field.source);
-        if (!isInFrame) {
+        if (!isInFrame(instruction, form)) {
             const slot = instruction.source.addressSlotOf;
             _givesAddresses =
                 _givesAddresses || slot == _function.windowSlot;
