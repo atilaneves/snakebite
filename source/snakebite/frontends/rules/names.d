@@ -81,18 +81,11 @@ private Meaning meaningOutside(Lookup)(
 ) {
     const name = scope_.node(node).name;
     const identifier = scope_.identifierOf(name);
-    // Not `auto`, which is `const` here: it goes out.
-    InstanceIndex around = innermost;
-    // `auto`: as `around`, for a text that is in another one.
-    auto position = scope_.positionOf(node);
-    // Not `auto`, which is `const` here: a mixin can be in another module than
-    // its template.
-    ModuleIndex module_ = scope_.module_;
-    bool isReadLater;
-    while (!around.isNone) {
-        const instance = elaboration.instance(around);
-        const outer = elaboration.scopeOf(around);
-        position = outer.placeIn(instance.template_, position);
+    // `auto`: it goes out.
+    auto place = UsePlace(innermost, scope_.module_, scope_.positionOf(node));
+    while (!place.instance.isNone) {
+        const outer = elaboration.scopeOf(place.instance);
+        const position = place.positionIn(elaboration);
         const meaning = meaningAround(
             elaboration,
             outer,
@@ -100,41 +93,90 @@ private Meaning meaningOutside(Lookup)(
             position,
         );
         if (meaning != Meaning.unset) {
-            if (!isReadLater)
+            if (!isReadLater(elaboration, scope_, node, innermost, outer))
                 checkOrder(elaboration, outer, identifier, position);
             return meaning;
         }
         noteMissing(elaboration, outer, identifier);
-        isReadLater = isAfterDeclarations(
-            outer,
-            instance.template_,
-            position,
-            isReadLater,
-        );
-        around = instance.outer;
-        if (instance.mixin_.isNone)
+        const definition = place.goOut(elaboration);
+        if (definition.isNone)
             continue;
-        const mixin_ = elaboration.mixinOf(outer.instance);
-        if (mixin_.definition.isNone)
-            continue;
-        const parameter =
-            parameterAround(elaboration, mixin_.definition, identifier);
+        const parameter = parameterAround(elaboration, definition, identifier);
         if (parameter != Meaning.unset)
             return parameter;
-        module_ = mixin_.module_;
-        position = elaboration.scopeOf(module_).positionOf(mixin_.node);
     }
-    const meaning = module_ == scope_.module_
+    const meaning = place.module_ == scope_.module_
         ? moduleMeaning(elaboration, scope_, name, node)
         : moduleMeaningAt(
             elaboration,
-            elaboration.scopeOf(module_),
-            elaboration.nameIn(module_, identifier),
-            position,
+            elaboration.scopeOf(place.module_),
+            elaboration.nameIn(place.module_, identifier),
+            place.position,
         );
     if (!meaning.isValid)
         stopAtLaterName(elaboration, scope_, scope_.positionOf(node));
     return meaning;
+}
+
+
+// The place of the use of a name for one of the instances around it.
+private struct UsePlace {
+    // None for the module.
+    private InstanceIndex instance;
+    // The module of the text of the place: a mixin can be in another module
+    // than its template.
+    private ModuleIndex module_;
+    // The byte of the use, or of the text around it that is in the block of
+    // the instance.
+    private uint position;
+
+    // The position in the text of the template of the instance.
+    private uint positionIn(Lookup)(ref Elaboration!Lookup elaboration) const {
+        const template_ = elaboration.instance(instance).template_;
+        return elaboration.scopeOf(instance).placeIn(template_, position);
+    }
+
+    // Goes to the instance around this one. Returns the definition of the
+    // mixin of a template that this one is, or none.
+    private InstanceIndex goOut(Lookup)(ref Elaboration!Lookup elaboration) {
+        const inner = instance;
+        position = positionIn(elaboration);
+        instance = elaboration.instance(inner).outer;
+        if (elaboration.instance(inner).mixin_.isNone)
+            return InstanceIndex.init;
+        const mixin_ = elaboration.mixinOf(inner);
+        if (!mixin_.definition.isNone) {
+            module_ = mixin_.module_;
+            position = elaboration.scopeOf(module_).positionOf(mixin_.node);
+        }
+        return mixin_.definition;
+    }
+}
+
+
+// Whether D reads the use at `node` after all the declarations of the instance
+// of `outer`, which is `innermost` or around it.
+private bool isReadLater(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex innermost,
+    in Scope outer,
+) {
+    // `auto`: each instance on the way out changes them.
+    auto isLater = false;
+    auto place = UsePlace(innermost, scope_.module_, scope_.positionOf(node));
+    while (place.instance != outer.instance) {
+        const around = elaboration.scopeOf(place.instance);
+        isLater = isAfterDeclarations(
+            around,
+            elaboration.instance(place.instance).template_,
+            place.positionIn(elaboration),
+            isLater,
+        );
+        place.goOut(elaboration);
+    }
+    return isLater;
 }
 
 
@@ -354,15 +396,16 @@ private Meaning namedMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.declarations: demandMember;
     import snakebite.frontends.rules.mixins: hidingMeaning;
-    import std.algorithm.iteration: filter;
 
     const template_ = elaboration.instance(scope_.instance).template_;
     // A name of a function is not known before its declaration.
     const isFunction = scope_.template_(template_).isFunction;
-    // `auto`: a range.
-    auto names = elaboration.namesWith(scope_, identifier);
-    foreach (name; names.filter!(a => a.isParameter == areParameters
-            && (isFunction ? a.isVisibleAt(position) : position < a.end))) {
+    // No `filter`: its function would need memory for `position`.
+    foreach (name; elaboration.namesWith(scope_, identifier)) {
+        const canUse =
+            isFunction ? name.isVisibleAt(position) : position < name.end;
+        if (!canUse || name.isParameter != areParameters)
+            continue;
         const hiding = isFunction
             ? hidingMeaning(elaboration, scope_, name, position)
             : Meaning.unset;

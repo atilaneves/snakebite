@@ -1804,6 +1804,8 @@ package(snakebite.frontends) struct Representation {
     }
 
     // By reference: most of its users read one field, and a record is large.
+    // The `pragma` is as for `Column.items`.
+    pragma(inline, true)
     package(snakebite.frontends) ref const(Template) template_(
         in TemplateIndex index,
     ) const return @safe @nogc nothrow pure {
@@ -2155,6 +2157,8 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The index after the node at `index` and its descendants.
+    // The `pragma` is as for `Column.items`.
+    pragma(inline, true)
     package NodeIndex after(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
@@ -2209,6 +2213,8 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The children of the node at `parent`, in their order.
+    // The `pragma` is as for `Column.items`.
+    pragma(inline, true)
     package(snakebite.frontends) Children children(in NodeIndex parent) const
         return @safe @nogc nothrow pure
     {
@@ -2243,6 +2249,8 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The children of the node at `parent` that come after its child `child`.
+    // The `pragma` is as for `Column.items`.
+    pragma(inline, true)
     package(snakebite.frontends) Children childrenAfter(
         in NodeIndex parent,
         in NodeIndex child,

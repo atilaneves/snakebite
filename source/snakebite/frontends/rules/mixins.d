@@ -373,8 +373,18 @@ private InstanceIndex templateInstance(Lookup)(
 
     const definition =
         mixinDefinition(elaboration, scope_, scope_.firstChild(node));
-    if (definition.isNone || isIn(elaboration, scope_, definition))
+    if (definition.isNone)
         return InstanceIndex.init;
+    if (isIn(elaboration, scope_, definition)) {
+        // It is an error, but dmd does not find it when a test between the two
+        // hides it: dmd then has no end.
+        if (elaboration.numTests != 0)
+            scope_.notImplemented(
+                node,
+                "a mixin of a template in itself in a compile-time test",
+            );
+        return InstanceIndex.init;
+    }
     const defined = elaboration.instance(definition);
     const instance = addedInstance(
         elaboration,
@@ -1272,9 +1282,11 @@ package bool isSecondDeclaration(Lookup)(
 ) {
     pragma(inline, true);
 
+    if (scope_.instance.isNone)
+        return false;
+    const template_ = elaboration.instance(scope_.instance).template_;
     // The rules for the other declarations see a second one without this.
-    return !scope_.instance.isNone
-        && elaboration.templateOf(scope_.instance).hasHiddenRepeat
+    return scope_.template_(template_).hasHiddenRepeat
         && isRepeated(elaboration, scope_, node);
 }
 

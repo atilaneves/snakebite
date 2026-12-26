@@ -99,6 +99,8 @@ package struct Instances {
         _symbols = HashIndex!RequestIndex(/*numExpected*/ 1);
     }
 
+    // The `pragma` is as for `Column.items`.
+    pragma(inline, true)
     package ref const(Instance) instance(in InstanceIndex index) const return
         @nogc
     {
@@ -124,8 +126,11 @@ package struct Instances {
     }
 
     private void addSlots(in uint numSlots) {
-        foreach (_; 0 .. numSlots)
-            _slots.put(Meaning.unset);
+        const first = _slots.length;
+        _slots.extend(numSlots);
+        // Most blocks have few slots: a call to copy an array costs more.
+        foreach (ref slot; _slots.items[first .. $])
+            slot = Meaning.unset;
     }
 
     package MixinIndex addMixin(in Mixin mixin_) {
@@ -181,6 +186,8 @@ package struct Instances {
         addSlots(numSlots - numOld);
     }
 
+    // The `pragma` is as for `Column.items`.
+    pragma(inline, true)
     package Meaning meaningOf(in InstanceIndex index, in MemberSlot slot)
         const @nogc
     {
@@ -235,8 +242,10 @@ package struct Instances {
         in InstanceIndex instance = InstanceIndex.init,
     ) {
         const first = _arguments.length;
-        foreach (argument; arguments)
-            _arguments.put(argument);
+        _arguments.extend(arguments.length);
+        // As for the slots.
+        foreach (i, ref item; _arguments.items[first .. $])
+            item = arguments[i];
         const index = _requests.put(
             Request(symbol, first, cast(uint) arguments.length, instance),
         );

@@ -392,8 +392,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The template of the instance `index`.
     package ref const(Template) templateOf(in InstanceIndex index) {
-        const item = _instances.instance(index);
-        return scopeOf(item.module_).template_(item.template_);
+        const module_ = _instances.instance(index).module_;
+        const template_ = _instances.instance(index).template_;
+        return scopeOf(module_).template_(template_);
     }
 
     // The templates that `symbol` stands for.
@@ -587,6 +588,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             block.lastAdding = lastAdding(
                 scope_,
                 scope_.bodyOf(instance(scope_.instance).template_),
+                block.reached,
             );
         const last = block.lastAdding.get;
         return !last.isNone && block.reached.value <= last.value;
@@ -605,13 +607,17 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _openBlocks.length;
     }
 
-    // The last node in the block `body_` that can declare names when the rules
-    // come to it, or none.
-    private static NodeIndex lastAdding(in Scope scope_, in NodeIndex body_)
-        @safe @nogc nothrow pure
-    {
-        const numNodes = cast(uint) scope_.tree(body_).length;
-        foreach_reverse (value; body_.value .. body_.value + numNodes)
+    // The last node in the block `body_`, from `reached` on, that can declare
+    // names when the rules come to it, or none.
+    private static NodeIndex lastAdding(
+        in Scope scope_,
+        in NodeIndex body_,
+        in NodeIndex reached,
+    ) @safe @nogc nothrow pure {
+        import std.algorithm.comparison: max;
+
+        const end = body_.value + cast(uint) scope_.tree(body_).length;
+        foreach_reverse (value; max(body_.value, reached.value) .. end)
             if (scope_.node(NodeIndex(value)).addsNames)
                 return NodeIndex(value);
         return NodeIndex.init;

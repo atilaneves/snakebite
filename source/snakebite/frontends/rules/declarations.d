@@ -239,6 +239,9 @@ private bool declare(Lookup)(
     in NodeIndex body_,
     in IsConditional isConditional,
 ) {
+    // Each instance with a block and each `static if` comes here.
+    pragma(inline, true);
+
     foreach (node; scope_.children(body_)) {
         elaboration.reach(node);
         if (!declareOne(elaboration, scope_, node, isConditional))

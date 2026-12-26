@@ -27,6 +27,9 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return Index(length);
     }
 
+    // Almost each rule reads an item, and the code of another module has the
+    // body of a function only with the `pragma`.
+    pragma(inline, true)
     package(snakebite.frontends) inout(T)[] items() inout
         @safe @nogc nothrow pure
     {
@@ -41,6 +44,8 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return iota(length).map!(index => Index(index));
     }
 
+    // The `pragma` is as for `items`.
+    pragma(inline, true)
     package(snakebite.frontends) ref inout(T) opIndex(in Index index) inout
         @safe @nogc nothrow pure
     {
