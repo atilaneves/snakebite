@@ -378,6 +378,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "`{ a: b }` with no type");
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
+        checkQualified(reading, value, type, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (isBraced)
         value = bracedValue(reading, parts.initializer, type);
@@ -441,6 +442,30 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         .bind(reading.source, item.memberSlot, Meaning(local));
     const hasValue = item.kind != Node.Kind.uninitialized;
     reading.addVariable(/*canCaseSkip*/ !hasValue);
+}
+
+
+// Stops when `value`, of the expression at `node`, does not convert to `type`,
+// its own type with more qualifiers, by its type alone: D then finds out if
+// something else refers to the same memory.
+private void checkQualified(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    if (reading.isInvalid || !value.isUsable)
+        return;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // Nothing else refers to the elements of a literal.
+    const isLiteral = reading.node(node).kind == Node.Kind.arrayLiteral;
+    const from = isLiteral ? elaboration.nextOf(value.type) : value.type;
+    const to = isLiteral ? elaboration.nextOf(type) : type;
+    if (conversionOf(*elaboration, from, to) == Match.none)
+        reading.notImplemented(node, "this conversion of a value");
 }
 
 

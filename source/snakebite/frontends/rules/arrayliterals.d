@@ -143,6 +143,7 @@ private void checkLiterals(Reading)(
     in NodeIndex node,
     in Type element,
 ) {
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
     import std.algorithm.searching: any;
 
     const common = commonElement(reading, node);
@@ -150,8 +151,10 @@ private void checkLiterals(Reading)(
     // converts to another type.
     const hasEmpty = reading.children(node)
         .any!(child => reading.children(child).empty);
-    if (!reading.isInvalid && hasEmpty && common != element
-            && common != reading.elaboration.arrayOf(Type(BasicType.void_)))
+    if (!reading.isInvalid && hasEmpty
+            && common != reading.elaboration.arrayOf(Type(BasicType.void_))
+            && conversionOf(*reading.elaboration, common, element)
+                == Match.none)
         reading.notImplemented(
             node,
             "`[]` in an array literal that D converts",

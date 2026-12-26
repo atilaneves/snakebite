@@ -485,6 +485,12 @@ private bool isOneOfProperties(Reading)(
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
+    // The member of a template that has the name of the template, in its own
+    // declaration: it is no function, and the name is that of the template.
+    const item = reading.node(node);
+    if (item.kind == Node.Kind.slot && reading.elaboration
+            .meaningOfUse(reading.source, item.slotUse) == Meaning.inProgress)
+        return false;
     const meaning = meaningOf(*reading.elaboration, reading.source, node);
     if (!meaning.isSymbol)
         return false;
