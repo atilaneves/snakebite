@@ -137,6 +137,17 @@ package struct Reading(Lookup, Writer) {
         return local.value >= firstOwn.value;
     }
 
+    // Whether the source says that the function is `@safe`.
+    package bool isWrittenSafe() {
+        import snakebite.frontends.syntax.representation: Safety;
+
+        if (function_.isNone)
+            return false;
+        const instance = elaboration.functionAt(function_).instance;
+        return elaboration.templateOf(instance).attributes.safety
+            == Safety.safe;
+    }
+
     // Whether the rules found an error. Nothing uses the code that they wrote,
     // and they read no more of the body.
     package bool isInvalid() const @safe @nogc nothrow pure {
@@ -498,7 +509,9 @@ package struct Reading(Lookup, Writer) {
             else if (value.isConstant) {
                 const constant = constantOf(value);
                 writer.loadConstant(place, constant, facts.size);
-                if (!value.type.isBasic)
+                const canHaveText = !value.type.isBasic
+                    && (facts.isDynamicArray || facts.canHoldAddress);
+                if (canHaveText)
                     storeTexts(
                         this,
                         value.type,

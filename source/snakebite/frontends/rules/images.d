@@ -315,7 +315,12 @@ package void storeTexts(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.value: Value;
+    import std.algorithm.searching: all;
 
+    // An initial value has no text most of the time. A type that can refer to
+    // memory has the alignment of an address.
+    if ((cast(const(size_t)[]) image).all!(word => word == 0))
+        return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(type);

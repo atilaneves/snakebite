@@ -1039,6 +1039,8 @@ private Value arrayInTurn(Reading)(
 ) {
     import snakebite.frontends.rules.order: Taken, takenInTurn;
 
+    if (!reading.canChangeSince(later))
+        return array;
     return isSliceValue(reading, array)
         ? takenInTurn!(Taken.value)(reading, array, later, start)
         : takenInTurn!(Taken.place)(reading, array, later, start);

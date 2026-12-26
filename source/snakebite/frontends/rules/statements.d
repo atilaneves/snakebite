@@ -973,7 +973,6 @@ private void returnValue(Reading)(
     in NodeIndex node,
     in Value value,
 ) {
-    import snakebite.frontends.rules.functions: isInferred;
     import snakebite.native.value: TypeFacts;
 
     if (reading.isInvalid)
@@ -990,17 +989,12 @@ private void returnValue(Reading)(
                     "a function that returns the address of what a call gives",
                 );
             case caller:
+                if (reading.isWrittenSafe) {
+                    reading.invalid;
+                    return;
+                }
                 // D infers that the parameter is a `return` one, so the
                 // function can still be `@safe`.
-                const isSlice = reading.elaboration.kindOf(type)
-                    == TypeTable.Kind.dynamicArray;
-                if (isSlice
-                        && isInferred(*reading.elaboration, reading.function_))
-                    reading.notImplemented(
-                        node,
-                        "a function with an inferred type or in a template"
-                            ~ " that returns a slice of its `ref` parameter",
-                    );
                 reading.findings.givesArgument = true;
                 break;
             case other:
