@@ -508,7 +508,8 @@ private Value withoutType(in Value value) @safe @nogc nothrow pure {
     // `auto`: it gets the enum.
     auto result = value.reinterpreted(value.type.plain);
     if (!value.basic.isFloating)
-        result.conversions.enum_ = enumTargetAfterCast(value, value.basic);
+        result.conversions.enum_ =
+            enumTargetAfterCast(value, Type(value.basic));
     return result;
 }
 
@@ -529,6 +530,7 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 
 
 private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.conversions: enumTargetAfterCast;
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.pointers:
@@ -566,6 +568,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             reading.findings.safe = Finding.broken;
         // Not `auto`, which is `const` here: it gets the type.
         Value same = value;
+        if (value.isInteger)
+            same.conversions.enum_ = enumTargetAfterCast(value, type.get);
         same.type = type.get;
         return same;
     }
@@ -588,6 +592,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     auto result = castTo(reading, value, basic);
     result.type = type.get;
     result.addressable = Addressable.no;
+    if (value.isInteger && result.isInteger)
+        result.conversions.enum_ = enumTargetAfterCast(value, type.get);
     return result;
 }
 
