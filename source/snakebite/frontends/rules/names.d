@@ -300,8 +300,10 @@ package Meaning moduleMeaningAt(Lookup)(
         return known;
     elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const meaning = found(elaboration, scope_, name, position);
-    // The text after a mixin can use the names that this declares.
-    const canChange = !meaning.isValid && scope_.numWaitingMixins != 0;
+    // The text after a mixin can use the names that this declares. A name that
+    // the module declares already keeps its error.
+    const canChange = !meaning.isValid && scope_.numWaitingMixins != 0
+        && scope_.declarationOf(name).isNone;
     elaboration.bindName(
         scope_.module_,
         name,
