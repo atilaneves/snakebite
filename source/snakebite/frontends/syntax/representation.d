@@ -220,6 +220,10 @@ package(snakebite.frontends) struct Node {
         is_,             // `IsParts`, templateParameter...; `operator`,
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
+        typeid_,         // type or expression
+        new_,            // type, argument...
+        fileName,        // `__FILE__`
+        lineNumber,      // `__LINE__`
 
         // Declarations. In a template or a function, `memberSlot` is that of
         // the name.
@@ -437,7 +441,7 @@ package(snakebite.frontends) struct Node {
                     breakTo, continueTo, goto_, gotoDefault, slot, plainName,
                     null_, floating_, string_, dollar, obsoleteType,
                     typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, variableRecord, missing:
+                    foreachForm, variableRecord, missing, fileName, lineNumber:
                 return false;
             case parameter, variable, uninitialized, compound, expression, if_,
                     while_, with_, do_, for_, switch_, finalSwitch, case_,
@@ -447,10 +451,10 @@ package(snakebite.frontends) struct Node {
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
                     namedArgument, qualified, pointer, functionType,
-                    parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert:
+                    parameterType, typeof_, vector, is_, traits, typeid_,
+                    new_, alias_, enumConstant, enumType, enumMember, aggregate,
+                    field, staticVariable, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert:
                 return true;
         }
     }
@@ -588,10 +592,11 @@ package(snakebite.frontends) struct Node {
                     assign, prefixStep, postfixStep, call, addressOf,
                     dereference, moduleScope, dot, instance, index, slice,
                     arrayLiteral, qualified, pointer, functionType,
-                    parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    parameterType, typeof_, vector, is_, traits, typeid_,
+                    fileName, lineNumber, new_, alias_, enumConstant, enumType,
+                    enumMember, aggregate, field, staticVariable, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_:
                 return false;
         }
     }
@@ -632,10 +637,11 @@ package(snakebite.frontends) struct Node {
                     assign, binary, unary, prefixStep, postfixStep, cast_, call,
                     addressOf, dereference, moduleScope, dot, instance, index,
                     slice, arrayLiteral, qualified, pointer, functionType,
-                    parameterType, typeof_, vector, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    staticVariable, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_:
+                    parameterType, typeof_, vector, traits, typeid_, fileName,
+                    lineNumber, new_, alias_, enumConstant, enumType,
+                    enumMember, aggregate, field, staticVariable, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -702,8 +708,9 @@ package(snakebite.frontends) struct Node {
                     call, addressOf, dereference, moduleScope, dot, instance,
                     index, slice, arrayLiteral, qualified, pointer,
                     functionType, parameterType, typeof_, vector, is_, traits,
-                    enumMember, namedArgument, with_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    typeid_, fileName, lineNumber, new_, enumMember,
+                    namedArgument, with_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -953,7 +960,8 @@ package(snakebite.frontends) struct NamedArgumentParts {
 
 // The keyword is a `typeKeyword`. The record is the one of the scope of the
 // members, a `Template` of the form `members`, whose body is `members`. It is
-// absent when the struct has only fields and does not use their names.
+// absent when the struct has only fields and does not use their names. A class
+// has no record, and its members are its bases.
 package(snakebite.frontends) struct AggregateParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex keyword;
@@ -2114,6 +2122,24 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         return _positions[index];
+    }
+
+    // Whether the text of the call at `index`, up to its arguments, is on one
+    // line.
+    package(snakebite.frontends) bool startsOnOneLine(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind, countUntil;
+        import std.utf: byCodeUnit;
+
+        const isCall = node(index).kind == Node.Kind.call;
+        const end = isCall ? after(firstChild(index)) : after(index);
+        const last = positionOf(NodeIndex(end.value - 1));
+        const rest = isCall
+            ? source.text[last .. $].byCodeUnit.countUntil('(')
+            : 0;
+        const text = source.text[positionOf(index) .. last + rest];
+        return !text.byCodeUnit.canFind('\n');
     }
 
     package BlockIndex addBlock(in Block block) @safe nothrow pure {

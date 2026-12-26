@@ -25,7 +25,7 @@ import snakebite.frontends.syntax.representation:
 // The variable or the element that an assignment to the expression at `node`
 // changes, or no value when D refuses the assignment. `isFirst` says that it
 // gives a field its first value.
-private Value targetOf(Reading)(
+package Value targetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in bool isFirst = false,
@@ -67,9 +67,10 @@ private Value targetOf(Reading)(
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
                 floating_, string_, dollar, functionLiteral, missing, addressOf,
-                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
-                namedArgument, qualified, pointer, functionType, parameterType,
-                typeof_, vector: {
+                dereference, arrayLiteral, is_, traits, typeid_, fileName,
+                lineNumber, new_, basicType, obsoleteType, namedArgument,
+                qualified, pointer, functionType, parameterType, typeof_,
+                vector: {
             reading.target = node;
             const target = anyOperand(reading, node);
             if (reading.isInvalid)

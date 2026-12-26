@@ -159,11 +159,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
-            beginExpression(reading);
-            if (discarded(reading, reading.firstChild(node)).use == Use.useless)
-                reading.invalid;
-            endExpression(reading, reading.firstTemporary, node);
-            return flowSince(reading, start);
+            return expressionStatement(reading, node);
         case with_:
             return withStatement(reading, node);
         case if_:
@@ -199,9 +195,9 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, variableRecord,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,
-                parameterType, typeof_, vector, is_, traits, namedArgument,
-                enumMember, field, templateParameter, aliasAssign,
-                staticForeach:
+                parameterType, typeof_, vector, is_, traits, typeid_, fileName,
+                lineNumber, new_, namedArgument, enumMember, field,
+                templateParameter, aliasAssign, staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
 }
@@ -555,6 +551,25 @@ package Value initialOf(Reading)(ref Reading reading, in Type type) {
         : Value.ofInitial(type);
     value.type = type;
     return value;
+}
+
+
+private Flow expressionStatement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    const start = reading.mark;
+    const expression = reading.firstChild(node);
+    reading.leavingCall = expression;
+    beginExpression(reading);
+    const result = discarded(reading, expression);
+    if (result.use == Use.useless)
+        reading.invalid;
+    endExpression(reading, reading.firstTemporary, node);
+    if (!result.value.type.isAny(BasicType.noreturn_))
+        return flowSince(reading, start);
+    enum leaving = Exits(leaves: true);
+    return Flow.of(leaving);
 }
 
 

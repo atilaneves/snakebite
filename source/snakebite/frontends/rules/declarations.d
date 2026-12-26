@@ -47,8 +47,9 @@ package Meaning moduleDeclaration(Lookup)(
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,
                 parameterType, namedArgument, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                typeid_, fileName, lineNumber, new_, enumMember, field,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -111,8 +112,9 @@ private Meaning declared(Lookup)(
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, functionType, parameterType, typeof_,
-                vector, is_, traits, enumMember, field, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                vector, is_, traits, typeid_, fileName, lineNumber, new_,
+                enumMember, field, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -291,8 +293,8 @@ package bool declareOne(Lookup)(
                 not, prefixStep, postfixStep, cast_, call, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, functionType, parameterType,
-                namedArgument, typeof_, vector, is_, traits, enumMember,
-                templateParameter, assert_:
+                namedArgument, typeof_, vector, is_, traits, typeid_, fileName,
+                lineNumber, new_, enumMember, templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

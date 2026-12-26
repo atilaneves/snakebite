@@ -755,11 +755,12 @@ private Meaning special(Lookup)(
                         return_, comma, assign, conditional, andAnd, orOr,
                         binary, unary, not, prefixStep, postfixStep, cast_,
                         call, addressOf, dereference, dot, instance,
-                        arrayLiteral, typeof_, vector, is_, traits, alias_,
-                        namedArgument, enumConstant, enumType, enumMember,
-                        aggregate, field, template_, templateParameter,
-                        aliasAssign, staticVariable, staticIf, staticForeach,
-                        staticAssert, assert_:
+                        arrayLiteral, typeof_, vector, is_, traits, typeid_,
+                        fileName, lineNumber, new_, alias_, namedArgument,
+                        enumConstant, enumType, enumMember, aggregate, field,
+                        template_, templateParameter, aliasAssign,
+                        staticVariable, staticIf, staticForeach, staticAssert,
+                        assert_:
                     scope_.notImplemented(
                         node,
                         "the order of two templates with such a"

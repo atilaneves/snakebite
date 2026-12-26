@@ -315,7 +315,7 @@ private bool holdsAddress(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return false;
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_:
             return true;
         case staticArray, enum_:
             return holdsAddress(elaboration, scope_, elaboration.nextOf(type));

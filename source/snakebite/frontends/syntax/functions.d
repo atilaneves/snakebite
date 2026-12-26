@@ -1161,9 +1161,11 @@ private bool parameter(ref Parser parser) @safe {
         : IdentifierNumber.init;
     if (parser.token == Token.Kind.foreignIdentifier)
         parser.missingAtToken("this parameter of a function");
-    if (parser.accept(Token.Kind.assign))
+    if (parser.accept(Token.Kind.assign)) {
+        const default_ = parser.nextNode;
         parser.typeOrAssignment;
-    else
+        parser.stopAtPartOfPlace(default_);
+    } else
         parser.absent;
     parser.close(parameter);
     const isTyped = parser.accept(Token.Kind.ellipsis);

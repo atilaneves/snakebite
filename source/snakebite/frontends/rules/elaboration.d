@@ -28,7 +28,7 @@ import snakebite.frontends.syntax.numbers:
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Representation, SlotUse, Template;
-import snakebite.language.call.druntimehook: DruntimeHook;
+import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 import std.typecons: Nullable;
 
 
@@ -147,6 +147,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private uint _numDone;
     // The parameters and the variables of the functions that the rules are
     // reading, the innermost last.
+    // What each of them means, or `Meaning.unset` when nothing asked yet.
+    package Meaning[ObjectMember.max + 1] objectMembers = Meaning.unset;
     package Column!(Local, LocalIndex) locals;
     // The arguments of the calls that the rules are reading, the innermost
     // last.
@@ -869,7 +871,8 @@ package struct Overloads {
 }
 
 
-// The declaration of an enum, a struct or a union, or a function literal.
+// The declaration of an enum, a struct, a union or a class, or a function
+// literal.
 package struct DeclaredType {
     package ModuleIndex module_;
     // The instance that the declaration is in, or none.

@@ -4,6 +4,7 @@ module snakebite.frontends.rules.arrays;
 private:
 
 
+import snakebite.frontends.rules.arrayliterals: literalOf;
 import snakebite.frontends.rules.entities: FilledSlice;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
@@ -17,53 +18,6 @@ import std.typecons: Flag, nullable, Nullable;
 
 // Whether a value is the first one of a variable.
 package alias IsInitial = Flag!"IsInitial";
-
-
-// The value of the array literal at `node` as one of the static array `type`,
-// or null when another rule has to say what the literal is.
-package imported!"std.typecons".Nullable!Value literalOf(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Type type,
-) {
-    import snakebite.backends.bytecode.writer: CodeWriter;
-    import snakebite.frontends.rules.expressions: checkRunnable, converted;
-    import snakebite.frontends.rules.lifetimes: addUnowned, constructPart;
-    import snakebite.frontends.rules.reading: Wanted;
-    import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
-    import snakebite.frontends.rules.value: joined;
-    import std.range: walkLength;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const wanted = reading.takeWanted;
-    if (elaboration.kindOf(type) != TypeTable.Kind.staticArray)
-        return Nullable!Value.init;
-    if (reading.children(node).walkLength != elaboration.lengthOf(type))
-        reading.notImplemented(
-            node,
-            "an array literal with another length than its static array",
-        );
-    checkRunnable(reading, Value.ofInitial(type), node);
-    const element = elaboration.nextOf(type);
-    const size = reading.factsOf(element).size;
-    const place = placeForNew(reading, wanted, type, IsConstructed.no);
-    // `auto`: it gets the owner of what the elements refer to.
-    auto result = Value.ofNew(place, type);
-    size_t offset;
-    foreach (child; reading.children(node)) {
-        const target = CodeWriter.placeAfter(place, offset);
-        reading.wanted = Wanted(Wanted.Taker.part, target);
-        const value = converted(reading, child, element);
-        if (reading.isInvalid)
-            return Value.init.nullable;
-        constructPart(reading, value, target, child);
-        result.points = result.points.joined(value.points);
-        offset += size;
-    }
-    addUnowned(reading, result, node);
-    return result.nullable;
-}
 
 
 // `a[] = b` and `a[c .. d] = b`, at `node`: each element of the target gets the
@@ -283,7 +237,7 @@ private void assignElements(Reading)(
         reading.fillElements(
             reading.placeOf(target.slice),
             reading.placeOf(loaded),
-            reading.factsOf(element).size,
+            reading.strideOf(element),
         );
         return;
     }
@@ -408,7 +362,7 @@ private void copyElements(Reading)(
         import snakebite.language.call.druntimehook: DruntimeHook;
 
         const size =
-            reading.factsOf(reading.elaboration.nextOf(target.type)).size;
+            reading.strideOf(reading.elaboration.nextOf(target.type));
         const to = reading.placeOf(target);
         const from = reading.placeOf(source);
         const conforms = reading.temporary(target.type);

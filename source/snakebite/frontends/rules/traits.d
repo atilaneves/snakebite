@@ -21,6 +21,7 @@ package Meaning traitsMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.layouts: aggregateIn;
     import std.conv: text;
 
     const nameNode = scope_.firstChild(node);
@@ -54,6 +55,21 @@ package Meaning traitsMeaning(Lookup)(
             return each!isStaticArray(elaboration, scope_, arguments);
         case isAssociativeArray_.value:
             return each!isAssociativeArray(elaboration, scope_, arguments);
+        case hasPostblit_.value, hasCopyConstructor_.value: {
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            if (!meaning.isType)
+                return Meaning.invalid;
+            const aggregate = aggregateIn(elaboration, meaning.type);
+            if (aggregate is null)
+                return Meaning.ofBool(false);
+            if (name == Identifiers.WellKnown.hasPostblit_)
+                return Meaning.ofBool(aggregate.hasPostblit);
+            // A function has no struct with a copy constructor, so it is not
+            // one that the rules have to know.
+            if (!aggregate.isOfFunctions)
+                scope_.notImplemented(node, "this trait of such a struct");
+            return Meaning.ofBool(false);
+        }
         case isZeroInit_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)
@@ -375,7 +391,7 @@ private bool startsAsZero(Lookup)(
                 scope_.notImplemented(node, "the initial value of this enum");
             return elaboration.valueOf(first).bits == 0;
         }
-        case struct_, union_, functionLiteral, function_, parameter,
+        case struct_, union_, class_, functionLiteral, function_, parameter,
                 placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }

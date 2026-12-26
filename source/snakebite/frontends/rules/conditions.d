@@ -829,7 +829,7 @@ private Conversions armConversions(in Value arm, in BasicType type)
 
 // The type of a `?:` at `node` with the arms `first` and `second`, which are
 // integers.
-private Type choiceType(Reading)(
+package Type choiceType(Reading)(
     ref Reading reading,
     in Value first,
     in Value second,

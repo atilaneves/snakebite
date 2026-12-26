@@ -38,6 +38,24 @@ public enum DruntimeHook {
 }
 
 
+// What the compiler takes from the module `object` with no name of it in the
+// source: the templates that an expression with an array or a `new` calls, and
+// the classes that describe a type. A member is spelled as in druntime. The
+// default frontend has these calls in the `lowering` of the expression.
+public enum ObjectMember {
+    _d_arrayappendT,
+    _d_arrayappendcTX,
+    _d_arraycatnTX,
+    _d_arrayliteralTX,
+    _d_arraysetlengthT,
+    _d_newarrayT,
+    _d_newarrayU,
+    _d_newarraymTX,
+    _d_newitemT,
+    TypeInfo,
+}
+
+
 // The symbol that druntime calls for the D `main` of a program. The mangler of
 // dmd gives it for the default frontend.
 public enum mainSymbol = "_Dmain";

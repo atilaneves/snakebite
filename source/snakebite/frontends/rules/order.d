@@ -107,14 +107,15 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
         return meansFunction(reading, node);
     final switch (item.kind) with (Node.Kind) {
         // An instance can be a call with no parentheses.
-        case assign, prefixStep, postfixStep, call, instance, missing:
+        case assign, prefixStep, postfixStep, call, instance, new_, missing:
             return true;
         case dot:
             return partType(reading, node).isNull;
         // Nothing of these runs here.
         case basicType, qualified, pointer, functionType, parameterType,
-                typeof_, vector, is_, traits, functionLiteral, obsoleteType,
-                integer, boolean, null_, floating_, string_, dollar:
+                typeof_, vector, is_, traits, typeid_, fileName, lineNumber,
+                functionLiteral, obsoleteType, integer, boolean, null_,
+                floating_, string_, dollar:
             return false;
         // The parts of another expression say it for the expression.
         case slot, name, moduleScope, binary, unary, conditional, cast_,
@@ -182,9 +183,9 @@ private bool canStop(Reading)(
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
         case slot, name, moduleScope, instance, index, slice, call, comma,
-                functionLiteral, missing, arrayLiteral, is_, traits,
-                obsoleteType, qualified, pointer, functionType, parameterType,
-                typeof_, vector, namedArgument:
+                functionLiteral, missing, arrayLiteral, is_, traits, typeid_,
+                fileName, lineNumber, new_, obsoleteType, qualified, pointer,
+                functionType, parameterType, typeof_, vector, namedArgument:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,

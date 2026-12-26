@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.members: IsStatic, members;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, GroupIndex, IdentifierNumber,
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
-import snakebite.frontends.syntax.parser: Parser, Validity;
+import snakebite.frontends.syntax.parser: FirstBranch, Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Condition, ConditionalNode, Declaration, EnumConstantParts, ForeachUse,
     FunctionAttributes, Node, StaticVariableParts, Template, TemplateParts,
@@ -338,10 +338,40 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
 // As `knownDeclaration`, but it stops at one that a module can have and that
 // this frontend does not have.
 private bool namedDeclaration(ref Parser parser) @safe {
-    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
-            || parser.token == Keyword.mixin_)
+    if (parser.token == Keyword.interface_ || parser.token == Keyword.mixin_)
         parser.missingAtToken("this declaration");
-    return knownDeclaration(parser);
+    if (parser.token != Keyword.class_)
+        return knownDeclaration(parser);
+    classDeclaration(parser);
+    return true;
+}
+
+
+// A class. This frontend reads only its name and its bases.
+private void classDeclaration(ref Parser parser) @safe {
+    const class_ = parser.open(Node.Kind.aggregate);
+    const keywordPosition = parser.token.start;
+    parser.advance;
+    const next = parser.peek;
+    if (!parser.token.isName
+            || (next != Token.Kind.braceOpen && next != Token.Kind.colon))
+        return missingInstead(parser, class_, "this form of a class");
+    const name = parser.plainName;
+    parser.add(Node.ofTypeKeyword(TypeKeyword.class_), keywordPosition);
+    parser.absent;
+    const bases = parser.open(Node.Kind.compound);
+    if (parser.accept(Token.Kind.colon))
+        do
+            parser.wholeType;
+        while (parser.accept(Token.Kind.comma));
+    parser.close(bases);
+    if (!parser.isInvalid) {
+        if (parser.token != Token.Kind.braceOpen)
+            return parser.fail;
+        parser.skipBlock;
+    }
+    setSlot(parser, class_, name);
+    parser.close(class_);
 }
 
 
@@ -434,11 +464,61 @@ package bool commonDeclaration(ref Parser parser) @safe {
         localImport(parser);
         return true;
     }
+    // A function has it as a statement.
+    if (parser.token == Keyword.version_ || parser.token == Keyword.debug_) {
+        versionOfScope(parser);
+        return true;
+    }
     if (parser.token.isName && parser.peek == Token.Kind.assign) {
         aliasAssign(parser);
         return true;
     }
     return knownDeclaration(parser);
+}
+
+
+// A condition on a `version` or a `debug` in a template or a struct, whose
+// declarations are those of the scope.
+private void versionOfScope(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.skimmer: skipDeclaration;
+
+    const isDebug = parser.token == Keyword.debug_;
+    parser.advance;
+    if (parser.token == Token.Kind.assign)
+        return parser.fail;
+    const isTaken = versionCondition(parser, isDebug);
+    void branch(in bool isInScope) {
+        const isBlock = parser.token == Token.Kind.braceOpen;
+        if (parser.token == Token.Kind.colon
+                || parser.token == Token.Kind.semicolon)
+            parser.missing("this branch of a `version` or a `debug`");
+        if (!isInScope) {
+            // The file of a library has no error.
+            if (!parser.isImported)
+                parser.missing(
+                    "a `version` or a `debug` that a template or a struct " ~
+                        "does not have",
+                );
+            if (isBlock)
+                parser.skipBlock;
+            else {
+                parser.moveTo(parser.token.start);
+                parser.readWith!skipDeclaration;
+            }
+            return;
+        }
+        if (!isBlock)
+            return declaration(parser);
+        const attributes = parser.outerAttributes;
+        const arePrivate = parser.areMembersPrivate;
+        parser.advance;
+        declarationsUntilClose(parser);
+        parser.outerAttributes = attributes;
+        parser.areMembersPrivate = arePrivate;
+    }
+    branch(isTaken);
+    if (parser.accept(Keyword.else_))
+        branch(!isTaken);
 }
 
 
@@ -472,10 +552,19 @@ private NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
+    const position = parser.templatePosition;
     blockOrDeclaration(parser);
-    if (parser.accept(Keyword.else_))
+    if (parser.accept(Keyword.else_)) {
+        const numBranches = parser.firstBranches.length;
+        if (position.isFunction) {
+            const endSlot = parser.templatePosition.numSlots;
+            parser.firstBranches.put(
+                FirstBranch(position.level, position.numSlots, endSlot),
+            );
+        }
         blockOrDeclaration(parser);
-    else
+        parser.firstBranches.truncate(numBranches);
+    } else
         parser.absent;
     parser.close(staticIf);
 }
@@ -742,7 +831,7 @@ private void enumType(ref Parser parser) @safe {
     const enum_ = parser.open(Node.Kind.enumType);
     parser.advance;
     if (!parser.token.isName)
-        return missingInstead(parser, enum_, "an enum with no name");
+        return unnamedEnum(parser, enum_);
     const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
         // A qualifier needs parentheses here.
@@ -759,6 +848,74 @@ private void enumType(ref Parser parser) @safe {
     parser.expect(Token.Kind.braceClose);
     setSlot(parser, enum_, name);
     parser.close(enum_);
+}
+
+
+// An enum with no name, from its `:` or its `{` on. Its members are constants
+// of the scope around it. The nodes from `first` on, which are of it, go.
+private void unnamedEnum(ref Parser parser, in NodeIndex first) @safe {
+    import snakebite.frontends.syntax.representation: BasicType;
+    import snakebite.frontends.syntax.types: basicTypeOf, hasBareQualifier;
+
+    const position = parser.positionOf(first);
+    parser.takeBack(first);
+    // `auto`: the type changes them.
+    auto typeStart = Nullable!uint.init;
+    auto isBasic = true;
+    if (parser.accept(Token.Kind.colon)) {
+        if (hasBareQualifier(parser))
+            return parser.fail;
+        typeStart = parser.token.start;
+        isBasic = !basicTypeOf(parser.token).isNull;
+        const type = parser.nextNode;
+        parser.wholeType;
+        isBasic = isBasic && parser.token == Token.Kind.braceOpen;
+        parser.takeBack(type);
+    }
+    parser.expect(Token.Kind.braceOpen);
+    // A member with no value has the one after that of the member before it.
+    // It is null when that is not one literal.
+    auto next = Nullable!ulong(0);
+    while (parser.token != Token.Kind.braceClose && !parser.isInvalid) {
+        const constant = parser.open(Node.Kind.enumConstant);
+        if (typeStart.isNull)
+            parser.absent;
+        else
+            parser.typeAt(typeStart.get);
+        const isPlain = parser.token.isName
+            && (parser.peek == Token.Kind.assign
+                || parser.peek == Token.Kind.comma
+                || parser.peek == Token.Kind.braceClose);
+        if (!isPlain)
+            parser.missing("this form of an enum member");
+        const namePosition = parser.token.start;
+        const name = parser.plainName;
+        if (parser.accept(Token.Kind.assign)) {
+            const value = parser.token;
+            const after = parser.peek;
+            const isLiteral = value == Token.Kind.integer
+                && value.type == BasicType.int_ && value.value < int.max
+                && (after == Token.Kind.comma
+                    || after == Token.Kind.braceClose);
+            next = isLiteral
+                ? Nullable!ulong(value.value + 1)
+                : Nullable!ulong.init;
+            parser.wholeAssignment;
+        } else {
+            if (next.isNull || !isBasic)
+                parser.missing(
+                    "a member with no value of an enum with no name",
+                );
+            const literal = parser.addLiteral(next.get);
+            parser.add(Node.ofInteger(BasicType.int_, literal), namePosition);
+            next = next.get + 1;
+        }
+        setSlot(parser, constant, name);
+        parser.close(constant);
+        if (parser.token != Token.Kind.braceClose)
+            parser.expect(Token.Kind.comma);
+    }
+    parser.expect(Token.Kind.braceClose);
 }
 
 

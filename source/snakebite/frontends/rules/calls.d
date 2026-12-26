@@ -21,6 +21,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, isFloating, Node, Qualifiers;
+import snakebite.language.call.druntimehook: ObjectMember;
 import std.typecons: nullable, Nullable;
 
 
@@ -732,6 +733,44 @@ package Value callWithoutParentheses(Reading)(
 }
 
 
+// The value of a call of the template `member` of druntime, which the compiler
+// makes for the expression at `node`.
+package Value callOfObject(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ObjectMember member,
+    in Value[] arguments,
+) {
+    const Type[0] noTypes;
+    return callOfObject(reading, node, member, noTypes, arguments);
+}
+
+
+// As above, for the template with the arguments `types`.
+package Value callOfObject(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ObjectMember member,
+    in Type[] types,
+    in Value[] arguments,
+) {
+    import snakebite.frontends.rules.names: objectMeaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const callee = Callee(objectMeaning(*elaboration, member));
+    const firstCalled = elaboration.callArguments.length;
+    const truncated = elaboration.startCallArguments;
+    scope held = elaboration.startHolding;
+    const firstHeld = held.first;
+    foreach (type; types)
+        elaboration.hold(Meaning(type));
+    foreach (argument; arguments)
+        elaboration.addCallArgument(CallArgument(argument, node));
+    return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
 // Whether a function that `callee` can mean has more than `numArguments`
 // parameters, without `this`.
 private bool canTakeMore(Lookup)(
@@ -846,8 +885,11 @@ private Value invoked(Reading)(
         reading.notImplemented(node, "a call of this variadic function");
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
+    // One that druntime has.
+    const isLeaving = function_.isCompiled && reading.leavingCall == node
+        && function_.returnType.isAny(BasicType.noreturn_);
     static if (Reading.hasCode) {
-        if (!function_.notRunnable.isNone)
+        if (!function_.notRunnable.isNone && !isLeaving)
             elaboration.scopeOf(function_.instance).notImplemented(
                 function_.notRunnable,
                 "a call of a function with this parameter or result",
@@ -895,6 +937,10 @@ private Value invoked(Reading)(
             );
             if (type.isAny(BasicType.void_))
                 return Value.init;
+            if (isLeaving) {
+                reading.drop(result);
+                return Value.unused(BasicType.noreturn_);
+            }
             if (function_.returnsPlace)
                 return ofPlaceReturned(result.place, type, isOfOwn);
             addUnowned(reading, result, node);
@@ -904,6 +950,8 @@ private Value invoked(Reading)(
     const place = writeCall(reading, function_, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;
+    if (isLeaving)
+        return Value.unused(BasicType.noreturn_);
     if (function_.returnsPlace)
         return ofPlaceReturned(place, type, isOfOwn);
     const result = reading.lastResult(type);
@@ -1142,6 +1190,8 @@ private CallArgument defaultArgument(Reading)(
     ref const(DeclaredFunction) function_,
     in uint index,
 ) {
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.compiletime: placeMeaning;
     import snakebite.frontends.rules.functions: defaultValue;
 
     // `auto`: the rules change it.
@@ -1151,6 +1201,14 @@ private CallArgument defaultArgument(Reading)(
     if (scope_.isAbsent(parameter.default_)) {
         reading.invalid;
         return CallArgument.init;
+    }
+    const kind = scope_.node(parameter.default_).kind;
+    if (kind == Node.Kind.lineNumber && !reading.source.startsOnOneLine(node))
+        reading.notImplemented(node, "the line of a call on two lines");
+    if (kind == Node.Kind.fileName || kind == Node.Kind.lineNumber) {
+        const meaning =
+            placeMeaning(*elaboration, reading.source, kind, node);
+        return CallArgument(valueOfTyped(elaboration.valueOf(meaning)), node);
     }
     const value = defaultValue(*elaboration, scope_, parameter);
     if (value.isNull) {
@@ -1261,7 +1319,7 @@ private bool hasNext(
     final switch (kind) with (TypeTable.Kind) {
         case pointer, dynamicArray, staticArray, associativeArray:
             return true;
-        case basic, enum_, struct_, union_, functionLiteral, function_,
+        case basic, enum_, struct_, union_, class_, functionLiteral, function_,
                 parameter, placeholder:
             return false;
     }

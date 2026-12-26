@@ -14,6 +14,7 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Declaration, Node, SlotUse, Visibility;
+import snakebite.language.call.druntimehook: ObjectMember;
 
 
 // What the slot that the node `node` uses means.
@@ -284,6 +285,25 @@ package Meaning memberOfModule(Lookup)(
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier);
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
+}
+
+
+// What `member` of the module `object` means.
+package Meaning objectMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ObjectMember member,
+) {
+    const known = elaboration.objectMembers[member];
+    if (known != Meaning.unset)
+        return known;
+    const object = elaboration.objectModule;
+    const meaning = publicMeaning(
+        elaboration,
+        object,
+        object,
+        Identifiers.identifierOf(member),
+    );
+    return elaboration.objectMembers[member] = meaning;
 }
 
 

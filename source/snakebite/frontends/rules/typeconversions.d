@@ -53,11 +53,31 @@ package Match conversionOf(Lookup)(
             return ofAssociativeArray(elaboration, from, to);
         case struct_, union_:
             return ofAggregate(elaboration, from, to);
+        case class_:
+            return ofClass(elaboration, from, to);
         case functionLiteral, function_, parameter, placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies
                 : Match.none;
     }
+}
+
+
+// A reference to a class converts to one to a base of it.
+private Match ofClass(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
+) {
+    import snakebite.frontends.rules.aggregates: isBaseOf;
+
+    if (to.isAny(BasicType.bool_) || elaboration.kindOf(to)
+            != TypeTable.Kind.class_
+            || !canQualify(from.qualifiers, to.qualifiers))
+        return Match.none;
+    if (from.unqualified == to.unqualified)
+        return Match.qualifies;
+    return isBaseOf(elaboration, to, from) ? Match.converts : Match.none;
 }
 
 
@@ -91,7 +111,7 @@ private Match ofBasic(ref TypeTable types, in Type from, in Type to)
 
 private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
     final switch (types.kindOf(to)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_:
             return Match.qualifies;
         case enum_:
             return ofNull(types, types.nextOf(to));
@@ -218,6 +238,10 @@ private bool isCovariantPart(ref TypeTable types, in Type from, in Type to)
         case struct_, union_:
             return from.unqualified == to.unqualified
                 && canQualify(from.qualifiers, to.qualifiers);
+        // The place of a reference to a class: dmd compares only the class.
+        case class_:
+            return from.unqualified == to.unqualified
+                && canQualify(from.qualifiers, to.qualifiers);
         case basic, enum_, staticArray, associativeArray, functionLiteral,
                 function_, parameter, placeholder:
             return false;
@@ -332,7 +356,7 @@ private Match constantConversion(
             && !canQualify(from.qualifiers, to.qualifiers))
         return Match.none;
     final switch (types.kindOf(from)) with (TypeTable.Kind) {
-        case basic, enum_, struct_, union_, functionLiteral, function_,
+        case basic, enum_, struct_, union_, class_, functionLiteral, function_,
                 parameter, placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies

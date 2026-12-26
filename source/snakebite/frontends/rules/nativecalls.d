@@ -38,7 +38,7 @@ private struct NativeType(Lookup) {
                 return _elaboration.isFunctionPointer(_type)
                     ? ValueKind.functionPointer
                     : ValueKind.pointer;
-            case associativeArray:
+            case associativeArray, class_:
                 return ValueKind.pointer;
             case dynamicArray:
                 return ValueKind.slice;
@@ -180,8 +180,8 @@ package Value promoted(Reading)(
         // D refuses them, also a string literal.
         case dynamicArray, staticArray:
             return reading.invalid;
-        case associativeArray, enum_, functionLiteral, function_, parameter,
-                placeholder:
+        case associativeArray, enum_, class_, functionLiteral, function_,
+                parameter, placeholder:
             stopAtPromoted(reading, argument);
     }
     final switch (value.basic) with (BasicType) {
@@ -485,7 +485,7 @@ private imported!"snakebite.native.signature".Shape.Class classOf(Lookup)(
             return type.isAny(BasicType.real_)
                 ? Shape.Class.other
                 : Shape.Class.sse;
-        case pointer, associativeArray:
+        case pointer, associativeArray, class_:
             return Shape.Class.integer;
         case enum_:
             return classOf(elaboration, elaboration.nextOf(type));

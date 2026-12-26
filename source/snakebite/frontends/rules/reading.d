@@ -158,6 +158,12 @@ package struct Reading(Lookup, Writer) {
     package NodeIndex target;
     // Where the value of the next expression goes. See `placeForNew`.
     package Wanted wanted;
+    // The call that is a whole statement, if any. The rules know only there
+    // that nothing comes after a call that does not return.
+    package NodeIndex leavingCall;
+    // Whether nothing refers to the elements of the next array literal after
+    // the expression that has it.
+    package bool isLiteralOnStack;
     // The first loop or `switch` of the function in `Elaboration.targets`, and
     // as this for the labels, for the `goto`s and for the `switch` statements.
     package uint firstTarget;
@@ -664,6 +670,12 @@ package struct Reading(Lookup, Writer) {
         return value;
     }
 
+    // How many bytes are from one element of the type `element` of a slice to
+    // the next one. The elements of a `void[]` are bytes.
+    package size_t strideOf(in Type element) {
+        return element.isAny(BasicType.void_) ? 1 : factsOf(element).size;
+    }
+
     // Storage for a value of `type` that only the code reads.
     package size_t temporary(in Type type) {
         static if (hasCode)
@@ -773,4 +785,22 @@ package struct Reading(Lookup, Writer) {
             ? owned(value).place
             : value.place;
     }
+}
+
+
+// Whether D converts `value`, of the expression at `node`, to `type` with no
+// cast.
+package bool canConvert(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: implicitlyConverted;
+
+    // `auto`: the rules change it.
+    auto trial = checkingOf(*reading.elaboration, reading.source);
+    implicitlyConverted(trial, value, type, node);
+    return !trial.isInvalid;
 }

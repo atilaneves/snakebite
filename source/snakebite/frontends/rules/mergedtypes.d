@@ -58,10 +58,10 @@ package bool isMerged(
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, arrayLiteral, typeof_, functionType,
-                parameterType, vector, is_, traits, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+                parameterType, vector, is_, traits, typeid_, fileName,
+                lineNumber, new_, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
             return false;
     }
 }
@@ -140,10 +140,10 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 conditional, andAnd, orOr, binary, unary, not, prefixStep,
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, arrayLiteral, typeof_, functionType,
-                parameterType, vector, is_, traits, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+                parameterType, vector, is_, traits, typeid_, fileName,
+                lineNumber, new_, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
             return false;
     }
 }
@@ -192,10 +192,10 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                     prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, moduleScope, dot, instance, arrayLiteral,
                     typeof_, functionType, parameterType, vector, is_, traits,
-                    alias_, enumConstant, enumType, enumMember, aggregate,
-                    field, template_, templateParameter, aliasAssign,
-                    staticVariable, staticIf, staticForeach, staticAssert,
-                    assert_:
+                    typeid_, fileName, lineNumber, new_, alias_, enumConstant,
+                    enumType, enumMember, aggregate, field, template_,
+                    templateParameter, aliasAssign, staticVariable, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return;
         }
         part = scope_.firstChild(part);

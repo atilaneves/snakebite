@@ -175,8 +175,9 @@ private void readReturns(Reading)(
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
                 null_, floating_, string_, dollar, functionLiteral, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
-                pointer, functionType, parameterType, typeof_, vector:
+                arrayLiteral, is_, traits, typeid_, fileName, lineNumber, new_,
+                basicType, obsoleteType, qualified, pointer, functionType,
+                parameterType, typeof_, vector:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
                 field, templateParameter, aliasAssign, namedArgument:

@@ -1,0 +1,246 @@
+module snakebite.frontends.rules.arrayliterals;
+
+
+private:
+
+
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Owner, Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
+import std.typecons: nullable, Nullable;
+
+
+// The value of the array literal at `node` as one of the array `type`, or null
+// when `type` is no array.
+package Nullable!Value literalOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.lifetimes: addUnowned;
+    import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
+    import std.range: walkLength;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const wanted = reading.takeWanted;
+    if (elaboration.kindOf(type) == TypeTable.Kind.dynamicArray)
+        return sliceLiteral(reading, node, type).nullable;
+    if (elaboration.kindOf(type) != TypeTable.Kind.staticArray)
+        return Nullable!Value.init;
+    if (reading.children(node).walkLength != elaboration.lengthOf(type))
+        reading.notImplemented(
+            node,
+            "an array literal with another length than its static array",
+        );
+    checkRunnable(reading, Value.ofInitial(type), node);
+    const element = elaboration.nextOf(type);
+    const place = placeForNew(reading, wanted, type, IsConstructed.no);
+    // `auto`: it gets the owner of what the elements refer to.
+    auto result = Value.ofNew(place, type);
+    result.points = writeElements(reading, node, element, place);
+    if (reading.isInvalid)
+        return Value.init.nullable;
+    addUnowned(reading, result, node);
+    return result.nullable;
+}
+
+
+// Writes the elements of the array literal at `node`, which get the type
+// `element`, to `place` and what follows it. The result is the owner of what
+// they refer to.
+private Owner writeElements(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type element,
+    in size_t place,
+) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.lifetimes: constructPart;
+    import snakebite.frontends.rules.reading: Wanted;
+    import snakebite.frontends.rules.value: joined;
+
+    const size = reading.factsOf(element).size;
+    // `auto`: each element can change it.
+    auto points = Owner.other;
+    size_t offset;
+    foreach (child; reading.children(node)) {
+        const target = CodeWriter.placeAfter(place, offset);
+        reading.wanted = Wanted(Wanted.Taker.part, target);
+        const value = converted(reading, child, element);
+        if (reading.isInvalid)
+            return points;
+        constructPart(reading, value, target, child);
+        points = points.joined(value.points);
+        offset += size;
+    }
+    return points;
+}
+
+
+// The value of the array literal at `node`, whose use does not say its type.
+package Value literalValue(Reading)(ref Reading reading, in NodeIndex node) {
+    // `auto`: the reading can lose it.
+    auto isOnStack = reading.isLiteralOnStack;
+    const element = commonElement(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    reading.isLiteralOnStack = isOnStack;
+    return sliceLiteral(reading, node, reading.elaboration.arrayOf(element));
+}
+
+
+// The array literal at `node` as a slice of the type `type`.
+private Value sliceLiteral(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.calls: callOfObject;
+    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import snakebite.language.call.druntimehook: ObjectMember;
+    import snakebite.language.layout.arraystorage: ArrayStorage, arrayStorage;
+    import snakebite.native.value:
+        arrayLengthOffset, arrayPointerOffset, TypeFacts;
+    import std.range: walkLength;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isOnStack = reading.isLiteralOnStack;
+    reading.isLiteralOnStack = false;
+    const numElements = reading.children(node).walkLength;
+    const element = elaboration.nextOf(type);
+    if (numElements != 0)
+        checkRunnable(reading, Value.ofInitial(type), node);
+    final switch (arrayStorage(numElements, isOnStack)) with (ArrayStorage) {
+        case empty:
+            return Value.ofInitial(type);
+        case temporary: {
+            import snakebite.frontends.rules.arrays: innerSlice;
+            import snakebite.frontends.rules.value: Addressable;
+
+            if (hasLifetime(reading, element))
+                reading.notImplemented(
+                    node,
+                    "an array literal of such elements in a comparison",
+                );
+            const array = elaboration.staticArrayOf(element, numElements);
+            // `auto`: it gets an address.
+            auto elements = literalOf(reading, node, array).get;
+            if (reading.isInvalid)
+                return Value.init;
+            elements.addressable = Addressable.yes;
+            return innerSlice(reading, elements, node).reinterpreted(type);
+        }
+        case lowering:
+            break;
+    }
+    const Type[1] types = [element.unqualified];
+    const Value[1] arguments =
+        [Value.ofConstant(numElements, BasicType.ulong_)];
+    const memory = callOfObject(
+        reading,
+        node,
+        ObjectMember._d_arrayliteralTX,
+        types,
+        arguments,
+    );
+    if (reading.isInvalid)
+        return Value.init;
+    reading.findings.isNogc = false;
+    const place = reading.temporary(type);
+    reading.loadWord(place + arrayLengthOffset, numElements);
+    const pointer = place + arrayPointerOffset;
+    const settled = reading.settled(memory);
+    reading.copyValue(pointer, settled.place, TypeFacts.pointer.size);
+    const points = writeElements(
+        reading,
+        node,
+        element,
+        CodeWriter.placeBehind(pointer),
+    );
+    if (reading.isInvalid)
+        return Value.init;
+    // `auto`: it gets the owner of what the elements refer to.
+    auto result = Value.ofPlace(place, type);
+    result.points = points;
+    return result.withLength(numElements);
+}
+
+
+// The type that D gives the elements of the array literal at `node`: the one of
+// a `?:` with all of them. The elements get no code.
+private Type commonElement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.conditions: choiceType;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.types: commonType;
+
+    Nullable!Value known;
+    foreach (child; reading.children(node)) {
+        const start = reading.mark;
+        const value = anyOperand(reading, child);
+        reading.discardSince(start);
+        if (reading.isInvalid)
+            return Type.init;
+        if (known.isNull) {
+            known = value;
+            continue;
+        }
+        const before = known.get;
+        if (before.type == value.type)
+            continue;
+        if (!before.isNumber || !value.isNumber || before.isConstant
+                != value.isConstant && before.basic != value.basic)
+            reading.notImplemented(
+                child,
+                "an array literal with elements of two types",
+            );
+        const type = before.isInteger && value.isInteger
+            ? choiceType(reading, before, value, child)
+            : Type(commonType(before.basic, value.basic));
+        known = Value.ofPlace(/*place*/ 0, type);
+    }
+    return known.isNull ? Type(BasicType.void_) : known.get.type;
+}
+
+
+// Whether D converts the array literal at `node` to `type`: each element
+// converts to the one of `type`. The literal gets no code.
+package bool canBeLiteral(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.reading: canConvert;
+    import std.range: walkLength;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = elaboration.kindOf(type);
+    const isStatic = kind == TypeTable.Kind.staticArray;
+    if (!isStatic && kind != TypeTable.Kind.dynamicArray)
+        return false;
+    if (isStatic && reading.children(node).walkLength
+            != elaboration.lengthOf(type))
+        return false;
+    const element = elaboration.nextOf(type);
+    foreach (child; reading.children(node)) {
+        if (reading.node(child).kind == Node.Kind.arrayLiteral) {
+            if (!canBeLiteral(reading, child, element))
+                return false;
+            continue;
+        }
+        const start = reading.mark;
+        const value = anyOperand(reading, child);
+        reading.discardSince(start);
+        if (reading.isInvalid || !canConvert(reading, value, element, child))
+            return false;
+    }
+    return true;
+}
