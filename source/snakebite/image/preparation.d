@@ -6,7 +6,7 @@ private:
 
 import snakebite.failure.report: internalFailure;
 import snakebite.image.dependency: DependencyImage, loadImage;
-import snakebite.image.record: FileStamp, publishRecord;
+import snakebite.image.record: publishRecord;
 import snakebite.host.runtimeentry: RuntimeEntry;
 
 
@@ -655,17 +655,14 @@ private imported!"std.json".JSONValue fileStamps(in string[] paths) {
 
 
 private string fileStamp(in string path) {
-    import core.stdc.errno: ENOENT, ENOTDIR;
-    import std.exception: ErrnoException;
+    import core.stdc.errno: errno, ENOENT, ENOTDIR;
+    import snakebite.image.record: FileStamp;
+    import std.exception: errnoEnforce;
     import std.format: format;
 
     const stamp = FileStamp.of(path);
-    if (stamp.error == ENOENT || stamp.error == ENOTDIR)
+    if (stamp.isNull && (errno == ENOENT || errno == ENOTDIR))
         return "missing";
-    if (stamp.isMissing)
-        throw new ErrnoException(
-            "Cannot inspect image input " ~ path,
-            cast(int) stamp.error,
-        );
-    return format!"%(%s:%)"([stamp.tupleof]);
+    errnoEnforce(!stamp.isNull, "Cannot inspect image input " ~ path);
+    return format!"%(%s:%)"([stamp.get.tupleof]);
 }

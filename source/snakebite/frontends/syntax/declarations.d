@@ -287,10 +287,7 @@ private void localImport(ref Parser parser) @safe {
     foreach (i; firstImport.value .. parser.nextImport.value) {
         const import_ = parser.import_(ImportIndex(i));
         if (import_.isOpen || import_.isRenamed)
-            parser.addMissing(
-                "an import of a full module in a template",
-                position,
-            );
+            parser.add(Node.ofFullImport(ImportIndex(i)), position);
     }
 }
 

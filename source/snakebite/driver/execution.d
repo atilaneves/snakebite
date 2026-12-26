@@ -368,15 +368,19 @@ public struct CheckedProgram {
         _directory = directory;
         _sources = sources;
         _hostImportPaths = hostCompiler.hostImportPaths;
-        _check = SavedCheck(directory, sources, _hostImportPaths);
-        _check.ensure(&runDmd);
-    }
-
-    // Throws the errors that dmd finds in the program.
-    private void runDmd() {
         // As the dmd frontend loads the program (`prepareSources`).
         const nativeDependencies = true;
-        loadedProject(_directory, _sources, nativeDependencies);
+        _check = SavedCheck(
+            directory,
+            sources,
+            _hostImportPaths,
+            () => cast(void) loadedProject(
+                directory,
+                sources,
+                nativeDependencies,
+            ),
+        );
+        _check.ensure;
     }
 
     // Compiles the program with the fused frontend. It must be a bare
@@ -417,7 +421,7 @@ public struct CheckedProgram {
             compilerPath(fileName, _directory),
             _hostImportPaths,
             hostCompiler.versionIdentifiers ~ "unittest",
-            moduleFileName => _check.ensureModule(moduleFileName, &runDmd),
+            &_check.ensureModule,
             *made.program,
             *made.runner,
         );

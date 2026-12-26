@@ -141,6 +141,8 @@ package(snakebite.frontends) struct Node {
         typeKeyword,     // `typeKeyword`
         templateRecord,  // `template_`
         importedName,    // `memberSlot`, `importedDeclaration`
+        fullImport,      // `import_`: an import in a template or a function
+                         // that binds no single names
         functionLiteral, // `template_`
         foreachForm,     // `foreachUse`
         missing,         // `name`: that of the construct that this frontend
@@ -288,6 +290,12 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.importedName, slot.value, declaration.value);
     }
 
+    package static Node ofFullImport(in ImportIndex import_)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.fullImport, /*small*/ 0, import_.value);
+    }
+
     package static Node ofForeach(in ForeachUse use) @safe @nogc nothrow pure {
         return Node(Kind.foreachForm, use.packed, /*operand*/ 0);
     }
@@ -347,11 +355,10 @@ package(snakebite.frontends) struct Node {
 
     private static bool isParentKind(in Kind kind) @safe @nogc nothrow pure {
         final switch (kind) with (Kind) {
-            case basicType, name, integer, boolean, absent, break_,
-                    continue_, slot, plainName, null_,
-                    otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                    templateRecord, importedName, functionLiteral,
-                    foreachForm, missing:
+            case basicType, name, integer, boolean, absent, break_, continue_,
+                    slot, plainName, null_, otherLiteral, string_, dollar,
+                    obsoleteType, typeKeyword, templateRecord, importedName,
+                    functionLiteral, fullImport, foreachForm, missing:
                 return false;
             case parameter, variable, uninitialized, compound, expression,
                     if_, while_, do_, for_, return_, assert_, comma, assign,
@@ -443,6 +450,13 @@ package(snakebite.frontends) struct Node {
         return DeclarationIndex(_operand);
     }
 
+    package(snakebite.frontends) ImportIndex import_() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.fullImport)
+    {
+        return ImportIndex(_operand);
+    }
+
     package(snakebite.frontends) ForeachUse foreachUse() const
         @safe @nogc nothrow pure
     in (kind == Kind.foreachForm)
@@ -482,14 +496,15 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_, otherLiteral, string_,
                     dollar, obsoleteType, typeKeyword, templateRecord,
-                    importedName, functionLiteral, foreachForm, missing,
-                    variable, uninitialized, compound, expression, if_, while_,
-                    do_, for_, return_, comma, assign, prefixStep, postfixStep,
-                    call, addressOf, dereference, moduleScope, dot, instance,
-                    index, slice, arrayLiteral, qualified, pointer, typeof_,
-                    vector, is_, traits, alias_, enumConstant, enumType,
-                    enumMember, aggregate, field, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    importedName, functionLiteral, fullImport, foreachForm,
+                    missing, variable, uninitialized, compound, expression, if_,
+                    while_, do_, for_, return_, comma, assign, prefixStep,
+                    postfixStep, call, addressOf, dereference, moduleScope, dot,
+                    instance, index, slice, arrayLiteral, qualified, pointer,
+                    typeof_, vector, is_, traits, alias_, enumConstant,
+                    enumType, enumMember, aggregate, field, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_:
                 return false;
         }
     }
@@ -522,7 +537,7 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, absent, break_, continue_,
                     slot, plainName, null_, otherLiteral, string_, dollar,
                     obsoleteType, typeKeyword, templateRecord, importedName,
-                    functionLiteral, foreachForm, missing, variable,
+                    functionLiteral, fullImport, foreachForm, missing, variable,
                     uninitialized, compound, expression, if_, while_, do_, for_,
                     return_, comma, assign, binary, unary, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
@@ -586,7 +601,7 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_, otherLiteral, string_,
                     dollar, obsoleteType, typeKeyword, templateRecord,
-                    functionLiteral, foreachForm, missing, variable,
+                    functionLiteral, fullImport, foreachForm, missing, variable,
                     uninitialized, compound, expression, if_, while_, do_, for_,
                     return_, comma, assign, conditional, andAnd, orOr, binary,
                     unary, not, prefixStep, postfixStep, cast_, call, addressOf,

@@ -19,8 +19,8 @@ import snakebite.native.value: TypeFacts;
 // The files of the modules that it imports are in `importPaths`, and
 // `versionIdentifiers` are the ones that the compile defines. It calls
 // `onImportedFile` with the name of the file of each imported module before it
-// reads the file. The result says whether the program is valid; `program` is
-// complete only when it is.
+// reads the file, or with null when no file has the module. The result says
+// whether the program is valid; `program` is complete only when it is.
 package(snakebite) Validity compile(
     in string path,
     in string fileName,

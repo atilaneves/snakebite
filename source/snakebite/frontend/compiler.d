@@ -132,28 +132,12 @@ public string[] filesRead() {
 }
 
 // Runs `load`, which loads one whole program (`parseRootModules`) and throws
-// the errors that dmd finds in it. Gives what dmd loaded for the program.
-public imported!"snakebite.frontend.loaded".LoadedFiles filesLoadedBy(Load)(
-    scope Load load,
-) {
+// the errors that dmd finds in it. Gives what dmd loaded for the program, or
+// null when something that is not in the result decided it too.
+public imported!"std.typecons".Nullable!(
+    imported!"snakebite.frontend.loaded".LoadedFiles
+) filesLoadedBy(Load)(scope Load load) {
     return compiler.filesLoadedBy(load);
-}
-
-// dmd calls these two around the analysis of each statement. No function
-// literals: dmd takes functions with C++ linkage, and the name of a literal in
-// a template with a delegate has no C++ form.
-private extern(C++) void startLoadedStatement(
-    imported!"dmd.statement".Statement statement,
-    imported!"dmd.dscope".Scope* scope_,
-) {
-    compiler._loading.startStatement(statement, scope_);
-}
-
-private extern(C++) void endLoadedStatement(
-    imported!"dmd.statement".Statement,
-    imported!"dmd.dscope".Scope*,
-) {
-    compiler._loading.endStatement;
 }
 
 // `path` as a Makefile rule names it, escaped as `dmd -makedeps` escapes it.
@@ -588,6 +572,7 @@ public void forceIfNeeded(alias dmdFunction, Args...)(
 final class Compiler {
     import dmd.dmodule: Module;
     import snakebite.frontend.loaded: LoadedFiles, Loading;
+    import std.typecons: Nullable;
 
     private bool initialized;
     // Keyed by source content; prevents re-registering the same root module
@@ -921,8 +906,9 @@ final class Compiler {
         action();
     }
 
-    LoadedFiles filesLoadedBy(Load)(scope Load load) {
+    Nullable!LoadedFiles filesLoadedBy(Load)(scope Load load) {
         import dmd.compiler: DmdCompiler = Compiler;
+        import dmd.dtemplate: TemplateStats;
         import dmd.globals: global;
 
         frontendMutex.lock;
@@ -932,10 +918,19 @@ final class Compiler {
         Loading loading;
         _loading = &loading;
         scope(exit) _loading = null;
+        auto verbosity = &global.params.v;
+        // `auto`: dmd gets it back.
+        auto before = *verbosity;
+        scope(exit) {
+            *verbosity = before;
+            TemplateStats.stats = null;
+        }
         // dmd gives the errors that it does not report to the diagnostic
         // handler too.
-        global.params.v.showGaggedErrors = true;
-        scope(exit) global.params.v.showGaggedErrors = false;
+        verbosity.showGaggedErrors = true;
+        // dmd lists the template instances.
+        verbosity.templates = true;
+        verbosity.templatesListInstances = true;
         const analysisStarts = DmdCompiler.onStatementSemanticStart;
         const analysisEnds = DmdCompiler.onStatementSemanticDone;
         DmdCompiler.onStatementSemanticStart = &startLoadedStatement;
@@ -1291,6 +1286,23 @@ final class Compiler {
 
         return filePath;
     }
+}
+
+// dmd calls these two around the analysis of each statement. No function
+// literals: dmd takes functions with C++ linkage, and the name of a literal in
+// a template with a delegate has no C++ form.
+private extern(C++) void startLoadedStatement(
+    imported!"dmd.statement".Statement statement,
+    imported!"dmd.dscope".Scope* scope_,
+) {
+    compiler._loading.startStatement(statement, scope_);
+}
+
+private extern(C++) void endLoadedStatement(
+    imported!"dmd.statement".Statement,
+    imported!"dmd.dscope".Scope*,
+) {
+    compiler._loading.endStatement;
 }
 
 // Drive dmd's shared semantic phases (the ones that must see every root
@@ -2036,15 +2048,19 @@ struct CapturedStderr {
     private FILE* sink;
 
     // Whether the captured output is known to be empty.
-    bool isEmpty() const @trusted nothrow @nogc {
-        import core.stdc.stdio: fflush, SEEK_CUR, stderr;
-        import core.sys.posix.unistd: lseek;
+    bool isEmpty() const @safe nothrow @nogc {
+        return savedFd >= 0 && capturedSize == 0;
+    }
 
-        if (savedFd < 0)
-            return false;
+    // @trusted: flushes C stderr and asks for the offset of fd 2, which is the
+    // temporary file. No memory is involved.
+    private static long capturedSize() @trusted nothrow @nogc {
+        import core.stdc.stdio: fflush, SEEK_CUR, stderr;
+        import core.sys.posix.unistd: lseek, STDERR_FILENO;
 
         fflush(stderr);
-        return lseek(2, 0, SEEK_CUR) == 0;
+        const noMove = 0;
+        return lseek(STDERR_FILENO, noMove, SEEK_CUR);
     }
 
     // Restore fd 2, then copy the captured bytes to the original stderr. Used

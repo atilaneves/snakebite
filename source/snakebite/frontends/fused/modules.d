@@ -46,7 +46,8 @@ package(snakebite.frontends) struct Modules {
     private const(string)[] _importPaths;
     private const(Versions.Set)* _versions;
     private Column!(Loaded*, ModuleIndex) _modules;
-    // Gets the name of the file of each imported module before the read of it.
+    // Gets the name of the file of each imported module before the read of it,
+    // or null when no file has the module.
     // A delegate: with a template parameter, the modules and each user of them
     // would be templates.
     private void delegate(string) _onImportedFile;
@@ -84,8 +85,6 @@ package(snakebite.frontends) struct Modules {
         in string fileName,
         const(IdentifierNumber)[] path,
     ) {
-        import snakebite.frontends.syntax.source: sourceOf;
-
         // `auto`: the parser adds to it.
         auto syntax =
             new Representation(sourceOf(fileName), Versions(_versions));
@@ -214,9 +213,9 @@ package(snakebite.frontends) struct Modules {
         if (!known.isNone)
             return known;
         const fileName = fileNameOf(path);
+        _onImportedFile(fileName);
         if (fileName is null)
             return ModuleIndex.init;
-        _onImportedFile(fileName);
         const index = add(fileName, path.dup);
         if (skim(syntaxOf(index), _identifiers) == Validity.invalid)
             syntaxOf(index).notImplementedAt(
@@ -359,4 +358,24 @@ package(snakebite.frontends) struct Modules {
         if (validity == Validity.invalid)
             syntax.notImplementedAt(position, "the syntax of this declaration");
     }
+}
+
+
+private imported!"snakebite.frontends.syntax.source".Source sourceOf(
+    in string fileName,
+) {
+    import snakebite.frontends.syntax.source: notImplemented, Source;
+    import std.exception: assumeUnique;
+    import std.stdio: File;
+
+    // `auto`: a read changes it.
+    auto file = File(fileName, "rb");
+    // An index of the representation has 32 bits.
+    if (file.size >= uint.max)
+        notImplemented("a source file of 4 GiB", fileName);
+    // `auto`: it gets the bytes of the file.
+    auto text = new char[cast(size_t) file.size + 1];
+    const read = file.rawRead(text[0 .. $ - 1]);
+    text[read.length .. $] = Source.end;
+    return Source(fileName, text.assumeUnique);
 }

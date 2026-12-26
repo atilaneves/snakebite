@@ -30,44 +30,57 @@ other.
    record holds a hash of the declarations, of the imports in all function
    bodies, and of the bodies that dmd noted.
    This is sufficient for the first part. It is a computation with no other
-   input, so with the same text it reads the same bodies and gives the same
-   result. No rule about the text says which bodies count: dmd itself says it.
+   input than the positions of point 4, so with the same text it reads the same
+   bodies and gives the same result. No rule about the text says which bodies
+   count: dmd itself says it.
+   A block that is not surely a function body, such as one in the value of a
+   variable, counts as a declaration.
 2. After the first part, dmd is done with each module that it loaded. A body
    can then change the result for an imported module only if it makes dmd load
    a module. If such a module belongs to a group of modules that import each
    other, the body that made dmd load it is in the hash too.
 3. The record holds the names of the files that dmd read. If the fused
-   frontend finds in its own work that the program needs a module that is not
-   one of them, dmd checks the program again before the fused frontend reads
-   that module.
-4. A program for which dmd prints something at compile time, such as the text
+   frontend finds in its own work that the program imports a module that is not
+   one of them, dmd checks the program again before the fused frontend goes on.
+   This is also so for an import in a template instance or in a function body
+   that nothing uses, because dmd reads each module that it finds there.
+4. The position of a declaration is a part of the hash when a value can depend
+   on it: a line number or the name of a function in the text, a mixin, a
+   function literal, a class with no name, or a static constructor or
+   destructor. The last three have their line in the name that dmd gives them.
+   A function body that is in the hash is there with its position.
+   dmd also numbers some things while it reads the text, with one counter for
+   all files: a class with no name, an invariant, a parameter of a function
+   literal with no type, and a bit field with no name. The hash has a mark for
+   each one in a function body, so an edit that adds or removes one makes a
+   slow run.
+   A default argument can have the line of the call, and the text of the call
+   does not show it. dmd says which calls and instances for the declarations
+   have such an argument. One in a function body puts the body in the hash. For
+   one in another place, or when the place is not known, the hash is that of
+   the full text. This is also so when something asks dmd for the position of a
+   symbol.
+   Without a mixin, the name of the file and the name of the module do not
+   depend on an edit of another declaration.
+5. A program for which dmd prints something at compile time, such as the text
    of a `pragma(msg)`, has no record. dmd runs each time and prints it.
-5. When it is not known if the record would say all that decided the check,
+6. When it is not known if the record would say all that decided the check,
    there is no record.
 
-## Known differences from dmd
+## The accepted difference from dmd
 
-In each of these cases the record still holds, so the fused frontend does not
-reject the program, and dmd does.
+The owner accepted one difference on 2026-12-24: the order of the imports that
+dmd reaches through function bodies and template instances. There is no other
+known one.
 
-- The owner accepted this one on 2026-12-24: the order of the imports that dmd
-  reaches through function bodies and template instances. What remains of it
-  after points 1 and 2 is this case. At the check, one function body makes dmd
-  load a group of modules that import each other. Then an edit of a body that
-  dmd analyses earlier makes that body load the same group, and from another
-  module of it. For example, the last function of a program uses an instance
-  that imports the first module of a pair. The edit makes the first function
-  use an instance that imports the second module of the pair, and the pair is
-  not valid from that side.
-- The owner did not decide on this one: an edit of a function body makes a new
-  template instance that imports a module with an error, and the program needs
-  no name of that module. dmd loads each module that an instance imports. The
-  fused frontend looks only for the names that it needs, so it does not find
-  that the module is new. Now it stops at an import of a full module in a
-  template of the program, so the program does not run. When it reads such an
-  import, it must do point 3 for the import too.
-- The number of a line in a declaration can decide an import. An edit of a
-  body above the declaration then changes the number, and not the hash.
+What remains of it after points 1 and 2 is this case. At the check, one
+function body makes dmd load a group of modules that import each other. Then an
+edit of a body that dmd analyses earlier makes that body load the same group,
+and from another module of it. For example, the last function of a program uses
+an instance that imports the first module of a pair. The edit makes the first
+function use an instance that imports the second module of the pair, and the
+pair is not valid from that side. The record still holds, so the fused frontend
+does not reject the program, and dmd does.
 
 ## Considered options
 
@@ -81,6 +94,8 @@ reject the program, and dmd does.
   mixin, a `static if` or a `static foreach` at module level. Rejected: each
   edit of a function body then makes a slow run. Cerealed has such
   declarations in its tests.
+- The position of each declaration, for each program. Rejected: an edit that
+  adds a line to a unit test then makes a slow run.
 - The bodies that the text of the declarations can reach by name. Rejected: a
   template of a library can find a function of the program by reflection, with
   no name in the text of the program.
@@ -96,6 +111,7 @@ reject the program, and dmd does.
   such modules.
 - A change of a declaration in a root module makes one slow run, also when the
   program stays valid. A change of a function body does not, unless dmd noted
-  that body, or its imports change.
+  that body, its imports change, or it moves a declaration whose position is in
+  the hash.
 - A new build of `sb` makes a new record (ADR-0020), which removes a wrong
   result of this kind. A change of a flag or of an imported file does too.
