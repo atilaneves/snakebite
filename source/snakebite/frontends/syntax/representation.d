@@ -361,10 +361,20 @@ package(snakebite.frontends) struct Node {
         return Node(kind, /*small*/ 0, name.value);
     }
 
-    package static Node ofMissing(in NameIndex construct)
+    package static Node ofMissing(
+        in NameIndex construct,
+        in IsSyntaxKnown isSyntaxKnown,
+    ) @safe @nogc nothrow pure {
+        return Node(Kind.missing, isSyntaxKnown, construct.value);
+    }
+
+    // Whether the parser read the text of a `missing` node: then the node
+    // counts only when something demands it.
+    package(snakebite.frontends) bool isSyntaxKnown() const
         @safe @nogc nothrow pure
+    in (kind == Kind.missing)
     {
-        return Node(Kind.missing, /*small*/ 0, construct.value);
+        return _small == IsSyntaxKnown.yes;
     }
 
     // A parent whose end is not known yet.
@@ -1619,6 +1629,8 @@ package(snakebite.frontends) struct Import {
     package(snakebite.frontends) bool namesModule;
     // Whether the source gives the module another name: `import a = b;`.
     package bool isRenamed;
+    // Whether the source names what it takes of the module: `import a : b;`.
+    package(snakebite.frontends) bool isSelective;
     // Whether it is in a template. dmd looks for the module only when an
     // instance needs it.
     package(snakebite.frontends) bool isLocal;
@@ -1647,6 +1659,19 @@ private struct String {
     private uint length;
     // The type of its characters when a letter after it names one, or `void`.
     private BasicType postfix;
+}
+
+
+package enum IsSyntaxKnown : ubyte {
+    no,
+    yes,
+}
+
+
+// The line and the column of a byte of a source file, from 1 on.
+package(snakebite.frontends) struct TextPlace {
+    package(snakebite.frontends) size_t line;
+    package(snakebite.frontends) size_t column;
 }
 
 
@@ -1682,6 +1707,8 @@ package(snakebite.frontends) struct Representation {
     // The names that the templates declare.
     private Column!TemplateName _templateNames;
     private Versions _versions;
+    // Where each line starts, or nothing before something asks for a place.
+    private Column!uint _lineStarts;
     // Whether the module has a mixin, or a declaration that is repeated: it
     // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
@@ -1707,30 +1734,53 @@ package(snakebite.frontends) struct Representation {
         return source.fileName;
     }
 
-    // The source has `version = identifier;`.
-    package void defineVersion(in IdentifierNumber identifier)
+    // The place of the byte at `position` as dmd counts it. The first use finds
+    // where each line starts.
+    package(snakebite.frontends) TextPlace placeOf(in uint position)
         @safe nothrow pure
     {
-        _versions.define(identifier);
+        import std.range: assumeSorted;
+
+        if (_lineStarts.length == 0)
+            readLines;
+        const starts = _lineStarts.items;
+        const line = starts.length
+            - starts.assumeSorted.upperBound(position).length;
+        return TextPlace(line, position - starts[line - 1] + 1);
     }
 
-    package bool hasVersion(in IdentifierNumber identifier) const
-        @safe @nogc nothrow pure
-    {
-        return _versions.has(identifier);
+    private void readLines() @safe nothrow pure {
+        import std.string: representation;
+
+        const firstStart = 0;
+        _lineStarts.put(firstStart);
+        foreach (place, c; text.representation)
+            if (c == '\n')
+                _lineStarts.put(cast(uint) (place + 1));
     }
 
-    // The source has `debug = identifier;`.
-    package void defineDebug(in IdentifierNumber identifier)
-        @safe nothrow pure
-    {
-        _versions.defineDebug(identifier);
+    // The source has `version = identifier;` or `debug = identifier;`.
+    package Versions.Definition defineVersion(
+        in Versions.Kind kind,
+        in IdentifierNumber identifier,
+    ) @safe nothrow pure {
+        return _versions.define(kind, identifier);
     }
 
-    package bool hasDebug(in IdentifierNumber identifier) const
-        @safe @nogc nothrow pure
-    {
-        return _versions.hasDebug(identifier);
+    package bool hasVersion(
+        in Versions.Kind kind,
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return _versions.has(kind, identifier);
+    }
+
+    // See `Versions.useAbsent`.
+    package void useAbsentVersion(
+        in Versions.Kind kind,
+        in IdentifierNumber identifier,
+        in bool isInStaticIf,
+    ) @safe nothrow pure {
+        _versions.useAbsent(kind, identifier, isInStaticIf);
     }
 
     // Whether the source of a `debug` with no identifier is in the program.

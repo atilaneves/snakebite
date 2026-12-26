@@ -46,9 +46,11 @@ package(snakebite) Validity compile(
     // `auto`: it gets the identifiers.
     auto versions = new Versions.Common(isDebug: input.isDebug);
     foreach (spelling; input.versionIdentifiers)
-        versions.versions.add(identifiers.numberOf(spelling));
+        versions.identifiers[Versions.Kind.version_]
+            .add(identifiers.numberOf(spelling));
     foreach (spelling; input.debugIdentifiers)
-        versions.debugs.add(identifiers.numberOf(spelling));
+        versions.identifiers[Versions.Kind.debug_]
+            .add(identifiers.numberOf(spelling));
     // `auto`: the compile changes the modules.
     auto modules = new Modules(identifiers, input.importPaths, versions);
     if (modules.parseProgram(input.roots) == Validity.invalid)
@@ -70,15 +72,17 @@ private struct Compilation {
     import snakebite.frontends.rules.variables: DeclaredVariable;
     import snakebite.frontends.syntax.column: Column;
     import snakebite.frontends.syntax.numbers: ModuleIndex, TextIndex;
+    import snakebite.frontends.fused.startorder: OwnFunctions;
     import snakebite.memory.arrays: Arrays;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
-    import snakebite.start.data: ModuleStart, StartRole;
+    import snakebite.start.data: isPhase, ModuleStart, StartRole;
 
     private static struct StartCall {
         private ModuleIndex _module;
         // The place of the function in the source file.
         private uint _position;
+        private bool _isInStruct;
         private StartRole _role;
         private Function* _code;
     }
@@ -386,14 +390,18 @@ private struct Compilation {
     }
 
     // Adds the function with the code `code`, which is at the byte `position` of
-    // the source file, to those that the start of the program calls.
+    // the source file, and maybe in a struct, to those that the start of the
+    // program calls.
     package(snakebite.frontends) void addStart(
         in ModuleIndex module_,
         in StartRole role,
         Function* code,
         in uint position,
+        in bool isInStruct,
     ) {
-        _startCalls.put(StartCall(module_, position, role, code));
+        _startCalls.put(
+            StartCall(module_, position, isInStruct, role, code),
+        );
     }
 
     // Puts the functions that the start of the program calls into the start
@@ -411,12 +419,31 @@ private struct Compilation {
                 .add(call._role, new StartFunction(_runner, call._code));
     }
 
+    // Where the constructors and the destructors of each root module are.
+    private OwnFunctions[] ownFunctions() const {
+        import std.algorithm.comparison: min;
+
+        // `auto`: it gets the places.
+        auto result = new OwnFunctions[_starts.length];
+        foreach (call; _startCalls.items) {
+            if (!call._role.isPhase)
+                continue;
+            // `auto`: it gets the place.
+            auto own = &result[call._module.value];
+            if (call._isInStruct)
+                own.areInStruct = true;
+            else
+                own.first = min(own.first, call._position);
+        }
+        return result;
+    }
+
     // The start data of the program, whose functions are compiled.
     private Validity addStartData(ref Elaboration!Compilation elaboration) {
         import snakebite.frontends.fused.startorder: setOrder;
 
         addStartCalls;
-        setOrder(elaboration, *_modules, _starts);
+        setOrder(elaboration, *_modules, _starts, ownFunctions);
         // Whether an earlier module has a `main`.
         bool hasMain;
         foreach (root; modules.roots) {

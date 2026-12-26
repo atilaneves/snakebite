@@ -47,8 +47,6 @@ package(snakebite.frontends) struct Modules {
         private string _fileName;
         // The module of each import that something asked for.
         private NumberTable!(ImportIndex, ModuleIndex) _imported;
-        // Where each line starts. It is empty until something asks for a line.
-        private uint[] _lineStarts;
     }
 
     // What the compile knows of a module path.
@@ -235,30 +233,12 @@ package(snakebite.frontends) struct Modules {
         return module_.value < _numRoots;
     }
 
-    // The line of the byte at `position`. A function can have many checks that
-    // fail with their line, so the lines are found one time for a module.
+    // The line of the byte at `position`.
     package(snakebite.frontends) size_t lineOf(
         in ModuleIndex module_,
         in uint position,
-    ) {
-        import std.algorithm.searching: count;
-        import std.range: assumeSorted;
-        import std.utf: byCodeUnit;
-
-        // `auto`: it gets the lines.
-        auto loaded = _modules[module_];
-        if (loaded._lineStarts.length == 0) {
-            const text = loaded.text;
-            loaded._lineStarts = new uint[1 + text.byCodeUnit.count('\n')];
-            // The first line starts at the byte 0.
-            uint numDone = 1;
-            foreach (place, c; text)
-                if (c == '\n')
-                    loaded._lineStarts[numDone++] = cast(uint) (place + 1);
-        }
-        const starts = loaded._lineStarts;
-        return starts.length
-            - starts.assumeSorted.upperBound(position).length;
+    ) @safe nothrow pure {
+        return syntaxOf(module_).placeOf(position).line;
     }
 
     package(snakebite.frontends) void chainOverload(

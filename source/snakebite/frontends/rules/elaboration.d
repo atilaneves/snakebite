@@ -94,8 +94,9 @@ package(snakebite.frontends) struct Scope {
 //     read, or none;
 //   `moduleAt(path)`: as `loadedModule`, but reads the module; none when no
 //     file has it;
-//   `addStart(module_, role, function_, position)`: adds a function that the
-//     start of the program calls, which is at a byte of the source file;
+//   `addStart(module_, role, function_, position, isInStruct)`: adds a function
+//     that the start of the program calls, which is at a byte of the source
+//     file;
 //   `demandDeclaration(module_, declaration)`,
 //   `demandCondition(module_, condition)`,
 //   `demandBody(module_, template_)`: read the text of an item if nothing
@@ -825,8 +826,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in imported!"snakebite.start.data".StartRole role,
         in FunctionIndex function_,
         in uint position,
+        in bool isInStruct,
     ) {
-        _lookup.addStart(module_, role, _functions[function_].code, position);
+        _lookup.addStart(
+            module_,
+            role,
+            _functions[function_].code,
+            position,
+            isInStruct,
+        );
     }
 
     package void demandDeclaration(

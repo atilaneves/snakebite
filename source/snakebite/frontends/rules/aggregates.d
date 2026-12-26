@@ -635,6 +635,7 @@ private bool demandBodiesIn(Lookup)(
             role.get,
             function_.function_,
             scope_.positionOf(member),
+            /*isInStruct*/ true,
         );
     }
     return true;

@@ -14,6 +14,7 @@ import snakebite.frontends.syntax.representation:
     Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
+import snakebite.frontends.syntax.versions: Versions;
 import std.typecons: Nullable;
 
 
@@ -75,12 +76,15 @@ package Validity readImport(
 
 // As `readImport`, for an import in a template. The names that it binds are
 // the last ones of `Representation.declarations`, but not names of the module.
-package Validity readLocalImport(Representation* syntax, ref Lexer lexer)
-    @safe
-{
+package Validity readLocalImport(
+    Representation* syntax,
+    ref Lexer lexer,
+    in bool isDiscarded,
+) @safe {
     // `auto`: it goes over the text.
     auto skimmer = Skimmer(TokenReader(syntax, lexer));
     skimmer._isLocal = true;
+    skimmer._isDiscarded = isDiscarded;
     return skimmer.readOne(lexer);
 }
 
@@ -202,10 +206,8 @@ private struct Skimmer {
         with (Keyword) switch (token.keyword) {
             case import_:
                 return importDeclaration(own, isStatic);
-            case version_:
+            case version_, debug_:
                 return versionDeclaration(grouped(own, functionStart));
-            case debug_:
-                return debugDeclaration(grouped(own, functionStart));
             case alias_:
                 return aliasDeclaration(own);
             case enum_:
@@ -332,31 +334,21 @@ private struct Skimmer {
     }
 
     private void versionDeclaration(Context context) {
+        const isDebug = token == Keyword.debug_;
+        const kind = isDebug ? Versions.Kind.debug_ : Versions.Kind.version_;
         advance;
         if (accept(Token.Kind.assign)) {
+            // The file of a library has no error.
             if (!_isDiscarded && token.isName)
-                defineVersion(token.identifier);
+                defineVersion(kind, token.identifier);
             return endOfDefinition;
         }
+        if (isDebug && token != Token.Kind.parenOpen)
+            return branches(context, this.isDebug);
         expect(Token.Kind.parenOpen);
         // `version(unittest)` and `version(assert)` have a keyword.
         const isTaken = token.kind == Token.Kind.identifier
-            && hasVersion(token.identifier);
-        advance;
-        expect(Token.Kind.parenClose);
-        branches(context, isTaken);
-    }
-
-    private void debugDeclaration(Context context) {
-        advance;
-        if (accept(Token.Kind.assign)) {
-            if (!_isDiscarded && token.isName)
-                defineDebug(token.identifier);
-            return endOfDefinition;
-        }
-        if (!accept(Token.Kind.parenOpen))
-            return branches(context, isDebug);
-        const isTaken = token.isName && hasDebug(token.identifier);
+            && hasVersion(kind, token.identifier);
         advance;
         expect(Token.Kind.parenClose);
         branches(context, isTaken);
@@ -441,8 +433,8 @@ private struct Skimmer {
             } else
                 addPart(part.identifier);
         } while (accept(Token.Kind.dot));
-        import_.namesModule =
-            !import_.isRenamed && token != Token.Kind.colon;
+        import_.isSelective = token == Token.Kind.colon;
+        import_.namesModule = !import_.isRenamed && !import_.isSelective;
         import_.isOpen = import_.namesModule && !isStatic;
         return import_;
     }

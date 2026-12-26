@@ -11,8 +11,8 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot, NameIndex,
     NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, Operator, Qualifiers, Representation,
-    Template, TemplateName, Visibility;
+    Block, FunctionAttributes, IsSyntaxKnown, Node, Operator, Qualifiers,
+    Representation, Template, TemplateName, Visibility;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -343,9 +343,13 @@ package(snakebite.frontends) struct Parser {
 
     // Adds a node for `construct`, which this frontend does not have. The
     // compile stops if something demands it.
-    package void addMissing(in char[] construct, in uint position) {
+    package void addMissing(
+        in char[] construct,
+        in uint position,
+        in IsSyntaxKnown isSyntaxKnown,
+    ) {
         const name = _syntax.nameOf(_identifiers.numberOf(construct));
-        _nodes.add(Node.ofMissing(name), position);
+        _nodes.add(Node.ofMissing(name, isSyntaxKnown), position);
     }
 
     // Stops at the construct that the node `node` of `addMissing` is for.
@@ -417,30 +421,6 @@ package(snakebite.frontends) struct Parser {
         in Operator operator = Operator.none,
     ) {
         return _nodes.add(Node.ofKind(kind, operator), token.start);
-    }
-
-    // The place of a byte of the text as dmd counts it, from 1 on. The bytes of
-    // the calls must be in the order of the text, so that the parser goes over
-    // it one time.
-    package struct TextPlace {
-        package size_t line = 1;
-        package size_t column = 1;
-        private uint _position;
-    }
-    private TextPlace _place;
-
-    package TextPlace placeOf(in uint position)
-    in (position >= _place._position)
-    {
-        import std.string: representation;
-
-        foreach (c; _syntax.text[_place._position .. position].representation) {
-            const isNewLine = c == '\n';
-            _place.line += isNewLine;
-            _place.column = isNewLine ? 1 : _place.column + 1;
-        }
-        _place._position = position;
-        return _place;
     }
 
     // Declarations.
@@ -570,7 +550,7 @@ package(snakebite.frontends) struct Parser {
                 return foreachStatement(this, Node.Kind.foreachReverse);
             case assert_: return assertStatement;
             case version_, debug_: return versionStatement(place);
-            case true_, false_, cast_, is_, null_, __traits_, ref_, this_:
+            case true_, false_, cast_, is_, null_, __traits_, ref_, this_, new_:
                 return expressionStatement(place);
             case import_:
                 if (peek == Token.Kind.parenOpen)
@@ -606,7 +586,11 @@ package(snakebite.frontends) struct Parser {
         import std.conv: text;
 
         const spelling = _syntax.textOf(token);
-        addMissing(text("`", spelling, "` in a function"), token.start);
+        addMissing(
+            text("`", spelling, "` in a function"),
+            token.start,
+            IsSyntaxKnown.no,
+        );
         while (token != Token.Kind.end) {
             const isEnd = token == Token.Kind.semicolon;
             if (token == Token.Kind.parenOpen
@@ -851,13 +835,30 @@ package(snakebite.frontends) struct Parser {
         scopedStatement(/*isElseAwaited*/ true);
         if (accept(Keyword.else_)) {
             scopedStatement(_isElseAwaited);
-            // D refuses an `else` that a reader could give to another `if`
-            // than D does.
-            if (_isElseAwaited && token != Keyword.else_)
-                fail;
+            checkElse;
         } else
             absent;
         _nodes.close(if_);
+    }
+
+    // Whether the text is the last statement or declaration of the first branch
+    // of a condition, for as long as the result lives: an `else` after the text
+    // is one of the condition.
+    package auto awaitElse(in bool isAwaited) return {
+        return _isElseAwaited.setUntilEnd(isAwaited);
+    }
+
+    package bool isElseAwaited() const {
+        return _isElseAwaited;
+    }
+
+    // Called after the branch of an `else`. D refuses an `else` that a reader
+    // could give to another condition than D does.
+    package void checkElse() {
+        const isKnown = token == Keyword.else_ || token == Keyword.catch_
+            || token == Keyword.finally_;
+        if (_isElseAwaited && !isKnown)
+            fail;
     }
 
     // `version (a) b else c` or `debug b else c`. The names that a branch
@@ -870,14 +871,12 @@ package(snakebite.frontends) struct Parser {
         advance;
         const isTaken = versionCondition(this, isDebug);
         {
-            const outerElse = _isElseAwaited.setUntilEnd(true);
+            const outerElse = awaitElse(true);
             branchOfVersion(isTaken);
         }
         if (accept(Keyword.else_)) {
             branchOfVersion(!isTaken);
-            // See `ifStatement`.
-            if (_isElseAwaited && token != Keyword.else_)
-                fail;
+            checkElse;
         }
         closeFor(node);
     }
@@ -897,7 +896,8 @@ package(snakebite.frontends) struct Parser {
         if (!isImported)
             foreach (index; first.value .. nextNode.value) {
                 const place = NodeIndex(index);
-                if (_syntax.node(place).kind == Node.Kind.missing)
+                const node = _syntax.node(place);
+                if (node.kind == Node.Kind.missing && !node.isSyntaxKnown)
                     missingAt(place);
             }
         takeBack(first);
@@ -1917,6 +1917,9 @@ package(snakebite.frontends) struct Parser {
             case is_:
                 isExpression(this);
                 return;
+            case new_:
+                newExpression;
+                return;
             case __traits_:
                 traitsExpression(this);
                 return;
@@ -1942,6 +1945,27 @@ package(snakebite.frontends) struct Parser {
                     noteType(first);
                 return;
         }
+    }
+
+    // `new T`, `new T(a)`, `new (a) T` or `new T[](a)`. Only the syntax is
+    // known.
+    private void newExpression() {
+        const position = token.start;
+        const first = _nodes.next;
+        advance;
+        if (accept(Token.Kind.parenOpen)) {
+            nested!assignment;
+            expect(Token.Kind.parenClose);
+        }
+        if (token == Keyword.class_)
+            missing("a class with no name");
+        wholeType;
+        if (token == Token.Kind.parenOpen)
+            arguments;
+        if (isInvalid)
+            return;
+        takeBack(first);
+        addMissing("`new`", position, IsSyntaxKnown.yes);
     }
 }
 

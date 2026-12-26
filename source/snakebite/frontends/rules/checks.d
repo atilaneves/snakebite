@@ -48,9 +48,11 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
     for (uint i = 0; i != scope_.numTemplates; ++i)
         if (elaboration.readBody(module_, TemplateIndex(i)) == Validity.invalid)
             return Validity.invalid;
-    foreach (node; scope_.nodeIndices)
-        if (scope_.node(node).kind == Node.Kind.missing)
-            elaboration.stopAt(scope_, node);
+    foreach (index; scope_.nodeIndices) {
+        const node = scope_.node(index);
+        if (node.kind == Node.Kind.missing && !node.isSyntaxKnown)
+            elaboration.stopAt(scope_, index);
+    }
 
     if (hasConflict(elaboration, scope_))
         return Validity.invalid;
@@ -184,7 +186,13 @@ private bool addCrtFunction(Lookup)(
         );
     const position = scope_.positionOf(node);
     void add(in StartRole role) {
-        elaboration.addStart(scope_.module_, role, function_, position);
+        elaboration.addStart(
+            scope_.module_,
+            role,
+            function_,
+            position,
+            /*isInStruct*/ false,
+        );
     }
     if (attributes.isCrtConstructor)
         add(StartRole.crtConstructor);
@@ -220,6 +228,7 @@ private bool demandStart(Lookup)(
         record.startRole.get,
         meaning.function_,
         scope_.positionOf(record.calledWith),
+        /*isInStruct*/ false,
     );
     return true;
 }

@@ -383,13 +383,15 @@ private Meaning declaredMeaning(Lookup)(
                 lastTemplate = elaboration.symbolOf(meaning).template_;
             continue;
         }
-        // Two imports can give the same thing to a name, but not each thing:
-        // dmd refuses the same constant.
+        // Two imports can give the same thing to a name when it is a type, a
+        // function or a template: dmd adds the second one to the overloads of
+        // the first one, and nothing else has overloads.
         const isSame = isFirstImported && !declaration.import_.isNone
             && result == meaning;
-        if (isSame && !meaning.isValue)
+        if (isSame && (meaning.isType || meaning.isSymbol))
             continue;
-        if (!result.isValid || !meaning.isValid)
+        const isKnown = result.isValid && meaning.isValid;
+        if (!isKnown || (isSame && !meaning.isSequence))
             return Meaning.invalid;
         if (!isFirstTemplate || !isTemplate)
             scope_.notImplementedAt(
