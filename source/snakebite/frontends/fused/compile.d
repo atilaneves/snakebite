@@ -288,7 +288,8 @@ private struct Compilation {
         return
     {
         import snakebite.frontends.rules.evaluation:
-            eachPointer, guardedFunction, stopAt, stopIn, StoppedOperation;
+            areIdentical, eachPointer, guardedFunction, stopAt, stopIn,
+            StoppedOperation;
 
         // `auto`: the rules change it.
         auto rules = &elaboration;
@@ -329,6 +330,18 @@ private struct Compilation {
                 visit,
             );
         };
+        host.areIdentical = (
+            in uint key,
+            in uint type,
+            const(ubyte)* left,
+            const(ubyte)* right,
+        ) => areIdentical(
+            *rules,
+            scopeOf(key),
+            type,
+            left,
+            right,
+        );
         return host;
     }
 

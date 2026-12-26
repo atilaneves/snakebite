@@ -302,6 +302,19 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
+    // Gives the code since `start` a guard: it is the `is` of two values of the
+    // type that the host knows by `type`.
+    package(snakebite) void guardIdentity(in Position start, in uint type) {
+        const first = start._numInstructions;
+        Guard guard = {
+            kind: Guard.Kind.identical,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            type: type,
+        };
+        _guards ~= guard;
+    }
+
     // Gives the next instruction a guard: the function cannot run while the
     // program compiles if it takes an address in the variable at `place`,
     // which has `size` bytes. The others are fields of `Guard`.

@@ -36,6 +36,11 @@ package(snakebite) struct Guard {
         // The instruction is the first one of a part that native code runs and
         // that dmd does not run while it compiles.
         skipped,
+        // The instruction is the first one of an `is`, which dmd answers by
+        // the contents of slices while it compiles.
+        identical,
+        // dmd refuses the instruction while it compiles.
+        refused,
     }
 
     // The right operand of a compound assignment.
@@ -53,6 +58,8 @@ package(snakebite) struct Guard {
     // The number of instructions of the assignment or of the part.
     package uint numInstructions;
     package uint numBytes;
+    // What the host knows the type of the operands of an `is` by.
+    package uint type;
     // The storage operand of what the assignment changes, or that of the
     // variable.
     package size_t target;
@@ -83,6 +90,15 @@ package(snakebite) struct GuardedHost {
         const(ubyte)* value,
         scope PointerVisitor visit,
     ) eachPointer;
+
+    // Whether `is` of the values at `left` and `right`, in the function `key`,
+    // is true while the program compiles. They have the type `Guard.type`.
+    package(snakebite) bool delegate(
+        in uint key,
+        in uint type,
+        const(ubyte)* left,
+        const(ubyte)* right,
+    ) areIdentical;
 
     package(snakebite) alias PointerVisitor =
         void delegate(const(void)* pointer, in bool isElement);
@@ -348,10 +364,10 @@ package(snakebite) struct GuardedFunction {
                         if (hasAddressIn(guards[0], index))
                             check.guardEnd = number;
                         break;
-                    case stop:
+                    case stop, refused:
                         check.guardEnd = number;
                         break;
-                    case compound, skipped:
+                    case compound, skipped, identical:
                         // A run stops before it does any of these.
                         if (check.guardEnd == 0)
                             check.guardEnd = number;
@@ -470,7 +486,9 @@ package(snakebite) struct GuardedFunction {
                 case stop, stopIfAddressed:
                     _host.stopAt(_key, guard.node, guard.construct);
                     break;
-                case compiling, compound, skipped:
+                case refused:
+                    return Outcome.refused;
+                case compiling, compound, skipped, identical:
                     break;
             }
         }
@@ -858,6 +876,25 @@ package(snakebite) struct GuardedFunction {
         return pc + guard.numInstructions;
     }
 
+    // Does the `is` at `pc`, which has the guard `guard`, and returns the
+    // instruction after it. The answer replaces the first byte of the left
+    // operand.
+    private const(Instruction)* compared(
+        in Guard guard,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        // `auto`: it gets the answer.
+        auto left = operandStorage(frame, pc.destination);
+        *cast(bool*) left = _host.areIdentical(
+            _key,
+            guard.type,
+            left,
+            operandStorage(frame, pc.source),
+        );
+        return pc + guard.numInstructions;
+    }
+
     private bool isRefusedAt(
         in size_t operand,
         Activation* active,
@@ -949,6 +986,13 @@ private const(Instruction)* checkThenRun(
     if (!isPlainCall && function_.outcomeOf(*check, pc, active, frame)
             == GuardedFunction.Outcome.refused)
         return function_.refuse(active, state);
+    if (check.guardEnd != 0) {
+        const guard = &function_._guards[check.guardEnd - 1];
+        if (guard.kind == Guard.Kind.identical) {
+            const next = function_.compared(*guard, pc, frame);
+            return next.handler(next, active, state, frame, r0, fp0);
+        }
+    }
     if (check.hazard != Hazard.windowCall)
         return check.handler(pc, active, state, frame, r0, fp0);
     const first = function_.called(pc, active, state, frame);
