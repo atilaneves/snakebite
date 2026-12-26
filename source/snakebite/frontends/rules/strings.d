@@ -119,9 +119,13 @@ package Nullable!Value convertedText(Reading)(
             );
         return Value.ofText(text, type).nullable;
     }
-    return kind == TypeTable.Kind.pointer
-        ? pointerTo(reading, slice, type).nullable
-        : Value.ofText(text, type).nullable;
+    if (kind != TypeTable.Kind.pointer)
+        return Value.ofText(text, type).nullable;
+    // dmd converts it when it folds the slice to a literal of its own. For
+    // `"a"[]` it does not.
+    if (reading.node(node).kind == Node.Kind.slice)
+        reading.notImplemented(node, "a slice of a string as a pointer");
+    return pointerTo(reading, slice, type).nullable;
 }
 
 
