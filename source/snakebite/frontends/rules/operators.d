@@ -114,7 +114,8 @@ private Operands operandsInMemory(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.equality: needsParts;
-    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+    import snakebite.frontends.rules.order:
+        heldBefore, placedBefore, ReadPart, stopIfSeen;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -129,6 +130,8 @@ private Operands operandsInMemory(Reading)(
         && reading.node(node).operator.isIdentity;
     const isLeftLate = isSeen && !isOfAddresses
         && (isRightFirst || !reading.runsOnceSince(start));
+    stopIfSeen(reading, parts.left, ReadPart.value, parts.right);
+    stopIfSeen(reading, parts.right, ReadPart.value, parts.left);
     Operands operands;
     operands.left = reading.settled(left);
     if (isSeen && !isLeftLate)

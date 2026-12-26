@@ -867,7 +867,8 @@ private Value elementOf(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.expressions: lastOperand;
-    import snakebite.frontends.rules.order: Division, heldBefore;
+    import snakebite.frontends.rules.order:
+        Division, heldBefore, ReadPart, stopIfSeen;
     import snakebite.frontends.rules.pointers: isPointer, moved;
 
     if (!isPointer(reading, base)) {
@@ -877,6 +878,9 @@ private Value elementOf(Reading)(
         if (isSharedRead(base) && base.access == Access.direct
                 && !isSliceValue(reading, base))
             reading.addHidden;
+        const parts = reading.parts!IndexParts(node);
+        stopIfSeen(reading, parts.base, ReadPart.elements, parts.index);
+        stopIfSeen(reading, parts.index, ReadPart.value, parts.base);
         const operands = isSeen
             ? elementOperandsInOrder(reading, base, node, start)
             : elementOperands(reading, base, node);
@@ -1345,9 +1349,27 @@ private Value slicedArray(Reading)(
     checkConstant(reading, array, node);
     if (reading.isAbsent(reading.parts!SliceParts(node).first))
         return wholeOf(reading, array, node);
+    stopIfBoundsSeen(reading, node);
     const operands =
         sliceOperands(reading, array, node, isSeen, start, /*repeated*/ null);
     return reading.isInvalid ? Value.init : part(reading, operands, node);
+}
+
+
+// Stops a run where the bounds of the slice at `node` can change the array or
+// each other: see `stopIfSeen`.
+private void stopIfBoundsSeen(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.order:
+        canAssign, ReadPart, stopIfSeen;
+
+    const parts = reading.parts!SliceParts(node);
+    // An array or a bound with an effect runs one time, before what follows.
+    if (!canAssign(reading, parts.base)) {
+        stopIfSeen(reading, parts.base, ReadPart.elements, parts.first);
+        stopIfSeen(reading, parts.base, ReadPart.elements, parts.end);
+    }
+    if (!canAssign(reading, parts.first))
+        stopIfSeen(reading, parts.first, ReadPart.value, parts.end);
 }
 
 

@@ -21,6 +21,10 @@
 // (`el_sideeffect` of `elem.d`), also in the code that dmd adds: the check of
 // an index and the comparison of memory are calls.
 //
+// While dmd compiles, it runs the parts in the order of the source, one time
+// each. The code has the order above, so a run stops where the program can see
+// the difference (`stopIfSeen`).
+//
 // The rules write no code for an operand that is a variable: its value stays
 // where it is, and an instruction reads it there later. The rules read each
 // part of an expression one time, in the order of the source. When a part has
@@ -80,6 +84,213 @@ package bool isOrderSeen(Reading)(
         && kind != Node.Kind.slot && kind != Node.Kind.integer
         && (canAssign(reading, later)
             || canStop(reading, later, Division.inOrder));
+}
+
+
+// What the code after an expression needs of it.
+package enum ReadPart {
+    // The address of the variable or the element that it is.
+    place,
+    // The address of the elements of the array that it is.
+    elements,
+    value,
+}
+
+
+// Stops a run while the program compiles that comes to the code that follows,
+// if the code of the expression at `changing` can change what that of the one
+// at `read` reads to find `part` of it. Native code can run the two in another
+// order than the source has.
+package void stopIfSeen(Reading)(
+    ref Reading reading,
+    in NodeIndex read,
+    in ReadPart part,
+    in NodeIndex changing,
+) {
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+    import snakebite.frontends.rules.meanings: Meaning;
+
+    static if (Reading.hasCode) {
+        if (!canAssign(reading, changing))
+            return;
+        // Only the address of a variable lets the other expression change it
+        // in a different way than by its name.
+        void stopIfAddressed(in Meaning variable) {
+            .stopIfAddressed(reading, variable, read);
+        }
+        bool isSeen;
+        void compare(in Meaning changed) {
+            void find(in Meaning variable) {
+                isSeen = isSeen || variable == changed;
+            }
+            if (eachRead(reading, read, part, &find))
+                stopIfAddressed(changed);
+        }
+        const changesOther = eachChanged(reading, changing, &compare);
+        if (changesOther) {
+            const readsOther = eachRead(reading, read, part, &stopIfAddressed);
+            isSeen = isSeen || readsOther;
+        }
+        if (isSeen)
+            stopNext(reading, read, StoppedOperation.seenOrder);
+    }
+}
+
+
+// As above, for the store in the place that the expression at `target` is.
+// Native code finds the place again after it.
+package void stopIfStoreSeen(Reading)(
+    ref Reading reading,
+    in NodeIndex target,
+) {
+    import snakebite.frontends.rules.meanings: Meaning;
+
+    static if (Reading.hasCode) {
+        void stopIfAddressed(in Meaning variable) {
+            .stopIfAddressed(reading, variable, target);
+        }
+        eachRead(reading, target, ReadPart.place, &stopIfAddressed);
+    }
+}
+
+
+// Stops a run that comes to the code that follows, for the expression at
+// `node`, if the function takes the address of `variable`.
+private void stopIfAddressed(Reading, Variable)(
+    ref Reading reading,
+    in Variable variable,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.evaluation: StoppedOperation;
+
+    const local = reading.elaboration.locals[variable.local];
+    reading.guardAddresses(
+        local.place,
+        reading.factsOf(local.type).size,
+        node.value,
+        StoppedOperation.seenOrder,
+    );
+}
+
+
+// Calls `visit` with each variable that the expression at `node` assigns to by
+// its name, and returns whether it can change anything else.
+private bool eachChanged(Reading, Visitor)(
+    ref Reading reading,
+    in NodeIndex node,
+    scope Visitor visit,
+) {
+    const item = reading.node(node);
+    if (!item.assigns)
+        return false;
+    bool changesOther;
+    if (item.kind == Node.Kind.assign || item.kind == Node.Kind.prefixStep
+            || item.kind == Node.Kind.postfixStep) {
+        const target = rootOf(reading, reading.firstChild(node));
+        if (target.isNull)
+            changesOther = true;
+        else
+            visit(target.get);
+    } else if (!item.isOperator)
+        changesOther = true;
+    foreach (child; reading.children(node))
+        if (eachChanged(reading, child, visit))
+            changesOther = true;
+    return changesOther;
+}
+
+
+// Calls `visit` with each variable that the code of the expression at `node`
+// reads by its name to find `part` of it, and returns whether it reads anything
+// else that can change.
+private bool eachRead(Reading, Visitor)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ReadPart part,
+    scope Visitor visit,
+) {
+    if (part == ReadPart.elements) {
+        const type = partType(reading, node);
+        const isPlace = !type.isNull && reading.elaboration.kindOf(type.get)
+            == TypeTable.Kind.staticArray;
+        const partOfArray = isPlace ? ReadPart.place : ReadPart.value;
+        return eachRead(reading, node, partOfArray, visit);
+    }
+
+    const isValue = part == ReadPart.value;
+    switch (reading.node(node).kind) with (Node.Kind) {
+        case integer, boolean, null_, string_, otherLiteral, dollar, absent,
+                basicType:
+            return false;
+        case slot, dot: {
+            const root = rootOf(reading, node);
+            if (!root.isNull) {
+                if (isValue)
+                    visit(root.get);
+                return false;
+            }
+            if (reading.node(node).kind == slot)
+                return isValue;
+            const base = reading.firstChild(node);
+            const type = partType(reading, base);
+            const isPointer = !type.isNull
+                && reading.elaboration.kindOf(type.get)
+                    == TypeTable.Kind.pointer;
+            const partOfBase = isPointer ? ReadPart.value : ReadPart.place;
+            return eachRead(reading, base, partOfBase, visit) || isValue;
+        }
+        case dereference: {
+            const pointer = reading.firstChild(node);
+            return eachRead(reading, pointer, ReadPart.value, visit) || isValue;
+        }
+        case index, slice: {
+            // `auto`: only the first one is the array.
+            auto partOfChild = ReadPart.elements;
+            // The value of a slice is where its elements are.
+            bool readsOther =
+                isValue && reading.node(node).kind == Node.Kind.index;
+            foreach (child; reading.children(node)) {
+                if (eachRead(reading, child, partOfChild, visit))
+                    readsOther = true;
+                partOfChild = ReadPart.value;
+            }
+            return readsOther;
+        }
+        default: {
+            // Each expression that is not an operator can read any memory.
+            bool readsOther = !reading.node(node).isOperator;
+            foreach (child; reading.children(node))
+                if (eachRead(reading, child, ReadPart.value, visit))
+                    readsOther = true;
+            return readsOther;
+        }
+    }
+}
+
+
+// The variable that the expression at `node` is, or that it is a field of. Null
+// for each other expression, also for what is behind an address.
+private Nullable!(imported!"snakebite.frontends.rules.meanings".Meaning)
+    rootOf(Reading)(ref Reading reading, in NodeIndex node)
+{
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.meanings: Meaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const type = partType(reading, node);
+    if (type.isNull)
+        return Nullable!Meaning.init;
+    if (reading.node(node).kind == Node.Kind.dot) {
+        const base = reading.firstChild(node);
+        const isBehind = elaboration.kindOf(partType(reading, base).get)
+            == TypeTable.Kind.pointer;
+        return isBehind ? Nullable!Meaning.init : rootOf(reading, base);
+    }
+    const meaning = meaningOf(*elaboration, reading.source, node);
+    return elaboration.locals[meaning.local].isRef
+        ? Nullable!Meaning.init
+        : Nullable!Meaning(meaning);
 }
 
 

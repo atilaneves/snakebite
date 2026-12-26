@@ -197,7 +197,7 @@ package Value assignment(Reading)(
         return Value.init;
     reading.store(value, timed.target.place);
     reading.addEffect;
-    timed.runAgain(reading, kept);
+    timed.runAgain(reading, node, kept);
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
     Value result = timed.target;
@@ -248,11 +248,20 @@ package struct TimedTarget {
     }
 
     // The value of the assignment is what is in the target after the store.
-    // dmd finds the target again for it, when that has no effect
+    // Native code finds the target again for it, when that has no effect
     // (`visitAssign`, `toElemBinAssign`): the store can change where it is.
-    private void runAgain(Reading)(ref Reading reading, in Kept kept) {
-        if (kept == Kept.newValue && !_code.runsOnce)
-            reading.repeat(_code);
+    // While dmd compiles, it does not.
+    private void runAgain(Reading)(
+        ref Reading reading,
+        in NodeIndex node,
+        in Kept kept,
+    ) {
+        import snakebite.frontends.rules.order: stopIfStoreSeen;
+
+        if (kept != Kept.newValue || _code.runsOnce)
+            return;
+        reading.repeatWhenRun(_code);
+        stopIfStoreSeen(reading, reading.parts!AssignParts(node).target);
     }
 }
 
@@ -263,7 +272,8 @@ package TimedTarget startTarget(alias read, Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.order: isOrderSeen, placedBefore;
+    import snakebite.frontends.rules.order:
+        isOrderSeen, placedBefore, ReadPart, stopIfSeen;
 
     const parts = reading.parts!AssignParts(node);
     const start = reading.mark;
@@ -272,9 +282,10 @@ package TimedTarget startTarget(alias read, Reading)(
         return TimedTarget.init;
     const code = reading.codeSince(start);
     const isSeen = isOrderSeen(reading, parts.target, parts.value);
-    return isSeen && code.runsOnce
-        ? TimedTarget(placedBefore(reading, target, parts.value), code)
-        : TimedTarget(target, code, isSeen);
+    if (isSeen && code.runsOnce)
+        return TimedTarget(placedBefore(reading, target, parts.value), code);
+    stopIfSeen(reading, parts.target, ReadPart.place, parts.value);
+    return TimedTarget(target, code, isSeen);
 }
 
 
@@ -292,7 +303,7 @@ package Value compoundAssignment(Reading)(
     if (!timed.target.isInteger) {
         const index = timed.finish(reading, lastOperand(reading, parts.value));
         const target = movedTarget(reading, node, timed.target, index);
-        timed.runAgain(reading, kept);
+        timed.runAgain(reading, node, kept);
         return target;
     }
     const type = timed.target.type;
@@ -344,7 +355,7 @@ package Value compoundAssignment(Reading)(
         reading.guardCompound(start, rule.get, target.place, source);
     }
     reading.addEffect;
-    timed.runAgain(reading, kept);
+    timed.runAgain(reading, node, kept);
     return target;
 }
 
@@ -481,7 +492,7 @@ package Value step(Reading)(
     if (!target.isInteger) {
         const step = Value.ofConstant(/*constant*/ 1, BasicType.long_);
         movedTarget(reading, node, target, step);
-        timed.runAgain(reading, kept);
+        timed.runAgain(reading, node, kept);
         return result;
     }
     const one = Value.ofConstant(/*constant*/ 1, target.basic);
@@ -492,6 +503,6 @@ package Value step(Reading)(
         destinationOf(target),
     );
     reading.addEffect;
-    timed.runAgain(reading, kept);
+    timed.runAgain(reading, node, kept);
     return result;
 }

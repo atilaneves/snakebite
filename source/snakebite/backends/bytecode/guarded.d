@@ -24,12 +24,18 @@ package(snakebite) struct Guard {
         // This frontend does not know if D permits the operation. `construct`
         // is what the host calls it, and `node` is where it is.
         stop,
+        // As `stop`, but only when the function takes an address in the
+        // variable at `target`, which has `numBytes` bytes.
+        stopIfAddressed,
         // The instruction loads the first one of two constants: whether the
         // program compiles now. The copy loads the second one.
         compiling,
         // The instruction is the first one of a compound assignment that dmd
         // computes by `rule` while it compiles.
         compound,
+        // The instruction is the first one of a part that native code runs and
+        // that dmd does not run while it compiles.
+        skipped,
     }
 
     // The right operand of a compound assignment.
@@ -44,9 +50,11 @@ package(snakebite) struct Guard {
     package CompoundRule rule;
     package uint instruction;
     package uint node;
-    // The number of instructions of the assignment.
+    // The number of instructions of the assignment or of the part.
     package uint numInstructions;
-    // The storage operand of what the assignment changes.
+    package uint numBytes;
+    // The storage operand of what the assignment changes, or that of the
+    // variable.
     package size_t target;
     package Operand value;
 }
@@ -326,16 +334,41 @@ package(snakebite) struct GuardedFunction {
                     || (form.hazard == Hazard.return_ && !givesPointers))
                 check.hazard = Hazard.none;
             while (guards.length != 0 && guards[0].instruction == index) {
-                if (guards[0].kind == Guard.Kind.compiling)
-                    ++instruction.source;
-                else
-                    check.guardEnd =
-                        cast(uint) (_guards.length - guards.length + 1);
+                const number =
+                    cast(uint) (_guards.length - guards.length + 1);
+                final switch (guards[0].kind) with (Guard.Kind) {
+                    case compiling:
+                        ++instruction.source;
+                        break;
+                    case stopIfAddressed:
+                        if (hasAddressIn(guards[0], index))
+                            check.guardEnd = number;
+                        break;
+                    case stop, compound, skipped:
+                        check.guardEnd = number;
+                        break;
+                }
                 guards = guards[1 .. $];
             }
             _checks[index] = check;
             instruction.handler = checkingHandler(check);
         }
+    }
+
+    // Whether an instruction takes an address in the variable of `guard`. The
+    // first `numChecked` instructions have their check already.
+    private bool hasAddressIn(in Guard guard, in size_t numChecked) const {
+        foreach (i, ref instruction; _function.instructions) {
+            const form = handlerForms.find(
+                i < numChecked ? _checks[i].handler : instruction.handler,
+            );
+            const isInFrame = form !is null && form.hazard == Hazard.address
+                && instruction.source.isFrameOperand
+                && !(form.cleared & 1 << Field.source);
+            if (isInFrame && instruction.source - guard.target < guard.numBytes)
+                return true;
+        }
+        return false;
     }
 
     private static Instruction.Handler checkingHandler(in Check check) {
@@ -425,10 +458,10 @@ package(snakebite) struct GuardedFunction {
         if (check.guardEnd != 0) {
             const guard = _guards[check.guardEnd - 1];
             final switch (guard.kind) with (Guard.Kind) {
-                case stop:
+                case stop, stopIfAddressed:
                     _host.stopAt(_key, guard.node, guard.construct);
                     break;
-                case compiling, compound:
+                case compiling, compound, skipped:
                     break;
             }
         }
@@ -877,6 +910,10 @@ private const(Instruction)* checkThenRun(
             return next is null
                 ? function_.refuse(active, state)
                 : next.handler(next, active, state, frame, r0, fp0);
+        }
+        if (guard.kind == Guard.Kind.skipped) {
+            const next = pc + guard.numInstructions;
+            return next.handler(next, active, state, frame, r0, fp0);
         }
     }
     const isPlainCall = check.hazard == Hazard.windowCall

@@ -302,6 +302,41 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
+    // Gives the next instruction a guard: the function cannot run while the
+    // program compiles if it takes an address in the variable at `place`,
+    // which has `size` bytes. The others are fields of `Guard`.
+    package(snakebite) void guardAddresses(
+        in size_t place,
+        in size_t size,
+        in uint node,
+        in ubyte construct,
+    ) {
+        Guard guard = {
+            kind: Guard.Kind.stopIfAddressed,
+            construct: construct,
+            instruction: cast(uint) numInstructions,
+            node: node,
+            numBytes: cast(uint) size,
+            target: place,
+        };
+        _guards ~= guard;
+    }
+
+    // Writes the code in `part` again. dmd does not run it again while it
+    // compiles.
+    package(snakebite) void repeatWhenRun(in Part part) {
+        const first = numInstructions;
+        repeatInstructions(part);
+        if (numInstructions == first)
+            return;
+        Guard guard = {
+            kind: Guard.Kind.skipped,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+        };
+        _guards ~= guard;
+    }
+
     // Writes to `destination` whether the program compiles while the code
     // runs: one byte.
     package(snakebite) void loadIsCompiling(in size_t destination) {
@@ -1203,6 +1238,16 @@ package(snakebite) struct CodeWriter {
     // gets its results in the same places. The part is complete, as for
     // `exchange`, and has no call.
     package(snakebite) void repeat(in Part part) {
+        // `auto`: the copies get their place. The array can move, so they are
+        // not in it yet.
+        auto guards = guardsOf(part).dup;
+        shift(guards, part, position);
+        repeatInstructions(part);
+        foreach (guard; guards)
+            _guards ~= guard;
+    }
+
+    private void repeatInstructions(in Part part) {
         const start = position;
         if (part.first == part.end)
             return;
@@ -1213,10 +1258,6 @@ package(snakebite) struct CodeWriter {
                 code.relocs ~= code.relocs[i];
         const repeated = Part(start, position);
         shift(repeated, part, start);
-        // A copy, because the array can move.
-        foreach (guard; guardsOf(part).dup)
-            _guards ~= guard;
-        shift(_guards.data[$ - guardsOf(part).length .. $], part, start);
         _lastTarget = numInstructions;
     }
 

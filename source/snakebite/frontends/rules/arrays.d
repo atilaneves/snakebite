@@ -125,10 +125,11 @@ private ElementsTarget startElements(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.entities: assignedSlice;
-    import snakebite.frontends.rules.order: isOrderSeen;
+    import snakebite.frontends.rules.order: isOrderSeen, ReadPart, stopIfSeen;
 
     const parts = reading.parts!AssignParts(node);
     const target = sliceOf(reading, parts.target);
+    stopIfSeen(reading, target, ReadPart.place, parts.value);
     const isSeen = isOrderSeen(reading, target, parts.value)
         || changesFirst(reading, target)
         || reading.node(reading.firstChild(target)).kind == Node.Kind.assign;

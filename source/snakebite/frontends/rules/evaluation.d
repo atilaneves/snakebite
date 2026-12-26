@@ -162,6 +162,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     pointerOrder,
     pointerArithmetic,
     uninitializedVariable,
+    seenOrder,
 }
 
 
@@ -197,6 +198,9 @@ package(snakebite.frontends) void stopAt(
                 return "arithmetic on a pointer at compile time";
             case uninitializedVariable:
                 return "a variable with `= void` at compile time";
+            case seenOrder:
+                return "an expression at compile time that changes what the"
+                    ~ " part before it reads";
         }
     }
 

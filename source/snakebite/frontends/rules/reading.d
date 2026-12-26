@@ -254,11 +254,21 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `code` again, for a second evaluation of its expression.
     package void repeat(in Code code) {
+        checkRepeated(code);
+        writer.repeat(code.place);
+    }
+
+    // As above, but not while the program compiles.
+    package void repeatWhenRun(in Code code) {
+        checkRepeated(code);
+        writer.repeatWhenRun(code.place);
+    }
+
+    private static void checkRepeated(in Code code) {
         import snakebite.failure.report: internalFailure;
 
         if (code.runsOnce)
             internalFailure("an expression with an effect runs again");
-        writer.repeat(code.place);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd
