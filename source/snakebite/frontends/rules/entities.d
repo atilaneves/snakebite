@@ -1150,6 +1150,12 @@ private Value elementOf(Reading)(
         const operands = isSeen
             ? elementOperandsInOrder(reading, base, node, start)
             : elementOperands(reading, base, node);
+        // dmd puts the element in the place of the expression before it
+        // converts the value.
+        const baseNode = reading.parts!IndexParts(node).base;
+        if (!reading.isInvalid && operands.index.isConstant
+                && reading.node(baseNode).kind == Node.Kind.arrayLiteral)
+            reading.notImplemented(node, "an element of an array literal");
         return reading.isInvalid
             ? Value.init
             : element(reading, operands, node);
@@ -1583,6 +1589,11 @@ private bool canBeSliced(Reading)(
 ) {
     import snakebite.frontends.rules.pointers: isPointer;
 
+    // Its elements convert to another type as those of the literal do, also when
+    // D looks for the function that a call means.
+    const base = reading.parts!SliceParts(node).base;
+    if (reading.node(base).kind == Node.Kind.arrayLiteral)
+        reading.notImplemented(node, "a slice of an array literal");
     if (!isPointer(reading, array))
         return isArray(reading, array, node);
     // Nothing says how many elements are behind a pointer.
