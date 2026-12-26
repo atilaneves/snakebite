@@ -18,6 +18,7 @@ import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
+import snakebite.frontends.syntax.types: IsNew;
 import std.typecons: Flag, Nullable;
 
 
@@ -519,8 +520,10 @@ package(snakebite.frontends) struct Parser {
         const outer = _templates.enterBlock;
         const isElseAwaited = _isElseAwaited.setUntilEnd(false);
         const isConditional = _isConditional.setUntilEnd(false);
+        const firstImport = nextLocalImport;
         while (token != Token.Kind.braceClose && token != Token.Kind.end)
             nested!statement(Place.inBlock);
+        endLocalImports(firstImport, token.start);
         expect(Token.Kind.braceClose);
         if (scoping == Scoping.inBlock)
             _templates.leaveBlock(outer, token.start);
@@ -550,7 +553,9 @@ package(snakebite.frontends) struct Parser {
         const outerElse = _isElseAwaited.setUntilEnd(isElseAwaited);
         const outer = _templates.enterBlock;
         const isConditional = _isConditional.setUntilEnd(false);
+        const firstImport = nextLocalImport;
         nested!statement(Place.inStatement);
+        endLocalImports(firstImport, token.start);
         _templates.leaveBlock(outer, token.start);
     }
 
@@ -1235,6 +1240,7 @@ package(snakebite.frontends) struct Parser {
         const isConditional = _isConditional;
         _isConditional = false;
         const block = open(Node.Kind.compound);
+        const firstImport = nextLocalImport;
         if (place == Place.inStatement)
             nested!statement(Place.inStatement);
         else
@@ -1247,6 +1253,7 @@ package(snakebite.frontends) struct Parser {
                     break;
             }
         _nodes.close(block);
+        endLocalImports(firstImport, token.start);
         _isConditional = isConditional;
         _templates.leaveBlock(outer, token.start);
     }
@@ -1329,13 +1336,18 @@ package(snakebite.frontends) struct Parser {
     }
 
     package void wholeType() {
-        fullExpression!type;
+        fullExpression!(type!(IsNew.no));
     }
 
-    private void type() {
+    // The type after `new`.
+    package void typeOfNew() {
+        fullExpression!(type!(IsNew.yes));
+    }
+
+    private void type(IsNew isNew)() {
         import snakebite.frontends.syntax.types: type;
 
-        type(this);
+        type(this, isNew);
     }
 
     // Returns whether the expression is a comma that is not in parentheses.
@@ -2003,15 +2015,9 @@ package(snakebite.frontends) struct Parser {
         advance;
         if (token == Token.Kind.parenOpen || token == Keyword.class_)
             missing("this form of `new`");
-        const typeNode = nextNode;
-        wholeType;
-        const kind = _syntax.node(typeNode).kind;
-        if (token == Token.Kind.parenOpen) {
-            // `new int[3](a)`.
-            if (kind == Node.Kind.index)
-                missing("this form of `new`");
+        typeOfNew;
+        if (token == Token.Kind.parenOpen)
             arguments;
-        }
         _nodes.close(new_);
     }
 

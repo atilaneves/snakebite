@@ -351,17 +351,17 @@ private Match deduced(Lookup)(
         case parameter, integer, boolean, absent, break_, continue_, breakTo,
                 continueTo, goto_, gotoDefault, plainName, null_, floating_,
                 string_, dollar, obsoleteType, typeKeyword, templateRecord,
-                importedName, functionLiteral, foreachForm, variableRecord,
-                missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, switch_, finalSwitch, case_, caseRange,
-                default_, gotoCase, label, foreach_, foreachReverse, return_,
-                comma, assign, conditional, andAnd, with_, orOr, binary, unary,
-                not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, arrayLiteral, is_, traits, typeid_, fileName,
-                lineNumber, new_, alias_, namedArgument, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+                importedName, localImport, functionLiteral, foreachForm,
+                variableRecord, missing, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
+                caseRange, default_, gotoCase, label, foreach_, foreachReverse,
+                return_, comma, assign, conditional, andAnd, with_, orOr,
+                binary, unary, not, prefixStep, postfixStep, cast_, call,
+                addressOf, dereference, arrayLiteral, is_, traits, typeid_,
+                fileName, lineNumber, new_, alias_, namedArgument, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -713,16 +713,17 @@ private bool isTable(in Scope scope_, in NodeIndex node)
         case parameter, integer, boolean, absent, break_, continue_, breakTo,
                 continueTo, goto_, gotoDefault, plainName, null_, floating_,
                 string_, dollar, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, variableRecord, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, return_, comma, assign,
-                conditional, andAnd, with_, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                arrayLiteral, is_, traits, typeid_, fileName, lineNumber, new_,
-                alias_, namedArgument, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_:
+                localImport, functionLiteral, foreachForm, variableRecord,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, return_,
+                comma, assign, conditional, andAnd, with_, orOr, binary, unary,
+                not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, arrayLiteral, is_, traits, typeid_, fileName,
+                lineNumber, new_, alias_, namedArgument, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
             return false;
     }
 }

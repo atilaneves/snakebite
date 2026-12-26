@@ -247,13 +247,17 @@ package Value writeNativeCall(Reading)(
     in Type type,
     in GivenArguments given,
 ) {
-    import snakebite.backends.bytecode.vm: discardResult;
+    import snakebite.backends.bytecode.vm: CallSite, discardResult;
+    import snakebite.frontends.rules.intrinsics: builtinOf;
     import snakebite.native.value: TypeFacts;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const function_ = elaboration.functionAt(index);
-    const plan = planOf(*elaboration, index, given);
+    // `auto`: a pointer to a function that writes.
+    auto builtin = builtinOf(*elaboration, function_);
+    const plan =
+        builtin is null ? planOf(*elaboration, index, given) : null;
     // `auto`: the loop sets them.
     auto arguments = elaboration.arguments(given.numArguments);
     foreach (i; 0 .. given.numArguments) {
@@ -264,9 +268,15 @@ package Value writeNativeCall(Reading)(
             ? argumentAt(reading.addressOf(value.place), size_t.sizeof)
             : argumentOf(reading, value);
     }
+    // The call for a result of `width` bytes.
+    auto site(in size_t width) {
+        return builtin is null
+            ? CallSite.native(plan, arguments, width)
+            : CallSite.builtin(builtin, arguments, width);
+    }
     if (function_.returnsPlace) {
         const address = reading.reserveTemporary(TypeFacts.pointer);
-        reading.callNative(plan, arguments, size_t.sizeof, address);
+        reading.call(site(size_t.sizeof), address);
         return Value.ofPlace(CodeWriter.placeBehind(address), type);
     }
     if (type.isAny(BasicType.void_)) {
@@ -274,19 +284,19 @@ package Value writeNativeCall(Reading)(
         const result = isConstructor(*elaboration, function_)
             ? reading.reserveTemporary(TypeFacts.pointer)
             : discardResult;
-        reading.callNative(plan, arguments, /*returnWidth*/ 0, result);
+        reading.call(site(/*width*/ 0), result);
         return Value.init;
     }
     const size = reading.factsOf(type).size;
     const kind = elaboration.kindOf(type);
     if (!kind.isAggregate && kind != TypeTable.Kind.staticArray) {
-        reading.callNative(plan, arguments, size);
+        reading.call(site(size));
         return reading.lastResult(type);
     }
     // The function can write the result while it reads what an argument refers
     // to, so no variable is the place of it.
     const place = reading.temporary(type);
-    reading.callNative(plan, arguments, size, place);
+    reading.call(site(size), place);
     return Value.ofNew(place, type);
 }
 

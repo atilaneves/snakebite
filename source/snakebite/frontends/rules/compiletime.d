@@ -49,7 +49,7 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
-    import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
+    import snakebite.frontends.rules.names: moduleMeaning, outerMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import snakebite.frontends.rules.withs: memberOfWith;
@@ -63,7 +63,7 @@ private Meaning anyMeaningOf(Lookup)(
         case slot:
             return slotMeaning(elaboration, scope_, node);
         case name:
-            return moduleMeaning(elaboration, scope_, item.name, node);
+            return outerMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
             const nameNode = scope_.firstChild(node);
             const name = scope_.node(nameNode).name;
@@ -160,16 +160,15 @@ private Meaning anyMeaningOf(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
 
-        case parameter, parameterType, plainName, absent, break_,
-                continue_, breakTo,
-                continueTo, goto_, gotoDefault, typeKeyword, templateRecord,
-                importedName, foreachForm, variableRecord, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, with_, return_, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+        case parameter, parameterType, plainName, absent, break_, continue_,
+                breakTo, continueTo, goto_, gotoDefault, typeKeyword,
+                templateRecord, importedName, localImport, foreachForm,
+                variableRecord, variable, uninitialized, compound, expression,
+                if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, with_,
+                return_, alias_, enumConstant, enumType, enumMember, aggregate,
+                field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
     }
 }

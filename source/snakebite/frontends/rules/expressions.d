@@ -15,8 +15,10 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
+import snakebite.frontends.rules.news: newValue;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
+import snakebite.frontends.rules.structinfos: initialSymbol, isInitialSymbol;
 import snakebite.frontends.rules.typeids: typeidValue;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -78,8 +80,12 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return knownAt(reading, node);
         case typeid_:
             return typeidValue(reading, node);
+        case traits:
+            return isInitialSymbol(reading, node)
+                ? initialSymbol(reading, node)
+                : knownAt(reading, node);
         case new_:
-            reading.notImplemented(node, "`new`");
+            return newValue(reading, node);
         case dollar:
             return reading.dollar.isUsable
                 ? reading.dollar
@@ -89,7 +95,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
             return literalValue(reading, node);
-        case null_, floating_, string_, functionLiteral, missing, is_, traits,
+        case null_, floating_, string_, functionLiteral, missing, is_,
                 basicType, obsoleteType, qualified, namedArgument, pointer,
                 functionType, parameterType, typeof_, vector:
             return knownAt(reading, node);
@@ -98,10 +104,11 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
-                with_, typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_:
+                with_, typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

@@ -124,13 +124,13 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, breakTo, continueTo, goto_, gotoDefault,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, staticVariable, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, breakTo, continueTo, goto_,
+                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, staticVariable,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
     }
@@ -189,13 +189,13 @@ private bool canStop(Reading)(
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, breakTo, continueTo, goto_, gotoDefault,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, staticVariable, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, breakTo, continueTo, goto_,
+                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, staticVariable,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             return true;
     }
@@ -230,6 +230,15 @@ package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
     if (kind == Node.Kind.index || kind == Node.Kind.slice)
         return hasDollar(reading, reading.firstChild(node));
     return kind == Node.Kind.dollar || anyChild!hasDollar(reading, node);
+}
+
+
+// Whether the expression at `node` is a dynamic array that is a variable, or a
+// field of one.
+package bool isArrayPart(Reading)(ref Reading reading, in NodeIndex node) {
+    const type = partType(reading, node);
+    return !type.isNull && reading.elaboration.kindOf(type.get)
+        == TypeTable.Kind.dynamicArray;
 }
 
 

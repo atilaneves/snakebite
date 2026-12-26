@@ -22,6 +22,7 @@ package Meaning traitsMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.layouts: aggregateIn, layoutOf;
+    import snakebite.frontends.rules.membertraits: hasMember;
     import std.conv: text;
 
     const nameNode = scope_.firstChild(node);
@@ -55,6 +56,17 @@ package Meaning traitsMeaning(Lookup)(
             return each!isStaticArray(elaboration, scope_, arguments);
         case isAssociativeArray_.value:
             return each!isAssociativeArray(elaboration, scope_, arguments);
+        case hasMember_.value: {
+            scope held = elaboration.startHolding;
+            const first = held.first;
+            if (!holdArguments(elaboration, scope_, arguments))
+                return Meaning.invalid;
+            enum numArguments = 2;
+            const items = elaboration.heldFrom(first);
+            return items.length == numArguments
+                ? hasMember(elaboration, scope_, node, items[0], items[1])
+                : Meaning.invalid;
+        }
         case needsDestruction_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)
@@ -66,20 +78,21 @@ package Meaning traitsMeaning(Lookup)(
                 && aggregate.hasDestructor
                 && layoutOf(elaboration, scope_, node, type).size != 0);
         }
-        case hasPostblit_.value, hasCopyConstructor_.value: {
+        case hasCopyConstructor_.value, hasPostblit_.value, isPOD_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)
                 return Meaning.invalid;
             const aggregate = aggregateIn(elaboration, meaning.type);
+            const isPlain = name == Identifiers.WellKnown.isPOD_;
             if (aggregate is null)
-                return Meaning.ofBool(false);
+                return Meaning.ofBool(isPlain);
             if (name == Identifiers.WellKnown.hasPostblit_)
                 return Meaning.ofBool(aggregate.hasPostblit);
-            // A function has no struct with a copy constructor, so it is not
-            // one that the rules have to know.
+            // A function has no struct with a copy constructor.
             if (!aggregate.isOfFunctions)
                 scope_.notImplemented(node, "this trait of such a struct");
-            return Meaning.ofBool(false);
+            return Meaning.ofBool(isPlain && !aggregate.hasContext
+                && !aggregate.hasDestructor && !aggregate.hasPostblit);
         }
         case isZeroInit_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
@@ -366,7 +379,7 @@ private Meaning aliasThis(Lookup)(
 
 
 // Whether each byte of the initial value of `type` is zero.
-private bool startsAsZero(Lookup)(
+package bool startsAsZero(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -398,12 +411,57 @@ private bool startsAsZero(Lookup)(
         case enum_: {
             const first = firstValueOf(elaboration, type);
             const base = elaboration.nextOf(type);
-            if (!first.isValue || !base.isBasic || base.basic.isFloating)
+            if (!first.isValue || !base.isBasic)
                 scope_.notImplemented(node, "the initial value of this enum");
-            return elaboration.valueOf(first).bits == 0;
+            // dmd asks for the truth of the value, so -0.0 is zero here.
+            const bits = elaboration.valueOf(first).bits;
+            return base.basic.isFloating
+                ? elaboration.realOf(bits) == 0
+                : bits == 0;
         }
-        case struct_, union_, class_, functionLiteral, function_, parameter,
+        case struct_, union_:
+            return hasZeroFields(elaboration, scope_, node, type);
+        case class_, functionLiteral, function_, parameter,
                 placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }
+}
+
+
+// As `startsAsZero`, for the struct or the union `type`: `zeroInit` of dmd.
+private bool hasZeroFields(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: demandFields, initialOf;
+    import snakebite.frontends.syntax.representation: isIntegerOrVoid;
+    import std.math.traits: isIdentical;
+
+    const own = elaboration.scopeOfMembers(type);
+    foreach (index; demandFields(elaboration, type).indices) {
+        const field = elaboration.field(index);
+        // Not `const`: each kind of value decides it.
+        auto isZero = false;
+        if (own.isAbsent(field.initializer))
+            isZero = startsAsZero(elaboration, scope_, node, field.type);
+        else {
+            const initial = initialOf(elaboration, type, index);
+            const basic = field.type.basicOfValues;
+            const isInteger = basic.isIntegerOrVoid;
+            if (!initial.isValue || !(isInteger || basic.isFloating))
+                scope_.notImplemented(
+                    node,
+                    "whether this value of a field is zero",
+                );
+            const bits = elaboration.valueOf(initial).bits;
+            isZero = isInteger
+                ? bits == 0
+                : isIdentical(elaboration.realOf(bits), 0.0L);
+        }
+        if (!isZero)
+            return false;
+    }
+    return true;
 }

@@ -58,16 +58,16 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case assign, prefixStep:
+        case assign, prefixStep, new_:
             return dropped(Use.effect);
         case call, name, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
-        case postfixStep:
+        case postfixStep: {
             // Nothing uses the old value.
-            return Discarded(
-                step(reading, node, Kept.newValue).withNoUse,
-                Use.effect,
-            );
+            const value = step(reading, node, Kept.newValue);
+            reading.drop(value);
+            return Discarded(value.withNoUse, Use.effect);
+        }
         case comma:
             return discardedComma(reading, node);
         case andAnd, orOr:
@@ -110,7 +110,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case integer, boolean, binary, not:
         case null_, floating_, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
-                typeid_, fileName, lineNumber, new_, namedArgument, basicType,
+                typeid_, fileName, lineNumber, namedArgument, basicType,
                 obsoleteType, qualified, pointer, functionType, parameterType,
                 typeof_, vector:
             return dropped(Use.useless);
@@ -118,10 +118,11 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
-                with_, typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_:
+                with_, typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

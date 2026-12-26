@@ -94,19 +94,33 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, return_, with_,
                 plainName, typeKeyword, templateRecord, importedName,
-                foreachForm, variableRecord, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+                localImport, foreachForm, variableRecord, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
+            if (meaning.isRuntime)
+                return Entity(compilingFlag(reading));
             if (meaning.isLocal)
                 return Entity(localValue(reading, meaning));
             return meaning.isField
                 ? ofField(reading, meaning, node)
                 : Entity(meaning);
     }
+}
+
+
+// The value of `__ctfe`, the one name of a value that the compiler has. The
+// code runs in the program, and D does not know the value before that.
+private Value compilingFlag(Reading)(ref Reading reading) {
+    // D has it in functions only.
+    if (Reading.hasCode && reading.function_.isNone)
+        return reading.invalid;
+    const place = reading.temporary(BasicType.bool_);
+    reading.loadWord(place, /*word*/ 0);
+    return Value.ofPlace(place, BasicType.bool_);
 }
 
 
@@ -284,6 +298,8 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
         );
     if (member != Meaning.unset)
         return Receiver(member);
+    if (reading.elaboration.kindOf(value.type) == TypeTable.Kind.class_)
+        reading.notImplemented(node, "a member of a class");
     if (isProperty(reading, value, name, node))
         reading.notImplemented(node, "a call of a property");
     return Receiver(functionFor(reading, parts.name), Nullable!Value(value));
@@ -657,6 +673,8 @@ private Entity memberAt(Reading)(
             name,
         ));
     }
+    if (reading.elaboration.kindOf(value.type) == TypeTable.Kind.class_)
+        reading.notImplemented(node, "a member of a class");
     if (isProperty(reading, value, name, node))
         return property(reading, reading.withoutEnum(value), name, node);
     return Entity(callWithoutParentheses(
@@ -836,7 +854,7 @@ private Meaning functionFor(Reading)(
     ref Reading reading,
     in NodeIndex nameNode,
 ) {
-    import snakebite.frontends.rules.names: moduleMeaning;
+    import snakebite.frontends.rules.names: outerMeaning;
 
     const name = reading.node(nameNode).name;
     const identifier = reading.source.identifierOf(name);
@@ -852,7 +870,7 @@ private Meaning functionFor(Reading)(
             );
         instance = around.outer;
     }
-    return moduleMeaning(*reading.elaboration, reading.source, name, nameNode);
+    return outerMeaning(*reading.elaboration, reading.source, name, nameNode);
 }
 
 
@@ -908,7 +926,10 @@ private bool isProperty(Reading)(
             return isArray;
         case init_.value, sizeof_.value, alignof_.value:
             return true;
-        case dup_.value, idup_.value, tupleof_.value, stringof_.value,
+        // These are functions of druntime.
+        case dup_.value, idup_.value:
+            return false;
+        case tupleof_.value, stringof_.value,
                 mangleof_.value, offsetof_.value, classinfo_.value,
                 keys_.value, values_.value, min_.value, max_.value:
             reading.notImplemented(node, "this property of a value");

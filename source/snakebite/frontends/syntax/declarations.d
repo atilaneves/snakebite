@@ -653,8 +653,16 @@ private void localImport(ref Parser parser) @safe {
         parser.add(Node.ofImportedName(slot, index), bound.start);
     }
     foreach (i; firstImport.value .. parser.nextImport.value) {
-        const import_ = parser.import_(ImportIndex(i));
-        if (import_.isOpen || import_.isRenamed)
+        const index = ImportIndex(i);
+        const import_ = parser.import_(index);
+        const isInBlock =
+            parser.templatePosition.isFunction && !parser.isConditional;
+        if (import_.isOpen && isInBlock)
+            parser.add(
+                Node.ofLocalImport(parser.addLocalImport(index, position)),
+                position,
+            );
+        else if (import_.namesModule || import_.isRenamed)
             parser.addMissing(
                 "an import of a full module in a template",
                 position,

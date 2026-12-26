@@ -8,6 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
     anyOperand, castTo, converted, lastNumber, lastOperand;
+import snakebite.frontends.rules.lengths:
+    isLengthOfArray, lengthAssignment, lengthCompound, lengthStep;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -109,10 +111,11 @@ package Value targetOf(Reading)(
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
-                with_, typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_:
+                with_, typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -216,6 +219,8 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.lifetimes: construct, replace;
 
     const parts = reading.parts!AssignParts(node);
+    if (isLengthOfArray(reading, parts.target))
+        return lengthAssignment(reading, node);
     const isFirst = setsFirst(reading, parts.target);
     // `auto`: it gets the target. The place of a field of `this` never changes.
     auto timed = isFirst
@@ -304,6 +309,8 @@ package Value compoundAssignment(Reading)(
 
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
+    if (isLengthOfArray(reading, parts.target))
+        return lengthCompound(reading, node);
     // `auto`: it gets the target.
     auto timed = startTarget!numberTargetOf(reading, node);
     if (reading.isInvalid)
@@ -470,6 +477,8 @@ package Value step(Reading)(
     import snakebite.frontends.rules.floating:
         floatingAssignment, floatingConstant;
 
+    if (isLengthOfArray(reading, reading.firstChild(node)))
+        return lengthStep(reading, node, kept);
     const target = numberTargetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;

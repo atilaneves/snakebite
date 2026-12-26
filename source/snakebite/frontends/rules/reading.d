@@ -107,6 +107,8 @@ package struct Wanted {
         unknown,
         // A field or an element of a new value: `Wanted.place` has its place.
         part,
+        // New memory of the garbage collector, at `Wanted.place`.
+        allocated,
         // The variable that the function returns.
         returnedVariable,
         // The caller of the function.

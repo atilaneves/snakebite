@@ -8,12 +8,13 @@ import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.modulepaths: ModulePath;
+import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, ModuleIndex, NameIndex, NodeIndex,
     TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Declaration, Node, SlotUse, Visibility;
+    BasicType, Declaration, Node, SlotUse, Visibility;
 import snakebite.language.call.druntimehook: ObjectMember;
 
 
@@ -84,7 +85,7 @@ private Meaning laterMeaning(Lookup)(
             return meaning;
         around = elaboration.instance(around).outer;
     }
-    return moduleMeaning(elaboration, scope_, name, node);
+    return outerMeaning(elaboration, scope_, name, node);
 }
 
 
@@ -126,6 +127,58 @@ package Meaning moduleMeaning(Lookup)(
     return known.isValid
         ? known
         : moduleMeaningAt(elaboration, scope_, name, scope_.positionOf(node));
+}
+
+
+// As `moduleMeaning`, for a name with no dot before it. In a function, the
+// imports of the blocks around the name come after the declarations of the
+// module and before the imports of the module.
+package Meaning outerMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+    in NodeIndex node,
+) {
+    if (scope_.localImports.length != 0
+            && scope_.declarationOf(name).isNone) {
+        const meaning = localMeaning(elaboration, scope_, name, node);
+        if (meaning != Meaning.unset)
+            return meaning;
+    }
+    return moduleMeaning(elaboration, scope_, name, node);
+}
+
+
+// What the imports of the functions around `node` say of `name`, or
+// `Meaning.unset`.
+private Meaning localMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+    in NodeIndex node,
+) {
+    const identifier = scope_.identifierOf(name);
+    const position = scope_.positionOf(node);
+    // `auto`: an import gives it a value.
+    auto result = Meaning.unset;
+    foreach (local; scope_.localImports) {
+        if (!local.isVisibleAt(position))
+            continue;
+        if (scope_.pathOf(local.import_)[0] == identifier)
+            scope_.notImplemented(
+                node,
+                "the name of a module that a function imports",
+            );
+        const from = elaboration.importedModule(scope_.module_, local.import_);
+        const meaning =
+            publicMeaning(elaboration, scope_.module_, from, identifier);
+        if (meaning == Meaning.unset || meaning == result)
+            continue;
+        if (result != Meaning.unset)
+            scope_.notImplemented(node, "one name in two imported modules");
+        result = meaning;
+    }
+    return result;
 }
 
 
@@ -180,6 +233,11 @@ private Meaning found(Lookup)(
         return meaning;
     if (elaboration.nameOf(scope_.module_)[0] == identifier)
         return moduleAs(elaboration, outermost, pathOf(elaboration, identifier));
+    if (identifier == Identifiers.WellKnown.__ctfe_)
+        return Meaning.ofRuntime(
+            Type(BasicType.bool_),
+            /*hasAddress*/ false,
+        );
     if (elaboration.isReserved(identifier))
         scope_.notImplementedAt(
             position,

@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
@@ -40,7 +40,7 @@ package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // The address of the type information of `type`, for the code at `node`.
-private imported!"snakebite.native.address".Address typeInfoOf(Lookup)(
+package imported!"snakebite.native.address".Address typeInfoOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -75,12 +75,11 @@ private void checkCanBuild(Lookup)(
     }
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, pointer, dynamicArray, staticArray, enum_:
+        case basic, pointer, dynamicArray, staticArray, enum_, struct_,
+                union_:
             return;
         case function_:
             return stop("the `typeid` of a function type");
-        case struct_, union_:
-            return stop("the `typeid` of a struct");
         case class_:
             return stop("the `typeid` of a class");
         case associativeArray:
@@ -101,6 +100,7 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
     in char[] symbol,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.structinfos: structInfo;
     import snakebite.language.statics.typedata: arrayInfo, pointerInfo,
         qualifiedInfo, Qualifier, staticArrayInfo;
 
@@ -138,6 +138,8 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
         return made(data.newObject!TypeInfo);
     if (kind == TypeTable.Kind.enum_)
         return enumInfo(elaboration, scope_, node, type, symbol);
+    if (kind.isAggregate)
+        return structInfo(elaboration, scope_, node, type, symbol);
     const next = infoOf(elaboration.nextOf(type));
     if (kind == TypeTable.Kind.pointer)
         return made(pointerInfo(data, next));

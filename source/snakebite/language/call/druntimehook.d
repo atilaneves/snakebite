@@ -56,6 +56,15 @@ public enum ObjectMember {
 }
 
 
+// The hook that makes a new array, whose elements start with zero bytes only
+// when `isZero`.
+public DruntimeHook newArrayHook(in bool isZero) @safe @nogc nothrow pure {
+    return isZero
+        ? DruntimeHook.newArrayZeroed
+        : DruntimeHook.newArrayInitialized;
+}
+
+
 // The symbol that druntime calls for the D `main` of a program. The mangler of
 // dmd gives it for the default frontend.
 public enum mainSymbol = "_Dmain";

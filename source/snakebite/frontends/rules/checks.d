@@ -355,7 +355,7 @@ private bool isValidNow(Lookup)(
             return isValidAggregate(elaboration, meaning.type);
         case staticVariable:
             return isValidVariable(elaboration, meaning.variable);
-        case alias_, enumConstant, importedName:
+        case alias_, enumConstant, importedName, localImport:
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,

@@ -67,14 +67,24 @@ package Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
 }
 
 
+// Whether a type comes after `new`.
+package enum IsNew : bool {
+    no,
+    yes,
+}
+
+
 // A type, with each suffix. `Parser.wholeType` calls it.
-package void type(ref Parser parser) @safe {
+package void type(ref Parser parser, in IsNew isNew) @safe {
     const first = parser.nextNode;
     if (hasBareQualifier(parser)) {
         const qualifier = qualifierOf(parser.token);
         const qualified = parser.open(Node.ofQualified(qualifier));
         parser.advance;
-        parser.wholeType;
+        if (isNew)
+            parser.typeOfNew;
+        else
+            parser.wholeType;
         return parser.close(qualified);
     }
 
@@ -89,7 +99,7 @@ package void type(ref Parser parser) @safe {
         parser.missingAtToken("a type");
     else
         parser.fail;
-    suffixes(parser, first, isName || isTypeof);
+    suffixes(parser, first, isName || isTypeof, isNew);
 }
 
 
@@ -141,6 +151,7 @@ private void suffixes(
     ref Parser parser,
     in NodeIndex first,
     bool hasMembers,
+    in IsNew isNew,
 ) @safe {
     import snakebite.frontends.syntax.functions: functionSuffix;
 
@@ -154,9 +165,14 @@ private void suffixes(
                 const kind =
                     bracketSuffix(parser, first, /*isInParentheses*/ false);
                 // It can be an item of a sequence, but `a[]` is an array.
-                hasMembers = hasMembers && kind == Node.Kind.index;
+                // After `new` it is always an array.
+                hasMembers =
+                    hasMembers && kind == Node.Kind.index && !isNew;
                 break;
             case dot:
+                // `new int[3].length` is a member of the new value.
+                if (!hasMembers && isNew)
+                    return;
                 if (!hasMembers)
                     return parser.fail;
                 dotSuffix(parser, first);

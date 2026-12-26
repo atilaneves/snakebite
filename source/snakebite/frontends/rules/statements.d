@@ -148,14 +148,22 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
-        case alias_, enumConstant, enumType, importedName, template_, aggregate,
-                staticVariable, staticAssert:
+        case alias_, enumConstant, enumType, importedName, template_,
+                aggregate, staticVariable, staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             // D permits a `goto` to skip the last one of these.
             if (kind == staticVariable || kind == enumConstant)
                 reading.visible.last = 0;
             return Flow.of(falling);
+        case localImport: {
+            // D reads the module also when nothing uses a name of it.
+            const local =
+                reading.source.localImport(reading.node(node).localImport);
+            reading.elaboration
+                .importedModule(reading.source.module_, local.import_);
+            return Flow.of(falling);
+        }
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
@@ -296,7 +304,8 @@ private bool hasCode(Reading)(ref Reading reading, in NodeIndex node) {
             .any!(child => hasCode(reading, child));
     with (Node.Kind)
         return kind != alias_ && kind != enumConstant && kind != enumType
-            && kind != importedName && kind != template_ && kind != aggregate
+            && kind != importedName && kind != localImport && kind != template_
+            && kind != aggregate
             && kind != staticVariable;
 }
 

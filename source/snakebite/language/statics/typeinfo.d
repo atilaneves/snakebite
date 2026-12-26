@@ -1046,10 +1046,17 @@ public struct RuntimeTypes {
         auto info = _data.newObject!TypeInfo_Struct(declaration);
         _building[declaration] = info;
         scope(exit) _building.remove(declaration);
-        _data.storeString(&info.mangledName, declaration.type.deco.toDString);
-        storeStructInit(info, declaration);
-        info.m_align = declaration.alignsize;
         import snakebite.frontend.compiler: inFrontend;
+        import snakebite.language.statics.typedata: describeStruct;
+        const hasPointerData = inFrontend!"hasPointers"(declaration.type);
+        describeStruct(
+            *_data,
+            info,
+            declaration.type.deco.toDString,
+            declaration.alignsize,
+            hasPointerData,
+        );
+        storeStructInit(info, declaration);
         inFrontend!"semanticTypeInfoMembers"(declaration);
         if (declaration.xhash !is null)
             method(&info.xtoHash, declaration.xhash);
@@ -1064,12 +1071,6 @@ public struct RuntimeTypes {
         if (declaration.postblit !is null
                 && !(declaration.postblit.storage_class & STC.disable))
             method(&info.xpostblit, declaration.postblit);
-        // The enum's default value is `hasPointers`, its first member, so a
-        // pointer-free struct must have the flags cleared explicitly.
-        const hasPointerData = inFrontend!"hasPointers"(declaration.type);
-        info.m_flags = hasPointerData
-            ? TypeInfo_Struct.StructFlags.hasPointers
-            : cast(TypeInfo_Struct.StructFlags) 0;
         _data.storeReference(&info.m_RTInfo, rtInfo(declaration));
         import snakebite.ffi.argumentplan: supported;
         static if (supported) {

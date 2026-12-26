@@ -786,6 +786,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.isRoot(module_);
     }
 
+    package IdentifierNumber numberOf(in char[] spelling) {
+        return _lookup.numberOf(spelling);
+    }
+
     package bool isReserved(in IdentifierNumber identifier) const {
         return _lookup.isReserved(identifier);
     }

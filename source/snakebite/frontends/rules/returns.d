@@ -63,6 +63,8 @@ package size_t placeForNew(Reading)(
             if (!isConstructed)
                 return wanted.place;
             break;
+        case allocated:
+            return wanted.place;
         case returnedVariable:
             if (isReturnedInMemory(reading, type))
                 return reading.returnPlace;
@@ -165,10 +167,10 @@ private void readReturns(Reading)(
         // Nothing of these is a statement with another one in it.
         case missing, absent, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
-                template_, aggregate, staticAssert, staticForeach, foreachForm,
-                variableRecord, breakTo, continueTo, goto_, gotoDefault,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, staticVariable:
+                localImport, template_, aggregate, staticAssert, staticForeach,
+                foreachForm, variableRecord, breakTo, continueTo, goto_,
+                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, staticVariable:
         case Node.Kind.expression:
         // The condition of a statement.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,

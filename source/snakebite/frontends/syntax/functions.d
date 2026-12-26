@@ -839,6 +839,11 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
                 attributes.symbolName = name;
             break;
         }
+        case LDC_intrinsic_.value:
+            if (!parser.isImported)
+                parser.missing("this `pragma`");
+            attributes.isIntrinsic = true;
+            goto case mangle_.value;
         // How to compile the function, which has no effect on the result.
         case inline_.value:
             readInline(parser);

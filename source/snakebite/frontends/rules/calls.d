@@ -55,9 +55,7 @@ package Value callValue(Reading)(
     in NodeIndex node,
     in Wanted wanted,
 ) {
-    import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.literals: structLiteral;
     import snakebite.frontends.rules.typetable: isAggregate;
 
     const calleeNode = reading.firstChild(node);
@@ -82,31 +80,45 @@ package Value callValue(Reading)(
     const named = isInstance
         ? meaningOf(*elaboration, reading.source, calleeNode)
         : callee.meaning;
-    if (named.isType && elaboration.kindOf(named.type).isAggregate) {
-        const constructor = memberOf(
-            *elaboration,
-            named.type,
-            Identifiers.WellKnown.__ctor_,
-            reading.source,
-            node,
-        );
-        if (constructor != Meaning.unset)
-            return constructed(
-                reading,
-                node,
-                calleeNode,
-                named.type,
-                constructor,
-                wanted,
-            );
-        const literal =
-            structLiteral(reading, node, calleeNode, named.type, wanted);
-        addUnowned(reading, literal, node);
-        return literal;
-    }
+    if (named.isType && elaboration.kindOf(named.type).isAggregate)
+        return aggregateValue(reading, node, calleeNode, named.type, wanted);
     if (!readArguments(reading, node, calleeNode, firstCalled, callee))
         return Value.init;
     return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
+// The value that the arguments after `calleeNode` in the expression at `node`
+// make of the struct or the union `type`. `wanted` says where the value goes.
+package Value aggregateValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex calleeNode,
+    in Type type,
+    in Wanted wanted,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.literals: structLiteral;
+
+    const constructor = memberOf(
+        *reading.elaboration,
+        type,
+        Identifiers.WellKnown.__ctor_,
+        reading.source,
+        node,
+    );
+    if (constructor != Meaning.unset)
+        return constructed(
+            reading,
+            node,
+            calleeNode,
+            type,
+            constructor,
+            wanted,
+        );
+    const literal = structLiteral(reading, node, calleeNode, type, wanted);
+    addUnowned(reading, literal, node);
+    return literal;
 }
 
 
@@ -440,13 +452,15 @@ private Nullable!Value receiverFor(Reading)(
 
 
 // The value of the template with arguments at `node` when it is a function
-// that is called with no parentheses on a value, as in `a.b!int`, or null.
+// that is called with no parentheses on a value, as in `a.b!int`, or one of
+// more than one `@property`, where the call decides which one. Else null.
 package Nullable!Value calledInstance(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
     const template_ = reading.firstChild(node);
-    if (reading.node(template_).kind != Node.Kind.dot)
+    const isMember = reading.node(template_).kind == Node.Kind.dot;
+    if (!isMember && !isOneOfProperties(reading, template_))
         return Nullable!Value.init;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -457,9 +471,30 @@ package Nullable!Value calledInstance(Reading)(
     const callee = calleeOf(reading, node);
     if (reading.isInvalid)
         return Value.init.nullable;
-    return elaboration.callArguments.length == firstCalled
-        ? Nullable!Value.init
-        : callOf(reading, node, callee, firstHeld, firstCalled).nullable;
+    if (isMember && elaboration.callArguments.length == firstCalled)
+        return Nullable!Value.init;
+    return callOf(reading, node, callee, firstHeld, firstCalled).nullable;
+}
+
+
+// Whether the source at `node` names more than one function, and the first one
+// is a `@property`.
+private bool isOneOfProperties(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
+    if (!meaning.isSymbol)
+        return false;
+    const set = reading.elaboration.symbolOf(meaning);
+    if (set.isAlone)
+        return false;
+    const first = &reading.elaboration.scopeOf(set.module_)
+        .template_(set.template_);
+    return first.isFunction && first.attributes.isProperty
+        && !first.nextOverload.isNone;
 }
 
 

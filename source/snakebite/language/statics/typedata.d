@@ -39,6 +39,25 @@ public TypeInfo_StaticArray staticArrayInfo(Data, Info)(
 }
 
 
+// What the type information of a struct has of the struct itself. `mangled` is
+// its mangled type.
+public void describeStruct(Data)(
+    ref Data data,
+    TypeInfo_Struct info,
+    in char[] mangled,
+    in uint alignment,
+    in bool hasPointers,
+) {
+    alias Flags = TypeInfo_Struct.StructFlags;
+
+    data.storeString(&info.mangledName, mangled);
+    info.m_align = alignment;
+    // The default value of the enum is its first member, so a struct with no
+    // pointers needs an assignment too.
+    info.m_flags = hasPointers ? Flags.hasPointers : cast(Flags) 0;
+}
+
+
 // `deco` is the mangled function type.
 public TypeInfo_Function functionInfo(Data, Info)(
     ref Data data,
