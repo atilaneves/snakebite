@@ -31,22 +31,47 @@ package(snakebite) struct ImportText {
     // one.
     private bool _asksForPositions;
 
-    // The number of the function body with the byte `offset` of the source, or
-    // null when it is in none.
-    package(snakebite) imported!"std.typecons".Nullable!uint bodyAt(
-        in uint offset,
-    ) const @safe @nogc nothrow pure {
-        import std.typecons: nullable;
-
-        foreach (number, body_; _bodies)
-            if (offset >= body_._start && offset < body_._end)
-                return nullable(cast(uint) number);
-        return typeof(return).init;
+    // A function body that decides.
+    package(snakebite) static struct DecidingBody {
+        // Its index in the order of the text.
+        private uint _number;
+        // Whether its position decides too: 0 or 1, so that the struct has no
+        // padding.
+        private uint _hasPosition;
     }
 
-    // The digest of the text and of the function bodies with the numbers
-    // `bodies`, which is sorted.
-    package(snakebite) Digest digestOf(in uint[] bodies) const
+    // Whether the byte `offset` of the source is in a function body.
+    package(snakebite) bool isInBody(in uint offset) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: any;
+
+        return _bodies.any!(body_ => body_.has(offset));
+    }
+
+    // The function bodies that have one of the offsets `statements` or
+    // `located`. The position of what is at one of the second ones decides.
+    package(snakebite) DecidingBody[] decidingBodies(
+        in uint[] statements,
+        in uint[] located,
+    ) const @safe nothrow pure {
+        import std.algorithm.searching: any;
+
+        DecidingBody[] result;
+        foreach (number, body_; _bodies) {
+            const isLocated = located.any!(offset => body_.has(offset));
+            if (isLocated || statements.any!(offset => body_.has(offset)))
+                result ~= DecidingBody(
+                    cast(uint) number,
+                    isLocated || body_._dependsOnPosition,
+                );
+        }
+        return result;
+    }
+
+    // The digest of the text and of the function bodies `bodies`, which are in
+    // the order of the text.
+    package(snakebite) Digest digestOf(in DecidingBody[] bodies) const
         @safe nothrow pure
     {
         import std.digest.sha: SHA256;
@@ -56,14 +81,16 @@ package(snakebite) struct ImportText {
             return digestOfSource;
         SHA256 digest;
         digest.put(_text.representation);
-        foreach (number; bodies) {
+        foreach (deciding; bodies) {
             // An edit outside the bodies can remove one, but it changes the
             // text too.
-            if (number >= _bodies.length)
+            if (deciding._number >= _bodies.length)
                 break;
-            const body_ = _bodies[number];
-            const position = Position.init.movedTo(_source, body_._start);
-            digest.put(position.spelling.representation);
+            const body_ = _bodies[deciding._number];
+            if (deciding._hasPosition) {
+                const position = Position.init.movedTo(_source, body_._start);
+                digest.put(position.spelling.representation);
+            }
             digest.put(_source[body_._start .. body_._end].representation);
         }
         return digest.finish;
@@ -128,6 +155,12 @@ private bool isEncoded(in string text) @safe @nogc nothrow pure {
 private struct FunctionBody {
     private uint _start;
     private uint _end;
+    // Whether a value in it can depend on its position.
+    private bool _dependsOnPosition;
+
+    private bool has(in uint offset) const @safe @nogc nothrow pure {
+        return offset >= _start && offset < _end;
+    }
 }
 
 
@@ -388,8 +421,10 @@ private struct ImportReader {
     // the marks go in the text.
     private void skipBody() @safe {
         const start = _token.start;
+        // The part before the body has ended.
+        _dependsOnPosition = false;
         skipGroup(/*isParameters*/ false);
-        _bodies ~= FunctionBody(start, _previous.end);
+        _bodies ~= FunctionBody(start, _previous.end, _dependsOnPosition);
         _text.put("{} ");
         _dependsOnPosition = false;
         _partStart = _token.start;
@@ -402,15 +437,23 @@ private struct ImportReader {
         // Whether the next `:` is one of a `? :`, a `case` or a `default`, and
         // not one of a bit field.
         bool hasColon;
+        // The token before the last group.
+        Token groupOwner;
         advance;
         while (!_hasError && _token != close) {
             if (closeOf(_token) != Token.Kind.end) {
+                if (_token == Token.Kind.braceOpen
+                        && !startsStatement(_previous, groupOwner))
+                    _dependsOnPosition = true;
+                groupOwner = _previous;
                 skipGroup(canStartLiteral(_previous));
                 continue;
             }
             const before = _previous;
             const token = _token;
             advance;
+            if (token == Token.Kind.arrow || hasPosition(token, _token))
+                _dependsOnPosition = true;
             if (token == Keyword.import_ && _token != Token.Kind.parenOpen)
                 // `import("file")` is an expression.
                 takeImport;
@@ -424,6 +467,32 @@ private struct ImportReader {
                     && token != Token.Kind.semicolon);
         }
         advance;
+    }
+
+    // Whether a `{` after `before` is surely a block of statements, and not a
+    // function literal or a class with no name. `groupOwner` is the token
+    // before the last group, which ends with `before` if that is a `)`.
+    private static bool startsStatement(in Token before, in Token groupOwner)
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.comparison: among;
+
+        if (before == Token.Kind.parenClose)
+            return groupOwner.isKeyword && groupOwner.keyword.among(
+                Keyword.if_,
+                Keyword.while_,
+                Keyword.for_,
+                Keyword.foreach_,
+                Keyword.foreach_reverse_,
+                Keyword.switch_,
+                Keyword.with_,
+                Keyword.catch_,
+                Keyword.version_,
+            ) != 0;
+        return before == Token.Kind.semicolon || before == Token.Kind.braceOpen
+            || before == Token.Kind.braceClose || before == Keyword.else_
+            || before == Keyword.do_ || before == Keyword.try_
+            || before == Keyword.finally_;
     }
 
     // Takes the import declaration whose first token is before the token.

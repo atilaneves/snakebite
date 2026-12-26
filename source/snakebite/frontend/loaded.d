@@ -24,9 +24,11 @@ public struct LoadedFiles {
     // module that it did not load, or loads modules that import each other in
     // another order.
     public RootPosition[] decidingStatements;
-    // The template instances in the root modules that have their own line, or
-    // the name of the function around them, as an argument.
-    public RootPosition[] locatedInstances;
+    // What in the root modules decides with its line or its column too: the
+    // template instances that have their own line, or the name of the function
+    // around them, as an argument, and what made dmd load modules that import
+    // each other.
+    public RootPosition[] decidingPositions;
     // Whether each byte of the root modules can decide.
     public bool dependsOnAllText;
 }
@@ -206,7 +208,7 @@ package struct Loading {
                 .array;
         }
         loaded.decidingStatements = positionsOf(_neededStatements[]);
-        loaded.locatedInstances = positionsOf(_locatedInstances);
+        loaded.decidingPositions = positionsOf(_locatedInstances);
         // The location of a call is known only for a function template
         // (`noteInstances`). Another call can be anywhere.
         loaded.dependsOnAllText = _asksForPositions
@@ -225,7 +227,8 @@ package struct Loading {
             const positions = positionsOf(load._causes);
             if (positions.length == 0)
                 loaded.dependsOnAllText = true;
-            loaded.decidingStatements ~= positions;
+            // A call or an instance there can have its line as an argument.
+            loaded.decidingPositions ~= positions;
         }
     }
 

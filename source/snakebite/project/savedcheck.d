@@ -192,32 +192,26 @@ public struct SavedCheck {
         in ImportText text,
         in LoadedFiles loaded,
     ) @safe {
-        import std.algorithm.iteration: filter, map, uniq;
-        import std.algorithm.searching: any;
-        import std.algorithm.sorting: sort;
+        import snakebite.frontend.loaded: RootPosition;
+        import std.algorithm.iteration: filter, map;
+        import std.algorithm.searching: all;
         import std.array: array;
-        import std.range: chain;
 
-        const instanceBodies = loaded.locatedInstances
-            .filter!(position => position.root == index)
-            .map!(position => text.bodyAt(position.offset))
-            .array;
-        // The line of an instance is in the digest only with the function body
-        // around the instance.
-        const isOutside = instanceBodies.any!(number => number.isNull);
-        if (loaded.dependsOnAllText || isOutside)
+        uint[] offsetsIn(in RootPosition[] positions) {
+            return positions
+                .filter!(position => position.root == index)
+                .map!(position => cast(uint) position.offset)
+                .array;
+        }
+        const located = offsetsIn(loaded.decidingPositions);
+        // A position is in the digest only with the function body around it.
+        const areInBodies = located.all!(offset => text.isInBody(offset));
+        if (loaded.dependsOnAllText || !areInBodies)
             return RecordedRoot(isOfFullText: true);
-        const bodies = loaded.decidingStatements
-            .filter!(position => position.root == index)
-            .map!(position => text.bodyAt(position.offset))
-            .chain(instanceBodies)
-            .filter!(number => !number.isNull)
-            .map!(number => cast(uint) number.get)
-            .array
-            .sort
-            .uniq
-            .array;
-        return RecordedRoot(bodies: bodies);
+        const statements = offsetsIn(loaded.decidingStatements);
+        return RecordedRoot(
+            bodies: text.decidingBodies(statements, located),
+        );
     }
 
     private static ImportText.Digest digestOf(

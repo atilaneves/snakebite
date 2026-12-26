@@ -25,15 +25,15 @@ package struct RecordedRoot {
     // Null when the text was not that of the file.
     public Nullable!FileStamp stamp;
     public ImportText.Digest digest;
-    // The numbers of the function bodies in the digest. Sorted.
-    public const(uint)[] bodies;
+    // The function bodies in the digest.
+    public const(ImportText.DecidingBody)[] bodies;
     // Whether the digest is that of the full text.
     public bool isOfFullText;
 }
 
 
 // What the record on disk says. Its bytes are a header, then the fixed part of
-// each root module, the stamps of the paths, the numbers of the bodies, the
+// each root module, the stamps of the paths, the function bodies, the
 // offset after each text, and the texts: the settings and the paths.
 package struct CheckRecord {
     import snakebite.image.record: FileStamp;
@@ -126,6 +126,7 @@ package struct CheckRecord {
         import std.array: array;
         import std.range: iota, zip;
         import std.typecons: nullable;
+        import snakebite.frontends.syntax.imports: ImportText;
 
         // `auto`: each part is taken from its start.
         auto rest = contents;
@@ -149,7 +150,8 @@ package struct CheckRecord {
         const roots = take!Root(header._numRoots);
         const readStamps = take!FileStamp(header._numReadFiles);
         const otherStamps = take!FileStamp(header._numOtherPaths);
-        const bodies = take!uint(header._numBodies);
+        const bodies =
+            take!(ImportText.DecidingBody)(header._numBodies);
         const numPaths = readStamps.length + otherStamps.length;
         const ends = take!uint(numSettings + numPaths);
         if (isShort)

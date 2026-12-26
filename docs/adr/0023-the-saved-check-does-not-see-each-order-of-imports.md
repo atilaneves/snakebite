@@ -48,7 +48,8 @@ other.
    on it: a line number or the name of a function in the text, a mixin, a
    function literal, a class with no name, or a static constructor or
    destructor. The last three have their line in the name that dmd gives them.
-   A function body that is in the hash is there with its position.
+   A function body that is in the hash is there with its position when it has
+   one of these things, or when it is there because of point 2.
    dmd also numbers some things while it reads the text, with one counter for
    all files: a class with no name, an invariant, a parameter of a function
    literal with no type, and a bit field with no name. The hash has a mark for
