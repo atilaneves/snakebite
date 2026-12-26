@@ -14,14 +14,38 @@ import snakebite.frontends.syntax.representation: BasicType, Operator;
 // the one of dmd is as wrong as one that is worse. So each function here
 // follows the steps of dmd.
 package struct Range {
-    package Bound least;
-    package Bound greatest;
+    // The two bounds. The signs are together, so that a range is small: the
+    // rules copy one for each operand.
+    private ulong _leastLow;
+    private ulong _greatestLow;
+    private bool _isLeastNegative;
+    private bool _isGreatestNegative;
     // Whether these are the bounds that dmd finds. If not, no conversion can
     // depend on them.
     package bool isExact = true;
 
+    package this(in Bound least, in Bound greatest, in bool isExact = true)
+        @safe @nogc nothrow pure
+    {
+        _leastLow = least.low;
+        _greatestLow = greatest.low;
+        _isLeastNegative = least.isNegative;
+        _isGreatestNegative = greatest.isNegative;
+        this.isExact = isExact;
+    }
+
+    package Bound least() const @safe @nogc nothrow pure {
+        return Bound(_leastLow, _isLeastNegative);
+    }
+
+    package Bound greatest() const @safe @nogc nothrow pure {
+        return Bound(_greatestLow, _isGreatestNegative);
+    }
+
     package static Range of(in BasicType type) @safe @nogc nothrow pure {
         const mask = maskOf(type);
+        if (type == BasicType.dchar_)
+            return Range(Bound.zero, Bound.notNegative(dchar.max));
         if (isUnsigned(type))
             return Range(Bound.zero, Bound.notNegative(mask));
         const greatest = mask >> 1;
@@ -41,14 +65,28 @@ package struct Range {
         return least >= all.least && greatest <= all.greatest;
     }
 
+    // Whether no value is more than `most`.
+    package bool isUpTo(in ulong most) const @safe @nogc nothrow pure {
+        return greatest <= Bound.notNegative(most);
+    }
+
     // The range after a cast to `type`.
     package Range castTo(in BasicType type) const @safe @nogc nothrow pure {
         // `auto`: it gets the bounds.
         auto result = isUnsigned(type)
             ? castToUnsigned(maskOf(type))
             : castToSigned(maskOf(type));
+        if (type == BasicType.dchar_)
+            result = result.limited(Bound.notNegative(dchar.max));
         result.isExact = isExact;
         return result;
+    }
+
+    // The range with no bound above `most`.
+    private Range limited(in Bound most) const @safe @nogc nothrow pure {
+        import std.algorithm.comparison: min;
+
+        return Range(min(least, most), min(greatest, most));
     }
 
     // The type has the bits of `mask`. The cast keeps the order of the values
@@ -86,8 +124,7 @@ package struct Range {
 
         // Next to the greatest number, the sum above is not in 65 bits.
         const isLeastPast = !least.isNegative && least.low > ~half.low;
-        const isGreatestPast =
-            !greatest.isNegative && greatest.low > ~half.low;
+        const isGreatestPast = !greatest.isNegative && greatest.low > ~half.low;
         const isOneChunk = isLeastPast == isGreatestPast
             && (isLeastPast || chunkOf(least) == chunkOf(greatest));
         return isOneChunk
@@ -164,7 +201,7 @@ package Range rangeOf(
             case none, add, subtract, multiply, divide, modulo, bitAnd,
                     bitOr, bitXor, shiftLeft, shiftRight, unsignedShiftRight,
                     lessThan, lessOrEqual, greaterThan, greaterOrEqual,
-                    equal, notEqual:
+                    equal, notEqual, identical, notIdentical, concatenate:
                 internalFailure("this operator does not have one operand");
         }
     }();
@@ -219,7 +256,8 @@ package Range rangeOf(
             case unsignedShiftRight:
                 return shiftedRight(left.castToUnsigned(maskOf(type)), right);
             case none, negate, plus, complement, lessThan, lessOrEqual,
-                    greaterThan, greaterOrEqual, equal, notEqual:
+                    greaterThan, greaterOrEqual, equal, notEqual, identical,
+                    notIdentical, concatenate:
                 internalFailure("this operator does not have such a range");
         }
     }();
@@ -259,10 +297,12 @@ private Range quotient(in Range dividend, Range divisor)
 
     // A bound of the divisor that is zero moves by one, away from zero for the
     // lower one. dmd changes the low bits alone.
-    if (divisor.greatest.low == 0)
-        --divisor.greatest.low;
-    else if (divisor.least.low == 0)
-        ++divisor.least.low;
+    const least = divisor.least;
+    const greatest = divisor.greatest;
+    if (greatest.low == 0)
+        divisor = Range(least, Bound(greatest.low - 1, greatest.isNegative));
+    else if (least.low == 0)
+        divisor = Range(Bound(least.low + 1, least.isNegative), greatest);
 
     if (divisor.isSplit)
         // The divisors nearest to zero give the greatest quotients.
@@ -314,8 +354,7 @@ private Range shiftedLeft(in Range value, in Range count)
     @safe @nogc nothrow pure
 {
     const counts = countsOf(count);
-    const forLeast =
-        value.least.isNegative ? counts.greatest : counts.least;
+    const forLeast = value.least.isNegative ? counts.greatest : counts.least;
     const forGreatest =
         value.greatest.isNegative ? counts.least : counts.greatest;
     return Range(value.least << forLeast, value.greatest << forGreatest);
@@ -326,8 +365,7 @@ private Range shiftedRight(in Range value, in Range count)
     @safe @nogc nothrow pure
 {
     const counts = countsOf(count);
-    const forLeast =
-        value.least.isNegative ? counts.least : counts.greatest;
+    const forLeast = value.least.isNegative ? counts.least : counts.greatest;
     const forGreatest =
         value.greatest.isNegative ? counts.greatest : counts.least;
     return Range(value.least >> forLeast, value.greatest >> forGreatest);
@@ -419,6 +457,7 @@ private Bound greatestOfOr(in Range left, in Range right)
 {
     const differing = left.greatest.low ^ right.greatest.low;
     const common = left.greatest.low & right.greatest.low;
+    // Not `auto`, which is `const` here: the search changes the bounds.
     ulong leftLeast = left.least.low;
     ulong rightLeast = right.least.low;
     bool isNegative;
@@ -438,7 +477,7 @@ private Bound greatestOfOr(in Range left, in Range right)
         return Bound.greatest;
 
     ulong result;
-    for (ulong bit = highestBit; bit != 0; bit >>= 1) {
+    for (auto bit = highestBit; bit != 0; bit >>= 1) {
         if (differing & bit) {
             result |= bit;
             if (left.greatest.low & bit) {
@@ -462,12 +501,13 @@ private Bound greatestOfOr(in Range left, in Range right)
 private Bound greatestOfAnd(in Range left, in Range right)
     @safe @nogc nothrow pure
 {
+    // Not `auto`, which is `const` here: the search changes the bounds.
     ulong leftLeast = left.least.low;
     ulong rightLeast = right.least.low;
     ulong leftGreatest = left.greatest.low;
     ulong rightGreatest = right.greatest.low;
     ulong result;
-    for (ulong bit = highestBit; bit != 0; bit >>= 1) {
+    for (auto bit = highestBit; bit != 0; bit >>= 1) {
         if (leftGreatest & rightGreatest & bit) {
             result |= bit;
             if ((leftLeast & bit) == 0)
@@ -479,8 +519,7 @@ private Bound greatestOfAnd(in Range left, in Range right)
         else if ((rightLeast & bit) == 0 && (rightGreatest & bit) != 0)
             rightGreatest |= bit - 1;
     }
-    const isNegative =
-        left.greatest.isNegative && right.greatest.isNegative;
+    const isNegative = left.greatest.isNegative && right.greatest.isNegative;
     return Bound(result, isNegative);
 }
 
@@ -494,12 +533,11 @@ private bool isUnsigned(in BasicType type) @safe @nogc nothrow pure {
 
 // The bits that a value of `type` can have.
 private ulong maskOf(in BasicType type) @safe @nogc nothrow pure {
+    import core.stdc.limits: CHAR_BIT;
     import snakebite.frontends.rules.types: factsOf;
 
     if (type == BasicType.bool_)
         return 1;
-    enum bitsPerByte = 8;
-    const numUnusedBits =
-        bitsPerByte * (ulong.sizeof - type.factsOf.size);
+    const numUnusedBits = CHAR_BIT * (ulong.sizeof - type.factsOf.size);
     return ulong.max >> numUnusedBits;
 }

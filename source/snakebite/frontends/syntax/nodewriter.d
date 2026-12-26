@@ -27,12 +27,12 @@ package struct NodeWriter {
     package alias LateIndex = Number!"late parent";
 
     private static struct LateParent {
-        private Node node;
+        private Node _node;
         // Its first child.
-        private NodeIndex first;
+        private NodeIndex _first;
         // The late parent that is a child of this one and has the same first
         // child, or none.
-        private LateIndex inner;
+        private LateIndex _inner;
     }
     private Column!(LateParent, LateIndex) _lateParents;
 
@@ -43,7 +43,8 @@ package struct NodeWriter {
     // For each node of the expression that has moved, its new place.
     private Column!NodeIndex _places;
 
-    // The end of the last node that assigns to something.
+    // The end of the last node that can assign to something. A call can, and
+    // so can a member that is a function.
     private NodeIndex _lastAssignmentEnd = NodeIndex(0);
 
     package this(Representation* syntax) @nogc {
@@ -79,6 +80,36 @@ package struct NodeWriter {
         return index;
     }
 
+    // Makes the nodes from `first` to the last one the children of `parent`.
+    package void wrap(in NodeIndex first, in Node parent) {
+        endLate(startLate(first, parent));
+    }
+
+    // Whether the nodes from `first` on, which an expression has, are an index
+    // of a slice, as `a[][b]`, or an index of such an index.
+    package bool isIndexOfSlice(in NodeIndex first) const @nogc {
+        const offset = first.value - _expressionStart.value;
+        if (offset >= _outermost.length)
+            return false;
+        // Not `auto`, which is `const` here: it goes to the base of each index.
+        LateIndex base = _outermost[offset];
+        bool isIndex;
+        while (!base.isNone
+                && _lateParents[base]._node.kind == Node.Kind.index) {
+            isIndex = true;
+            base = _lateParents[base]._inner;
+        }
+        return isIndex && !base.isNone
+            && _lateParents[base]._node.kind == Node.Kind.slice;
+    }
+
+    // Takes back the nodes from `first` on, which are complete.
+    package void takeBack(in NodeIndex first) @nogc {
+        _syntax.takeBackNodes(first);
+        if (_lastAssignmentEnd.value > first.value)
+            _lastAssignmentEnd = first;
+    }
+
     // Gives each node of the expression an item in `_outermost`.
     private void noteNodes() {
         foreach (_; _expressionStart.value + _outermost.length .. next.value)
@@ -89,13 +120,14 @@ package struct NodeWriter {
     package void endLate(in LateIndex index) {
         // `auto`: it gets its end.
         auto parent = &_lateParents[index];
-        end(parent.node, parent.first);
+        end(parent._node, parent._first);
     }
 
     // Ends `node`, whose nodes start at `first`.
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
-        if (node.isAssignment)
+        if (node.isAssignment || node.kind == Node.Kind.call
+                || node.kind == Node.Kind.dot)
             _lastAssignmentEnd = next;
         node.assigns = _lastAssignmentEnd.value > first.value;
     }
@@ -109,7 +141,8 @@ package struct NodeWriter {
 
     // The expression is complete: its nodes get their places.
     package void endExpression() {
-        uint numLate = _lateParents.length;
+        // `auto`: it goes down to zero.
+        auto numLate = _lateParents.length;
         if (numLate == 0)
             return;
 
@@ -147,13 +180,13 @@ package struct NodeWriter {
             uint numHere;
             // `auto`: as `late`.
             for (auto each = late; !each.isNone;
-                    each = _lateParents[each].inner)
+                    each = _lateParents[each]._inner)
                 ++numHere;
             numLate -= numHere;
             to = NodeIndex(from.value + numLate);
-            for (; !late.isNone; late = _lateParents[late].inner) {
+            for (; !late.isNone; late = _lateParents[late]._inner) {
                 // `auto`: it gets its new end.
-                auto parent = _lateParents[late].node;
+                auto parent = _lateParents[late]._node;
                 parent.endAt(placeOfEnd(parent.end));
                 _syntax.setNode(to, parent, position);
                 to = NodeIndex(to.value + 1);

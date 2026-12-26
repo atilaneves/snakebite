@@ -18,11 +18,17 @@ package(snakebite) struct ImportText {
     // the function bodies, in the order of the text and with a space after
     // each token.
     package(snakebite) string text;
-    // Whether the text of a function body can decide too: dmd can run a
-    // function to know the text of a `mixin`, the condition of a `static if`
-    // or the range of a `static foreach`. A template body is no reason,
-    // because dmd reads it only for an instance.
-    package(snakebite) bool dependsOnBodies;
+    // The function bodies, in the order of the text. A body can decide too,
+    // for example when dmd runs the function to know a condition, but only
+    // dmd knows which bodies it read.
+    package(snakebite) FunctionBody[] bodies;
+}
+
+
+// A function body or the block of a contract, as positions in the source.
+package(snakebite) struct FunctionBody {
+    package(snakebite) uint start;
+    package(snakebite) uint end;
 }
 
 
@@ -50,8 +56,7 @@ private struct ImportReader {
     private Token _token;
     private Token _previous;
     private Appender!string _text;
-    private size_t _templateDepth;
-    private bool _dependsOnBodies;
+    private FunctionBody[] _bodies;
     private bool _hasError;
 
     private this(Source source, Identifiers* identifiers) @safe {
@@ -73,7 +78,7 @@ private struct ImportReader {
         }
         if (_hasError)
             return Nullable!ImportText.init;
-        return ImportText(_text[], _dependsOnBodies).nullable;
+        return ImportText(_text[], _bodies).nullable;
     }
 
     // Reads to the byte after the `;` or the block that ends the declaration,
@@ -82,7 +87,7 @@ private struct ImportReader {
         // A contract follows a function body, and so does the body after it.
         bool isFunction = _token == Keyword.in_ || _token == Keyword.out_
             || _token == Keyword.do_;
-        bool isAggregate, isTemplate, isInitialised;
+        bool isAggregate, isInitialised;
 
         while (!_hasError && _token != Token.Kind.braceClose) {
             if (_token == Token.Kind.semicolon) {
@@ -94,14 +99,13 @@ private struct ImportReader {
                     skipBody;
                     return;
                 }
-                readScope(isTemplate);
+                readScope;
                 if (!isInitialised)
                     return;
             } else if (_token == Token.Kind.parenOpen) {
                 const isAfterName = _previous.isName
                     || _previous == Keyword.this_;
                 isFunction = isFunction || isAfterName;
-                isTemplate = isTemplate || (isAggregate && isAfterName);
                 readGroup;
             } else if (_token == Token.Kind.at_)
                 readAttribute;
@@ -110,7 +114,6 @@ private struct ImportReader {
                     isInitialised || _token == Token.Kind.assign;
                 isFunction = isFunction || _token == Keyword.unittest_
                     || _token == Keyword.invariant_;
-                isTemplate = isTemplate || _token == Keyword.template_;
                 isAggregate = isAggregate || startsAggregate(_token);
                 take;
             }
@@ -124,13 +127,11 @@ private struct ImportReader {
     }
 
     // Reads the block at the token with the declarations in it.
-    private void readScope(in bool isTemplate) @safe {
-        _templateDepth += isTemplate;
+    private void readScope() @safe {
         take;
         while (!_hasError && _token != Token.Kind.braceClose)
             readDeclaration;
         take;
-        _templateDepth -= isTemplate;
     }
 
     // Reads the `(...)` or `[...]` at the token.
@@ -144,7 +145,7 @@ private struct ImportReader {
                     || _token == Token.Kind.bracketOpen)
                 readGroup;
             else if (_token == Token.Kind.braceOpen)
-                readScope(/*isTemplate*/ false);
+                readScope;
             else
                 take;
         }
@@ -172,6 +173,7 @@ private struct ImportReader {
     // Reads the function body at the token. Only its import declarations go
     // in the text.
     private void skipBody() @safe {
+        const start = _token.start;
         size_t depth;
         do {
             if (_token == Token.Kind.braceOpen)
@@ -188,6 +190,7 @@ private struct ImportReader {
                 take;
             }
         } while (!_hasError && depth != 0);
+        _bodies ~= FunctionBody(start, _previous.end);
         _text.put("{} ");
     }
 
@@ -195,13 +198,6 @@ private struct ImportReader {
     private void take() @safe {
         if (_hasError)
             return;
-        const isConditional = _previous == Keyword.static_
-            && (_token == Keyword.if_ || _token == Keyword.foreach_
-                || _token == Keyword.foreach_reverse_);
-        const isMixin = _previous == Keyword.mixin_
-            && _token != Keyword.template_;
-        if (_templateDepth == 0 && (isConditional || isMixin))
-            _dependsOnBodies = true;
         _text.put(spellingOf(_token));
         _text.put(' ');
         advance;

@@ -5327,9 +5327,10 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         IdentityExp expression, in IdentityPlan plan,
     ) {
         import core.stdc.string: memcmp;
+        import snakebite.language.operators.equality: EqualityPlan;
         import snakebite.native.value: arrayValueSize, checkedStoreIntegral;
 
-        if (plan.skipCompare) {
+        if (plan.equality.kind == EqualityPlan.Kind.equal) {
             const answer = expression.op == EXP.identity;
             checkedStoreIntegral(_place, answer ? 1 : 0, _facts.size);
             return;
@@ -5371,8 +5372,8 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             evaluate(expression.e1, expression.e1.type, facts, left);
             evaluate(expression.e2, expression.e2.type, facts, right);
         }
-        const equal = plan.width == 0
-            || memcmp(left, right, plan.width) == 0;
+        const width = plan.equality.size;
+        const equal = width == 0 || memcmp(left, right, width) == 0;
         const answer = expression.op == EXP.identity ? equal : !equal;
         checkedStoreIntegral(_place, answer ? 1 : 0, _facts.size);
     }

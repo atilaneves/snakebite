@@ -5,45 +5,38 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
-    castTo, converted, lastOperand, variableValue;
+    anyOperand, castTo, converted, lastOperand;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
+import snakebite.frontends.rules.pointers: isPointer, moved;
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.reading: Local, placeAt, Reading, unplaced;
+import snakebite.frontends.rules.reading: Code, placeAt, unplaced;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Value;
-import snakebite.frontends.syntax.numbers: LocalIndex, NodeIndex;
+import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AssignParts, BasicType, Node, OperandParts, Operator;
+    AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
 
 
-// The variable that an assignment to the expression at `node` changes, or none
-// when D refuses the assignment.
-private LocalIndex targetOf(Lookup)(
-    ref Reading!Lookup reading,
-    in NodeIndex node,
-) {
+// The variable or the element that an assignment to the expression at `node`
+// changes, or no value when D refuses the assignment.
+private Value targetOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case local:
-            return item.local;
-        case name:
-            if (reading.functionOf(item.name, node) !is null)
-                reading.notImplemented(
-                    node,
-                    "an assignment that calls a function",
-                );
-            break;
         case binary: {
             // `size_t* p = null;` looks like an assignment to a product.
             const left = reading.parts!OperandParts(node).left;
-            if (reading.node(left).kind == name)
-                reading.functionOf(reading.node(left).name, left);
+            const kind = reading.node(left).kind;
+            if (kind == name || kind == instance || kind == dot
+                    || kind == moduleScope)
+                anyOperand(reading, left);
             break;
         }
         case assign, prefixStep, conditional, cast_:
@@ -55,74 +48,235 @@ private LocalIndex targetOf(Lookup)(
             // D puts the operand in the place of `+a`, after it converts it.
             if (item.operator != Operator.plus)
                 break;
-            const variable = targetOf(reading, reading.firstChild(node));
+            const target = targetOf(reading, reading.firstChild(node));
             if (reading.isInvalid)
-                return variable;
-            const type = reading.locals[variable].type;
-            if (type == type.promoted)
-                return variable;
+                return Value.init;
+            if (target.basic == target.basic.promoted)
+                return target;
             break;
         }
-        case integer, boolean, comma, andAnd, orOr, not, postfixStep, call:
+        case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
-        case basicType, parameter, block, absent, break_, continue_,
-                function_, variable, uninitialized, compound, if_, while_,
-                do_, for_, return_:
+        case name, slot, dot, moduleScope, index, slice, instance, call, null_,
+                otherLiteral, string_, dollar, functionLiteral, missing,
+                addressOf,
+                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
+                qualified, pointer, typeof_, vector: {
+            reading.target = node;
+            const target = anyOperand(reading, node);
+            if (reading.isInvalid)
+                return Value.init;
+            // D permits one to each element of an array that has no address.
+            const canBeOther = canCallOrChangeMore(item)
+                || reading.elaboration.kindOf(target.type)
+                    == TypeTable.Kind.staticArray;
+            if (canBeOther && !target.hasAddress)
+                reading.notImplemented(
+                    node,
+                    "an assignment to a member or to elements",
+                );
+            if (!target.hasAddress || !canChange(reading, target.type, node))
+                break;
+            return target;
+        }
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, return_, plainName,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                alias_, enumConstant, enumType, enumMember, aggregate, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
-    reading.invalid;
-    return LocalIndex.init;
+    return reading.invalid;
 }
 
 
-package Value assignment(Lookup)(
-    ref Reading!Lookup reading,
+// Whether the assignment at `node` can change a variable or an element of
+// `type`.
+package bool canChange(Reading)(
+    ref Reading reading,
+    in Type type,
     in NodeIndex node,
 ) {
-    const parts = reading.parts!AssignParts(node);
-    const variable = targetOf(reading, parts.target);
+    import snakebite.frontends.rules.aggregates: hasFixedField;
+
+    enum constant = Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.inout_;
+    if (type.qualifiers & constant)
+        return false;
+    if (hasFixedField(*reading.elaboration, type))
+        reading.notImplemented(
+            node,
+            "an assignment to a value with a field that is `const`",
+        );
+    return true;
+}
+
+
+// Whether an assignment to the expression can be one that calls a function or
+// that changes more than one element.
+private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
+    return item.kind == Node.Kind.dot || item.kind == Node.Kind.slice
+        || item.kind == Node.Kind.name || item.kind == Node.Kind.slot;
+}
+
+
+// As `targetOf`, for an operator on integers and pointers.
+private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
+    const target = targetOf(reading, node);
+    if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
+        reading.notImplemented(
+            node,
+            "an assignment with an operator to a value that is no integer",
+        );
+    // D permits one only through an atomic operation.
+    if (target.type.qualifiers & Qualifiers.shared_)
+        return reading.invalid;
+    return target;
+}
+
+
+// Changes the pointer `target` with the operator at `node` and `index`.
+private Value movedTarget(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value target,
+    in Value index,
+) {
     if (reading.isInvalid)
         return Value.init;
-    const target = reading.locals[variable];
-    const value = converted(reading, parts.value, target.type);
-    if (reading.isInvalid)
-        return Value.init;
-    reading.store(value, target.offset);
+    const operator = reading.node(node).operator;
+    if (operator != Operator.add && operator != Operator.subtract)
+        return reading.invalid;
+    const value = moved(reading, node, operator, target, index);
+    reading.store(value, target.place);
     reading.addEffect;
-    // `auto`: it gets what D knows of the assignment.
-    auto result = variableValue(reading, variable);
+    return target;
+}
+
+
+// The place of a variable or of an element for an instruction that writes it.
+private CodeWriter.Destination destinationOf(in Value target)
+    @safe @nogc nothrow pure
+{
+    return placeAt(target.place);
+}
+
+
+package Value assignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    const parts = reading.parts!AssignParts(node);
+    // `auto`: it gets the target.
+    auto timed = startTarget!targetOf(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    const value = timed.finish(
+        reading,
+        valueFor(reading, parts.value, timed.target.type, IsInitial.no),
+    );
+    if (reading.isInvalid)
+        return Value.init;
+    const target = timed.target;
+    reading.store(value, target.place);
+    reading.addEffect;
+    timed.runAgain(reading, kept);
+    // Not `auto`, which is `const` here: it gets what D knows of the
+    // assignment.
+    Value result = target;
     result.range = value.range;
     result.assignment = Assignment.itself;
     return result;
 }
 
 
-package Value compoundAssignment(Lookup)(
-    ref Reading!Lookup reading,
+// The target of an assignment, whose place compiled code finds before or after
+// it makes the new value.
+package struct TimedTarget {
+    package Value target;
+    private Code _code;
+    // Whether the code has to run after the one of the value.
+    private bool _isLate;
+
+    // Gives `value`, the new value, whose code is there, for a store in the
+    // target.
+    package Value finish(Reading)(ref Reading reading, in Value value) {
+        if (!_isLate || reading.isInvalid)
+            return value;
+        const settled = reading.settled(value);
+        const boundary = reading.exchange(_code.first, _code.end);
+        _code.place = CodeWriter.Part(boundary, reading.position);
+        return settled;
+    }
+
+    // The value of the assignment is what is in the target after the store.
+    // dmd finds the target again for it, when that has no effect
+    // (`visitAssign`, `toElemBinAssign`): the store can change where it is.
+    private void runAgain(Reading)(ref Reading reading, in Kept kept) {
+        if (kept == Kept.newValue && !_code.runsOnce)
+            reading.repeat(_code);
+    }
+}
+
+
+// Reads the target of the assignment at `node` with `read`, before the new
+// value.
+package TimedTarget startTarget(alias read, Reading)(
+    ref Reading reading,
     in NodeIndex node,
+) {
+    import snakebite.frontends.rules.order: isOrderSeen, placedBefore;
+
+    const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
+    const target = reading.settled(read(reading, parts.target));
+    if (reading.isInvalid)
+        return TimedTarget.init;
+    const code = reading.codeSince(start);
+    const isSeen = isOrderSeen(reading, parts.target, parts.value);
+    return isSeen && code.runsOnce
+        ? TimedTarget(placedBefore(reading, target, parts.value), code)
+        : TimedTarget(target, code, isSeen);
+}
+
+
+package Value compoundAssignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
 ) {
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const variable = targetOf(reading, parts.target);
+    // `auto`: it gets the target.
+    auto timed = startTarget!numberTargetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
-    const target = reading.locals[variable];
-    if (target.type == BasicType.bool_ && !operator.isBitwise)
+    if (!timed.target.isInteger) {
+        const index = timed.finish(reading, lastOperand(reading, parts.value));
+        const target = movedTarget(reading, node, timed.target, index);
+        timed.runAgain(reading, kept);
+        return target;
+    }
+    const type = timed.target.type;
+    if (type.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
     // The right operand comes first: its effects can change the target.
-    const value = target.type == BasicType.bool_
-        ? reading.settled(converted(reading, parts.value, target.type))
+    const operand = type.basic == BasicType.bool_
+        ? reading.settled(converted(reading, parts.value, type))
         : lastOperand(reading, parts.value);
+    const value = timed.finish(reading, operand);
     if (reading.isInvalid)
         return Value.init;
+    const target = timed.target;
 
-    const operationType = commonType(target.type, value.type);
+    const operationType = commonType(target.basic, value.basic);
     // The operation can write the target only when it has the same size.
-    const isSameSize =
-        operationType.factsOf.size == target.type.factsOf.size;
-    const destination = isSameSize ? placeAt(target.offset) : unplaced;
+    const isSameSize = operationType.factsOf.size == target.basic.factsOf.size;
+    const destination = isSameSize ? destinationOf(target) : unplaced;
     if (operator.isShift) {
         if (!isCount(value, operationType))
             reading.unfoldable(operationType);
@@ -131,52 +285,50 @@ package Value compoundAssignment(Lookup)(
         writeCompoundShift(
             reading,
             operator,
-            variable,
+            target,
             value,
             operationType,
             destination,
         );
     } else {
         Operands operands;
-        operands.left = reading.settled(
-            castTo(reading, variableValue(reading, variable), operationType),
-        );
-        operands.right =
-            reading.settled(castTo(reading, value, operationType));
+        operands.left = reading.settled(castTo(reading, target, operationType));
+        operands.right = reading.settled(castTo(reading, value, operationType));
         writeArithmetic(reading, operator, operands, destination);
     }
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
     reading.addEffect;
-    return variableValue(reading, variable);
+    timed.runAgain(reading, kept);
+    return target;
 }
 
 
-// Writes the low bytes of the result of the last instruction, which has the
-// type `type`, to the variable `target`.
-private void writeNarrowed(Lookup)(
-    ref Reading!Lookup reading,
+// Writes the result of the last instruction, which has the type `type`, to the
+// variable `target` with a conversion to the type of `target`.
+private void writeNarrowed(Reading)(
+    ref Reading reading,
     in BasicType type,
-    in Local target,
+    in Value target,
 ) {
     import snakebite.native.value: CastKind;
 
-    const wide = reading.settled(Value.ofResult(type, Range.of(type)));
+    const wide = reading.settled(reading.lastResult(type, Range.of(type)));
     reading.convert(
         CastKind.narrow,
-        target.offset,
+        target.place,
         wide.place,
-        target.type.factsOf.size,
+        target.basic.factsOf.size,
         type.factsOf.size,
     );
 }
 
 
-// Writes a shift of `variable` by `count`, at the size of `type`.
-private void writeCompoundShift(Lookup)(
-    ref Reading!Lookup reading,
+// Writes a shift of `target` by `count`, at the size of `type`.
+private void writeCompoundShift(Reading)(
+    ref Reading reading,
     in Operator operator,
-    in LocalIndex variable,
+    in Value target,
     in Value count,
     in BasicType type,
     in CodeWriter.Destination destination,
@@ -185,54 +337,64 @@ private void writeCompoundShift(Lookup)(
     import snakebite.language.operators.integral: ShiftPlan;
     import snakebite.native.value: CastKind;
 
-    const target = variableValue(reading, variable);
-    const facts = target.type.factsOf;
+    const facts = target.basic.factsOf;
     const width = type.factsOf.size;
     const plan = ShiftPlan.compound(shiftOf(operator), facts, facts, width);
     Operands operands;
     operands.right = reading.settled(countAs(reading, count, type));
     if (facts.size == width)
-        operands.left = Value.ofVariable(variable, target.place, type);
+        operands.left = Value.ofStorage(target.place, Type(type));
     else {
         // The plan says how the target widens, and not its type.
         const kind =
             plan.signExtend ? CastKind.widenSigned : CastKind.widenUnsigned;
         reading.convert(kind, unplaced, target.place, width, facts.size);
-        operands.left =
-            reading.settled(Value.ofResult(type, Range.of(type)));
+        const wide = reading.lastResult(type, Range.of(type));
+        operands.left = reading.settled(wide);
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
 }
 
 
-// Which value `++` or `--` gives.
+// Which value an assignment, `++` or `--` gives.
 package enum Kept {
     newValue,
     oldValue,
+    // The program does not use the value.
+    none,
 }
 
 
-package Value step(Lookup)(
-    ref Reading!Lookup reading,
+package Value step(Reading)(
+    ref Reading reading,
     in NodeIndex node,
     in Kept kept,
 ) {
-    const variable = targetOf(reading, reading.firstChild(node));
+    const start = reading.mark;
+    const target =
+        reading.settled(numberTargetOf(reading, reading.firstChild(node)));
     if (reading.isInvalid)
         return Value.init;
-    const target = reading.locals[variable];
-    if (target.type == BasicType.bool_)
+    if (target.basic == BasicType.bool_)
         return reading.invalid;
+    // `auto`: finding it again changes its code.
+    auto timed = TimedTarget(target, reading.codeSince(start));
 
-    const value = variableValue(reading, variable);
-    const result = kept == Kept.oldValue ? reading.owned(value) : value;
-    const one = Value.ofConstant(/*constant*/ 1, target.type);
+    const result = kept == Kept.oldValue ? reading.owned(target) : target;
+    if (!target.isInteger) {
+        const step = Value.ofConstant(/*constant*/ 1, BasicType.long_);
+        movedTarget(reading, node, target, step);
+        timed.runAgain(reading, kept);
+        return result;
+    }
+    const one = Value.ofConstant(/*constant*/ 1, target.basic);
     writeArithmetic(
         reading,
         reading.node(node).operator,
-        Operands(value, one),
-        placeAt(target.offset),
+        Operands(target, one),
+        destinationOf(target),
     );
     reading.addEffect;
+    timed.runAgain(reading, kept);
     return result;
 }

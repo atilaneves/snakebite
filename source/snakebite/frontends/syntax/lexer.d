@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.source: Source;
+import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Token;
 
 
@@ -37,6 +38,11 @@ package struct Lexer {
     private void skipScriptLine() @safe @nogc nothrow pure {
         if (_text[0] == '#' && at(1) == '!')
             skipLine;
+    }
+
+    // The byte after the last token, or after the last block that was skipped.
+    package uint position() const @safe @nogc nothrow pure {
+        return _position;
     }
 
     package void moveTo(in uint position) @safe @nogc nothrow pure {
@@ -80,15 +86,22 @@ package struct Lexer {
     // before `start`. False if the text has no such `}`.
     package bool skipBlock(in uint start) @safe @nogc nothrow pure {
         _position = start;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (true) {
-            const c = _text[_position];
+            // Most of the bytes mean nothing here, so they have a loop of their
+            // own, with no jump for the class.
+            // `auto`: it goes over the bytes.
+            auto position = _position;
+            while (classes[_text[position]] <= lastPlain)
+                ++position;
+            _position = position;
+            const c = _text[position];
             final switch (classes[c]) with (Class) {
                 case space:
                 case letter:
                 case digit:
                 case other:
-                    ++_position;
                     continue;
                 case end:
                     return false;
@@ -110,6 +123,32 @@ package struct Lexer {
         }
     }
 
+    // Moves from the byte after a token that opens a group to the byte after
+    // the token that closes it. False if the text has no such token.
+    package bool skipGroup() @safe nothrow pure {
+        // `auto`: each start and each end of a group changes it.
+        auto depth = size_t(1);
+        while (depth != 0) {
+            const token = next;
+            with (Token.Kind) switch (token.kind) {
+                case parenOpen, bracketOpen:
+                    ++depth;
+                    break;
+                case parenClose, bracketClose:
+                    --depth;
+                    break;
+                case braceOpen:
+                    if (!skipBlock(token.end))
+                        return false;
+                    break;
+                case end, malformed, braceClose:
+                    return false;
+                default:
+            }
+        }
+        return true;
+    }
+
     private Token malformedToken(in uint start) const @safe @nogc nothrow pure {
         return Token(Token.Kind.malformed, start, _position);
     }
@@ -119,7 +158,8 @@ package struct Lexer {
 
         const start = _position;
         Identifiers.Hash hash;
-        bool isAscii = true;
+        // `auto`: a byte can change it.
+        auto isAscii = true;
         do {
             const c = _text[_position++];
             isAscii = isAscii && isASCII(c);
@@ -142,7 +182,7 @@ package struct Lexer {
         if (spelling == "q" && next == '{') {
             if (!skipBlock(_position + 1))
                 return malformedToken(start);
-            return Token(Token.Kind.string_, start, _position);
+            return stringToken(start);
         }
         // `__EOF__` ends the text.
         if (spelling == "__EOF__")
@@ -163,9 +203,67 @@ package struct Lexer {
         const kind = _text[_position] == '\''
             ? Token.Kind.character
             : Token.Kind.string_;
-        if (!skipQuoted)
+        const quote = _position;
+        if (!skipQuoted || !isWellFormed(start, quote))
             return malformedToken(start);
-        return Token(kind, start, _position);
+        return kind == Token.Kind.string_
+            ? stringToken(start)
+            : Token(kind, start, _position);
+    }
+
+    // The token of the string literal up to the position. A letter after the
+    // last quote gives the size of its characters.
+    private Token stringToken(in uint start) @safe @nogc nothrow pure {
+        const c = _text[_position];
+        if (c == 'c' || c == 'w' || c == 'd')
+            ++_position;
+        return Token(Token.Kind.string_, start, _position);
+    }
+
+    // Whether D permits the characters of the literal up to the position, which
+    // starts at the byte `start` and has its first quote at the byte `quote`.
+    private bool isWellFormed(in uint start, in uint quote)
+        @safe @nogc nothrow pure
+    {
+        import snakebite.frontends.syntax.textliterals:
+            characterOf, takeEscape;
+
+        // `auto`: each step takes a part.
+        auto rest = _text[quote + 1 .. _position - 1];
+        if (_text[quote] == '`')
+            return true;
+        if (start != quote)
+            return _text[start] != 'x' || areHexadecimalPairs(rest);
+        if (_text[quote] == '\'')
+            return permits(characterOf(_text[quote .. _position]).finding);
+        while (rest.length != 0)
+            if (rest[0] != '\\')
+                rest = rest[1 .. $];
+            else if (!permits(takeEscape(rest).finding))
+                return false;
+        return true;
+    }
+
+    // Whether `finding` permits a literal, whose cause of `missing` is a named
+    // character.
+    private bool permits(in Finding finding) @safe @nogc nothrow pure {
+        if (finding == Finding.missing)
+            _missing = "a named character";
+        return finding == Finding.valid;
+    }
+
+    private static bool areHexadecimalPairs(in char[] digits)
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: all, count;
+        import std.ascii: isWhite;
+        import std.utf: byCodeUnit;
+
+        enum numDigitsOfByte = 2;
+
+        const numDigits = digits.byCodeUnit.count!(c => !c.isWhite);
+        return numDigits % numDigitsOfByte == 0 && digits.byCodeUnit
+            .all!(c => c.isWhite || digitOf(c) < Base.hexadecimal);
     }
 
     // Moves after the literal that starts with the quote at the position. A
@@ -173,8 +271,7 @@ package struct Lexer {
     // literal has no end.
     private bool skipQuoted() @safe @nogc nothrow pure {
         const quote = _text[_position];
-        const prefix =
-            quote == '\'' ? Source.end : prefixBefore(_position);
+        const prefix = quote == '\'' ? Source.end : prefixBefore(_position);
         ++_position;
         if (prefix == 'i') {
             _missing = interpolatedString;
@@ -295,14 +392,14 @@ package struct Lexer {
         enum markLength = 2;
 
         _position += markLength;
-        size_t depth = 1;
+        // `auto`: each start and each end of a block or comment changes it.
+        auto depth = size_t(1);
         while (!isAtEnd) {
             if (_text[_position] == kind && at(1) == '/') {
                 _position += markLength;
                 if (--depth == 0)
                     return true;
-            } else if (kind == '+' && _text[_position] == '/'
-                    && at(1) == '+') {
+            } else if (kind == '+' && _text[_position] == '/' && at(1) == '+') {
                 _position += markLength;
                 ++depth;
             } else
@@ -322,7 +419,8 @@ package struct Lexer {
         ulong value;
         bool isWrong;
         // The `0` that starts an octal literal is a digit of it.
-        bool hasDigits = base == Base.octal;
+        // `auto`: a digit changes it.
+        auto hasDigits = base == Base.octal;
         while (true) {
             const c = _text[_position];
             if (c == '_') {
@@ -339,7 +437,7 @@ package struct Lexer {
             ++_position;
         }
         if (isFloating(base))
-            return floatingLiteral(start);
+            return floatingLiteral(start, base);
 
         bool isUnsigned, isLong;
         while (true) {
@@ -396,8 +494,10 @@ package struct Lexer {
         const c = _text[_position];
         if (c == '.')
             // `1..2` is a range and `1.max` is a property.
-            return base != Base.binary && at(1) != '.'
-                && classes[at(1)] != Class.letter;
+            return base == Base.hexadecimal
+                ? digitOf(at(1)) < base
+                : base != Base.binary && at(1) != '.'
+                    && classes[at(1)] != Class.letter;
         if (c == 'p' || c == 'P')
             return base == Base.hexadecimal;
         if (c == 'L')
@@ -406,20 +506,90 @@ package struct Lexer {
             && (c == 'e' || c == 'E' || c == 'f' || c == 'F'));
     }
 
-    // A floating literal, whose value nothing reads yet.
-    private Token floatingLiteral(in uint start) @safe @nogc nothrow pure {
-        while (true) {
-            const c = _text[_position];
-            const isExponent = c == 'e' || c == 'E' || c == 'p' || c == 'P';
-            const isPart = c == '.' || classes[c] == Class.letter
-                || classes[c] == Class.digit;
-            if (!isPart)
-                break;
+    // A floating literal, whose value nothing reads yet. The position is after
+    // the digits before its `.` or its exponent, or after the `.` that starts
+    // it.
+    private Token floatingLiteral(in uint start, in Base base)
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.comparison: max;
+
+        const isHexadecimal = base == Base.hexadecimal;
+        // `08.5` is no octal literal.
+        const digitBase = max(base, Base.decimal);
+        if (_text[_position] == '.')
             ++_position;
-            if (isExponent && (at(0) == '+' || at(0) == '-'))
+        skipDigits(digitBase);
+        const numCharacters = _position - start;
+
+        const c = _text[_position];
+        const hasExponent = isHexadecimal
+            ? c == 'p' || c == 'P'
+            : c == 'e' || c == 'E';
+        // `auto`: the exponent changes both.
+        auto isWrong = base == Base.binary || (isHexadecimal && !hasExponent);
+        auto exponent = uint(0);
+        if (hasExponent) {
+            ++_position;
+            if (at(0) == '+' || at(0) == '-')
                 ++_position;
+            isWrong = isWrong || !skipExponent(exponent);
+        }
+
+        const suffix = _text[_position];
+        const isFloat = suffix == 'f' || suffix == 'F';
+        if (isFloat || suffix == 'L' || suffix == 'l')
+            ++_position;
+        isWrong = isWrong || suffix == 'l' || _text[_position] == 'I';
+        if (_text[_position] == 'i')
+            ++_position;
+        if (isWrong)
+            return malformedToken(start);
+        if (numCharacters + exponent > maxExponent(isHexadecimal, isFloat)) {
+            _missing = "a floating literal that can be too large or too small";
+            return malformedToken(start);
         }
         return Token(Token.Kind.floating, start, _position);
+    }
+
+    private void skipDigits(in uint base) @safe @nogc nothrow pure {
+        while (_text[_position] == '_' || digitOf(_text[_position]) < base)
+            ++_position;
+    }
+
+    // Moves after the digits of an exponent, whose value goes to `exponent`.
+    // False when there is no digit.
+    private bool skipExponent(out uint exponent) @safe @nogc nothrow pure {
+        import std.algorithm.comparison: min;
+
+        // More than the exponent of each floating type.
+        enum uint limit = 100_000;
+
+        bool hasDigits;
+        while (true) {
+            const c = _text[_position];
+            const digit = digitOf(c);
+            if (c != '_' && digit >= Base.decimal)
+                return hasDigits;
+            if (c != '_') {
+                exponent = min(limit, exponent * Base.decimal + digit);
+                hasDigits = true;
+            }
+            ++_position;
+        }
+    }
+
+    // When the length of the digits of a literal and its exponent are together
+    // not more than this, the type of the literal has a normal value for it.
+    private static uint maxExponent(in bool isHexadecimal, in bool isFloat)
+        @safe @nogc nothrow pure
+    {
+        // A hexadecimal digit has four bits, and the exponent is one of two.
+        enum bitsOfDigit = 4;
+
+        if (isHexadecimal)
+            return (isFloat ? float.max_exp : double.max_exp) / bitsOfDigit;
+        return isFloat ? float.max_10_exp - 1 : double.max_10_exp - 1;
     }
 
     // The token of a character that is no letter and no digit, and of the
@@ -455,7 +625,7 @@ package struct Lexer {
                     return malformedToken(start);
                 case '.':
                     if (classes[at(0)] == Class.digit)
-                        return floatingLiteral(start);
+                        return floatingLiteral(start, Base.decimal);
                     if (at(0) != '.')
                         return token(dot);
                     return at(1) == '.' ? token(ellipsis, 2) : token(range, 1);
@@ -514,7 +684,7 @@ package struct Lexer {
 
 
 // What a character is for the lexer. `next` and `skipBlock` read the table one
-// time for each character.
+// time for each character. The order matters: see `lastPlain`.
 private enum Class : ubyte {
     // A character that starts no token but itself, or is of no token.
     other,
@@ -527,6 +697,11 @@ private enum Class : ubyte {
     brace,
     end,
 }
+
+
+// The last class of a character that does not matter in a block that nothing
+// reads.
+private enum lastPlain = Class.digit;
 
 
 private immutable Class[256] classes = () {
@@ -582,9 +757,7 @@ private uint digitOf(in char c) @safe @nogc nothrow pure {
     // The bit that makes a letter lower case.
     enum lowerCaseBit = 0x20;
     const lower = c | lowerCaseBit;
-    return lower >= 'a' && lower <= 'f'
-        ? lower - 'a' + Base.decimal
-        : uint.max;
+    return lower >= 'a' && lower <= 'f' ? lower - 'a' + Base.decimal : uint.max;
 }
 
 

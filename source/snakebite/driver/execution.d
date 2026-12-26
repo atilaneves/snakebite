@@ -343,35 +343,40 @@ public struct FusedPreparation {
 
 
 // A program whose imported modules have no error that dmd finds
-// (`SavedCheck`): the constructor throws such an error. The fused frontend
-// compiles only such a program, so an error in an imported module comes before
-// each message about what the fused frontend does not have.
+// (`SavedCheck`): the constructor throws such an error, or the compile does
+// when it finds a module that the check did not see. So the error comes before
+// each message about what the fused frontend does not have in that module.
 public struct CheckedProgram {
     import core.time: Duration;
     import snakebite.backends.bytecode.jitsetting: JitSetting;
     import snakebite.project.dub: SourceSet;
+    import snakebite.project.savedcheck: SavedCheck;
     import std.datetime.stopwatch: StopWatch;
 
     private string _directory;
     private SourceSet _sources;
     private const(string)[] _hostImportPaths;
+    private SavedCheck _check;
     // Runs since the start of the check.
     private StopWatch _stopWatch;
 
     public this(in string directory, SourceSet sources) {
         import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
-        import snakebite.project.savedcheck: SavedCheck;
         import std.datetime.stopwatch: AutoStart;
 
         _stopWatch = StopWatch(AutoStart.yes);
         _directory = directory;
         _sources = sources;
         _hostImportPaths = hostCompiler.hostImportPaths;
+        _check = SavedCheck(directory, sources, _hostImportPaths);
+        _check.ensure(&runDmd);
+    }
+
+    // Throws the errors that dmd finds in the program.
+    private void runDmd() {
         // As the dmd frontend loads the program (`prepareSources`).
         const nativeDependencies = true;
-        SavedCheck(directory, sources, _hostImportPaths).ensure({
-            loadedProject(directory, sources, nativeDependencies);
-        });
+        loadedProject(_directory, _sources, nativeDependencies);
     }
 
     // Compiles the program with the fused frontend. It must be a bare
@@ -381,16 +386,13 @@ public struct CheckedProgram {
         in Duration discovery,
         in JitSetting jit,
     ) {
-        import snakebite.failure.report: SnakebiteException;
         import snakebite.frontend.compiler: compilerPath;
+        import snakebite.frontend.hostcompiler: hostCompiler;
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
         import snakebite.frontends.syntax.source: notImplemented;
         import snakebite.project.loading: isDubProject, Project;
-        import std.algorithm.iteration: map;
-        import std.algorithm.searching: find;
-        import std.file: exists;
-        import std.path: buildPath;
+        import core.memory: GC;
 
         if (isDubProject(_directory))
             notImplemented("a dub project", _directory);
@@ -400,22 +402,22 @@ public struct CheckedProgram {
                 _directory,
             );
 
+        // The compile keeps almost all that it allocates until its end, so a
+        // collection would cost time and give almost no memory back. The
+        // program runs with the GC on.
+        GC.disable;
+        scope(exit) GC.enable;
         const fileName = _sources.files[0];
-        // `auto`: a range changes when it is read.
-        auto objectFiles = _hostImportPaths
-            .map!(path => path.buildPath("object.d"))
-            .find!exists;
-        if (objectFiles.empty)
-            throw new SnakebiteException(
-                "the import paths have no `object.d`",
-            );
         // `auto`: the compile and the run change the program.
         auto made = newProgram(/*image*/ null, jit);
         scope(failure) made.runner.end;
+        // The unit tests of the program are on, as with the dmd frontend.
         const validity = compile(
             fileName,
             compilerPath(fileName, _directory),
-            objectFiles.front,
+            _hostImportPaths,
+            hostCompiler.versionIdentifiers ~ "unittest",
+            moduleFileName => _check.ensureModule(moduleFileName, &runDmd),
             *made.program,
             *made.runner,
         );

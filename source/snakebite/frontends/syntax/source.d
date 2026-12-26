@@ -10,10 +10,10 @@ package(snakebite) struct Source {
     package(snakebite.frontends) enum char end = '\0';
 
     package(snakebite) string fileName;
-    private const(char)[] _text;
+    private string _text;
 
     // `text` ends with the character `end`.
-    package(snakebite) this(string fileName, const(char)[] text)
+    package(snakebite) this(string fileName, string text)
         @safe @nogc nothrow pure
     in (text.length != 0 && text[$ - 1] == end)
     {
@@ -21,7 +21,7 @@ package(snakebite) struct Source {
         _text = text;
     }
 
-    package(snakebite) const(char)[] text() const
+    package(snakebite) string text() const
         @safe @nogc nothrow pure
     {
         return _text;
@@ -67,6 +67,7 @@ package(snakebite) struct SourceFile {
     package(snakebite) string missing;
 
     package(snakebite) static SourceFile read(in string fileName) {
+        import std.exception: assumeUnique;
         import std.stdio: File;
 
         // `auto`: a read changes it.
@@ -78,7 +79,7 @@ package(snakebite) struct SourceFile {
         auto text = new char[cast(size_t) file.size + 1];
         const read = file.rawRead(text[0 .. $ - 1]);
         text[read.length .. $] = Source.end;
-        return decoded(fileName, text);
+        return decoded(fileName, text.assumeUnique);
     }
 
     // As if the file `fileName` had the text `text`.
@@ -86,16 +87,13 @@ package(snakebite) struct SourceFile {
         in string fileName,
         in char[] text,
     ) {
-        return decoded(fileName, text ~ Source.end);
+        return decoded(fileName, text.idup ~ Source.end);
     }
 
     // `text` ends with `Source.end`. It is decoded as dmd does it
     // (`processSource` in `dmd.dmodule`). dmd finds UTF-16 and UTF-32 by
     // their byte order mark, or by a zero in the first two bytes.
-    private static SourceFile decoded(
-        in string fileName,
-        const(char)[] text,
-    ) {
+    private static SourceFile decoded(in string fileName, in string text) {
         import std.algorithm.comparison: among;
         import std.algorithm.searching: canFind, skipOver;
         import std.string: representation;
@@ -116,7 +114,7 @@ package(snakebite) struct SourceFile {
         }
         auto bytes = text.representation; // `auto`: `skipOver` changes it
         bytes.skipOver(utf8Mark);
-        return SourceFile(Source(fileName, cast(const(char)[]) bytes));
+        return SourceFile(Source(fileName, cast(string) bytes));
     }
 }
 

@@ -1,0 +1,301 @@
+module snakebite.frontends.rules.typeconversions;
+
+
+private:
+
+
+import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+
+
+// How well a type or an argument goes where another one is asked for, from
+// the worst to the best.
+package enum Match : ubyte {
+    none,
+    // An implicit conversion.
+    converts,
+    // The same type but for its qualifiers.
+    qualifies,
+    exact,
+}
+
+
+// How well D converts a value of the type `from` to `to` with no cast, when
+// nothing is known of the value.
+package Match conversionOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
+) {
+    if (from == to)
+        return Match.exact;
+    final switch (elaboration.kindOf(from)) with (TypeTable.Kind) {
+        case basic:
+            return ofBasic(elaboration, from, to);
+        case enum_: {
+            if (from.unqualified == to.unqualified)
+                return Match.qualifies;
+            const base = elaboration.nextOf(from);
+            return conversionOf(elaboration, base, to) == Match.none
+                ? Match.none
+                : Match.converts;
+        }
+        case pointer, dynamicArray:
+            return ofSlice(elaboration, from, to);
+        case staticArray:
+            return ofStaticArray(elaboration, from, to);
+        case associativeArray:
+            return ofAssociativeArray(elaboration, from, to);
+        case struct_, union_:
+            return ofAggregate(elaboration, from, to);
+        case functionLiteral, placeholder:
+            return from.unqualified == to.unqualified
+                ? Match.qualifies
+                : Match.none;
+    }
+}
+
+
+private Match ofBasic(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    import snakebite.frontends.rules.types: factsOf;
+
+    if (from.basic == BasicType.noreturn_)
+        return to.isAny(BasicType.noreturn_) ? Match.qualifies : Match.converts;
+    if (from.basic == BasicType.null_)
+        return ofNull(types, to);
+    if (from.unqualified == to.unqualified) {
+        const isSharedChanged =
+            (from.qualifiers ^ to.qualifiers) & Qualifiers.shared_;
+        return isSharedChanged && !canQualify(from.qualifiers, to.qualifiers)
+            ? Match.converts
+            : Match.qualifies;
+    }
+    if (!to.isBasic || !from.basic.isArithmetic || !to.basic.isArithmetic
+            || to.basic == BasicType.bool_)
+        return Match.none;
+    if (to.basic.isFloating)
+        return Match.converts;
+    if (from.basic.isFloating)
+        return Match.none;
+    const fits = from.basic.factsOf.size <= to.basic.factsOf.size;
+    return fits ? Match.converts : Match.none;
+}
+
+
+private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
+    final switch (types.kindOf(to)) with (TypeTable.Kind) {
+        case pointer, dynamicArray, associativeArray:
+            return Match.qualifies;
+        case enum_:
+            return ofNull(types, types.nextOf(to));
+        case basic:
+            return to.isAny(BasicType.null_) ? Match.qualifies : Match.none;
+        case staticArray, struct_, union_, functionLiteral, placeholder:
+            return Match.none;
+    }
+}
+
+
+// `type` with no qualifier in any part of it.
+package Type withNoQualifiers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    enum all = cast(Qualifiers) (Qualifiers.const_ | Qualifiers.immutable_
+        | Qualifiers.shared_ | Qualifiers.inout_);
+    return elaboration.without(type, all);
+}
+
+
+package bool isFloating(in BasicType type) @safe @nogc nothrow pure {
+    return type >= BasicType.float_ && type <= BasicType.real_;
+}
+
+
+// Whether the type is `bool`, or the one of a character or a number.
+package bool isArithmetic(in BasicType type) @safe @nogc nothrow pure {
+    return type >= BasicType.bool_ && type <= BasicType.real_;
+}
+
+
+// The conversion of a pointer or of a slice.
+private Match ofSlice(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    import std.algorithm.comparison: min;
+
+    if (types.kindOf(from) != types.kindOf(to))
+        return Match.none;
+    const next = types.nextOf(from);
+    const target = types.nextOf(to);
+    // dmd looks at the qualifiers behind a pointer only for `void*`: a pointer
+    // to an associative array can lose them.
+    const isCompared = target.isAny(BasicType.void_)
+        || types.kindOf(from) == TypeTable.Kind.dynamicArray;
+    if (isCompared && !canQualify(next.qualifiers, target.qualifiers))
+        return Match.none;
+    if (target.isAny(BasicType.void_))
+        return next.isAny(BasicType.void_) ? Match.qualifies : Match.converts;
+    const match = constantConversion(types, next, target);
+    return min(match, Match.qualifies);
+}
+
+
+private Match ofAssociativeArray(
+    ref TypeTable types,
+    in Type from,
+    in Type to,
+) @safe nothrow pure {
+    if (types.kindOf(to) != TypeTable.Kind.associativeArray)
+        return Match.none;
+    const value = types.nextOf(from);
+    const targetValue = types.nextOf(to);
+    const key = types.keyOf(from);
+    const targetKey = types.keyOf(to);
+    const converts = canQualify(value.qualifiers, targetValue.qualifiers)
+        && canQualify(key.qualifiers, targetKey.qualifiers)
+        && constantConversion(types, value, targetValue) != Match.none
+        && constantConversion(types, key, targetKey) != Match.none
+        && canQualify(from.qualifiers, to.qualifiers);
+    return converts ? Match.qualifies : Match.none;
+}
+
+
+private Match ofStaticArray(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
+) {
+    const next = elaboration.nextOf(from);
+    const kind = elaboration.kindOf(to);
+    if (kind == TypeTable.Kind.staticArray) {
+        if (elaboration.lengthOf(from) != elaboration.lengthOf(to))
+            return Match.none;
+        const target = elaboration.nextOf(to);
+        return conversionOf(elaboration, next, target) >= Match.qualifies
+            ? Match.qualifies
+            : Match.none;
+    }
+    if (kind != TypeTable.Kind.dynamicArray)
+        return Match.none;
+    const target = elaboration.nextOf(to);
+    if (!canQualify(next.qualifiers, target.qualifiers))
+        return Match.none;
+    const converts = target.isAny(BasicType.void_)
+        || constantConversion(elaboration, next, target) != Match.none;
+    return converts ? Match.converts : Match.none;
+}
+
+
+// A struct with other qualifiers is a copy, so each of its fields has to
+// convert.
+private Match ofAggregate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
+) {
+    import snakebite.frontends.rules.aggregates: Aggregate, demandFields;
+    import snakebite.frontends.rules.layouts: measure;
+    import std.algorithm.comparison: min;
+
+    if (from.unqualified != to.unqualified) {
+        // An `alias this` can convert it.
+        demandFields(elaboration, from);
+        return Match.none;
+    }
+    if (canQualify(from.qualifiers, to.qualifiers))
+        return Match.qualifies;
+    const aggregate = demandFields(elaboration, from);
+    if (measure(elaboration, from) == Aggregate.LayoutState.endless)
+        return Match.none;
+    const isUnion = elaboration.kindOf(from) == TypeTable.Kind.union_;
+    // `auto`: each field can make it worse.
+    auto result = Match.qualifies;
+    foreach (index; aggregate.indices) {
+        const field = elaboration.field(index).type;
+        const source = elaboration.qualified(field, from.qualifiers);
+        const target = elaboration.qualified(field, to.qualifiers);
+        result = min(result, conversionOf(elaboration, source, target));
+        // dmd does not look at a field with the offset of the one before it.
+        if (isUnion || result == Match.none)
+            break;
+    }
+    return result;
+}
+
+
+// The conversion of what is behind a pointer: only qualifiers can change, and
+// they can change at one more level only when the level above is `const`.
+private Match constantConversion(
+    ref TypeTable types,
+    in Type from,
+    in Type to,
+) @safe nothrow pure {
+    import std.algorithm.comparison: min;
+
+    if (from == to)
+        return Match.exact;
+    // dmd converts it to each type here too.
+    if (from.isAny(BasicType.noreturn_))
+        return ofBasic(types, from, to);
+    if (types.kindOf(from) != types.kindOf(to))
+        return Match.none;
+    // dmd compares only the values and the keys of an associative array.
+    if (types.kindOf(from) != TypeTable.Kind.associativeArray
+            && !canQualify(from.qualifiers, to.qualifiers))
+        return Match.none;
+    final switch (types.kindOf(from)) with (TypeTable.Kind) {
+        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            return from.unqualified == to.unqualified
+                ? Match.qualifies
+                : Match.none;
+        case associativeArray: {
+            const values = constantConversion(
+                types,
+                types.nextOf(from),
+                types.nextOf(to),
+            );
+            const keys =
+                constantConversion(types, types.keyOf(from), types.keyOf(to));
+            return min(values, keys);
+        }
+        case staticArray:
+            if (types.lengthOf(from) != types.lengthOf(to))
+                return Match.none;
+            goto case;
+        case pointer, dynamicArray: {
+            const next = types.nextOf(from);
+            const target = types.nextOf(to);
+            if (next == target)
+                return Match.qualifies;
+            const canConvert = (to.qualifiers & Qualifiers.const_)
+                && next.isAny(BasicType.noreturn_)
+                    == target.isAny(BasicType.noreturn_);
+            return canConvert
+                ? constantConversion(types, next, target)
+                : Match.none;
+        }
+    }
+}
+
+
+// Whether D converts a pointer to something with the qualifiers `from` to a
+// pointer to something with `to`.
+private bool canQualify(in Qualifiers from, in Qualifiers to)
+    @safe @nogc nothrow pure
+{
+    with (Qualifiers) {
+        if (from == to)
+            return true;
+        if (!(to & const_))
+            return false;
+        // What no code changes can be read as what other threads can change.
+        if (from == immutable_)
+            return true;
+        const loses = from & inout_ ? false : (to & inout_) != 0;
+        return (from & shared_) == (to & shared_) && !loses;
+    }
+}

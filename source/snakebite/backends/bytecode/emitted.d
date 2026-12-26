@@ -74,14 +74,14 @@ package struct EmittedCode {
 
     package CompileBuffer!Instruction instructions;
 
-    package long[] constants;
+    package CompileBuffer!long constants;
 
     // Every word of the instructions and constants that holds an address.
     package Reloc[] relocs;
 
     package CompileBuffer!CallSite callSites;
 
-    package AssertSite[] assertSites;
+    package CompileBuffer!AssertSite assertSites;
 
     package PendingExceptionHandler[] exceptionHandlers;
 
@@ -178,16 +178,40 @@ package struct EmittedCode {
     // Storage like `reserveTemp`, for a value that the VM writes with no
     // instruction naming it. Copy forwarding does not see it.
     package size_t reserveStorage(in TypeFacts facts) {
-        import snakebite.native.value: alignUp;
-
-        const offset = alignUp(frameSize, facts.alignment);
-        frameSize = offset + facts.size;
+        const offset = growFrame(facts);
         if (facts.size != 0)
             allocations ~= InlineBody.FrameRange(offset, facts.size);
+        return offset;
+    }
+
+    // Storage like `reserveStorage`, in code that no pass changes and that no
+    // caller copies: nothing asks where its storage is.
+    package size_t growFrame(in TypeFacts facts) @safe @nogc nothrow pure {
+        const offset = nextStorage(facts);
+        frameSize = offset + facts.size;
         if (facts.alignment > frameAlignment)
             frameAlignment = facts.alignment;
-
         return offset;
+    }
+
+    // Where the next storage of the frame is.
+    package size_t nextStorage(in TypeFacts facts) const
+        @safe @nogc nothrow pure
+    {
+        import snakebite.native.value: alignUp;
+
+        return alignUp(frameSize, facts.alignment);
+    }
+
+    // Takes back the code, and keeps the storage of the arrays for another
+    // function.
+    package void clear() @safe @nogc nothrow pure {
+        foreach (ref field; this.tupleof) {
+            static if (is(typeof(field) == CompileBuffer!Item, Item))
+                field.truncate(0);
+            else
+                field = typeof(field).init;
+        }
     }
 
     package void optimizeStaticLoads() {
@@ -230,7 +254,7 @@ package struct EmittedCode {
     // target, an exception handler entry or a cleanup bound.
     package void assignRegisters() {
         const count = instructions.length;
-        if (count < 2)
+        if (count < 2 || operandTemps.length == 0)
             return;
         // Only operand temporaries are ever looked up, so a value that is
         // not one is not counted. `operandTemps` grows in increasing offset
@@ -924,13 +948,19 @@ package FinishedCode finish(alias makeSelfSite)(
         inlineBody.frameAlignment = code.frameAlignment;
     }
 
+    code.chooseHandlers;
+    return FinishedCode(resultPlace, inlineBody);
+}
+
+// Gives each instruction the handler that does its work, and that of the next
+// one if possible, in the least time. No instruction moves.
+package void chooseHandlers(ref EmittedCode code) {
     code.optimizeStaticLoads;
     code.fuseReturns;
     code.fuseLoadCopies;
     code.assignRegisters;
     // The passes before it compare handlers with the generic ones.
     specialiseHandlers(code.instructions);
-    return FinishedCode(resultPlace, inlineBody);
 }
 
 // Whether a branch instruction targets one past the last instruction.
@@ -975,32 +1005,46 @@ private ReturnPlace redirectReturns(ref EmittedCode code, in FinishPlan plan) {
     foreach (index; 1 .. code.instructions.length) {
         auto instruction = &code.instructions[index];
         auto previous = &code.instructions[index - 1];
-        if (instruction.handler !is &opReturn || targets[index]
-                || instruction.source != previous.destination
-                || (instruction.source & (1UL << 63)) != 0)
-            continue;
-        // A call that hands its own place on writes the result of this
-        // function when it returns.
-        const forwardsCall = (previous.handler is &opCallWindowFrame
-                || previous.handler is &opCallIndirectWindowFrame
-                || previous.handler is &opCall)
-            && code.callSites[previous.source].returnWidth
-                == instruction.width;
-        if (!forwardsCall && !writesWholeWord(*previous, instruction.width)
-                && !copiesValue(*previous, instruction.width))
-            continue;
-        if (slot == size_t.max)
-            slot = code.reserveTemp(pointerFacts);
-        previous.destination = indirectStorage(slot);
-        if (previous.handler is &opCallWindowFrame)
-            previous.handler = &opCallWindowIndirect;
-        else if (previous.handler is &opCallIndirectWindowFrame)
-            previous.handler = &opCallIndirectWindowIndirect;
-        instruction.handler = &opReturnVoid;
+        if (instruction.handler is &opReturn && !targets[index]
+                && code.writesReturnPlace(
+                    *previous, instruction.source, instruction.width, slot))
+            instruction.handler = &opReturnVoid;
     }
     if (slot == size_t.max)
         return place;
     return ReturnPlace(slot, plan.returnFacts.size, plan.returnFacts.alignment);
+}
+
+// Whether `previous`, the instruction before a return of the `width` bytes at
+// `source`, computes that value in one write. If so, it now writes the place of
+// the result, whose address is in the frame at `slot`. The first such return
+// makes that slot, which is `size_t.max` before.
+package bool writesReturnPlace(
+    ref EmittedCode code,
+    ref Instruction previous,
+    in size_t source,
+    in size_t width,
+    ref size_t slot,
+) {
+    if (source != previous.destination || !isFrameOperand(source))
+        return false;
+    // A call that hands its own place on writes the result of this function
+    // when it returns.
+    const forwardsCall = (previous.handler is &opCallWindowFrame
+            || previous.handler is &opCallIndirectWindowFrame
+            || previous.handler is &opCall)
+        && code.callSites[previous.source].returnWidth == width;
+    if (!forwardsCall && !writesWholeWord(previous, width)
+            && !copiesValue(previous, width))
+        return false;
+    if (slot == size_t.max)
+        slot = code.reserveTemp(pointerFacts);
+    previous.destination = indirectStorage(slot);
+    if (previous.handler is &opCallWindowFrame)
+        previous.handler = &opCallWindowIndirect;
+    else if (previous.handler is &opCallIndirectWindowFrame)
+        previous.handler = &opCallIndirectWindowIndirect;
+    return true;
 }
 
 // Whether `instruction` writes the whole of `destination` with a result

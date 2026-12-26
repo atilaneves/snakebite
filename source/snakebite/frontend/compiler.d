@@ -139,6 +139,23 @@ public imported!"snakebite.frontend.loaded".LoadedFiles filesLoadedBy(Load)(
     return compiler.filesLoadedBy(load);
 }
 
+// dmd calls these two around the analysis of each statement. No function
+// literals: dmd takes functions with C++ linkage, and the name of a literal in
+// a template with a delegate has no C++ form.
+private extern(C++) void startLoadedStatement(
+    imported!"dmd.statement".Statement statement,
+    imported!"dmd.dscope".Scope* scope_,
+) {
+    compiler._loading.startStatement(statement, scope_);
+}
+
+private extern(C++) void endLoadedStatement(
+    imported!"dmd.statement".Statement,
+    imported!"dmd.dscope".Scope*,
+) {
+    compiler._loading.endStatement;
+}
+
 // `path` as a Makefile rule names it, escaped as `dmd -makedeps` escapes it.
 public string escapedMakePath(in string path) {
     import core.stdc.stdlib: free;
@@ -905,6 +922,7 @@ final class Compiler {
     }
 
     LoadedFiles filesLoadedBy(Load)(scope Load load) {
+        import dmd.compiler: DmdCompiler = Compiler;
         import dmd.globals: global;
 
         frontendMutex.lock;
@@ -918,6 +936,14 @@ final class Compiler {
         // handler too.
         global.params.v.showGaggedErrors = true;
         scope(exit) global.params.v.showGaggedErrors = false;
+        const analysisStarts = DmdCompiler.onStatementSemanticStart;
+        const analysisEnds = DmdCompiler.onStatementSemanticDone;
+        DmdCompiler.onStatementSemanticStart = &startLoadedStatement;
+        DmdCompiler.onStatementSemanticDone = &endLoadedStatement;
+        scope(exit) {
+            DmdCompiler.onStatementSemanticStart = analysisStarts;
+            DmdCompiler.onStatementSemanticDone = analysisEnds;
+        }
         load();
         return loading.loaded;
     }
@@ -1325,6 +1351,8 @@ private void driveSharedSemantic(
     runDeferredSemantic;
     foreach (m; rootModules) m.semantic2(null);
     runDeferredSemantic2;
+    if (compiler._loading)
+        compiler._loading.startBodies;
     foreach (m; rootModules) m.semantic3(null);
     runDeferredSemantic3;
     if (rootImportPaths.length)

@@ -1,0 +1,203 @@
+module snakebite.frontends.rules.instances;
+
+
+private:
+
+
+import snakebite.frontends.rules.hashindex: HashIndex;
+import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.numbers:
+    MemberSlot, ModuleIndex, Number, TemplateIndex;
+
+
+// The place of a request in `Instances`.
+package alias RequestIndex = Number!"request";
+
+
+// A template with arguments, or one use of a function literal. It has no copy
+// of the nodes of the template: a slot for each name that the template
+// declares says what the name means here.
+package struct Instance {
+    package(snakebite.frontends) ModuleIndex module_;
+    package(snakebite.frontends) TemplateIndex template_;
+    // The instance around it, or none.
+    package InstanceIndex outer;
+    // What the name of the template means in it.
+    package Meaning symbol;
+    // What the instance stands for: `Meaning.inProgress` until it is known.
+    package Meaning result = Meaning.inProgress;
+    // The first of its slots in `Instances`, and how many it has.
+    private uint _firstSlot;
+    private uint _numSlots;
+}
+
+
+// The instances of a compile, and the requests that made them. A request that
+// is the same as one before it finds the instance with one search.
+package struct Instances {
+    @safe nothrow pure:
+
+    // A template and the arguments in the source. More than one request can
+    // be for one instance, because of default arguments and conversions.
+    private static struct Request {
+        private Meaning _symbol;
+        private uint _firstArgument;
+        private uint _numArguments;
+        // None until the template is chosen.
+        private InstanceIndex _instance;
+    }
+
+    private Column!(Instance, InstanceIndex) _items;
+    private Column!Meaning _slots;
+    private Column!(Request, RequestIndex) _requests;
+    // The arguments of the requests.
+    private Column!Meaning _arguments;
+    private HashIndex!RequestIndex _index;
+
+    @disable this(this);
+    // Such an object would have no table.
+    @disable this();
+
+    // `numExpected` is an estimate of the number of instances.
+    package this(in size_t numExpected) {
+        enum slotsPerInstance = 4;
+        enum argumentsPerRequest = 2;
+
+        _items = typeof(_items)(numExpected);
+        _slots = Column!Meaning(slotsPerInstance * numExpected);
+        _requests = typeof(_requests)(numExpected);
+        _arguments = Column!Meaning(argumentsPerRequest * numExpected);
+        _index = HashIndex!RequestIndex(numExpected);
+    }
+
+    package Instance instance(in InstanceIndex index) const @nogc {
+        return _items[index];
+    }
+
+    // The instance that is `depth` instances out of `instance`.
+    package InstanceIndex outerOf(InstanceIndex instance, in uint depth) const
+        @nogc
+    {
+        foreach (_; 0 .. depth)
+            instance = _items[instance].outer;
+        return instance;
+    }
+
+    // Adds `instance` with `numSlots` slots, which have no meaning.
+    package InstanceIndex addInstance(Instance instance, in uint numSlots) {
+        instance._firstSlot = _slots.length;
+        instance._numSlots = numSlots;
+        const index = _items.put(instance);
+        addSlots(numSlots);
+        return index;
+    }
+
+    private void addSlots(in uint numSlots) {
+        foreach (_; 0 .. numSlots)
+            _slots.put(Meaning.unset);
+    }
+
+    // Gives `index` `numSlots` slots, which are not less than it has.
+    package void extend(in InstanceIndex index, in uint numSlots) {
+        // `auto`: it gets the slots.
+        auto instance = &_items[index];
+        const numOld = instance._numSlots;
+        if (numOld == numSlots)
+            return;
+        const first = instance._firstSlot;
+        if (first + numOld != _slots.length) {
+            // Another instance has the storage after the slots.
+            instance._firstSlot = _slots.length;
+            foreach (offset; 0 .. numOld)
+                _slots.put(_slots[first + offset]);
+        }
+        instance._numSlots = numSlots;
+        addSlots(numSlots - numOld);
+    }
+
+    package Meaning meaningOf(in InstanceIndex index, in MemberSlot slot)
+        const @nogc
+    {
+        return _slots[_items[index]._firstSlot + slot.value];
+    }
+
+    package void bind(
+        in InstanceIndex index,
+        in MemberSlot slot,
+        in Meaning meaning,
+    ) @nogc {
+        _slots[_items[index]._firstSlot + slot.value] = meaning;
+    }
+
+    // Says what the instance stands for.
+    package void finish(in InstanceIndex index, in Meaning result) @nogc {
+        _items[index].result = result;
+    }
+
+    package static uint hashOf(in Meaning symbol, in Meaning[] arguments)
+        @nogc
+    {
+        import snakebite.frontends.rules.hashindex: hashOf;
+        import snakebite.frontends.syntax.numbertable: mixed;
+
+        // `auto`: each argument changes it.
+        auto hash = hashOf(symbol);
+        foreach (argument; arguments)
+            hash = mixed(hash, hashOf(argument));
+        return hash;
+    }
+
+    // The request for `symbol` with `arguments`, or none. `hash` is the one
+    // that `hashOf` gives.
+    package RequestIndex find(
+        in uint hash,
+        in Meaning symbol,
+        in Meaning[] arguments,
+    ) const @nogc {
+        return _index.find(
+            hash,
+            (in RequestIndex index) => _requests[index]._symbol == symbol
+                && argumentsOf(index) == arguments,
+        );
+    }
+
+    // Adds a request that `find` does not find.
+    package RequestIndex addRequest(
+        in uint hash,
+        in Meaning symbol,
+        scope const Meaning[] arguments,
+        in InstanceIndex instance = InstanceIndex.init,
+    ) {
+        const first = _arguments.length;
+        foreach (argument; arguments)
+            _arguments.put(argument);
+        const index = _requests.put(
+            Request(symbol, first, cast(uint) arguments.length, instance),
+        );
+        _index.add(hash, index);
+        return index;
+    }
+
+    // Says which instance the request is for.
+    package void answer(in RequestIndex index, in InstanceIndex instance)
+        @nogc
+    {
+        _requests[index]._instance = instance;
+    }
+
+    // The instance that the request is for, or none when the template is not
+    // chosen yet.
+    package InstanceIndex instanceOf(in RequestIndex index) const @nogc {
+        return _requests[index]._instance;
+    }
+
+    // The arguments stay where they are only until a new request comes.
+    package const(Meaning)[] argumentsOf(in RequestIndex index) const @nogc
+        return
+    {
+        const request = _requests[index];
+        return _arguments.items[request._firstArgument
+            .. request._firstArgument + request._numArguments];
+    }
+}

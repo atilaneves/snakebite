@@ -20,15 +20,62 @@ public struct LoadedFiles {
     // The indexes of the root modules that an imported module imports, itself
     // or through other modules.
     public size_t[] reachedRoots;
+    // Places in function bodies of the root modules. An edit of such a body
+    // can change what dmd finds in the imported modules. An edit of another
+    // body changes it only if dmd then loads a module that it did not load,
+    // or loads modules that import each other in another order.
+    public RootPlace[] decidingPlaces;
+    // Whether each function body of the root modules can be such a body.
+    public bool dependsOnAllBodies;
     // Whether dmd gives the same declarations again as long as the files, the
     // places and the reached root files do not change, and gives no output.
     public bool isComplete;
 }
 
 
+// A byte in the text of the root module with the index `root`.
+public struct RootPlace {
+    public size_t root;
+    public uint offset;
+}
+
+
 // Collects `LoadedFiles` while dmd loads a whole program.
+//
+// dmd analyses the declarations of the root modules first, and then the
+// function bodies that the declarations did not need. The first part is the
+// same again when the same text decides it: the declarations, and the bodies
+// that dmd read for them. After it, dmd is done with each module that it
+// loaded, so a body can only decide what a module that dmd loads later finds.
 package struct Loading {
     import core.stdc.stdarg: va_list;
+    import dmd.dscope: Scope;
+    import dmd.func: FuncDeclaration;
+    import dmd.location: Loc;
+    import dmd.statement: Statement;
+    import std.array: Appender;
+
+    // A statement in the analysis of dmd, and the function that has it.
+    private static struct Analysed {
+        private Loc _place;
+        private FuncDeclaration _function;
+    }
+
+    // The modules that dmd loaded for one statement, as indexes in its list
+    // of modules, and the places that made dmd load them.
+    private static struct LateLoad {
+        private size_t _start;
+        private size_t _end;
+        private Loc[] _causes;
+    }
+
+    // The statements that dmd is in, the outer ones first.
+    private Appender!(Analysed[]) _statements;
+    private bool _isInDeclarations = true;
+    // The statements of root modules that dmd read for the declarations.
+    private Appender!(Loc[]) _neededStatements;
+    private size_t _numKnownModules;
+    private LateLoad[] _lateLoads;
 
     private bool _isComplete = true;
     // The modules that dmd did not find, as the names of their files with no
@@ -39,6 +86,108 @@ package struct Loading {
 
     package LoadedFiles loaded() {
         return _loaded;
+    }
+
+    package void startStatement(Statement statement, Scope* scope_) {
+        noteLoads;
+        _statements.put(Analysed(statement.loc, scope_.func));
+        if (_isInDeclarations && scope_._module.isRoot)
+            _neededStatements.put(statement.loc);
+    }
+
+    package void endStatement() {
+        noteLoads;
+        _statements.shrinkTo(_statements[].length - 1);
+    }
+
+    // The declarations are analysed. dmd goes on with the function bodies.
+    package void startBodies() {
+        noteLoads;
+        _isInDeclarations = false;
+    }
+
+    // Notes the modules that dmd loaded since the last call: the statements
+    // did not change since then.
+    private void noteLoads() {
+        const numModules = Module.amodules.length;
+        if (numModules == _numKnownModules)
+            return;
+        if (!_isInDeclarations)
+            _lateLoads ~= LateLoad(_numKnownModules, numModules, causes);
+        _numKnownModules = numModules;
+    }
+
+    // The places of the statements that dmd is in, and of the instances of the
+    // templates that have them: dmd can analyse the body of an instance after
+    // the statement that made the instance.
+    private Loc[] causes() {
+        Loc[] places;
+        foreach (analysed; _statements[]) {
+            places ~= analysed._place;
+            // A statement in a `typeof` is in no function.
+            if (analysed._function is null)
+                continue;
+            // `auto`: the loops go to the outer symbols and instances.
+            auto symbol = analysed._function.parent;
+            for (; symbol; symbol = symbol.parent) {
+                auto instance = symbol.isTemplateInstance;
+                for (; instance; instance = instance.tinst)
+                    places ~= instance.loc;
+            }
+        }
+        return places;
+    }
+
+    // Finds the bodies that decided the declarations of the imported modules.
+    private void findDecidingPlaces(Module[] rootModules) {
+        import dmd.location: SourceLoc;
+        import std.algorithm.searching: any;
+
+        size_t[const(char)[]] roots;
+        foreach (index, module_; rootModules)
+            roots[module_.srcfile.toString] = index;
+        // A place in the text of a string mixin has another file name.
+        bool addPlace(in Loc place) {
+            const root = SourceLoc(place).filename in roots;
+            if (root is null)
+                return false;
+            _loaded.decidingPlaces ~= RootPlace(*root, place.fileOffset);
+            return true;
+        }
+        foreach (place; _neededStatements[])
+            addPlace(place);
+        foreach (load; _lateLoads) {
+            // What a module finds depends on the order only if it imports
+            // itself through other modules, which are late ones too.
+            const first = _lateLoads[0]._start;
+            const hasOrder = Module.amodules[load._start .. load._end]
+                .any!(module_ => importsItself(module_, first));
+            if (!hasOrder)
+                continue;
+            size_t numPlaces;
+            foreach (place; load._causes)
+                numPlaces += addPlace(place);
+            if (numPlaces == 0)
+                _loaded.dependsOnAllBodies = true;
+        }
+    }
+
+    // Whether `module_` imports itself through modules that have at least the
+    // index `first` in the list of dmd.
+    private static bool importsItself(Module module_, in size_t first) {
+        bool[Module] late;
+        foreach (loaded; Module.amodules[first .. Module.amodules.length])
+            late[loaded] = true;
+        bool visitImportsOf(Module importer) {
+            foreach (imported_; importer.aimports) {
+                if (imported_ is module_)
+                    return true;
+                if (late.remove(imported_) && visitImportsOf(imported_))
+                    return true;
+            }
+            return false;
+        }
+        return visitImportsOf(module_);
     }
 
     // A module or a file that dmd does not find in a `__traits(compiles)` or
@@ -101,6 +250,8 @@ package struct Loading {
         import std.array: array;
         import snakebite.frontend.compiler: filesRead;
 
+        noteLoads;
+        findDecidingPlaces(rootModules);
         Search search;
         // The files that dmd found with a search that is repeated here.
         bool[const(char)[]] explained;

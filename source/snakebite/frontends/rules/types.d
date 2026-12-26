@@ -13,21 +13,24 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
     @safe @nogc nothrow pure
 {
     TypeFacts integral(T)() {
-        TypeFacts facts = {
+        return TypeFacts(
             size: T.sizeof,
             alignment: T.alignof,
             isIntegral: true,
             isUnsigned: __traits(isUnsigned, T),
             canHoldAddress: false,
-        };
-        return facts;
+        );
     }
 
-    enum TypeFacts ofVoid = {
-        size: 0,
-        alignment: 1,
-        canHoldAddress: false,
-    };
+    TypeFacts floating(T)() {
+        return TypeFacts(
+            size: T.sizeof,
+            alignment: T.alignof,
+            canHoldAddress: false,
+        );
+    }
+
+    enum ofVoid = TypeFacts(size: 0, alignment: 1, canHoldAddress: false);
 
     final switch (type) with (BasicType) {
         case void_: return ofVoid;
@@ -40,13 +43,25 @@ package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
         case uint_: return integral!uint;
         case long_: return integral!long;
         case ulong_: return integral!ulong;
+        case char_: return integral!char;
+        case wchar_: return integral!wchar;
+        case dchar_: return integral!dchar;
+        case float_: return floating!float;
+        case double_: return floating!double;
+        case real_: return floating!real;
+        // No expression with one of these types has a value in the frame.
+        case null_, noreturn_: return TypeFacts.init;
     }
 }
 
 
 // The type of an operand of `type` after the integer promotions.
 package BasicType promoted(in BasicType type) @safe @nogc nothrow pure {
-    return type < BasicType.int_ ? BasicType.int_ : type;
+    if (type == BasicType.dchar_)
+        return BasicType.uint_;
+    const isNarrow = type < BasicType.int_ || type == BasicType.char_
+        || type == BasicType.wchar_;
+    return isNarrow ? BasicType.int_ : type;
 }
 
 
@@ -62,12 +77,30 @@ package BasicType commonType(in BasicType left, in BasicType right)
 }
 
 
+// The type of a `?:` whose arms have two different types, `first` and
+// `second`.
+package BasicType commonTypeOfArms(in BasicType first, in BasicType second)
+    @safe @nogc nothrow pure
+in (first != second)
+{
+    return first.isCharacter && second.isCharacter
+        ? BasicType.dchar_
+        : commonType(first, second);
+}
+
+
+package bool isCharacter(in BasicType type) @safe @nogc nothrow pure {
+    return type >= BasicType.char_ && type <= BasicType.dchar_;
+}
+
+
 // The bits of `value` as a value of `type`, extended to 64 bits.
 package ulong normalised(in ulong value, in BasicType type)
     @safe @nogc nothrow pure
 {
+    import snakebite.failure.report: internalFailure;
+
     final switch (type) with (BasicType) {
-        case void_: return 0;
         case bool_: return value != 0;
         case byte_: return cast(byte) value;
         case ubyte_: return cast(ubyte) value;
@@ -76,5 +109,10 @@ package ulong normalised(in ulong value, in BasicType type)
         case int_: return cast(int) value;
         case uint_: return cast(uint) value;
         case long_, ulong_: return value;
+        case char_: return cast(char) value;
+        case wchar_: return cast(wchar) value;
+        case dchar_: return cast(dchar) value;
+        case void_, float_, double_, real_, null_, noreturn_:
+            internalFailure("the bits of a value that is not an integer");
     }
 }

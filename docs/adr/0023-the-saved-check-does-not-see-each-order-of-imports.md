@@ -23,42 +23,51 @@ other.
 
 ## Decision
 
-1. The record holds a hash of the text of the root modules outside the function
-   bodies, and of the import declarations in the function bodies. A change of
-   this text makes dmd check the program again.
-2. A function body can decide what is at module level: dmd can run a function
-   to know the text of a mixin, the condition of a `static if` or the range of
-   a `static foreach`. If a root module has one of these at module level, the
-   hash is of the full text of all root modules.
-3. A program for which dmd prints something at compile time, such as the text
+1. dmd analyses the declarations of the root modules first, and the function
+   bodies that the declarations did not need after them. When it checks the
+   program, it notes which function bodies it read for the declarations: those
+   that it ran at compile time, those with an inferred type, and so on. The
+   record holds a hash of the declarations, of the imports in all function
+   bodies, and of the bodies that dmd noted.
+   This is sufficient for the first part. It is a computation with no other
+   input, so with the same text it reads the same bodies and gives the same
+   result. No rule about the text says which bodies count: dmd itself says it.
+2. After the first part, dmd is done with each module that it loaded. A body
+   can then change the result for an imported module only if it makes dmd load
+   a module. If such a module belongs to a group of modules that import each
+   other, the body that made dmd load it is in the hash too.
+3. The record holds the names of the files that dmd read. If the fused
+   frontend finds in its own work that the program needs a module that is not
+   one of them, dmd checks the program again before the fused frontend reads
+   that module.
+4. A program for which dmd prints something at compile time, such as the text
    of a `pragma(msg)`, has no record. dmd runs each time and prints it.
-4. When it is not known if the record would say all that decided the check,
+5. When it is not known if the record would say all that decided the check,
    there is no record.
 
 ## Known differences from dmd
 
-In each of these cases the text that the record holds does not change, so the
-program is not rejected, and dmd rejects it.
+In each of these cases the record still holds, so the fused frontend does not
+reject the program, and dmd does.
 
-The owner accepted this one on 2026-12-24: the record does not hold the order
-of the imports that dmd reaches through function bodies and template
-instances.
-
-- A root module calls a template function with another argument, and the new
-  instance imports the other module of a pair first.
-- The condition of a `static if` in a template calls a function, and the
-  instance imports one or the other module of a pair. An edit of only the body
-  of the function changes which one is first. This is so also when the
-  instance is made at module level.
-
-The owner did not decide on these two:
-
-- A declaration at module level uses a function with an inferred return type.
-  dmd then analyses the body of the function at that point. An edit of the
-  body can make dmd analyse another declaration of the imported modules first,
-  with no import in the body.
-- An edit of a function body or a new template instance makes dmd reach a
-  module that it did not reach at the check, and that module has an error.
+- The owner accepted this one on 2026-12-24: the order of the imports that dmd
+  reaches through function bodies and template instances. What remains of it
+  after points 1 and 2 is this case. At the check, one function body makes dmd
+  load a group of modules that import each other. Then an edit of a body that
+  dmd analyses earlier makes that body load the same group, and from another
+  module of it. For example, the last function of a program uses an instance
+  that imports the first module of a pair. The edit makes the first function
+  use an instance that imports the second module of the pair, and the pair is
+  not valid from that side.
+- The owner did not decide on this one: an edit of a function body makes a new
+  template instance that imports a module with an error, and the program needs
+  no name of that module. dmd loads each module that an instance imports. The
+  fused frontend looks only for the names that it needs, so it does not find
+  that the module is new. Now it stops at an import of a full module in a
+  template of the program, so the program does not run. When it reads such an
+  import, it must do point 3 for the import too.
+- The number of a line in a declaration can decide an import. An edit of a
+  body above the declaration then changes the number, and not the hash.
 
 ## Considered options
 
@@ -68,8 +77,13 @@ The owner did not decide on these two:
 - The first module of each group of modules that import each other, in the
   record. Rejected: the fused frontend then has to compute the order in which
   dmd analyses modules, for a program that it does not analyse in that order.
-- The full text of the root modules for each program. Rejected: each edit of a
-  function body then makes a slow run.
+- The full text of the root modules, for each program or for each one with a
+  mixin, a `static if` or a `static foreach` at module level. Rejected: each
+  edit of a function body then makes a slow run. Cerealed has such
+  declarations in its tests.
+- The bodies that the text of the declarations can reach by name. Rejected: a
+  template of a library can find a function of the program by reflection, with
+  no name in the text of the program.
 - The output of dmd in the record. Rejected: the output of the root modules
   can come from a function body, which the record does not hold.
 - dmd on each run. Rejected: the time of dmd is the time that the fused
@@ -77,11 +91,11 @@ The owner did not decide on these two:
 
 ## Consequences
 
-- The differences that come from an order need modules that import each other
-  and whose declarations test each other. It is not known if a real library
-  has such modules.
+- The order that remains matters only for modules that import each other and
+  whose declarations test each other. It is not known if a real library has
+  such modules.
 - A change of a declaration in a root module makes one slow run, also when the
-  program stays valid. A change of a function body does not, unless point 2
-  applies.
+  program stays valid. A change of a function body does not, unless dmd noted
+  that body, or its imports change.
 - A new build of `sb` makes a new record (ADR-0020), which removes a wrong
   result of this kind. A change of a flag or of an imported file does too.

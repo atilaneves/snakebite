@@ -3600,7 +3600,7 @@ package alias opFloatGreaterOrEqual = opFloatComparison!">=";
 // `source` is the array operand, `sourceWidth` the index operand (a
 // `size_t`) and `width` the element size. The compiler emits the bounds
 // check as a branch before them, so they cannot throw.
-package enum IndexBase {
+package(snakebite) enum IndexBase {
     // `source` holds a `{length, pointer}` slice.
     slice,
     // `source` is the storage of the elements.
@@ -5530,11 +5530,21 @@ package size_t* targetWordAt(Instruction[] instructions, in TargetWord record) {
 // `CountingSite` for each instruction that counts for the JIT, with its
 // counting handler. The records do not depend on the JIT setting.
 package void recordLocalReferences(ref Function function_) {
-    auto instructions = function_.instructions;
-    if (instructions.length > uint.max)
-        internalFailure("a function has more instructions than a record can name");
     TargetWord[] targets;
     CountingSite[] counting;
+    recordLocalReferences(function_.instructions, targets, counting);
+    function_.targetWords = targets;
+    function_.countingSites = counting;
+}
+
+// As above, for `instructions`. `Targets` and `Counting` have `~=`.
+package void recordLocalReferences(Targets, Counting)(
+    Instruction[] instructions,
+    ref Targets targets,
+    ref Counting counting,
+) {
+    if (instructions.length > uint.max)
+        internalFailure("a function has more instructions than a record can name");
     foreach (index, ref instruction; instructions) {
         auto target = branchTargetField(instruction);
         if (target !is null)
@@ -5552,8 +5562,6 @@ package void recordLocalReferences(ref Function function_) {
             }
         }
     }
-    function_.targetWords = targets;
-    function_.countingSites = counting;
 }
 
 // The field of `instruction` that holds the instruction of the same function
