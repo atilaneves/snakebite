@@ -10,7 +10,7 @@ import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
     FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
-    Symbol;
+    Symbol, TypedValue;
 import snakebite.frontends.rules.nesting: Nesting, Origin;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
@@ -185,6 +185,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package NodeIndex loneTemplate;
     // What dmd is reading.
     package Nesting nesting;
+    // How many functions that are no templates the rules are reading, each of
+    // them for the one before it.
+    package uint numFunctionsRead;
     // The address of the stack where the compile started.
     private size_t _stackStart;
 
@@ -476,16 +479,25 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _importedTwice.items.canFind(meaning);
     }
 
-    // Something asks at `node` for a new instance, for which the rules can ask
-    // for one more. Stops when the stack of the process has no room for that:
-    // dmd overflows its own one.
+    // Something asks at `node` for a new instance or for the meaning of a
+    // declaration, for which the rules can ask for one more. Stops when the
+    // stack of the process has no room for that: dmd overflows its own one, but
+    // at another depth.
     package void checkStack(in Scope scope_, in NodeIndex node) @safe {
+        checkStackAt(scope_, scope_.positionOf(node));
+    }
+
+    // As `checkStack`, for a use at the byte `position` of the text.
+    package void checkStackAt(in Scope scope_, in uint position) @safe {
         // The stack of a program has 8 MiB, and what comes between two calls
         // of this function needs less than the rest of it.
         enum size_t maxNumBytes = 6 * 1024 * 1024;
 
         if (_stackStart - stackAddress > maxNumBytes)
-            scope_.notImplemented(node, "so many templates in each other");
+            scope_.notImplementedAt(
+                position,
+                "so many declarations that need each other",
+            );
     }
 
     private static size_t stackAddress() @trusted @nogc nothrow pure {
@@ -668,6 +680,29 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         );
     }
 
+    // Records whether the rules are reading a value of `enum_`. Returns what
+    // was recorded before.
+    package bool setReadingValue(in Type enum_, in bool isReading)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it changes.
+        auto declared = &_declaredTypes[meanings.declarationOf(enum_)];
+        const before = declared.isReadingValue;
+        declared.isReadingValue = isReading;
+        return before;
+    }
+
+    // Records that `value` is the one of the member `number` of `enum_`. The
+    // rules read the members in their order.
+    package void addValue(in Type enum_, in size_t number, in TypedValue value)
+        @safe nothrow pure
+    {
+        // `auto`: it gets the value.
+        auto declared = &_declaredTypes[meanings.declarationOf(enum_)];
+        if (declared.values.length == number)
+            declared.values ~= value;
+    }
+
     // What the rules know of the struct or the union `type`.
     package ref Aggregate aggregateOf(in Type type) return
         @safe @nogc nothrow pure
@@ -798,6 +833,12 @@ package struct DeclaredType {
     package NodeIndex node;
     // Of a struct or a union.
     package Aggregate aggregate;
+    // Of an enum: the values of its first members, for those that the rules
+    // have read. A value can use a member of another enum two times, and that
+    // one again, so the time would double with each enum.
+    package TypedValue[] values;
+    // Whether the rules are reading one more value of the enum.
+    package bool isReadingValue;
 }
 
 

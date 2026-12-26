@@ -237,15 +237,11 @@ private Nullable!Match valueMatch(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
     import snakebite.frontends.rules.compiletime:
-        isPlainFunction, oneMeaningOf, typeAt, valueOfFunction;
+        oneMeaningOf, typeAt, valueOfFunction;
 
     if (!argument.meaning.isValue) {
-        // The meaning of the other arguments names no declaration.
-        const isOne = !argument.isAny && !argument.isSpecialised;
-        // D calls the function, but not one that is a template.
-        const isFunction = argument.meaning.isFunction
-            || (isOne && isPlainFunction(elaboration, argument.meaning));
-        if (isFunction)
+        // D calls the function.
+        if (isFunction(elaboration, argument))
             scope_.notImplemented(node, valueOfFunction);
         return Match.none.nullable;
     }
@@ -284,6 +280,20 @@ private Nullable!Match valueMatch(Lookup)(
     return wanted == value
         ? boundTo(elaboration, scope_, node, value, match).nullable
         : Match.none.nullable;
+}
+
+
+// Whether `argument` is a function that is no template.
+package bool isFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Argument argument,
+) {
+    import snakebite.frontends.rules.compiletime: isPlainFunction;
+
+    // The meaning of the other arguments names no declaration.
+    const isOne = !argument.isAny && !argument.isSpecialised;
+    return argument.meaning.isFunction
+        || (isOne && isPlainFunction(elaboration, argument.meaning));
 }
 
 

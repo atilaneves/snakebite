@@ -478,8 +478,15 @@ private Entity memberAt(Reading)(
     if (!base.isValue && isTextOf(name))
         reading.notImplemented(node, "the text of what is not a value");
     const own = valueOf(reading, base, named.base);
-    if (!own.isUsable)
-        return Entity(reading.invalid);
+    if (!own.isUsable) {
+        // `a` gives nothing, but D gives `void` a size.
+        const hasSize = !reading.isInvalid && isOfType(name)
+            && name != Identifiers.WellKnown.init_
+            && own.type.isAny(BasicType.void_);
+        return hasSize
+            ? Entity(ofMeaning(reading, Meaning(own.type), node, name))
+            : Entity(reading.invalid);
+    }
     const value = holderOf(reading, own, name, node);
     const field = fieldOf(reading, value.type, name);
     if (!field.isNone)

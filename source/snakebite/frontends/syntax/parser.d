@@ -651,7 +651,9 @@ package(snakebite.frontends) struct Parser {
         if (isAuto && (!token.isName || peek != Token.Kind.assign))
             missing("this form of a variable with `auto`");
         stopAtTwoQualifiers(this);
-        const isQualified = !isAuto && isQualifiedValue;
+        const isQualified = !isAuto && isQualifiedName(Token.Kind.assign);
+        if (!isAuto && isQualifiedName(Token.Kind.parenOpen))
+            missing("a function in a function");
         // `auto`: it goes after the qualifier.
         auto qualifier = token;
         if (isQualified)
@@ -673,13 +675,14 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.semicolon);
     }
 
-    // Whether the text is as `const x = value;`.
-    private bool isQualifiedValue() {
+    // Whether the text is as `const x =`, when `next` is the token after the
+    // name.
+    private bool isQualifiedName(in Token.Kind next) {
         if (qualifierOf(token) == Qualifiers.none)
             return false;
         // `auto`: `next` moves it.
         auto lexer = lexerAfterToken;
-        return lexer.next.isName && lexer.next == Token.Kind.assign;
+        return lexer.next.isName && lexer.next == next;
     }
 
     // The name and the value of the variable whose open node is `variable`.
@@ -693,8 +696,12 @@ package(snakebite.frontends) struct Parser {
         if (token == Token.Kind.colon)
             missing(bitField);
         const hasInitializer = accept(Token.Kind.assign);
-        const isUninitialized = hasInitializer && accept(Keyword.void_);
-        if (needsValue && (!hasInitializer || isUninitialized))
+        // `void*.init` is a value.
+        const isUninitialized = hasInitializer && token == Keyword.void_
+            && (peek == Token.Kind.semicolon || peek == Token.Kind.comma);
+        if (isUninitialized)
+            advance;
+        if (needsValue && !hasInitializer)
             return fail;
         // The initializer does not see the variable.
         if (!hasInitializer || isUninitialized)

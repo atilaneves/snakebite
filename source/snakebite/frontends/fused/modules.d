@@ -100,7 +100,55 @@ package(snakebite.frontends) struct Modules {
             program._path = declared
                 .map!(node => program.identifierOf(program.node(node).name))
                 .array;
+        if (validity == Validity.valid)
+            checkProgramName;
         return validity;
+    }
+
+    // Stops when the name of the program is also the one of a module or of a
+    // package in the import paths, or starts with the one of a module there.
+    // dmd refuses the program when it reads that module, and it reads each
+    // module that another one of the compile imports: always `object`, for
+    // example, and all that `object` imports.
+    private void checkProgramName() {
+        import std.algorithm.iteration: map;
+        import std.algorithm.searching: any;
+        import std.array: join;
+        import std.file: exists;
+        import std.path: absolutePath, buildNormalizedPath, buildPath;
+
+        const program = _modules[root];
+        const path = program._path;
+        string fileNameIn(in string importPath, in size_t numParts) {
+            return importPath.buildPath(path[0 .. numParts]
+                .map!(part => _identifiers.spellingOf(part))
+                .join("/"));
+        }
+        // Most programs have a name that nothing in the import paths starts
+        // with.
+        enum ends = ["", ".d", ".di"];
+        const isFree = !_importPaths.any!(
+            importPath => ends
+                .any!(end => (fileNameIn(importPath, 1) ~ end).exists)
+        );
+        if (isFree)
+            return;
+
+        const own = program.fileName.absolutePath.buildNormalizedPath;
+        bool isOther(in string fileName) {
+            return fileName !is null
+                && fileName.absolutePath.buildNormalizedPath != own;
+        }
+        // `auto`: a loop changes it.
+        auto isTaken = _importPaths
+            .any!(importPath => fileNameIn(importPath, path.length).exists);
+        foreach (numParts; 1 .. path.length + 1)
+            isTaken |= isOther(fileNameOf(path[0 .. numParts]));
+        if (isTaken)
+            program.notImplementedAt(
+                /*position*/ 0,
+                "a program with a name that the import paths have",
+            );
     }
 
     // What the rules ask: see `Elaboration`.

@@ -12,6 +12,7 @@ import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: Template;
+import snakebite.frontends.syntax.restored: Restored, setUntilEnd;
 
 
 private enum maxNested = 500;
@@ -192,6 +193,23 @@ package void checkBodies(Lookup)(
 ) {
     if (elaboration.nesting.numBodies > maxNested)
         refuse(elaboration, scope_, node, scope_.instance);
+}
+
+
+// Counts `instance` until the result goes, when it is a function that is no
+// template and the rules start to read it. dmd refuses more than `maxNested`
+// calls that it reads for each other (`visit(CallExp)`). Not each of the
+// functions here is read for a call, so more of them stop the compile.
+package Restored!uint countedFunction(Lookup)(
+    return ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex instance,
+) {
+    const num = elaboration.numFunctionsRead + isPlain(elaboration, instance);
+    if (num > maxNested)
+        scope_.notImplemented(node, "so many functions that need each other");
+    return elaboration.numFunctionsRead.setUntilEnd(num);
 }
 
 

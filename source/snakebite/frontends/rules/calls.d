@@ -753,6 +753,10 @@ package Nullable!Match matchOf(Lookup)(
     // `immutable`, also when it is an array that converts to a slice.
     const kind = elaboration.kindOf(from);
     const wanted = elaboration.kindOf(to);
+    // A member of an enum can go where its value can.
+    if (kind == TypeTable.Kind.enum_ && wanted != kind
+            && match == Match.none)
+        return matchOf(elaboration, elaboration.nextOf(from), to, isRef);
     const isSliced = kind == TypeTable.Kind.staticArray
         && wanted == TypeTable.Kind.dynamicArray;
     // A string literal has the type that its use needs.

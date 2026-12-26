@@ -69,6 +69,10 @@ package Meaning calledMeaning(Lookup)(
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
             checkSlice(elaboration, scope_, argument.node, symbol);
         const value = argument.value;
+        const isText = value.isConstant
+            && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
+        if (isText)
+            checkText(elaboration, scope_, argument.node, symbol);
         const isNewArray = value.isConstant
             && elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
         if (isNewArray)
@@ -106,9 +110,11 @@ private void checkImmutable(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
-    bool isImmutableSlice(in Scope module_, in NodeIndex type) {
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    bool isImmutableSlice(in Scope module_, in NodeIndex parameter) {
         // Not `auto`, which is `const` here: it goes to the inner types.
-        NodeIndex each = type;
+        NodeIndex each = module_.parts!ParameterParts(parameter).type;
         bool isSlice;
         bool isImmutable;
         while (true) {
@@ -122,7 +128,7 @@ private void checkImmutable(Lookup)(
             each = module_.firstChild(each);
         }
     }
-    if (anyParameterType!isImmutableSlice(elaboration, symbol))
+    if (anyParameter!isImmutableSlice(elaboration, symbol))
         scope_.notImplemented(node, "a new static array as this slice");
 }
 
@@ -136,33 +142,61 @@ private void checkSlice(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
-    import snakebite.frontends.rules.deduction: withoutQualifiers;
-
-    bool isStaticArray(in Scope module_, in NodeIndex type) {
-        const inner = withoutQualifiers(module_, type).node;
-        return module_.node(inner).kind == Node.Kind.index;
-    }
-    if (anyParameterType!isStaticArray(elaboration, symbol))
+    if (anyParameter!isStaticArray(elaboration, symbol))
         scope_.notImplemented(node, "a slice as a static array");
 }
 
 
-// Whether `predicate` is true for the type of a parameter of a function that
-// `symbol` means.
-private bool anyParameterType(alias predicate, Lookup)(
+// As `checkSlice`, when the slice is a string literal. One function whose type
+// has the length gives no choice, and what goes to it is known.
+private void checkText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    import std.algorithm.searching: any;
+    import std.range: dropOne;
+
+    const isOneOfMore = !elaboration
+        .overloadsOf(elaboration.symbolOf(symbol)).dropOne.empty;
+    bool isOpen(in Scope module_, in NodeIndex parameter) {
+        const isCertain = !isOneOfMore
+            && !module_.node(parameter).passedAs.isRef
+            && !module_.tree(parameter).any!(
+                item => item.kind == Node.Kind.slot,
+            );
+        return !isCertain && isStaticArray(module_, parameter);
+    }
+    if (anyParameter!isOpen(elaboration, symbol))
+        scope_.notImplemented(node, "a string literal as a static array");
+}
+
+
+private bool isStaticArray(in Scope module_, in NodeIndex parameter)
+    @safe @nogc nothrow pure
+{
+    import snakebite.frontends.rules.deduction: withoutQualifiers;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const type = module_.parts!ParameterParts(parameter).type;
+    const inner = withoutQualifiers(module_, type).node;
+    return module_.node(inner).kind == Node.Kind.index;
+}
+
+
+// Whether `predicate` is true for a parameter of a function that `symbol`
+// means.
+private bool anyParameter(alias predicate, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
 ) {
-    import snakebite.frontends.syntax.representation: ParameterParts;
-
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
     foreach (each; elaboration.overloadsOf(set))
-        foreach (parameter; module_.calledWith(each)) {
-            const type = module_.parts!ParameterParts(parameter).type;
-            if (predicate(module_, type))
+        foreach (parameter; module_.calledWith(each))
+            if (predicate(module_, parameter))
                 return true;
-        }
     return false;
 }
 
@@ -374,7 +408,7 @@ private Meaning newMeaning(Lookup)(
     in Arguments arguments,
 ) {
     import snakebite.frontends.rules.nesting:
-        checkOrigin, nestingOfBlock, originIn;
+        checkOrigin, countedFunction, nestingOfBlock, originIn;
     import snakebite.frontends.rules.overloads: autoRefsOf, choose;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -412,6 +446,7 @@ private Meaning newMeaning(Lookup)(
     const outerNesting = elaboration.nesting.setUntilEnd(
         nestingOfBlock(elaboration, scope_, node, chosen),
     );
+    const outerCount = countedFunction(elaboration, scope_, node, chosen);
     const outerSequence =
         elaboration.indexedSequence.setUntilEnd(Meaning.unset);
     const result = resultOf(elaboration, chosen, autoRefs.refs);

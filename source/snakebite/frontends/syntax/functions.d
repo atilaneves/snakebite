@@ -387,6 +387,9 @@ private Attribute readAttribute(
         case scope_:
             break;
         case static_:
+            // It is an attribute only of a function or a variable.
+            if (startsStatic(parser.peek))
+                parser.missing("an attribute of this declaration");
             attributes.hasMore = true;
             break;
         default:
@@ -398,6 +401,14 @@ private Attribute readAttribute(
     seen.add(parser);
     parser.advance;
     return result;
+}
+
+
+// Whether `static` and the token `next` start a declaration.
+private bool startsStatic(in Token next) @safe @nogc nothrow pure {
+    return next == Keyword.assert_ || next == Keyword.if_
+        || next == Keyword.foreach_ || next == Keyword.foreach_reverse_
+        || next == Keyword.import_;
 }
 
 

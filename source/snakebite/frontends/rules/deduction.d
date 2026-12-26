@@ -60,6 +60,38 @@ package struct Parameters {
         return false;
     }
 
+    // Whether dmd sees that the type at `node` has the name of a parameter
+    // whose slot is `first` or one after it (`reliesOnTemplateParameters`). It
+    // does not look in an expression that is an argument of a template or the
+    // length of an array.
+    package bool areSeenIn(in MemberSlot first, in NodeIndex node) const
+        @safe @nogc nothrow pure
+    {
+        final switch (scope_.node(node).kind) with (Node.Kind) {
+            case qualified, pointer, Node.Kind.slice, index, vector, instance:
+                foreach (child; scope_.children(node))
+                    if (areSeenIn(first, child))
+                        return true;
+                return false;
+            case integer, boolean, null_, otherLiteral, string_, dollar,
+                    functionLiteral, compound, expression, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    arrayLiteral, is_, traits:
+                return false;
+            // The deduction stops at the ones that it does not know.
+            case slot, basicType, name, moduleScope, dot, typeof_, parameter,
+                    absent, break_, continue_, plainName, obsoleteType,
+                    typeKeyword, templateRecord, importedName, foreachForm,
+                    missing, variable, uninitialized, if_, while_, do_, for_,
+                    return_, alias_, enumConstant, enumType, enumMember,
+                    aggregate, field, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert,
+                    assert_:
+                return areInFrom(first, node);
+        }
+    }
+
     // Whether the source at `node` has the name of a parameter that has a
     // meaning.
     package bool areKnownIn(Lookup)(
@@ -250,6 +282,23 @@ private Match ofCopied(Lookup)(
     const found = elaboration.qualified(own.unqualified, rest);
     elaboration.bind(scope_, slot, Meaning(found));
     return Match.converts;
+}
+
+
+// Whether the type at `node` of a parameter of a function is an `alias`
+// parameter of the template, with qualifiers or without them. dmd gives that
+// one no meaning from an argument that is a copy: it does so only for a
+// parameter that takes a type (`DeduceType.visit(Expression)`).
+package bool isAlias(in Parameters parameters, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    const scope_ = parameters.scope_;
+    const item = scope_.node(withoutQualifiers(scope_, node).node);
+    if (!parameters.has(item))
+        return false;
+    const parameter = parameters.at(item.slotUse.slot);
+    return !parameter.isNone && scope_.node(parameter)
+        .parameterUse.kind == ParameterUse.Kind.alias_;
 }
 
 

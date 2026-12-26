@@ -526,6 +526,7 @@ private Meaning declareName(Lookup)(
     import snakebite.frontends.rules.names: boundMeaning;
 
     const item = scope_.node(node);
+    elaboration.checkStack(scope_, node);
     elaboration.bind(scope_, item.memberSlot, Meaning.inProgress);
     const meaning = item.kind == Node.Kind.importedName
         ? boundMeaning(

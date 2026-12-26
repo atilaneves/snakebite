@@ -119,15 +119,50 @@ package bool basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
 
 
 // Stops at a declaration that starts with two qualifiers, as `const shared int
-// a`: D does not permit all of these.
+// a`: D does not permit all of these. Stops also at `const @a int b`.
 package void stopAtTwoQualifiers(ref Parser parser) @safe {
     // `auto`: `next` moves it.
     auto lexer = parser.lexerAfterToken;
-    const hasTwo = qualifierOf(parser.token) != Qualifiers.none
-        && qualifierOf(lexer.next) != Qualifiers.none
+    if (qualifierOf(parser.token) == Qualifiers.none)
+        return;
+    const second = lexer.next;
+    if (second == Token.Kind.at_)
+        parser.missing(attributeAfterQualifier);
+    const hasTwo = qualifierOf(second) != Qualifiers.none
         && lexer.next != Token.Kind.parenOpen;
     if (hasTwo)
         parser.missing("a declaration with two qualifiers");
+}
+
+
+private enum attributeAfterQualifier = "an attribute after a qualifier";
+
+
+// Refuses the qualifiers with no parentheses at the position when D reads them
+// as attributes of a declaration and one is there two times, or also `const`
+// and `immutable` are there.
+package void checkQualifiers(ref Parser parser) @safe {
+    enum contradiction = Qualifiers.const_ | Qualifiers.immutable_;
+
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    // `auto`: each token can add one.
+    auto all = Qualifiers.none;
+    // Not `auto`, which is `const` here: it goes to each qualifier.
+    Token token = parser.token;
+    while (true) {
+        const qualifier = qualifierOf(token);
+        token = lexer.next;
+        if (qualifier != Qualifiers.none && token == Token.Kind.at_)
+            parser.missing(attributeAfterQualifier);
+        if (qualifier == Qualifiers.none || token == Token.Kind.parenOpen)
+            return;
+        if (all & qualifier)
+            return parser.fail;
+        all |= qualifier;
+        if ((all & contradiction) == contradiction)
+            return parser.fail;
+    }
 }
 
 

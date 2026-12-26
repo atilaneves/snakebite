@@ -403,7 +403,8 @@ private void compile(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    import snakebite.frontends.rules.nesting: checkBodies, nestingOfBody;
+    import snakebite.frontends.rules.nesting:
+        checkBodies, countedFunction, nestingOfBody;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const instance = elaboration.functionAt(index).instance;
@@ -421,6 +422,7 @@ private void compile(Lookup)(
     const outerNesting =
         elaboration.nesting.setUntilEnd(nestingOfBody(elaboration, index));
     checkBodies(elaboration, scope_, start);
+    const outerCount = countedFunction(elaboration, scope_, start, instance);
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;

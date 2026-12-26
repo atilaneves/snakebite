@@ -62,11 +62,13 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
             return Meaning(Type(item.type));
         case qualified: {
             const child = scope_.firstChild(node);
-            const type = typeAt(elaboration, scope_, child);
+            // It is read one time: each level of a type that is read two times
+            // makes the time for the inner one twice as long.
+            const inner = oneMeaningOf(elaboration, scope_, child);
             checkTables(scope_, node);
-            if (!type.isNull)
+            if (inner.isType)
                 return Meaning(
-                    elaboration.qualified(type.get, item.qualifiers),
+                    elaboration.qualified(inner.type, item.qualifiers),
                 );
             // dmd accepts some of these, such as `const(void[int]*)`, although
             // it refuses `void[int]*`.
@@ -76,19 +78,20 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
                     "a qualifier on a type that is not valid",
                 );
             // dmd reads a name in the parentheses as a value in some places.
-            if (meaningOf(elaboration, scope_, child).isValid)
+            if (inner.isValid)
                 scope_.notImplemented(node, "a qualifier on a value");
             return Meaning.invalid;
         }
         case pointer: {
             const child = scope_.firstChild(node);
+            const inner = meaningOf(elaboration, scope_, child);
             // D has no pointer to a sequence, also not to one type in it.
-            if (meaningOf(elaboration, scope_, child).isSequence)
+            if (inner.isSequence)
                 return Meaning.invalid;
-            const next = typeAt(elaboration, scope_, child);
-            return next.isNull
-                ? Meaning.invalid
-                : Meaning(elaboration.pointerTo(next.get));
+            const next = asOneMeaning(elaboration, scope_, inner, child);
+            return next.isType
+                ? Meaning(elaboration.pointerTo(next.type))
+                : Meaning.invalid;
         }
         case typeof_:
             return typeOf(elaboration, scope_, node);
@@ -176,9 +179,20 @@ package Meaning oneMeaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    const meaning = meaningOf(elaboration, scope_, node);
+    return asOneMeaning(elaboration, scope_, meaning, node);
+}
+
+
+// As `oneMeaningOf`, where `meaning` is what the node at `node` means.
+private Meaning asOneMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.checking: ofLocal;
 
-    const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)

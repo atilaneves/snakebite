@@ -147,6 +147,7 @@ package Meaning moduleMeaningAt(Lookup)(
         scope_.notImplementedAt(position, orderOfAnalysis);
     if (known != Meaning.unset)
         return known;
+    elaboration.checkStackAt(scope_, position);
     elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const meaning = found(elaboration, scope_, name, position);
     elaboration.bindName(scope_.module_, name, meaning);

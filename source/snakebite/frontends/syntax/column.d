@@ -43,16 +43,19 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
 
     pragma(inline, true)
     package(snakebite.frontends) ref inout(T) opIndex(in Index index) inout
-        @safe @nogc nothrow pure
+        @trusted @nogc nothrow pure
     {
         static if (is(Index == uint))
             const place = index;
         else
             const place = index.value;
-        assert(place < _length, "this column does not have the item");
-        // Not an item of `items`: that checks two bounds, and the rules read
-        // columns all the time.
-        return _storage[place];
+        // Not an `assert`, which a release build does not have: the storage
+        // after the last item can have the items of before.
+        if (place >= _length)
+            stopAtMissingItem;
+        // Its length is not less than `_length`, and the rules read columns all
+        // the time, so there is no second check.
+        return _storage.ptr[place];
     }
 
     // Appends `item` and returns its index.
@@ -109,4 +112,13 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         storage[0 .. _length] = _storage[0 .. _length];
         _storage = storage;
     }
+}
+
+
+// It keeps its code out of each read of a column.
+pragma(inline, false)
+private noreturn stopAtMissingItem() @safe @nogc nothrow pure {
+    import snakebite.failure.report: internalFailure;
+
+    internalFailure("this column does not have the item");
 }

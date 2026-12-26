@@ -375,6 +375,8 @@ private void setSlot(
 
 
 private void aliasDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: checkQualifiers;
+
     const alias_ = parser.open(Node.Kind.alias_);
     parser.advance;
     const next = parser.peek;
@@ -389,6 +391,7 @@ private void aliasDeclaration(ref Parser parser) @safe {
     if (parser.token == Token.Kind.parenOpen)
         return templateAfterName(parser, Template.Form.alias_, alias_, name);
     parser.expect(Token.Kind.assign);
+    checkQualifiers(parser);
     parser.aliased;
     setSlot(parser, alias_, name);
     endOfDeclaration(parser);
@@ -609,7 +612,7 @@ private void fieldsUntilClose(ref Parser parser) @safe {
 // Fields of one type, as in `int a, b = 2;`, or a member that this frontend
 // does not have.
 private void aggregateMember(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.types: startsType;
+    import snakebite.frontends.syntax.types: checkQualifiers, startsType;
 
     if (parser.token == Token.Kind.end)
         return parser.fail;
@@ -618,6 +621,7 @@ private void aggregateMember(ref Parser parser) @safe {
     auto field = parser.open(Node.Kind.field);
     if (!parser.token.isName && !startsType(parser.token))
         return missingInstead(parser, field, missingMember);
+    checkQualifiers(parser);
     parser.wholeType;
     while (true) {
         const next = parser.peek;
