@@ -300,10 +300,11 @@ private void versionDefinition(ref Parser parser, in bool isDebug) @safe {
     parser.expect(Token.Kind.semicolon);
     if (parser.isDiscarded || parser.isInvalid)
         return;
-    if (!isDebug && isReservedVersion(parser.textOf(name)))
-        return parser.fail;
+    // dmd reads it only when it takes the branch.
     if (!parser.outerCondition.isNone)
         parser.missing("a definition of a `version` in a `static if`");
+    if (!isDebug && isReservedVersion(parser.textOf(name)))
+        return parser.fail;
     final switch (parser.defineVersion(kindOf(isDebug), name.identifier))
             with (Versions.Definition) {
         case valid:
