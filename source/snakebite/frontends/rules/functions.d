@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.meanings:
-    FunctionIndex, InstanceIndex, Meaning;
+    DefaultIndex, FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
@@ -66,6 +66,8 @@ package(snakebite.frontends) struct DeclaredFunction {
         package MemberSlot slot;
         // Can be absent.
         package NodeIndex default_;
+        // Of the default argument: see `Elaboration.defaultOf`.
+        package DefaultIndex defaultValue;
 
         // Whether the frame has the address of the value and not the value.
         package(snakebite.frontends) bool hasAddress() const
@@ -130,6 +132,19 @@ package Type typeOfThis(Lookup)(
 }
 
 
+// Lets the text of the declaration of the function of `scope_` name `this`,
+// which is at `slot`. Nothing calls the function there.
+package void declareThis(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in MemberSlot slot,
+) {
+    const type = typeOfThis(elaboration, scope_.instance);
+    const local = Local(type, /*place*/ 0, /*isRef*/ true);
+    elaboration.addLocal(scope_, slot, local);
+}
+
+
 // The function that the instance is. `refs` has a bit for each `auto ref`
 // parameter whose argument has an address.
 package Meaning functionMeaning(Lookup)(
@@ -177,6 +192,8 @@ package Meaning functionMeaning(Lookup)(
     result.firstParameter = elaboration
         .addParameters(template_.numCalledWith + result.hasThis);
     bool hasInoutParameter;
+    // The text of the parameters can use `this`.
+    const truncated = elaboration.startLocals;
     if (result.hasThis) {
         const DeclaredFunction.Parameter this_ = {
             type: typeOfThis(elaboration, instance),
@@ -207,8 +224,13 @@ package Meaning functionMeaning(Lookup)(
             return Meaning.invalid;
         }
         parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
-        if (!isDefaultValid(elaboration, scope_, parameter.get))
-            return Meaning.invalid;
+        // D reads the default argument here, and not at each call.
+        if (!scope_.isAbsent(parameter.get.default_)) {
+            const value = defaultValue(elaboration, scope_, parameter.get);
+            if (value.isNull)
+                return Meaning.invalid;
+            parameter.get.defaultValue = elaboration.addDefault(value.get);
+        }
         const type = scope_.parts!ParameterParts(node).type;
         if (!elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
@@ -313,7 +335,7 @@ private bool isDefaultValid(Lookup)(
 
 // The default argument of the parameter of the function of `scope_`, or null
 // when it is not valid.
-package Nullable!Value defaultValue(Lookup)(
+private Nullable!Value defaultValue(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
@@ -591,10 +613,8 @@ private void bindParameter(Lookup)(
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
-    const local = elaboration.addLocal(
-        Local(parameter.type, placeOf(parameter), parameter.isRef),
-    );
-    elaboration.bind(scope_, parameter.slot, Meaning(local));
+    const local = Local(parameter.type, placeOf(parameter), parameter.isRef);
+    elaboration.addLocal(scope_, parameter.slot, local);
 }
 
 

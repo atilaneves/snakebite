@@ -12,7 +12,6 @@ import snakebite.frontends.rules.elaboration: Local;
 import snakebite.frontends.rules.lifetimes:
     begin, beginExpression, checkEnd, construct, endExpression, endScope, leave,
     StoredValue;
-import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop, Wanted;
 import snakebite.frontends.rules.returns:
     isReturnedInMemory, isReturnedVariable, returnStatement;
@@ -336,9 +335,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         if (value.isConstant)
             declared.constant = value.constant;
     }
-    const local = reading.elaboration.addLocal(declared);
-    reading.elaboration
-        .bind(reading.source, item.memberSlot, Meaning(local));
+    reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
 }
 
 

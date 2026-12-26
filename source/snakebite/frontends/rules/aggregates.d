@@ -9,7 +9,8 @@ import snakebite.frontends.rules.layouts: Layout;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     AggregateParts, BasicType, FieldParts, Node, StaticIfParts, TypeKeyword;
 import std.typecons: Nullable;
@@ -393,7 +394,8 @@ package bool declares(Lookup)(
 }
 
 
-// Whether the aggregate `type` can have a constructor that copies a value.
+// Whether the aggregate `type` has a constructor that copies a value. dmd takes
+// none that is a template (`visit(CtorDeclaration)` in `dsymbolsem.d`).
 package bool hasCopyConstructor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
@@ -401,14 +403,56 @@ package bool hasCopyConstructor(Lookup)(
     if (!declares(elaboration, type, Identifiers.WellKnown.__ctor_))
         return false;
     const scope_ = elaboration.scopeOfMembers(type);
-    foreach (template_; constructors(elaboration, type)) {
-        // A constructor that can take only a `ref` can copy.
-        const node = scope_.template_(template_).calledWith;
-        if (scope_.template_(template_).numCalledWith != 0
-                && scope_.node(node).passedAs.isRef)
+    foreach (template_; constructors(elaboration, type))
+        if (isCopyConstructor(elaboration, scope_, template_, type))
             return true;
-    }
     return false;
+}
+
+
+// Whether D copies a value of the aggregate `type` with its constructor
+// `template_`, which is in the instance `scope_`: a call can give it one
+// argument only, a `ref` to such a value.
+private bool isCopyConstructor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex template_,
+    in Type type,
+) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.functions: declareThis;
+    import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.syntax.representation:
+        ParameterParts, Template;
+    import std.range: dropOne, take;
+
+    const record = scope_.template_(template_);
+    if (record.form != Template.Form.function_ || record.numCalledWith == 0)
+        return false;
+    const first = record.calledWith;
+    if (!scope_.node(first).passedAs.isRef)
+        return false;
+    foreach (second; scope_.calledWith(template_).dropOne.take(1))
+        if (scope_.isAbsent(scope_.parts!ParameterParts(second).default_))
+            return false;
+    // The text of the type can use what the constructor has around it.
+    const Instance made = {
+        module_: scope_.module_,
+        template_: template_,
+        outer: scope_.instance,
+    };
+    const instance = elaboration.addInstance(made, record.numSlots);
+    const inner = elaboration.scopeOf(instance);
+    // The text can also have `typeof(this)`.
+    const truncated = elaboration.startLocals;
+    declareThis(elaboration, inner, record.thisSlot);
+    const taken = typeAt(
+        elaboration,
+        inner,
+        scope_.parts!ParameterParts(first).type,
+    );
+    // The rules refuse the constructor itself when its type is not valid.
+    return !taken.isNull && taken.get.unqualified == type.unqualified;
 }
 
 
@@ -566,15 +610,13 @@ package Aggregate.State readDeclarations(Lookup)(
 
 
 // Asks for the body of each function of the aggregate `type`, but those of its
-// templates. D checks them after what asks. False when the declaration of one
-// is not valid.
-package bool demandBodies(Lookup)(
+// templates. D checks them after what asks, and at once in a test. False when
+// one is known not to be valid.
+private bool demandBodies(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    // Nothing of an instance that only a test asks for gets to the program.
-    if (elaboration.numTests != 0
-            || elaboration.aggregateOf(type).areBodiesDemanded
+    if (elaboration.aggregateOf(type).areBodiesDemanded
             || elaboration.aggregateOf(type).members.isNone)
         return true;
     elaboration.aggregateOf(type).areBodiesDemanded = true;

@@ -14,7 +14,8 @@ import snakebite.frontends.rules.reading: FieldsSet;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
-import snakebite.frontends.syntax.representation: DotParts, Node, SlotUse;
+import snakebite.frontends.syntax.representation:
+    DotParts, Node, Operator, SlotUse;
 
 
 // Whether the template `index` is a constructor.
@@ -266,10 +267,20 @@ private Changed changedAt(Reading)(ref Reading reading, in NodeIndex node) {
             ? changedAt(reading, reading.firstChild(inner))
             : Changed.init;
     }
+    // D puts the operand in the place of `+a`.
+    if (kind == Node.Kind.unary
+            && reading.node(node).operator == Operator.plus)
+        return changedAt(reading, reading.firstChild(node));
     if (kind != Node.Kind.dot && kind != Node.Kind.index
             && kind != Node.Kind.slice)
         return Changed.init;
-    const base = changedAt(reading, reading.firstChild(node));
+    // `(&a).b` is `a.b`.
+    const holderNode = reading.firstChild(node);
+    const isAddress = kind == Node.Kind.dot
+        && reading.node(holderNode).kind == Node.Kind.addressOf;
+    const baseNode =
+        isAddress ? reading.firstChild(holderNode) : holderNode;
+    const base = changedAt(reading, baseNode);
     if (base.isNone)
         return base;
     const holder = elaboration.kindOf(base.type);

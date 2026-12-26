@@ -10,7 +10,8 @@ import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
-    FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
+    DefaultIndex, FieldIndex, FunctionIndex, InstanceIndex, LocalIndex,
+    Meaning, Meanings,
     Symbol;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
@@ -148,6 +149,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `DeclaredFunction.firstParameter`.
     private Column!(DeclaredFunction.Parameter) _parameters;
+    // The values of the default arguments of those parameters.
+    private Column!(Value, DefaultIndex) _defaults;
     // The functions whose body D checks after what asked for them.
     private Column!FunctionIndex _queue;
     private uint _numDone;
@@ -326,6 +329,16 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     ) const return @safe @nogc nothrow pure {
         const first = function_.firstParameter;
         return _parameters.items[first .. first + function_.numParameters];
+    }
+
+    package DefaultIndex addDefault(in Value value) @safe nothrow pure {
+        return _defaults.put(value);
+    }
+
+    package Value defaultOf(in DeclaredFunction.Parameter parameter) const
+        @safe @nogc nothrow pure
+    {
+        return _defaults[parameter.defaultValue];
     }
 
     package void enqueue(in FunctionIndex index) @safe nothrow pure {
@@ -518,8 +531,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The functions that the rules are reading.
 
     // The locals from now on are there until the result goes.
-    package auto startLocals() return @safe @nogc nothrow pure {
-        return locals.truncatedAtEnd;
+    package Locals!Lookup startLocals() return {
+        return Locals!Lookup(&this, locals.length);
+    }
+
+    private void dropLocals(in uint first) @safe @nogc nothrow pure {
+        foreach (ref local; locals.items[first .. $])
+            _instances.bind(local._instance, local._slot, Meaning.unset);
+        locals.truncate(first);
     }
 
     // The fields of the structs and the unions.
@@ -552,8 +571,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return callArguments.truncatedAtEnd;
     }
 
-    package LocalIndex addLocal(in Local local) @safe nothrow pure {
-        return locals.put(local);
+    // The slot `slot` of the instance `scope_` means `local` for as long as
+    // the local is there.
+    package void addLocal(in Scope scope_, in MemberSlot slot, Local local)
+        @safe nothrow pure
+    {
+        local._instance = scope_.instance;
+        local._slot = slot;
+        bind(scope_, slot, Meaning(locals.put(local)));
     }
 
     package void addCallArgument(in CallArgument argument) @safe nothrow pure {
@@ -773,6 +798,9 @@ package struct Local {
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;
+    // The slot that means it.
+    private InstanceIndex _instance;
+    private MemberSlot _slot;
 }
 
 
@@ -800,6 +828,20 @@ package struct CallArgument {
     // an argument after it can throw: dmd gives such a value a variable, and
     // the function gets a copy of the bytes.
     package bool isInPrefix;
+}
+
+
+// The locals of what the rules are reading. At the end of this object they go,
+// and no name means one of them any more.
+private struct Locals(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    private uint _first;
+
+    @disable this(this);
+
+    package ~this() @safe @nogc nothrow pure {
+        _elaboration.dropLocals(_first);
+    }
 }
 
 

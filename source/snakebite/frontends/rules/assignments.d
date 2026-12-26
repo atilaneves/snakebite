@@ -54,7 +54,8 @@ private Value targetOf(Reading)(
             // D puts the operand in the place of `+a`, after it converts it.
             if (item.operator != Operator.plus)
                 break;
-            const target = targetOf(reading, reading.firstChild(node));
+            const target =
+                targetOf(reading, reading.firstChild(node), isFirst);
             if (reading.isInvalid)
                 return Value.init;
             if (target.basic == target.basic.promoted)
@@ -157,10 +158,9 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.constructors: setsFirst;
+    import snakebite.frontends.rules.constructors: canSetFirst;
 
-    setsFirst(reading, node);
-    const target = targetOf(reading, node);
+    const target = targetOf(reading, node, canSetFirst(reading, node));
     if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
         reading.notImplemented(
             node,
@@ -170,6 +170,23 @@ private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (target.type.qualifiers & Qualifiers.shared_)
         return reading.invalid;
     return target;
+}
+
+
+// An operator changes `target`, the value of the expression at `node`. For D,
+// the first change of a field in a constructor gives the field its first value,
+// also when it reads the field: only a later one needs a type that can change.
+private void changeNumber(Reading)(
+    ref Reading reading,
+    in Value target,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.constructors: setsFirst;
+
+    if (reading.isInvalid || !reading.isOfConstructor)
+        return;
+    if (!setsFirst(reading, node) && !canChange(reading, target.type, node))
+        reading.invalid;
 }
 
 
@@ -364,6 +381,7 @@ package Value compoundAssignment(Reading)(
         return Value.init;
     if (!timed.target.isInteger) {
         const index = timed.finish(reading, lastOperand(reading, parts.value));
+        changeNumber(reading, timed.target, parts.target);
         const target = movedTarget(reading, node, timed.target, index);
         timed.runAgain(reading, kept);
         return target;
@@ -377,6 +395,8 @@ package Value compoundAssignment(Reading)(
         ? reading.settled(converted(reading, parts.value, type))
         : lastOperand(reading, parts.value);
     const value = timed.finish(reading, operand);
+    // dmd reads the operand before it asks whether the field has a value.
+    changeNumber(reading, timed.target, parts.target);
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
@@ -479,8 +499,9 @@ package Value step(Reading)(
     in Kept kept,
 ) {
     const start = reading.mark;
-    const target =
-        reading.settled(numberTargetOf(reading, reading.firstChild(node)));
+    const operand = reading.firstChild(node);
+    const target = reading.settled(numberTargetOf(reading, operand));
+    changeNumber(reading, target, operand);
     if (reading.isInvalid)
         return Value.init;
     if (target.basic == BasicType.bool_)

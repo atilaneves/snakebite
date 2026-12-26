@@ -10,7 +10,8 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, PassedAs, Safety, Template, Visibility;
+    Block, FunctionAttributes, Node, PassedAs, Qualifiers, Safety, Template,
+    Visibility;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
@@ -280,7 +281,6 @@ private void readQualifier(
     ref FunctionAttributes attributes,
     ref SeenKeywords seen,
 ) @safe {
-    import snakebite.frontends.syntax.representation: Qualifiers;
     import snakebite.frontends.syntax.types: qualifierOf;
 
     const qualifier = qualifierOf(parser.token);
@@ -367,7 +367,6 @@ private Attribute readAttribute(
     ref SeenKeywords seen,
     in Place place,
 ) @safe {
-    import snakebite.frontends.syntax.representation: Qualifiers;
     import snakebite.frontends.syntax.types: qualifierOf;
 
     if (parser.token == Token.Kind.at_)
@@ -525,12 +524,23 @@ private void parameter(
     ref FunctionAttributes attributes,
 ) @safe {
     import snakebite.frontends.syntax.representation: TemplateName;
-    import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
+    import snakebite.frontends.syntax.types: qualifierOf, stopAtTwoQualifiers;
 
     PassedAs passedAs;
     const parameter = parser.open(Node.Kind.parameter);
     SeenKeywords seen;
-    while (readStorage(parser, passedAs, attributes, seen)) {}
+    // `auto`: the loop sets it. `const ref int a` is `ref const int a`.
+    auto early = Qualifiers.none;
+    while (true) {
+        if (readStorage(parser, passedAs, attributes, seen))
+            continue;
+        if (!hasStorageAfterQualifier(parser))
+            break;
+        if (early != Qualifiers.none)
+            parser.missing("a declaration with two qualifiers");
+        early = qualifierOf(parser.token);
+        parser.advance;
+    }
     // `(a) => a`: such a literal is a template.
     const isUntyped = parser.token.isName && isInLiteral(parser)
         && (parser.peek == Token.Kind.comma
@@ -539,7 +549,9 @@ private void parameter(
         parser.missing("a function literal with a parameter with no type");
 
     stopAtTwoQualifiers(parser);
-    if (parser.token.isKeyword || parser.token.isName)
+    if (early != Qualifiers.none)
+        typeWithQualifier(parser, early);
+    else if (parser.token.isKeyword || parser.token.isName)
         parser.wholeType;
     else if (parser.token == Token.Kind.foreignIdentifier
             || parser.token == Token.Kind.ellipsis
@@ -567,6 +579,33 @@ private void parameter(
     auto node = parser.node(parameter);
     node.passedAs(passedAs, slot);
     parser.setNode(parameter, node);
+}
+
+
+// Whether a qualifier with no parentheses is at the position, and after it what
+// `readStorage` reads.
+private bool hasStorageAfterQualifier(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: qualifierOf;
+
+    if (qualifierOf(parser.token) == Qualifiers.none)
+        return false;
+    const next = parser.peek;
+    return next == Keyword.ref_ || next == Keyword.auto_
+        || next == Keyword.scope_ || next == Keyword.return_;
+}
+
+
+// The type of a parameter that has `qualifier` before its `ref`.
+private void typeWithQualifier(ref Parser parser, in Qualifiers qualifier)
+    @safe
+{
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    if (hasBareQualifier(parser))
+        parser.missing("a declaration with two qualifiers");
+    const qualified = parser.open(Node.ofQualified(qualifier));
+    parser.wholeType;
+    parser.close(qualified);
 }
 
 

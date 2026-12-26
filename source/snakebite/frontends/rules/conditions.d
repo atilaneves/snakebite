@@ -607,13 +607,16 @@ package Value conditionalValue(Reading)(
     if (!first.isInteger || !second.isInteger) {
         if (isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
-        const own = isInPlace
-            ? Value.ofNew(place, first.type)
-            : Value.ofPlace(place, first.type);
-        const inMemory = CodeWriter.placeBehind(place);
-        const arm = isInMemory
-            ? Value.ofStorage(inMemory, first.type).withFixedAddress(inMemory)
-            : own;
+        // `auto`: each kind of place has its own value.
+        auto arm = Value.ofPlace(place, first.type);
+        if (isInPlace)
+            arm = Value.ofNew(place, first.type);
+        else if (isInMemory) {
+            const inMemory = CodeWriter.placeBehind(place);
+            arm = Value
+                .ofStorage(inMemory, first.type)
+                .withFixedAddress(inMemory);
+        }
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);

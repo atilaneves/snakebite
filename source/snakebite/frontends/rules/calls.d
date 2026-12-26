@@ -841,8 +841,15 @@ private Value invoked(Reading)(
     const template_ = &elaboration.templateOf(function_.instance);
     if (template_.attributes.isDisabled)
         return reading.invalid;
-    if (function_.hasThis && !hasReceiver)
+    if (function_.hasThis && !hasReceiver) {
+        // The type of such a call needs no value in D.
+        if (elaboration.isInTypeof)
+            reading.notImplemented(
+                node,
+                "the type of a call of a member with no value",
+            );
         return reading.invalid;
+    }
     if (function_.hasThis && keepsPlace(*elaboration, function_))
         reading.notImplemented(
             node,
@@ -1148,8 +1155,6 @@ private CallArgument defaultArgument(Reading)(
     ref const(DeclaredFunction) function_,
     in uint index,
 ) {
-    import snakebite.frontends.rules.functions: defaultValue;
-
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const parameter = elaboration.parametersOf(function_)[index];
@@ -1158,17 +1163,13 @@ private CallArgument defaultArgument(Reading)(
         reading.invalid;
         return CallArgument.init;
     }
-    const value = defaultValue(*elaboration, scope_, parameter);
-    if (value.isNull) {
-        reading.invalid;
-        return CallArgument.init;
-    }
-    if (!value.get.isConstant)
+    const value = elaboration.defaultOf(parameter);
+    if (!value.isConstant)
         scope_.notImplemented(
             parameter.default_,
             "a default argument that is known only when the program runs",
         );
-    return CallArgument(value.get, node);
+    return CallArgument(value, node);
 }
 
 

@@ -2,7 +2,7 @@ module snakebite.frontends.rules.contexts;
 
 
 // The context of a value: a struct in a function that has a member function
-// gives each of its values the address of the frame of the function around it.
+// gives each of its values a word for what the function around it has.
 private:
 
 
@@ -11,6 +11,7 @@ import snakebite.frontends.rules.lifetimes: StoredValue;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
+import std.typecons: nullable, Nullable;
 
 
 // Whether a value of `type` has a context in it.
@@ -55,31 +56,34 @@ package void giveContext(Reading)(ref Reading reading, in StoredValue value) {
         cast(size_t) aggregate.contextOffset,
     );
     const context = contextFor(reading, value.type, value.node);
-    reading.copyValue(target, context, size_t.sizeof);
+    // The word of an initial value is null.
+    if (!context.isNull)
+        reading.copyValue(target, context.get, size_t.sizeof);
 }
 
 
-// The place of the context that a new value of the struct `type` gets.
-private size_t contextFor(Reading)(
+// The place of the context that a new value of the struct `type` gets, or null
+// when the context is null. dmd gives a value the frame of the function around
+// the struct only when a function in it uses a variable of the frame, at which
+// `slotMeaning` stops. Without that, the context is what the function around it
+// has as its own: its `this`, or null (`getEthis` in `toir.d`).
+private Nullable!size_t contextFor(Reading)(
     ref Reading reading,
     in Type type,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.entities: thisValue;
-    import snakebite.frontends.syntax.representation: BasicType;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
-    if (reading.source.instance == aggregate.contextFunction) {
-        const place = reading.temporary(Type(BasicType.ulong_));
-        const frame = 0;
-        reading.loadAddress(place, frame);
-        return place;
-    }
+    const this_ = thisValue(reading);
+    if (reading.source.instance == aggregate.contextFunction)
+        return this_.isNull
+            ? Nullable!size_t.init
+            : reading.addressOf(this_.get.place).nullable;
     // A member function gives it the context of the value that it is called on,
     // which can be of another struct of the same function.
-    const this_ = thisValue(reading);
     const hasSame = !this_.isNull && elaboration
         .aggregateOf(this_.get.type).contextFunction
             == aggregate.contextFunction;
@@ -91,5 +95,5 @@ private size_t contextFor(Reading)(
     return CodeWriter.placeAfter(
         this_.get.place,
         cast(size_t) elaboration.aggregateOf(this_.get.type).contextOffset,
-    );
+    ).nullable;
 }

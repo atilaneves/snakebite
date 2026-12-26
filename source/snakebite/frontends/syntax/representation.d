@@ -1326,10 +1326,14 @@ package(snakebite.frontends) struct Representation {
         _literals = typeof(_literals)(numBytes / bytesPerName);
     }
 
-    // The name `identifier` of the module, which gets it when it is new.
+    // The name `identifier` of the module, which gets it when it is new. The
+    // number of no identifier, which the parser has after an error in the
+    // source, gives the number of no name.
     package(snakebite.frontends) NameIndex nameOf(
         in IdentifierNumber identifier,
     ) @safe nothrow pure {
+        if (identifier.isNone)
+            return NameIndex.init;
         const known = _nameOf.find(identifier);
         if (!known.isNone)
             return known;

@@ -149,7 +149,9 @@ package Nullable!Value thisValue(Reading)(ref Reading reading) {
     if (slot.isNone)
         return Nullable!Value.init;
     const this_ = elaboration.meaningIn(elaboration.scopeOf(instance), slot);
-    return localValue(reading, this_).nullable;
+    return this_.isLocal
+        ? localValue(reading, this_).nullable
+        : Nullable!Value.init;
 }
 
 

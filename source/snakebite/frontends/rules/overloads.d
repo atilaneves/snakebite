@@ -306,7 +306,7 @@ private Nullable!Match matchedCall(Lookup)(
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
     import snakebite.frontends.rules.constructors: isConstructor;
-    import snakebite.frontends.rules.functions: typeOfThis;
+    import snakebite.frontends.rules.functions: declareThis, typeOfThis;
     import snakebite.frontends.syntax.representation:
         ParameterParts, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
@@ -319,9 +319,7 @@ private Nullable!Match matchedCall(Lookup)(
     bool hasDefault;
     if (!template_.thisSlot.isNone) {
         const type = typeOfThis(elaboration, scope_.instance);
-        const local =
-            elaboration.addLocal(Local(type, /*place*/ 0, /*isRef*/ true));
-        elaboration.bind(scope_, template_.thisSlot, Meaning(local));
+        declareThis(elaboration, scope_, template_.thisSlot);
         if (arguments.hasReceiver) {
             const receiver = arguments.receiver(elaboration).runtimeType;
             // A constructor gives the value its type, and another function
@@ -453,8 +451,8 @@ private Nullable!Match matchedCall(Lookup)(
                 return match;
             result = min(result, known);
         }
-        const local = elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
-        elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
+        const local = Local(type.get, /*place*/ 0, isRef);
+        elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
     }
     return result.nullable;
 }

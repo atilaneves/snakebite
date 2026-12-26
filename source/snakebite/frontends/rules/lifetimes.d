@@ -203,7 +203,16 @@ package void constructPart(Reading)(
     // dmd copies what a function made in the storage of its caller.
     const isCopy = value.isResult && isReturnedInMemory(reading, value.type);
     const part = isCopy ? reading.settled(value) : value;
-    construct(reading, part, place, node);
+    // D gives a copy that runs code a variable, and moves that to its place
+    // (`callCpCtor` in `expressionsem.d` of dmd): the postblit has the address
+    // of the variable.
+    const hasVariable =
+        !reading.isInvalid && value.isShared && isCopied(reading, value.type);
+    if (!hasVariable)
+        return construct(reading, part, place, node);
+    const variable = reading.temporary(value.type);
+    construct(reading, part, variable, node);
+    reading.copyValue(place, variable, reading.factsOf(value.type).size);
 }
 
 

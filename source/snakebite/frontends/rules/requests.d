@@ -25,9 +25,7 @@ package Meaning instanceMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.aggregates: demandBodies;
     import snakebite.frontends.rules.functions: demandBody;
-    import snakebite.frontends.rules.typetable: isAggregate;
 
     scope held = elaboration.startHolding;
     const first = held.first;
@@ -41,11 +39,6 @@ package Meaning instanceMeaning(Lookup)(
         symbol,
         Arguments(first, elaboration.numHeld - first),
     );
-    // An instance that only a test asked for has unchecked functions.
-    if (elaboration.numTests == 0 && result.isType
-            && elaboration.kindOf(result.type).isAggregate
-            && !demandBodies(elaboration, result.type))
-        return Meaning.invalid;
     // D reads the body of each function that a program names with arguments.
     return result.isFunction && !demandBody(elaboration, result.function_)
         ? Meaning.invalid
@@ -211,8 +204,33 @@ package bool demandPlain(Lookup)(
     const set = elaboration.symbolOf(symbol);
     const node = scope_.template_(template_).calledWith;
     const meaning = plainFunction(elaboration, scope_, node, set, template_);
-    return meaning.isValid && isNewOverload(elaboration, scope_, set, template_)
-        && demandBody(elaboration, meaning.function_);
+    if (!meaning.isValid || !isNewOverload(elaboration, scope_, set, template_))
+        return false;
+    if (demandBody(elaboration, meaning.function_))
+        return true;
+    // In a test, dmd reads the bodies in an instance of a struct only for the
+    // instance that the test asks for and for those that a body asks for, and
+    // only when it makes the instance (`templateInstanceSemantic3` in
+    // `templatesem.d`).
+    if (isInInstance(elaboration, set.instance))
+        scope_.notImplemented(
+            node,
+            "a test of a struct that has a function that is not valid",
+        );
+    return false;
+}
+
+
+// Whether the members with the scope `members` are those of an instance of a
+// template, and not those of a struct in a function or in a module.
+private bool isInInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex members,
+) {
+    if (members.isNone)
+        return false;
+    const outer = elaboration.instance(members).outer;
+    return !outer.isNone && !elaboration.templateOf(outer).isFunction;
 }
 
 
