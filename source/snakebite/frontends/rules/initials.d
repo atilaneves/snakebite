@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: TextIndex;
@@ -80,36 +80,57 @@ private void writeFields(Lookup)(
     in Type type,
     scope ubyte[] bytes,
 ) {
-    import snakebite.frontends.rules.aggregates: initialOf;
-    import snakebite.frontends.rules.checking: valueOfTyped;
-    import snakebite.frontends.rules.layouts: factsOf;
-
     foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.field(index);
-        const initial = initialOf(elaboration, type, index);
-        const offset = cast(size_t) field.offset;
-        const end = offset + factsOf(elaboration, scope_, field.type).size;
-        const text = initialText(elaboration, field.type, initial);
-        const basic = field.type.basicOfValues;
-        const isNumber = basic.isIntegerOrVoid || basic.isFloating;
-        if (isNumber && initial.isValue) {
-            const value = valueOfTyped(elaboration.valueOf(initial));
-            writeConstant(elaboration, scope_, value, bytes[offset .. end]);
-        }
-        else if (!text.isNone)
-            writeText(
-                elaboration,
-                scope_,
-                text,
-                field.type,
-                bytes[offset .. end],
-            );
-        else
-            writeInitial(elaboration, scope_, field.type, bytes[offset .. end]);
+        writeField(elaboration, scope_, type, index, bytes);
         // The first field gives a union its value.
         if (elaboration.kindOf(type) == TypeTable.Kind.union_)
             break;
     }
+}
+
+
+// Writes the initial value of the field `index` of the aggregate `type` to
+// `bytes`, which are those of the whole value.
+package void writeField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+    in FieldIndex index,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.aggregates: initialOf;
+    import snakebite.frontends.rules.checking: valueOfTyped;
+
+    const field = elaboration.field(index).type;
+    const initial = initialOf(elaboration, type, index);
+    // `auto`: it gets the value.
+    auto own = bytesOfField(elaboration, scope_, index, bytes);
+    const text = initialText(elaboration, field, initial);
+    const basic = field.basicOfValues;
+    const isNumber = basic.isIntegerOrVoid || basic.isFloating;
+    if (isNumber && initial.isValue) {
+        const value = valueOfTyped(elaboration.valueOf(initial));
+        writeConstant(elaboration, scope_, value, own);
+    } else if (!text.isNone)
+        writeText(elaboration, scope_, text, field, own);
+    else
+        writeInitial(elaboration, scope_, field, own);
+}
+
+
+// The bytes of the field `index` in `bytes`, a value of its aggregate.
+package ubyte[] bytesOfField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in FieldIndex index,
+    return scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.layouts: factsOf;
+
+    const field = elaboration.field(index);
+    const start = cast(size_t) field.offset;
+    const size = factsOf(elaboration, scope_, field.type).size;
+    return bytes[start .. start + size];
 }
 
 

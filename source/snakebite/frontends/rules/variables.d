@@ -6,7 +6,6 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Finding;
-import snakebite.frontends.rules.layouts: innermost;
 import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, TypedValue, VariableIndex;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
@@ -222,30 +221,25 @@ private bool readInitial(Lookup)(
 
 
 // Whether the value at `node` for a variable of `type` has no meaning of its
-// own and its parts are read one by one: see `writeValue`. A static array can
-// also have one value for each element.
+// own: only `writeValue` reads it then, and reads its parts one by one.
 private bool isInParts(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.checking: checkingOf;
-    import snakebite.frontends.rules.expressions: anyOperand;
-
-    const kind = elaboration.kindOf(type);
-    if (scope_.node(node).kind == Node.Kind.arrayLiteral)
-        return kind == TypeTable.Kind.staticArray
-            || kind == TypeTable.Kind.dynamicArray;
-    if (kind != TypeTable.Kind.staticArray)
-        return false;
-    // `auto`: the rules change it.
-    auto reading = checkingOf(elaboration, scope_);
-    const value = anyOperand(reading, node);
-    const element = innermost(elaboration.types, type);
-    return !reading.isInvalid && value.isConstant
-        && conversionOf(elaboration, value.type, type) == Match.none
-        && conversionOf(elaboration, value.type, element) != Match.none;
+    const kind = scope_.node(node).kind;
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case staticArray, struct_, union_:
+            return true;
+        case dynamicArray:
+            return kind == Node.Kind.arrayLiteral;
+        case pointer:
+            return kind == Node.Kind.string_;
+        case basic, enum_, associativeArray, functionLiteral, function_,
+                parameter, placeholder:
+            return false;
+    }
 }
 
 
@@ -258,17 +252,29 @@ private Meaning valueAt(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
-    import snakebite.frontends.rules.checking:
-        checkingOf, ofValue, stopAtRuntime;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.checking: checkingOf, ofValue;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const value = valueFor(reading, node, type, IsInitial.yes);
     if (reading.isInvalid)
         return Meaning.invalid;
-    if (value.isConstant)
-        return ofValue(elaboration, value);
+    return value.isConstant
+        ? ofValue(elaboration, value)
+        : withNoValue(elaboration, scope_, node);
+}
+
+
+// The meaning of the expression at `node`, which is valid and no constant, as
+// the value of a variable: the program is not valid, or the compile stops.
+private Meaning withNoValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: stopAtRuntime;
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+
     const kind = scope_.node(node).kind;
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name;
     // Another variable, which can change, has no value now.
@@ -494,7 +500,14 @@ private bool writeInitialOf(Lookup)(
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
     const node = scope_.parts!StaticVariableParts(variable.node).initializer;
-    return writeValue(elaboration, scope_, node, variable.type, bytes);
+    return writeValue(
+        elaboration,
+        scope_,
+        node,
+        variable.type,
+        IsPart.no,
+        bytes,
+    );
 }
 
 
@@ -512,13 +525,111 @@ private void writeMeaning(Lookup)(
 }
 
 
-// Writes the value at `node`, which a variable or an element of `type` gets, to
-// `bytes`. They are zero. The result says whether it is valid.
+// Whether a value is a part of a literal of a struct. An array literal gives
+// each element of such an array a value; that of a variable can give fewer.
+private enum IsPart : bool {
+    no,
+    yes,
+}
+
+
+// Writes the value at `node`, which a variable or a part of one with the type
+// `type` gets, to `bytes`. They are zero. The result says whether it is valid.
 private bool writeValue(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Type type,
+    in IsPart isPart,
+    scope ubyte[] bytes,
+) {
+    const isArrayLiteral =
+        scope_.node(node).kind == Node.Kind.arrayLiteral;
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case staticArray:
+            return isArrayLiteral
+                ? writeArray(elaboration, scope_, node, type, isPart, bytes)
+                : fillArray(elaboration, scope_, node, type, isPart, bytes);
+        case dynamicArray:
+            if (isArrayLiteral)
+                return writeSlice(
+                    elaboration,
+                    scope_,
+                    node,
+                    type,
+                    isPart,
+                    bytes,
+                );
+            break;
+        case struct_, union_:
+            if (isStructLiteral(elaboration, scope_, node, type))
+                return writeStruct(elaboration, scope_, node, type, bytes);
+            break;
+        case pointer:
+            if (scope_.node(node).kind == Node.Kind.string_)
+                return writePointer(elaboration, scope_, node, type, bytes);
+            break;
+        case basic, enum_, associativeArray, functionLiteral, function_,
+                parameter, placeholder:
+            break;
+    }
+    const meaning = valueAt(elaboration, scope_, node, type);
+    if (meaning.isValue)
+        writeMeaning(elaboration, scope_, meaning, bytes);
+    return meaning.isValid;
+}
+
+
+// As `writeValue`, for the array literal at `node` and the static array `type`.
+private bool writeArray(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    in IsPart isPart,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.initials: writeInitial;
+    import snakebite.frontends.rules.layouts: factsOf;
+    import std.range: walkLength;
+
+    const element = elaboration.nextOf(type);
+    const numElements = scope_.children(node).walkLength;
+    const length = elaboration.lengthOf(type);
+    if (numElements > length || (isPart && numElements != length))
+        return false;
+    if (numElements < length && !hasDefault(elaboration, element))
+        return false;
+    const size = factsOf(elaboration, scope_, element).size;
+    const end = numElements * size;
+    if (!writeElements(
+            elaboration,
+            scope_,
+            node,
+            element,
+            isPart,
+            bytes[0 .. end],
+        ))
+        return false;
+    foreach (i; numElements .. length)
+        writeInitial(
+            elaboration,
+            scope_,
+            element,
+            bytes[i * size .. (i + 1) * size],
+        );
+    return true;
+}
+
+
+// As `writeArray`, for the slice `type`. The elements get storage of their own.
+private bool writeSlice(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    in IsPart isPart,
     scope ubyte[] bytes,
 ) {
     import snakebite.frontends.rules.initials: wordAt, writeWord;
@@ -527,25 +638,10 @@ private bool writeValue(Lookup)(
         arrayLengthOffset, arrayPointerOffset, TypeFacts;
     import std.range: walkLength;
 
-    if (!isInParts(elaboration, scope_, node, type)) {
-        const meaning = valueAt(elaboration, scope_, node, type);
-        if (meaning.isValue)
-            writeMeaning(elaboration, scope_, meaning, bytes);
-        return meaning.isValid;
-    }
-    const element = elaboration.nextOf(type);
-    if (scope_.node(node).kind != Node.Kind.arrayLiteral)
-        return fillElements(elaboration, scope_, node, element, bytes);
     const numElements = scope_.children(node).walkLength;
-    if (elaboration.kindOf(type) == TypeTable.Kind.staticArray) {
-        const length = elaboration.lengthOf(type);
-        if (numElements < length)
-            scope_.notImplemented(node, "an array with a value for a part");
-        return numElements == length
-            && writeElements(elaboration, scope_, node, element, bytes);
-    }
     if (numElements == 0)
         return true;
+    const element = elaboration.nextOf(type);
     const facts = factsOf(elaboration, scope_, element);
     const TypeFacts storageFacts = {
         size: facts.size * numElements,
@@ -564,28 +660,9 @@ private bool writeValue(Lookup)(
         scope_,
         node,
         element,
+        isPart,
         cast(ubyte[]) elements.bytes,
     );
-}
-
-
-// Writes the value at `node`, which each element gets, to `bytes`, which are
-// elements of the type `element`.
-private bool fillElements(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Type element,
-    scope ubyte[] bytes,
-) {
-    import snakebite.frontends.rules.layouts: factsOf;
-
-    const size = factsOf(elaboration, scope_, element).size;
-    if (!writeValue(elaboration, scope_, node, element, bytes[0 .. size]))
-        return false;
-    foreach (i; 1 .. bytes.length / size)
-        bytes[i * size .. (i + 1) * size] = bytes[0 .. size];
-    return true;
 }
 
 
@@ -596,6 +673,7 @@ private bool writeElements(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     in Type element,
+    in IsPart isPart,
     scope ubyte[] bytes,
 ) {
     import snakebite.frontends.rules.layouts: factsOf;
@@ -604,9 +682,179 @@ private bool writeElements(Lookup)(
     size_t start;
     foreach (child; scope_.children(node)) {
         const end = start + size;
-        if (!writeValue(elaboration, scope_, child, element, bytes[start .. end]))
+        const isValid = writeValue(
+            elaboration,
+            scope_,
+            child,
+            element,
+            isPart,
+            bytes[start .. end],
+        );
+        if (!isValid)
             return false;
         start = end;
     }
+    return true;
+}
+
+
+// As `writeValue`, for a value at `node` that is no array literal and the
+// static array `type`: each element can get the value.
+private bool fillArray(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    in IsPart isPart,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.arrays: filledElement, IsInitial;
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions:
+        anyOperand, implicitlyConverted;
+    import snakebite.frontends.rules.initials: writeConstant;
+    import snakebite.frontends.rules.layouts: factsOf;
+
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const value = reading.readFolded(node, () => anyOperand(reading, node));
+    if (reading.isInvalid)
+        return false;
+    if (!value.isConstant)
+        return withNoValue(elaboration, scope_, node).isValid;
+    const element = filledElement(reading, value, type, IsInitial.yes, node);
+    if (isPart && !element.isNull)
+        scope_.notImplemented(
+            node,
+            "one value for an array in the literal of a struct",
+        );
+    const target = element.get(type);
+    const converted = implicitlyConverted(reading, value, target, node);
+    if (reading.isInvalid)
+        return false;
+    if (!converted.isConstant)
+        return withNoValue(elaboration, scope_, node).isValid;
+    const size = factsOf(elaboration, scope_, target).size;
+    // `auto`: the loop makes it shorter.
+    for (auto rest = bytes; rest.length != 0; rest = rest[size .. $])
+        writeConstant(elaboration, scope_, converted, rest[0 .. size]);
+    return true;
+}
+
+
+// Whether the expression at `node` is `S(a, b)`, where `S` is the struct or the
+// union `type` and has no constructor.
+private bool isStructLiteral(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: declares;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    if (scope_.node(node).kind != Node.Kind.call)
+        return false;
+    const callee = scope_.firstChild(node);
+    const kind = scope_.node(callee).kind;
+    if (kind == Node.Kind.absent)
+        scope_.notImplemented(node, "`{ a, b }` for a variable of a module");
+    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
+        || kind == Node.Kind.moduleScope;
+    if (!isName)
+        return false;
+    const meaning = meaningOf(elaboration, scope_, callee);
+    return meaning.isType && meaning.type.unqualified == type.unqualified
+        && !declares(elaboration, type, Identifiers.WellKnown.__ctor_);
+}
+
+
+// As `writeValue`, for `S(a, b)` at `node`: see `structLiteral`.
+private bool writeStruct(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.aggregates:
+        canBeAbsent, demandFields, hasDefault;
+    import snakebite.frontends.rules.initials: bytesOfField, writeField;
+    import std.range: walkLength;
+
+    const aggregate = demandFields(elaboration, type);
+    if (!aggregate.contextFunction.isNone)
+        scope_.notImplemented(
+            node,
+            "a variable of a struct that uses the variables of a function",
+        );
+    // `auto`: a loop goes over it.
+    auto arguments = scope_.childrenAfter(node, scope_.firstChild(node));
+    const numArguments = arguments.save.walkLength;
+    if (numArguments > aggregate.numFields
+            || (numArguments == 0 && !hasDefault(elaboration, type)))
+        return false;
+    const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
+    if (isUnion && numArguments > 1)
+        scope_.notImplemented(node, "a union with a value for two fields");
+    // `auto`: the arguments take the first ones.
+    auto fields = aggregate.indices;
+    foreach (argument; arguments) {
+        if (scope_.node(argument).kind == Node.Kind.namedArgument)
+            scope_.notImplemented(argument, "a named value of a variable");
+        const index = fields.front;
+        fields.popFront;
+        const field = elaboration
+            .qualified(elaboration.field(index).type, type.qualifiers);
+        const isValid = writeValue(
+            elaboration,
+            scope_,
+            argument,
+            field,
+            IsPart.yes,
+            bytesOfField(elaboration, scope_, index, bytes),
+        );
+        if (!isValid)
+            return false;
+    }
+    // The first field gives a union its value.
+    if (isUnion && numArguments != 0)
+        return true;
+    foreach (index; fields) {
+        if (!canBeAbsent(elaboration, type, index))
+            return false;
+        writeField(elaboration, scope_, type, index, bytes);
+        if (isUnion)
+            break;
+    }
+    return true;
+}
+
+
+// As `writeValue`, for the string literal at `node` and the pointer `type`.
+private bool writePointer(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions:
+        anyOperand, implicitlyConverted;
+    import snakebite.frontends.rules.initials: writeWord;
+
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const value = anyOperand(reading, node);
+    implicitlyConverted(reading, value, type, node);
+    if (reading.isInvalid)
+        return false;
+    const isSameCharacter = elaboration.nextOf(value.type).unqualified
+        == elaboration.nextOf(type).unqualified;
+    if (!isSameCharacter)
+        scope_.notImplemented(node, "a string with other characters");
+    writeWord(elaboration.addressOfText(value.text).word, bytes);
     return true;
 }
