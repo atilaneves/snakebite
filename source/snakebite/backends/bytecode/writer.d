@@ -441,9 +441,13 @@ package(snakebite) struct CodeWriter {
         const first = start._numInstructions;
         if (numInstructions == first)
             return;
-        // No run comes to the other guards of the code.
-        while (_guards.length != 0
-                && _guards.data[$ - 1].instruction > first)
+        // No run comes to the other guards of the code. Its first instruction
+        // can be the first one of a shorter part that no run needs.
+        bool isInside(in Guard guard) {
+            return guard.instruction > first || (guard.instruction == first
+                && guard.kind == Guard.Kind.skipped);
+        }
+        while (_guards.length != 0 && isInside(_guards.data[$ - 1]))
             _guards.truncate(_guards.length - 1);
         Guard guard = {
             kind: Guard.Kind.skipped,
