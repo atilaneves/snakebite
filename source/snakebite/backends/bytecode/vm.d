@@ -343,6 +343,9 @@ public struct CallSite {
     @plain package size_t windowScratch;
     @unsaved package size_t windowEnd;
     @plain package uint windowAlignment;
+    // The number by which the compiler that made the call knows the callee, for
+    // a call in a window.
+    @unsaved package uint calleeNumber;
 
     // What `opCall` needs of a `guest` site whose callee is compiled, in
     // one place. The fields other than `state` are valid once `state` is
@@ -1301,6 +1304,10 @@ public struct Vm {
 
     public this(in size_t frameCapacity, TlsSlots* tls = null) {
         _frames = FrameStack(frameCapacity, tls);
+    }
+
+    package inout(FrameStack)* frames() inout return {
+        return &_frames;
     }
 
     // One argument the host hands a guest function: the callee frame
@@ -2636,30 +2643,68 @@ private const(Instruction)* opCallPlain(bool counted = false)(
 
     ubyte* base = *cast(ubyte**) (frame + site.windowSlot);
     auto activation = cast(Activation*) (base + site.windowDisp);
+    static if (counted)
+        countCall(site.fast.callee);
+    return enterActivation(
+        pc,
+        active,
+        state,
+        frame,
+        site.fast.callee,
+        site.fast,
+        activation,
+        base + site.windowScratch,
+    );
+}
+
+// Enters `callee`, which has the call facts `facts`, for the call at `pc` of
+// `active`. Its arguments are in the frame that `activation` gets. A result
+// that nothing reads goes to `scratch`.
+package const(Instruction)* enterActivation(
+    const(Instruction)* pc,
+    Activation* active,
+    DispatchState* state,
+    ubyte* frame,
+    const(Function)* callee,
+    const ref CallSite.FastCall facts,
+    Activation* activation,
+    void* scratch,
+) {
     auto frames = state.frames;
-    const fast = &site.fast;
     const mark = frames.mark;
-    frames.claim(cast(ubyte*) activation + fast.frameBytes,
-        cast(ubyte*) activation + fast.reachBytes);
+    frames.claim(cast(ubyte*) activation + facts.frameBytes,
+        cast(ubyte*) activation + facts.reachBytes);
 
     activation.frameMark = mark;
-    ubyte* calleeFrame = cast(ubyte*) activation + fast.frameOffset;
+    ubyte* calleeFrame = cast(ubyte*) activation + facts.frameOffset;
     activation.frame = calleeFrame;
     void* place = pc.destination == discardResult
-        ? base + site.windowScratch : operandStorage(frame, pc.destination);
+        ? scratch : operandStorage(frame, pc.destination);
     activation.returnPlace = place;
-    *cast(void**) (calleeFrame + fast.placeStore) = place;
-    *cast(ubyte**) (calleeFrame + fast.windowStore) =
-        cast(ubyte*) activation + fast.windowBase;
-    static if (counted)
-        countCall(fast.callee);
-    activation.pc = fast.callee.instructions.ptr;
-    activation.function_ = fast.callee;
+    *cast(void**) (calleeFrame + facts.placeStore) = place;
+    *cast(ubyte**) (calleeFrame + facts.windowStore) =
+        cast(ubyte*) activation + facts.windowBase;
+    activation.pc = callee.instructions.ptr;
+    activation.function_ = callee;
     activation.cleanupMark = frames.cleanupMark;
     activation.parent = active;
     active.resume = pc + 1;
     state.pending = activation;
-    return fast.callee.instructions.ptr;
+    return callee.instructions.ptr;
+}
+
+// Ends all the activations of the dispatch that runs `active`, as if each had
+// returned and with no cleanup. A handler returns the result. The caller of
+// the dispatch knows by itself that its function gave no value.
+package const(Instruction)* endDispatch(
+    Activation* active,
+    DispatchState* state,
+) {
+    while (active.parent !is null)
+        active = active.parent;
+    active.discardCleanups(state.frames);
+    state.pending = active;
+    return null;
 }
 
 private const(Instruction)* runCall(Decoded)(
@@ -4714,6 +4759,7 @@ private const(Instruction)* runLoadBitfield(Decoded)(
 // bytes: the one place this VM turns a frame slot into a value a `ref`
 // binding, a `~=`'s `ref` argument to druntime, or a `ref` return can carry
 // around and dereference later through `opLoadIndirect`/`opStoreIndirect`.
+// The handler does not read `sourceWidth`, which holds a `NamedStorage`.
 package alias opFrameAddress =
     execute!(runFrameAddress, OperandKind.storage, OperandKind.storage);
 
@@ -4722,6 +4768,48 @@ private const(Instruction)* runFrameAddress(Decoded)(
 ) {
     *cast(void**) (execution.destination) = execution.source;
     return execution.next;
+}
+
+// What the address that `opFrameAddress` writes is of, for a run while the
+// program compiles: the address of a variable, taken by its name, or another
+// one. dmd has a rule of its own for the first (ADR 0022).
+package(snakebite) struct NamedStorage {
+    // The number of bytes of the variable, and a bit for one that is a `struct`
+    // or a static array. Zero for an address that is not of a whole variable.
+    private size_t _word;
+
+    // The highest bits of an operand have a meaning for other handlers.
+    private enum aggregateBit = size_t(1) << 31;
+
+    package(snakebite) this(in size_t numBytes, in bool isAggregate)
+        @safe @nogc nothrow pure
+    {
+        _word = numBytes | (isAggregate ? aggregateBit : 0);
+    }
+
+    package static NamedStorage of(in Instruction instruction)
+        @safe @nogc nothrow pure
+    {
+        NamedStorage result;
+        result._word = instruction.sourceWidth;
+        return result;
+    }
+
+    package size_t word() const @safe @nogc nothrow pure {
+        return _word;
+    }
+
+    package bool isNone() const @safe @nogc nothrow pure {
+        return _word == 0;
+    }
+
+    package bool isAggregate() const @safe @nogc nothrow pure {
+        return (_word & aggregateBit) != 0;
+    }
+
+    package size_t numBytes() const @safe @nogc nothrow pure {
+        return _word & ~aggregateBit;
+    }
 }
 
 // Reserves the `size_t` bytes held at `execution.source` and writes their
@@ -5294,6 +5382,36 @@ private template factsOfFunction(alias handler) {
         static assert(false, "no facts for " ~ __traits(identifier, handler));
 }
 
+// The fields of `handler`, which has the facts `facts`, that name storage, as
+// a bit mask of `1 << Field`. The operand kinds of an `execute` template say it
+// exactly.
+private ubyte storageFields(alias handler)(in Facts facts) {
+    static bool isStorage(in OperandKind kind) {
+        return kind == OperandKind.storage || kind == OperandKind.result;
+    }
+    static bool isStorageWord(in Facts.Word word) {
+        return word == Facts.Word.storage || word == Facts.Word.result;
+    }
+    static if (isExecuted!handler) {
+        alias Arguments = TemplateArgsOf!handler;
+        const destination = isStorage(Arguments[1]);
+        const source = isStorage(Arguments[2]);
+    } else {
+        const destination = isStorageWord(facts.destination);
+        const source = isStorageWord(facts.source);
+    }
+    return maskOf(destination, source, isStorageWord(facts.right));
+}
+
+// A bit mask of `1 << Field`.
+private ubyte maskOf(in bool destination, in bool source, in bool right)
+    @safe @nogc nothrow pure
+{
+    return cast(ubyte) (destination << Field.destination
+        | source << Field.source
+        | right << Field.right);
+}
+
 // The names that stand for a handler of the VM: `op`, then a capital letter.
 private enum isHandlerName(string name) = name.length > 2
     && name[0 .. 2] == "op" && name[2] >= 'A' && name[2] <= 'Z'
@@ -5337,60 +5455,73 @@ private Facts factsOfChecked(in CheckedInstance instance)
     return facts;
 }
 
-private struct RoleEntry {
-    Instruction.Handler handler;
-    Roles roles;
-}
-
-// Open addressing by handler address: the address is known only at load
-// time, so the module constructor builds the table.
-private struct RoleTable {
-    RoleEntry[] entries;
-    size_t count;
+// Entries that a handler finds by its address, with open addressing: the
+// address is known only at load time, so the program fills the table when it
+// runs. An `Entry` names its handler `handler`, which is null in a free place.
+private struct HandlerTable(Entry, size_t firstCapacity) {
+    Entry[] entries;
+    size_t numEntries;
     size_t shift;
 
     size_t slotOf(in Instruction.Handler handler) const @nogc nothrow {
         return (cast(size_t) handler * 0x9E37_79B9_7F4A_7C15UL) >> shift;
     }
 
-    void add(Instruction.Handler handler, in Roles roles) {
-        if ((count + 1) * 2 > entries.length) {
-            auto old = entries;
-            const capacity = old.length == 0 ? 2048 : old.length * 2;
-            entries = new RoleEntry[capacity];
-            shift = size_t.sizeof * 8 - bsf(capacity);
-            count = 0;
-            foreach (previous; old)
-                if (previous.handler !is null)
-                    add(previous.handler, previous.roles);
-        }
+    inout(Entry)* find(in Instruction.Handler handler) inout @nogc nothrow {
+        if (entries.length == 0)
+            return null;
         auto slot = slotOf(handler);
         while (entries[slot].handler !is null) {
             if (entries[slot].handler is handler)
+                return &entries[slot];
+            slot = (slot + 1) & (entries.length - 1);
+        }
+        return null;
+    }
+
+    // Adds `entry`, unless the table has one for its handler.
+    void add(Entry entry) nothrow {
+        if ((numEntries + 1) * 2 > entries.length)
+            grow;
+        auto slot = slotOf(entry.handler);
+        while (entries[slot].handler !is null) {
+            if (entries[slot].handler is entry.handler)
                 return;
             slot = (slot + 1) & (entries.length - 1);
         }
-        entries[slot] = RoleEntry(handler, roles);
-        ++count;
+        entries[slot] = entry;
+        ++numEntries;
+    }
+
+    private void grow() nothrow {
+        auto old = entries;
+        const capacity = old.length == 0 ? firstCapacity : old.length * 2;
+        entries = new Entry[capacity];
+        shift = size_t.sizeof * 8 - bsf(capacity);
+        numEntries = 0;
+        foreach (ref previous; old)
+            if (previous.handler !is null)
+                add(previous);
     }
 }
+
+private struct RoleEntry {
+    Instruction.Handler handler;
+    Roles roles;
+}
+
+private alias RoleTable = HandlerTable!(RoleEntry, 2048);
 
 private immutable RoleTable roleTable;
 
 // Whether the table holds the handler's roles, and what they are. A handler
 // that is not in the table holds no address and no instruction address.
 package bool rolesOf(in Instruction.Handler handler, out Roles roles) @nogc nothrow {
-    if (roleTable.entries.length == 0)
+    const entry = roleTable.find(handler);
+    if (entry is null)
         return false;
-    auto slot = roleTable.slotOf(handler);
-    while (roleTable.entries[slot].handler !is null) {
-        if (roleTable.entries[slot].handler is handler) {
-            roles = roleTable.entries[slot].roles;
-            return true;
-        }
-        slot = (slot + 1) & (roleTable.entries.length - 1);
-    }
-    return false;
+    roles = entry.roles;
+    return true;
 }
 
 // Turns every index that a complete `Function` holds for one of its own
@@ -5671,6 +5802,7 @@ private alias MaskedHandlers = Instruction.Handler[widthSlots][7];
 
 private struct Specialisation {
     Instruction.Handler general;
+    alias handler = general;
     // [0] keeps indirect operands possible, [1] is frame-only. By width slot.
     Instruction.Handler[widthSlots][2] handlers;
     // Only an operation in `kindOperations` has these, so most entries do not
@@ -5681,6 +5813,10 @@ private struct Specialisation {
     bool destination;
     bool source;
     bool right;
+    // As a bit mask of `1 << Field`: the fields that name storage in a handler
+    // that has no other form. No pass gives such a handler another one, so
+    // only `handlerForms` reads it.
+    ubyte aloneStorage;
     // The fused load-then-copy also runs the next instruction.
     bool pairWithNext;
     Facts facts;
@@ -5688,47 +5824,7 @@ private struct Specialisation {
     Instruction.Handler withReturn;
 }
 
-private struct SpecialisationTable {
-    Specialisation[] entries;
-    size_t count;
-    size_t shift;
-
-    size_t slotOf(in Instruction.Handler handler) const @nogc nothrow {
-        return (cast(size_t) handler * 0x9E37_79B9_7F4A_7C15UL) >> shift;
-    }
-
-    const(Specialisation)* find(in Instruction.Handler handler) const
-        @nogc nothrow
-    {
-        if (entries.length == 0)
-            return null;
-        auto slot = slotOf(handler);
-        while (entries[slot].general !is null) {
-            if (entries[slot].general is handler)
-                return &entries[slot];
-            slot = (slot + 1) & (entries.length - 1);
-        }
-        return null;
-    }
-
-    void insert(Specialisation entry) {
-        if ((count + 1) * 2 > entries.length) {
-            auto old = entries;
-            const capacity = old.length == 0 ? 1024 : old.length * 2;
-            entries = new Specialisation[capacity];
-            shift = size_t.sizeof * 8 - bsf(capacity);
-            count = 0;
-            foreach (ref previous; old)
-                if (previous.general !is null)
-                    insert(previous);
-        }
-        auto slot = slotOf(entry.general);
-        while (entries[slot].general !is null)
-            slot = (slot + 1) & (entries.length - 1);
-        entries[slot] = entry;
-        ++count;
-    }
-}
+private alias SpecialisationTable = HandlerTable!(Specialisation, 1024);
 
 private immutable SpecialisationTable specialisationTable;
 
@@ -5755,30 +5851,31 @@ private struct Tables {
         {
             // The fused return keeps the roles of the producer it replaces.
             if (entry.withReturn !is null)
-                this.roles.add(entry.withReturn, roles);
+                this.roles.add(RoleEntry(entry.withReturn, roles));
             foreach (frame; entry.handlers)
                 foreach (handler; frame)
                     if (handler !is null)
-                        this.roles.add(handler, roles);
+                        this.roles.add(RoleEntry(handler, roles));
             if (entry.masked !is null)
                 foreach (frame; *entry.masked)
                     foreach (handler; frame)
                         if (handler !is null)
-                            this.roles.add(handler, roles);
+                            this.roles.add(RoleEntry(handler, roles));
         }
-        specialisations.insert(entry);
+        specialisations.add(entry);
     }
 
     // A handler that no specialisation covers has an entry that stands for
     // itself, so that one lookup finds the facts of every handler that the
     // compiler emits.
-    void addAlone(Instruction.Handler handler, in Facts facts) {
-        if (specialisations.find(handler) !is null)
+    void addAlone(alias handler)(in Facts facts) {
+        if (specialisations.find(&handler) !is null)
             return;
         Specialisation entry;
-        entry.general = handler;
-        entry.handlers[0][0] = handler;
-        entry.handlers[1][0] = handler;
+        entry.general = &handler;
+        entry.handlers[0][0] = &handler;
+        entry.handlers[1][0] = &handler;
+        entry.aloneStorage = storageFields!handler(facts);
         addSpecialisation(entry, facts);
     }
 }
@@ -5912,7 +6009,9 @@ shared static this() {
     enum S = OperandKind.storage;
     enum I = OperandKind.immediate;
     foreach (instance; checkedInstances)
-        tables.roles.add(instance.handler, factsOfChecked(instance).roles);
+        tables.roles.add(
+            RoleEntry(instance.handler, factsOfChecked(instance).roles),
+        );
     static foreach (triple; threeAddressNames) {{
         static if (triple.family == "opInt3" || triple.family == "opCompare3")
             enum widths = integralWidths;
@@ -6011,11 +6110,11 @@ shared static this() {
     ])
         static foreach (destinationSize; integralWidths)
             static foreach (sourceSize; integralWidths)
-                tables.addAlone(
-                    &opCastFixedAs!(kind, destinationSize, sourceSize),
-                    factsOfExecuted!(opCastFixedAs!(kind, destinationSize,
+                tables.addAlone!(
+                    opCastFixedAs!(kind, destinationSize, sourceSize),
+                )(factsOfExecuted!(opCastFixedAs!(kind, destinationSize,
                         sourceSize)));
-    tables.addAlone(&opCastAs!(CastKind.sliceToPointer),
+    tables.addAlone!(opCastAs!(CastKind.sliceToPointer))(
         factsOfExecuted!(opCastAs!(CastKind.sliceToPointer)));
     // A handler that no specialisation covers states its facts here, by the
     // name that the compiler uses for it. A handler without facts stops the
@@ -6025,9 +6124,9 @@ shared static this() {
             alias handler = __traits(getMember,
                 snakebite.backends.bytecode.vm, name);
             static if (isExecuted!handler)
-                tables.addAlone(&handler, factsOfExecuted!handler);
+                tables.addAlone!handler(factsOfExecuted!handler);
             else static if (!isInternalFunction!handler)
-                tables.addAlone(&handler, factsOfFunction!handler);
+                tables.addAlone!handler(factsOfFunction!handler);
         }}
     roleTable = cast(immutable) tables.roles;
     specialisationTable = cast(immutable) tables.specialisations;
@@ -6130,6 +6229,134 @@ package void specialiseHandlers(Instruction[] instructions) {
     }
 }
 
+// What an instruction does that a program can do when it runs and that D can
+// refuse while the program compiles.
+package enum Hazard : ubyte {
+    none,
+    signedDivision,
+    unsignedDivision,
+    shift,
+    assertion,
+    windowCall,
+    nativeCall,
+    return_,
+    address,
+}
+
+private Hazard hazardOf(in Instruction.Handler general) nothrow @nogc {
+    static foreach (triple; threeAddressNames) {
+        static if (triple.family == "opShift3" || triple.family == "opDivide3")
+            if (general is mixin("&" ~ triple.name)
+                    || general is mixin("&" ~ triple.name ~ "K")) {
+                static if (triple.family == "opShift3")
+                    return Hazard.shift;
+                else
+                    return triple.flag
+                        ? Hazard.signedDivision
+                        : Hazard.unsignedDivision;
+            }
+    }
+    if (general is &opAssert)
+        return Hazard.assertion;
+    if (general is &opCallWindowFrame || general is &opCallWindowIndirect
+            || general is &opCallWindowDiscard)
+        return Hazard.windowCall;
+    if (general is &opCall)
+        return Hazard.nativeCall;
+    if (general is &opReturn || general is &opReturnVoid)
+        return Hazard.return_;
+    if (general is &opFrameAddress)
+        return Hazard.address;
+    return Hazard.none;
+}
+
+// What a handler of a complete function was before `chooseHandlers`.
+package struct HandlerForm {
+    package Instruction.Handler handler;
+    package Instruction.Handler general;
+    // The one that runs only the instruction: another one than `handler` when
+    // that also runs the return after it, or counts an event for the JIT.
+    package Instruction.Handler plain;
+    // The fields that name storage, as a bit mask of `1 << Field`.
+    package ubyte storage;
+    // Those of them that are indirect and whose bit the handler does not need,
+    // so that the instruction does not have it.
+    package ubyte cleared;
+    package Hazard hazard;
+    // Whether the linker gave two handlers with different forms one address.
+    package bool isAmbiguous;
+}
+
+private alias HandlerForms = HandlerTable!(HandlerForm, 8192);
+
+private shared(immutable(HandlerForms)*) _handlerForms;
+
+// The form of each handler, made by the first thread that asks: most programs
+// do not need them. Two threads can make them at the same time; the first to
+// publish wins and the other copy is garbage. Nobody waits.
+package immutable(HandlerForms)* handlerForms() nothrow {
+    import core.atomic: atomicLoad, cas, MemoryOrder;
+
+    if (auto made = atomicLoad!(MemoryOrder.acq)(_handlerForms))
+        return made;
+    auto fresh = new HandlerForms;
+    foreach (ref entry; specialisationTable.entries)
+        if (entry.general !is null)
+            addForms(*fresh, entry);
+    static if (jitSupported)
+        foreach (original, counted; _countingTwins.countedOf)
+            if (const known = fresh.find(original)) {
+                // Not `auto`, which is `const` here: it gets the handler.
+                HandlerForm form = *known;
+                form.handler = cast(Instruction.Handler) counted;
+                fresh.add(form);
+            }
+    auto frozen = cast(immutable(HandlerForms)*) fresh;
+    if (cas(&_handlerForms, cast(immutable(HandlerForms)*) null, frozen))
+        return frozen;
+    return atomicLoad!(MemoryOrder.acq)(_handlerForms);
+}
+
+private void addForms(
+    ref HandlerForms forms,
+    in Specialisation entry,
+) nothrow {
+    const storage = entry.aloneStorage
+        | maskOf(entry.destination, entry.source, entry.right);
+    const hazard = hazardOf(entry.general);
+    void add(
+        in Instruction.Handler handler,
+        in size_t cleared,
+        in Instruction.Handler plain,
+    ) {
+        if (handler is null)
+            return;
+        // `auto`: another form can make it ambiguous.
+        auto known = forms.find(handler);
+        if (known is null) {
+            forms.add(HandlerForm(
+                cast(Instruction.Handler) handler,
+                cast(Instruction.Handler) entry.general,
+                cast(Instruction.Handler) plain,
+                cast(ubyte) storage,
+                cast(ubyte) cleared,
+                hazard,
+            ));
+            return;
+        }
+        if (known.general !is entry.general || known.cleared != cleared)
+            known.isAmbiguous = true;
+    }
+    foreach (frame; entry.handlers)
+        foreach (handler; frame)
+            add(handler, /*cleared*/ 0, handler);
+    if (entry.masked !is null)
+        foreach (index, frame; *entry.masked)
+            foreach (handler; frame)
+                add(handler, index + 1, handler);
+    add(entry.withReturn, /*cleared*/ 0, entry.general);
+}
+
 // Whether the handler reads an indirect operand in `field`. A handler
 // without a specialisation entry is not known to.
 package bool decodesIndirect(in Instruction.Handler handler, in Field field) {
@@ -6140,6 +6367,18 @@ package bool decodesIndirect(in Instruction.Handler handler, in Field field) {
         case Field.destination: return entry.destination;
         case Field.source: return entry.source;
         case Field.right: return entry.right;
+    }
+}
+
+// The operand of `instruction` in `field`.
+package inout(size_t)* operandOf(
+    return ref inout Instruction instruction,
+    in Field field,
+) @safe @nogc nothrow pure {
+    final switch (field) with (Field) {
+        case destination: return &instruction.destination;
+        case source: return &instruction.source;
+        case right: return &instruction.sourceWidth;
     }
 }
 
@@ -6210,6 +6449,12 @@ static if (jitSupported) {
             function_.instructions[site.instruction].handler = site.counted;
         if (setting.perfMap)
             function_.jitName = name;
+    }
+
+    // Makes no JIT code of `function_`.
+    package void keepInterpreted(ref Function function_) {
+        function_.jitState = JitTier.failed;
+        function_.jitCounts = false;
     }
 
     // For the paths that cannot know at compile time whether the JIT is on.
@@ -6329,7 +6574,7 @@ static if (jitSupported) {
     private struct JitTables {
         // The handlers that have a template, with how to emit them.
         JitOp[Instruction.Handler] jitTable;
-        Unspecialised[Instruction.Handler] unspecialised;
+        immutable(HandlerForms)* forms;
     }
 
     private shared(immutable(JitTables)*) _jitTables;
@@ -6344,20 +6589,11 @@ static if (jitSupported) {
             return built;
         auto fresh = new JitTables;
         (*fresh).buildJitTable;
-        (*fresh).buildUnspecialiseTable;
+        fresh.forms = handlerForms;
         auto frozen = cast(immutable(JitTables)*) fresh;
         if (cas(&_jitTables, cast(immutable(JitTables)*) null, frozen))
             return frozen;
         return atomicLoad!(MemoryOrder.acq)(_jitTables);
-    }
-
-    // How `specialiseHandlers` made a handler: the general handler, and the
-    // indirect operands whose bit it cleared (`mask`: 1 destination, 2 source,
-    // 4 right operand).
-    private struct Unspecialised {
-        Instruction.Handler general;
-        ubyte mask;
-        bool ambiguous;
     }
 
     // Makes JIT code for `function_`, once; returns true when it has JIT code.
@@ -6832,49 +7068,19 @@ static if (jitSupported) {
         internalFailure("a comparison operator without a template");
     }
 
-    private void buildUnspecialiseTable(ref JitTables tables) nothrow {
-        void put(Instruction.Handler handler, Instruction.Handler general,
-            ubyte mask)
-        {
-            if (handler is null)
-                return;
-            if (auto entry = handler in tables.unspecialised) {
-                if (entry.general !is general || entry.mask != mask)
-                    entry.ambiguous = true;
-            } else
-                tables.unspecialised[handler] = Unspecialised(general, mask,
-                    ambiguous: false);
-        }
-
-        foreach (ref entry; specialisationTable.entries) {
-            if (entry.general is null)
-                continue;
-            foreach (frame; entry.handlers)
-                foreach (handler; frame)
-                    put(handler, entry.general, 0);
-            if (entry.masked !is null)
-                foreach (mask, frame; *entry.masked)
-                    foreach (handler; frame)
-                        put(handler, entry.general, cast(ubyte) (mask + 1));
-        }
-    }
-
     // The instruction as it was before `specialiseHandlers`.
     private bool unspecialise(const ref JitTables tables,
         ref Instruction instruction) nothrow @nogc
     {
-        const entry = instruction.handler in tables.unspecialised;
-        if (entry is null)
+        const form = tables.forms.find(instruction.handler);
+        if (form is null || form.plain !is form.handler)
             return true;
-        if (entry.ambiguous)
+        if (form.isAmbiguous)
             return false;
-        instruction.handler = cast(Instruction.Handler) entry.general;
-        if (entry.mask & 1)
-            instruction.destination |= indirectBit;
-        if (entry.mask & 2)
-            instruction.source |= indirectBit;
-        if (entry.mask & 4)
-            instruction.sourceWidth |= indirectBit;
+        instruction.handler = cast(Instruction.Handler) form.general;
+        foreach (field; EnumMembers!Field)
+            if (form.cleared & 1 << field)
+                *instruction.operandOf(field) |= indirectBit;
         return true;
     }
 

@@ -28,6 +28,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
+    import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import std.conv: text;
 
@@ -122,7 +123,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case functionLiteral:
             return literalMeaning(elaboration, scope_, node);
         case arrayLiteral:
-            scope_.notImplemented(node, "an array literal at compile time");
+            return arrayMeaning(elaboration, scope_, node);
         case comma:
             scope_.notImplemented(node, "a `,` at compile time");
         case missing:
@@ -166,26 +167,51 @@ private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
 
 
 // What the node at `node` means where D needs one thing. A sequence of one
-// item is not that item: D permits it in some of these places only.
+// item is not that item: D permits it in some of these places only. `wanted` is
+// as for `evaluated`.
 package Meaning oneMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
 ) {
     import snakebite.frontends.rules.checking: ofLocal;
+    import snakebite.frontends.rules.evaluation: evaluated, withValue;
 
+    if (scope_.node(node).kind == Node.Kind.call)
+        return evaluated(elaboration, scope_, node, wanted);
     const meaning = meaningOf(elaboration, scope_, node);
+    // Most are one.
+    if (meaning.isValue)
+        return meaning;
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
         scope_.notImplemented(node, fieldAlone);
-    if (meaning.isRuntime)
-        scope_.notImplemented(
-            node,
-            "a value at compile time that a function gives",
-        );
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
+        : withValue(elaboration, scope_, meaning, node, wanted);
+}
+
+
+// As `oneMeaningOf`, where D needs a value: one of `wanted`, if that is not
+// null. A function that needs no argument gives one.
+package Meaning valueMeaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
+) {
+    import snakebite.frontends.rules.calls: isFunctionTemplate;
+    import snakebite.frontends.rules.evaluation: evaluated;
+
+    const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
+    if (meaning.isValue)
+        return meaning;
+    const isFunction = meaning.isFunction
+        || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
+    return isFunction
+        ? evaluated(elaboration, scope_, node, wanted)
         : meaning;
 }
 
@@ -211,7 +237,7 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const meaning = oneMeaningOf(elaboration, scope_, node);
+    const meaning = valueMeaningOf(elaboration, scope_, node);
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
@@ -516,6 +542,7 @@ package Meaning indexed(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
+    import snakebite.frontends.rules.evaluation: withValue;
     import std.range.primitives: empty;
 
     const parts = scope_.parts!IndexParts(node);
@@ -544,7 +571,8 @@ package Meaning indexed(Lookup)(
         return Meaning.invalid;
     checkBrackets(elaboration, scope_, base.type, node);
 
-    const index = meaningOf(elaboration, scope_, parts.index);
+    const meaning = meaningOf(elaboration, scope_, parts.index);
+    const index = withValue(elaboration, scope_, meaning, parts.index);
     // D has no table whose keys are a sequence.
     if (index.isSequence)
         return Meaning.invalid;

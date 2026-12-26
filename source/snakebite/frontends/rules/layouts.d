@@ -171,20 +171,20 @@ package Type innermost(ref TypeTable types, Type type) @safe nothrow pure {
 }
 
 
-// Whether a value of `type`, which is no static array, can refer to memory.
-private bool canHoldAddress(Lookup)(
+// Whether a value of `type` can refer to memory.
+package(snakebite.frontends) bool canHoldAddress(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return type.basic == BasicType.null_;
-        case enum_:
+        case enum_, staticArray:
             return canHoldAddress(elaboration, elaboration.nextOf(type));
         case struct_, union_:
             return elaboration.aggregateOf(type).canHoldAddress;
-        case pointer, dynamicArray, associativeArray, staticArray,
-                functionLiteral, placeholder:
+        case pointer, dynamicArray, associativeArray, functionLiteral,
+                placeholder:
             return true;
     }
 }

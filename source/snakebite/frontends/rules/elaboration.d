@@ -21,6 +21,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Representation, SlotUse, Template;
 import snakebite.language.call.druntimehook: DruntimeHook;
+import snakebite.native.address: Address;
 import std.typecons: Nullable;
 
 
@@ -89,6 +90,12 @@ package(snakebite.frontends) struct Scope {
 //   `newWriter`: a writer for the code of one function;
 //   `newFunction`: a function with no code yet;
 //   `complete(elaboration, function_, writer)`: gives a function its code;
+//   `putBack(writer)`: takes back a writer whose code nothing needs;
+//   `newRun(elaboration)`: what keeps the storage of one execution of the code
+//     of an expression while the program compiles;
+//   `execute(elaboration, run, writer, type, result)`: executes that code;
+//   `guardedCopyOf(elaboration, function_)`: the copy of a function for such a
+//     run;
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
 //   `arguments(numArguments)`: storage for the arguments of a call;
@@ -192,6 +199,41 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _lookup.complete(this, _functions[index], writer);
     }
 
+    // Takes back a writer whose code nothing needs any more.
+    package void putBack(Writer)(ref Writer writer) {
+        _lookup.putBack(writer);
+    }
+
+    // The expression whose code runs now, while the program compiles.
+    package(snakebite.frontends) struct Running {
+        package(snakebite.frontends) Scope scope_;
+        package(snakebite.frontends) NodeIndex node;
+        package(snakebite.frontends) Type type;
+    }
+
+    package(snakebite.frontends) Running running;
+
+    // What keeps the storage of one execution of the code of an expression.
+    package auto newRun() {
+        return _lookup.newRun(this);
+    }
+
+    // Executes the code of `writer`, which gives a value of `type`, in `run`.
+    // The value goes to `result`. False when D refuses it.
+    package bool execute(Run, Writer)(
+        ref Run run,
+        ref Writer writer,
+        in Type type,
+        scope void[] result,
+    ) {
+        return _lookup.execute(this, run, writer, type, result);
+    }
+
+    // The copy of the compiled function `index` that such a run calls.
+    package auto guardedCopyOf(in FunctionIndex index) {
+        return _lookup.guardedCopyOf(this, index);
+    }
+
     package auto arguments(in size_t numArguments) {
         return _lookup.arguments(numArguments);
     }
@@ -220,20 +262,24 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // The address of the constant `value` in the function of `scope_`.
-    package auto constantOf(in Scope scope_, in Value value) {
-        import snakebite.frontends.rules.initials:
-            writeInitial, writeText, writeWord;
+    package Address constantOf(in Scope scope_, in Value value) {
+        import snakebite.frontends.rules.initials: writeImage, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
+        import snakebite.frontends.rules.meanings: TypedValue;
 
         return _lookup.constant(
             factsOf(this, scope_, value.type),
             (scope ubyte[] bytes) {
+                // Most constants are integers, so they get the short way.
                 if (value.isInteger)
                     writeWord(value.constant, bytes);
-                else if (value.isText)
-                    writeText(textAt(value.text), bytes);
                 else
-                    writeInitial(this, scope_, value.type, bytes);
+                    writeImage(
+                        this,
+                        scope_,
+                        TypedValue(value.type, value.constant),
+                        bytes,
+                    );
             },
         );
     }
@@ -777,6 +823,8 @@ package struct Local {
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
+    // The expression that gives such a variable another value, or none.
+    package NodeIndex initializer;
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;

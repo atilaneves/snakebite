@@ -107,3 +107,114 @@ package(snakebite) CastKind integralCast(
         ? CastKind.widenUnsigned
         : CastKind.widenSigned;
 }
+
+
+// How dmd computes `a op= b` on integers while it compiles: with the value of
+// each operand as it is, and at the type of `a`. A program that runs converts
+// both operands to their common type first, so it can get another result.
+package(snakebite) struct CompoundRule {
+    package(snakebite) enum Operator : ubyte {
+        divide,
+        modulo,
+        shiftLeft,
+        shiftRight,
+        shiftRightUnsigned,
+    }
+
+    // The type of an operand.
+    package(snakebite) struct Operand {
+        package(snakebite) ubyte size;
+        package(snakebite) bool isUnsigned;
+
+        package(snakebite) this(in TypeFacts facts)
+            @safe @nogc nothrow pure
+        {
+            size = cast(ubyte) facts.size;
+            isUnsigned = facts.isUnsigned;
+        }
+    }
+
+    package(snakebite) Operator operator;
+    package(snakebite) Operand target;
+    package(snakebite) Operand value;
+
+    // Whether the two results can differ, or whether dmd can refuse one of the
+    // operations and permit the other one. `isValueNegative` says that `b` can
+    // be negative, and `isCountSmall` that it is less than the number of bits
+    // of the common type.
+    package(snakebite) bool canDiffer(
+        in bool isValueNegative,
+        in bool isCountSmall,
+    ) const @safe @nogc nothrow pure {
+        const isWider = value.size > target.size;
+        final switch (operator) with (Operator) {
+            case divide, modulo: {
+                if (!target.isUnsigned && value.isUnsigned)
+                    return true;
+                // The common type has a quotient that `int` does not have.
+                const canOverflow = !target.isUnsigned
+                    && target.size == int.sizeof && isWider;
+                return isValueNegative
+                    && (canOverflow || (target.isUnsigned && !value.isUnsigned));
+            }
+            case shiftLeft, shiftRight:
+                return !isCountSmall;
+            case shiftRightUnsigned:
+                // The program shifts the sign bits of a wider type into it.
+                return !isCountSmall || (!target.isUnsigned && isWider
+                    && value.size == long.sizeof);
+        }
+    }
+
+    // The value that `a` gets when `a` and `b` have the bits `left` and
+    // `right`, which are those of the types extended to a word. False when dmd
+    // refuses the operation.
+    package(snakebite) bool compute(
+        in ulong left,
+        in ulong right,
+        out ulong result,
+    ) const @safe @nogc nothrow pure {
+        const isLong = target.size == long.sizeof;
+        // dmd does not check the count, and the processor takes these bits.
+        const count = cast(uint) right & (long.sizeof * numBitsPerByte - 1);
+        const smallCount = count & (int.sizeof * numBitsPerByte - 1);
+        final switch (operator) with (Operator) {
+            case divide, modulo: {
+                const least = isLong ? long.min : int.min;
+                const isOverflow = !target.isUnsigned
+                    && right == ulong.max && left == cast(ulong) least;
+                if (right == 0 || isOverflow)
+                    return false;
+                const isUnsigned = target.isUnsigned || value.isUnsigned;
+                if (operator == divide)
+                    result = isUnsigned
+                        ? left / right
+                        : cast(long) left / cast(long) right;
+                else
+                    result = isUnsigned
+                        ? left % right
+                        : cast(long) left % cast(long) right;
+                return true;
+            }
+            case shiftLeft:
+                result = left << count;
+                return true;
+            case shiftRight: {
+                const used = isLong ? count : smallCount;
+                result = target.isUnsigned
+                    ? left >> used
+                    : cast(long) left >> used;
+                return true;
+            }
+            case shiftRightUnsigned: {
+                const unused =
+                    (long.sizeof - target.size) * numBitsPerByte;
+                result = left << unused >> unused >> count;
+                return true;
+            }
+        }
+    }
+}
+
+
+private enum numBitsPerByte = 8;

@@ -14,6 +14,8 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
+import snakebite.backends.bytecode.vm: NamedStorage;
+import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
 
@@ -202,7 +204,7 @@ package struct Reading(Lookup, Writer) {
     }
 
     // The address of the constant `value`.
-    package auto constantOf(in Value value)
+    package Address constantOf(in Value value)
     in (value.isConstant)
     {
         static if (hasCode) {
@@ -212,11 +214,8 @@ package struct Reading(Lookup, Writer) {
                 stopAtValue(*elaboration, source);
             return elaboration.constantOf(source, value);
         }
-        else {
-            import snakebite.native.address: Address;
-
+        else
             return Address.init;
-        }
     }
 
     // The code up to now, to take back what comes after it.
@@ -255,11 +254,21 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `code` again, for a second evaluation of its expression.
     package void repeat(in Code code) {
+        checkRepeated(code);
+        writer.repeat(code.place);
+    }
+
+    // As above, but not while the program compiles.
+    package void repeatWhenRun(in Code code) {
+        checkRepeated(code);
+        writer.repeatWhenRun(code.place);
+    }
+
+    private static void checkRepeated(in Code code) {
         import snakebite.failure.report: internalFailure;
 
         if (code.runsOnce)
             internalFailure("an expression with an effect runs again");
-        writer.repeat(code.place);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd
@@ -349,6 +358,11 @@ package struct Reading(Lookup, Writer) {
         return isRefused;
     }
 
+    // Whether the rules read such a part.
+    package bool isDropped() const @safe @nogc nothrow pure {
+        return _isUnfolded;
+    }
+
     // Reads, with `read`, a value that D converts to another type or gives to
     // a function. dmd folds the constants of such a value at once, also in a
     // part that it drops later. `node` is of the value.
@@ -394,14 +408,22 @@ package struct Reading(Lookup, Writer) {
             : value;
     }
 
-    // Writes the address of what is at `place` to `destination`.
-    package void storeAddress(in size_t place, in size_t destination) {
-        // An instruction that adds to an address needs it in the frame.
-        const isWhole = CodeWriter.isAddressInOneStep(place);
-        const address =
-            isWhole ? destination : writer.reserveTemporary(TypeFacts.pointer);
-        writer.loadAddress(address, place);
-        writer.copyValue(destination, address, TypeFacts.pointer.size);
+    // Writes the address of the variable or the other storage that has `value`
+    // to `destination`, for a program that names it.
+    package void storeAddress(in Value value, in size_t destination) {
+        writer.loadAddress(destination, value.place, namedStorageOf(value));
+    }
+
+    private NamedStorage namedStorageOf(in Value value) {
+        import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
+
+        if (!value.isVariable)
+            return NamedStorage.init;
+        const kind = elaboration.kindOf(value.type);
+        return NamedStorage(
+            factsOf(value.type).size,
+            kind.isAggregate || kind == TypeTable.Kind.staticArray,
+        );
     }
 
     // The frame slot that holds the address of what is at `place`.
@@ -443,21 +465,34 @@ package struct Reading(Lookup, Writer) {
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
         static if (hasCode) {
-            import snakebite.frontends.rules.initials: storeFieldTexts;
+            import snakebite.frontends.rules.images: storeTexts;
 
             const facts = factsOf(value.type);
             if (value.isText && isSlice(value.type))
                 storeText(value, place);
             else if (value.isConstant) {
-                writer.loadConstant(place, constantOf(value), facts.size);
-                if (!value.type.isBasic && !value.isText)
-                    storeFieldTexts(this, value.type, place);
+                const constant = constantOf(value);
+                writer.loadConstant(place, constant, facts.size);
+                if (!value.type.isBasic)
+                    storeTexts(
+                        this,
+                        value.type,
+                        bytesAt(constant.word, facts.size),
+                        place,
+                    );
             }
             else if (value.isResult)
                 writer.placeResult(value.instruction, place, facts);
             else if (value.isUsable)
                 writer.copyValue(place, value.place, facts.size);
         }
+    }
+
+    // The bytes of a constant of the program, which never moves.
+    private static const(ubyte)[] bytesAt(in size_t address, in size_t width)
+        @trusted @nogc nothrow pure
+    {
+        return (cast(const(ubyte)*) address)[0 .. width];
     }
 
     private bool isSlice(in Type type) {
@@ -468,8 +503,10 @@ package struct Reading(Lookup, Writer) {
 
     // The number of characters of the string constant `value`.
     package size_t lengthOfText(in Value value) {
-        const size = factsOf(elaboration.nextOf(value.type)).size;
-        return elaboration.textAt(value.text).length / size;
+        import snakebite.frontends.rules.images: numElementsOf;
+
+        const element = elaboration.nextOf(value.type);
+        return numElementsOf(*elaboration, source, value.text, element);
     }
 
     private void storeText(in Value value, in size_t place) {

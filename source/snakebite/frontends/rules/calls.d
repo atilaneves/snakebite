@@ -449,7 +449,7 @@ private Value invoked(Reading)(
         reading.addThrow;
 
     const type = withActual(*elaboration, function_.returnType, actual);
-    const place = writeCall(reading, function_, type, firstCalled);
+    const place = writeCall(reading, index, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;
     return function_.returnsPlace
@@ -537,12 +537,12 @@ private bool passArguments(Reading)(
 }
 
 
-// Writes the call of `function_`, which returns `type`, with the values that
-// `passArguments` made. Gives the place that the function returns, if it
-// returns one.
+// Writes the call of the function `index`, which returns `type`, with the
+// values that `passArguments` made. Gives the place that the function returns,
+// if it returns one.
 private size_t writeCall(Reading)(
     ref Reading reading,
-    in DeclaredFunction function_,
+    in FunctionIndex index,
     in Type type,
     in uint firstCalled,
 ) {
@@ -556,6 +556,7 @@ private size_t writeCall(Reading)(
 
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
+        const function_ = elaboration.functionAt(index);
         const isVoid = type.isAny(BasicType.void_);
         const valueFacts =
             isVoid ? BasicType.void_.factsOf : reading.factsOf(type);
@@ -570,7 +571,7 @@ private size_t writeCall(Reading)(
             const operand = inWindow(window, parameter.offset);
             const width = reading.factsOf(parameter).size;
             if (parameter.isRef)
-                reading.storeAddress(value.place, operand);
+                reading.storeAddress(value, operand);
             else
                 reading.store(reading.settledForWindow(value), operand);
             arguments[i] = Arg(operand, parameter.offset, width);
@@ -579,13 +580,18 @@ private size_t writeCall(Reading)(
         auto site = CallSite.guest(function_.code, arguments, facts.size);
         if (!returnsPlace) {
             if (isVoid)
-                reading.callInWindow(site, window, discardResult);
+                reading.callInWindow(
+                    site,
+                    window,
+                    discardResult,
+                    index.value,
+                );
             else
-                reading.callInWindow(site, window);
+                reading.callInWindow(site, window, index.value);
             return 0;
         }
         const address = reading.reserveTemporary(facts);
-        reading.callInWindow(site, window, address);
+        reading.callInWindow(site, window, address, index.value);
         return CodeWriter.placeBehind(address);
     }
 }
@@ -689,6 +695,7 @@ private Value passed(Reading)(
     in Type type,
     in bool isRef,
 ) {
+    import snakebite.frontends.rules.arrays: stopIfShared;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.typetable: TypeTable;
 
@@ -702,6 +709,8 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
+        if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+            stopIfShared(reading, value, argument.node);
         return implicitlyConverted(reading, value, type, argument.node);
     }
     const match =
@@ -714,7 +723,10 @@ private Value passed(Reading)(
     if (!argument.value.hasAddress || match.get == Match.none)
         return reading.invalid;
     // A variable with a constant cannot change, so a copy of it is as good.
-    return Value.ofPlace(reading.placeOf(argument.value), type);
+    // `auto`: it is the same variable.
+    auto place = Value.ofPlace(reading.placeOf(argument.value), type);
+    place.isVariable = argument.value.isVariable;
+    return place;
 }
 
 
@@ -789,13 +801,23 @@ private Value callOfLiteral(Reading)(
     in NodeIndex node,
     in NodeIndex literal,
 ) {
-    import snakebite.frontends.rules.functions: checkedLiteral;
+    import snakebite.frontends.rules.functions:
+        checkedLiteral, literalFunction;
 
-    if (Reading.hasCode)
-        reading.notImplemented(literal, "a function literal that runs");
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
+    static if (Reading.hasCode) {
+        // The literal of a function can use the variables of that function.
+        if (!reading.function_.isNone)
+            reading.notImplemented(literal, "a function literal that runs");
+        const callee = literalFunction(*elaboration, reading.source, literal);
+        if (!callee.isValid)
+            return reading.invalid;
+        return readArguments(reading, node, literal, callee, firstCalled)
+            ? invoked(reading, node, callee.function_, firstCalled)
+            : Value.init;
+    }
     if (!readArguments(reading, node, literal, Meaning.init, firstCalled))
         return Value.init;
     const result = checkedLiteral(

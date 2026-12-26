@@ -237,8 +237,6 @@ package Meaning holdArguments(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-
     const templateNode = scope_.firstChild(node);
     if (symbol.isSequence)
         scope_.notImplemented(templateNode, "a sequence as a template");
@@ -247,7 +245,7 @@ package Meaning holdArguments(Lookup)(
     const first = elaboration.numHeld;
     bool canHaveFields;
     foreach (argument; scope_.childrenAfter(node, templateNode)) {
-        const meaning = meaningOf(elaboration, scope_, argument);
+        const meaning = argumentMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
         if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
@@ -261,6 +259,26 @@ package Meaning holdArguments(Lookup)(
     if (canHaveFields)
         holdFields(elaboration, scope_, node, first);
     return symbol;
+}
+
+
+// What the argument at `node` of a template means. D runs an expression that
+// makes a new value; another one can stand for a variable.
+private Meaning argumentMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.evaluation: withValue;
+
+    const meaning = meaningOf(elaboration, scope_, node);
+    if (!meaning.isRuntime)
+        return meaning;
+    const item = scope_.node(node);
+    return item.kind == Node.Kind.call || item.isOperator
+        ? withValue(elaboration, scope_, meaning, node)
+        : meaning;
 }
 
 

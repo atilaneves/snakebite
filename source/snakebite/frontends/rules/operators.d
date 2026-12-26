@@ -114,7 +114,8 @@ private Operands operandsInMemory(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.equality: needsParts;
-    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+    import snakebite.frontends.rules.order:
+        heldBefore, placedBefore, ReadPart, stopIfSeen;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -129,6 +130,8 @@ private Operands operandsInMemory(Reading)(
         && reading.node(node).operator.isIdentity;
     const isLeftLate = isSeen && !isOfAddresses
         && (isRightFirst || !reading.runsOnceSince(start));
+    stopIfSeen(reading, parts.left, ReadPart.value, parts.right);
+    stopIfSeen(reading, parts.right, ReadPart.value, parts.left);
     Operands operands;
     operands.left = reading.settled(left);
     if (isSeen && !isLeftLate)
@@ -386,6 +389,7 @@ package Nullable!Operands wordsOf(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
@@ -399,6 +403,21 @@ package Nullable!Operands wordsOf(Reading)(
     if (conversionOf(*elaboration, left, right) == Match.none
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
+    const operator = reading.node(node).operator;
+    // Two addresses have an order at compile time only in one array.
+    if (!operator.isIdentity && operator != Operator.equal
+            && operator != Operator.notEqual)
+        stopNext(reading, node, StoppedOperation.pointerOrder);
+    // dmd says that a struct and its first field have two addresses. Only
+    // `void*` lets a program compare them.
+    bool isUntyped(in Value operand) {
+        return !operand.isConstant
+            && elaboration.nextOf(operand.type).isAny(BasicType.void_);
+    }
+    const areUntyped = !operands.left.isConstant && !operands.right.isConstant
+        && (isUntyped(operands.left) || isUntyped(operands.right));
+    if (areUntyped)
+        stopNext(reading, node, StoppedOperation.untypedAddress);
     return Operands(operands.left.asWord, operands.right.asWord).nullable;
 }
 

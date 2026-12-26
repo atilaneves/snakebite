@@ -178,6 +178,12 @@ public struct Runner {
         active.state.call(*compiled, returnPlace, arguments[0 .. filled]);
     }
 
+    // The frame stack that `call` uses on this thread.
+    package auto frames() {
+        auto active = _vms.enter;
+        return active.state.frames;
+    }
+
     // What a `CallbackBridge` calls when host code calls a callback entry
     // (ADR-0003). `context` is the address of the `Runner`.
     public extern(C) static void invokeCallback(

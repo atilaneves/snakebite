@@ -17,7 +17,7 @@ package alias DeclaredIndex = Number!"declared type";
 
 
 // A type. Two types are the same type if they are equal.
-package struct Type {
+package(snakebite.frontends) struct Type {
     private enum uint numQualifierBits = 4;
     private enum uint qualifierMask = (1 << numQualifierBits) - 1;
 
@@ -71,6 +71,18 @@ package struct Type {
     // Whether the type is a basic one, with any qualifiers.
     package bool isBasic() const @safe @nogc nothrow pure {
         return index.value <= BasicType.max;
+    }
+
+    // Whether it is an integer type, a character type or `bool`.
+    package bool isNumber() const @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.representation: isOfFunctions;
+
+        return isBasic && basic.isOfFunctions && basic != BasicType.void_;
+    }
+
+    // Whether D lets nothing change a value of the type.
+    package bool isFixed() const @safe @nogc nothrow pure {
+        return (qualifiers & (Qualifiers.const_ | Qualifiers.immutable_)) != 0;
     }
 
     package BasicType basic() const @safe @nogc nothrow pure

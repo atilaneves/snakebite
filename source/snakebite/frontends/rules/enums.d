@@ -41,7 +41,7 @@ private Nullable!Type baseOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
 
     const typeNode = scope_.parts!EnumTypeParts(node).type;
     const members = scope_.childrenAfter(node, typeNode);
@@ -59,7 +59,7 @@ private Nullable!Type baseOf(Lookup)(
     if (scope_.isAbsent(first.value))
         return Type(BasicType.int_).nullable;
     checkNames(elaboration, scope_, members, first.value);
-    const value = meaningOf(elaboration, scope_, first.value);
+    const value = valueMeaningOf(elaboration, scope_, first.value);
     return value.isValue
         ? elaboration.valueOf(value).type.nullable
         : Nullable!Type.init;
@@ -165,7 +165,7 @@ private Meaning valueWhere(Lookup, IsWanted)(
     scope IsWanted isWanted,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
 
     // `auto`: a loop goes over the nodes.
     auto members = membersOf!EnumTypeParts(elaboration, enum_);
@@ -189,7 +189,7 @@ private Meaning valueWhere(Lookup, IsWanted)(
             const value = convertedMeaning(
                 elaboration,
                 scope_,
-                meaningOf(elaboration, scope_, valueNode),
+                valueMeaningOf(elaboration, scope_, valueNode),
                 base,
                 valueNode,
             );

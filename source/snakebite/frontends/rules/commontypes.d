@@ -15,11 +15,29 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 import std.typecons: Nullable;
 
 
-// One arm of a `?:`. The type changes while the rules look for a common one.
-private struct Arm {
+// One arm of a `?:`, as far as the common type depends on it. The type changes
+// while the rules look for a common one.
+package struct Arm {
     private Type _type;
     // Whether D sees the arm as `null`, of whatever type.
     private bool _isNull;
+    private bool _isConstant;
+    // Whether the arm is a string literal or a `new`.
+    private bool _isLiteral;
+}
+
+
+// `value` as an arm.
+package Arm armOf(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Value value,
+) {
+    return Arm(
+        value.type,
+        isNull(elaboration, value),
+        value.isConstant,
+        value.isText || value.isNew,
+    );
 }
 
 
@@ -29,18 +47,18 @@ package Nullable!Type commonTypeOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Value first,
-    in Value second,
+    in Arm first,
+    in Arm second,
 ) {
-    const left = first.type;
-    const right = second.type;
+    const left = first._type;
+    const right = second._type;
     if (left == right || right.isAny(BasicType.noreturn_))
         return left.found;
     if (left.isAny(BasicType.noreturn_))
         return right.found;
     if (left.isAny(BasicType.void_) || right.isAny(BasicType.void_))
         return Type(BasicType.void_).found;
-    if (first.isText || second.isText || first.isNew || second.isNew)
+    if (first._isLiteral || second._isLiteral)
         scope_.notImplemented(
             node,
             "a `?:` of a literal and a value of another type",
@@ -48,18 +66,12 @@ package Nullable!Type commonTypeOf(Lookup)(
     // The initial value of a static array is a literal too.
     const isStatic = elaboration.kindOf(left) == TypeTable.Kind.staticArray
         && elaboration.kindOf(right) == TypeTable.Kind.staticArray;
-    if (isStatic && (first.isConstant || second.isConstant))
+    if (isStatic && (first._isConstant || second._isConstant))
         scope_.notImplemented(
             node,
             "a `?:` of two static arrays with different types",
         );
-    return merged(
-        elaboration,
-        scope_,
-        node,
-        Arm(left, isNull(elaboration, first)),
-        Arm(right, isNull(elaboration, second)),
-    );
+    return merged(elaboration, scope_, node, first, second);
 }
 
 

@@ -12,7 +12,7 @@ import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    AliasParts, EnumConstantParts, Node, ParameterUse, StaticForeachParts,
+    AliasParts, EnumConstantParts, Node, ParameterUse, ForeachParts,
     StaticIfParts, TemplateParameterParts, TemplateParts;
 
 
@@ -141,13 +141,18 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex valueNode,
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
-        const value = oneMeaningOf(elaboration, inside, valueNode);
+        const value = valueMeaningOf(elaboration, inside, valueNode);
+        const item = scope_.node(valueNode);
+        // Nothing asks for a constant of a function before the function does.
+        const isCallOutside = item.kind == Node.Kind.call
+            && (scope_.instance.isNone
+                || !elaboration.templateOf(scope_.instance).isFunction);
         const hasOnlyType = !value.isValid
-            && scope_.node(valueNode).isOperator
+            && (item.isOperator || isCallOutside)
             && !checkedType(elaboration, inside, valueNode).isNull;
         // dmd finds this error, such as `1 / 0`, after it reads all the
         // declarations. A test that asked for the constant before hides it.
@@ -575,142 +580,13 @@ private bool declareEach(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: itemInExpression, ofSize;
+    import snakebite.frontends.rules.loops: eachElement;
 
-    const parts = scope_.parts!StaticForeachParts(node);
-    const sequence = meaningOf(elaboration, scope_, parts.sequence);
-    if (!sequence.isValid)
-        return false;
-    if (!scope_.isAbsent(parts.end))
-        return declareEachNumber(elaboration, scope_, node, sequence);
-    if (!sequence.isSequence)
-        scope_.notImplemented(
-            node,
-            "a `static foreach` over something that is not a sequence",
-        );
-
-    checkPart(elaboration, scope_, parts.sequence, sequence);
-
-    const form = scope_.node(parts.form).foreachUse;
-    const slot = scope_.node(node).memberSlot;
-    const indexSlot = MemberSlot(slot.value + 1);
-    const length = elaboration.itemsOf(sequence).length;
-    foreach (step; 0 .. length) {
-        const index = form.isReverse ? length - 1 - step : step;
-        const element = itemInExpression(elaboration, sequence, index);
-        elaboration.bind(scope_, slot, element);
-        if (form.hasIndex)
-            elaboration.bind(scope_, indexSlot, ofSize(elaboration, index));
-        if (!declare(elaboration, scope_, parts.body_, IsConditional.yes))
-            return false;
-    }
-    return true;
-}
-
-
-// As `declareEach`, for each number of a range that starts with `first`.
-private bool declareEachNumber(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Meaning first,
-) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
-    import snakebite.frontends.rules.meanings: TypedValue;
-    import snakebite.frontends.rules.types:
-        commonTypeOfArms, factsOf, isCharacter, normalised, promoted;
-    import snakebite.frontends.rules.typetable: Type;
-    import snakebite.frontends.syntax.representation: BasicType;
-
-    const parts = scope_.parts!StaticForeachParts(node);
-    const last = oneMeaningOf(elaboration, scope_, parts.end);
-    if (!last.isValid)
-        return false;
-    const form = scope_.node(parts.form).foreachUse;
-    const areIntegers = isInteger(elaboration, first)
-        && isInteger(elaboration, last) && !form.hasIndex;
-    if (!areIntegers)
-        scope_.notImplemented(
-            parts.end,
-            "a `static foreach` over this range",
-        );
-    const start = elaboration.valueOf(first);
-    const end = elaboration.valueOf(last);
-    const isOneType = start.type.basic == end.type.basic;
-    // D has no next value for a `bool`.
-    if (isOneType && start.type.basic == BasicType.bool_)
-        return false;
-    const own = start.type.basic.isCharacter
-        ? start.type.basic
-        : start.type.basic.promoted;
-    const type = isOneType
-        ? own
-        : commonTypeOfArms(start.type.basic, end.type.basic);
-    const from = start.bits.normalised(type);
-    const to = end.bits.normalised(type);
-    const isEmpty = type.factsOf.isUnsigned
-        ? from >= to
-        : cast(long) from >= cast(long) to;
-    const length = isEmpty ? 0 : to - from;
-    // dmd makes an array of all the numbers first. If it can do so depends on
-    // the memory of the machine.
-    enum maxNumbers = 1 << 24;
-    if (length > maxNumbers)
-        scope_.notImplemented(
-            parts.end,
-            "a `static foreach` over so many numbers",
-        );
-    const slot = scope_.node(node).memberSlot;
-    foreach (step; 0 .. length) {
-        const bits = form.isReverse ? to - 1 - step : from + step;
-        const value = TypedValue(Type(type), bits.normalised(type));
-        elaboration.bind(scope_, slot, elaboration.ofValue(value));
-        if (!declare(elaboration, scope_, parts.body_, IsConditional.yes))
-            return false;
-    }
-    return true;
-}
-
-
-private bool isInteger(Lookup)(
-    ref const Elaboration!Lookup elaboration,
-    in Meaning meaning,
-) {
-    import snakebite.frontends.syntax.representation:
-        BasicType, isOfFunctions;
-
-    if (!meaning.isValue)
-        return false;
-    const type = elaboration.valueOf(meaning).type;
-    return type.isBasic && type.basic.isOfFunctions
-        && type.basic != BasicType.void_;
-}
-
-
-// Stops when `sequence`, which the expression at `node` is, is a part of a
-// sequence and dmd reads an item of it in another manner than as an item of
-// `sequence`: see `itemInExpression`.
-private void checkPart(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Meaning sequence,
-) {
-    import snakebite.frontends.rules.typetable: isDeclaredByName;
-    import snakebite.frontends.syntax.representation: Qualifiers;
-    import std.algorithm.searching: all, any;
-
-    if (scope_.node(node).kind != Node.Kind.slice)
-        return;
-    const hasQualified = elaboration.itemsOf(sequence).any!(
-        item => item.isType && item.type.qualifiers != Qualifiers.none
-            && elaboration.kindOf(item.type).isDeclaredByName
+    const body_ = scope_.parts!ForeachParts(node).body_;
+    return eachElement(
+        elaboration,
+        scope_,
+        node,
+        () => declare(elaboration, scope_, body_, IsConditional.yes),
     );
-    if (!hasQualified)
-        return;
-    const whole = meaningOf(elaboration, scope_, scope_.firstChild(node));
-    const isOfTypes = whole.isSequence
-        && elaboration.itemsOf(whole).all!(item => item.isType);
-    if (!isOfTypes)
-        scope_.notImplemented(node, "a part of a sequence with a value");
 }

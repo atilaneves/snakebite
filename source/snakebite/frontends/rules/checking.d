@@ -9,7 +9,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.nocode: NoCode;
 import snakebite.frontends.rules.reading: Reading;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -132,27 +132,43 @@ package Meaning convertedMeaningAt(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
-    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.arrayconstants: arrayMeaningAs;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
+    import snakebite.frontends.rules.evaluation: evaluated;
+    import snakebite.frontends.rules.expressions:
+        foldedOperand, implicitlyConverted;
 
     const item = scope_.node(node);
+    const kind = elaboration.kindOf(type);
+    // D gives a literal the type that its use needs.
+    if (item.kind == Node.Kind.arrayLiteral
+            && (kind == TypeTable.Kind.dynamicArray
+                || kind == TypeTable.Kind.staticArray))
+        return arrayMeaningAs(elaboration, scope_, node, type);
+    const wanted = Nullable!Type(type);
     // A `&&`, `||` or `!` converts as its value does.
     const isWritten = item.conditionForm == Node.ConditionForm.other
-        && item.isOperator && type.isBasic
-        && type.basic.isOfFunctions && type.basic != BasicType.void_;
+        && item.isOperator && type.isNumber;
     if (!isWritten) {
-        const meaning = oneMeaningOf(elaboration, scope_, node);
+        const meaning = valueMeaningOf(elaboration, scope_, node, wanted);
         return convertedMeaning(elaboration, scope_, meaning, type, node);
     }
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    const value = converted(reading, node, type);
+    const value = foldedOperand(reading, node);
     checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
-    if (!value.isConstant)
-        stopAtRuntime(scope_, node);
-    return ofValue(elaboration, value);
+    if (!value.isConstant) {
+        // D converts the result of the run, which can fit when the type of the
+        // expression does not.
+        const result = evaluated(elaboration, scope_, node, wanted);
+        return convertedMeaning(elaboration, scope_, result, type, node);
+    }
+    const constant = implicitlyConverted(reading, value, type, node);
+    return reading.isInvalid
+        ? Meaning.invalid
+        : ofValue(elaboration, constant);
 }
 
 
@@ -165,8 +181,16 @@ package Meaning ofLocal(Lookup)(
     in NodeIndex node,
 ) {
     const local = elaboration.locals[meaning.local];
-    if (local.constant.isNull)
-        stopAtRuntime(scope_, node);
+    if (local.constant.isNull) {
+        if (local.initializer.isNone)
+            stopAtRuntime(scope_, node);
+        return convertedMeaningAt(
+            elaboration,
+            scope_,
+            local.initializer,
+            local.type,
+        );
+    }
     return elaboration.ofValue(TypedValue(local.type, local.constant.get));
 }
 

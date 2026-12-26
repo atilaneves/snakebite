@@ -507,7 +507,10 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     if (returnsValue && flow.assumed.falls)
         reading.invalid;
     else if (returnsValue && flow.possible.falls) {
-        const name = reading.source.template_(template_).nameNode;
+        const record = reading.source.template_(template_);
+        // A function literal has no name.
+        const name =
+            record.nameNode.isNone ? record.calledWith : record.nameNode;
         reading.trapAtEnd(
             elaboration.fileNameOf(reading.source),
             elaboration.lineOf(reading.source, name),
@@ -531,6 +534,39 @@ private void bindParameter(Lookup)(
 }
 
 
+// A new instance for a use of the function literal at `node`.
+private InstanceIndex literalInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.instances: Instance;
+
+    const template_ = scope_.node(node).template_;
+    elaboration.demandBody(scope_.module_, template_);
+    const Instance made = {
+        module_: scope_.module_,
+        template_: template_,
+        outer: scope_.instance,
+    };
+    return elaboration
+        .addInstance(made, scope_.template_(template_).numSlots);
+}
+
+
+// The function that the literal at `node` is, for a call of it that runs.
+package Meaning literalFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    elaboration.checkStack(scope_, node);
+    const instance = literalInstance(elaboration, scope_, node);
+    // A `ref` parameter of a literal says so itself.
+    return functionMeaning(elaboration, instance, /*refs*/ 0);
+}
+
+
 // What a call of a function literal gives.
 package struct LiteralResult {
     package Type type;
@@ -550,7 +586,6 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     in Nullable!uint numArguments = Nullable!uint.init,
 ) {
     import snakebite.frontends.rules.calls: takesArgument;
-    import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -558,16 +593,10 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     alias Result = Nullable!LiteralResult;
 
     elaboration.checkStack(scope_, node);
+    const inner =
+        elaboration.scopeOf(literalInstance(elaboration, scope_, node));
     const template_ = scope_.node(node).template_;
-    elaboration.demandBody(scope_.module_, template_);
-    const Instance made = {
-        module_: scope_.module_,
-        template_: template_,
-        outer: scope_.instance,
-    };
     const record = scope_.template_(template_);
-    const instance = elaboration.addInstance(made, record.numSlots);
-    const inner = elaboration.scopeOf(instance);
     // Not `auto`, which is `const` here: it gets what the function around the
     // literal says.
     FunctionAttributes attributes = record.attributes;
