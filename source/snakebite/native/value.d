@@ -71,6 +71,17 @@ public struct TypeFacts {
         public size_t secondOffset = noSecondWord;
 
         public enum noSecondWord = size_t.max;
+
+        // A dynamic array is true when its pointer or its length is not zero.
+        public static Truth ofArray() @safe @nogc nothrow pure {
+            const isFloat = false;
+            return Truth(
+                isFloat,
+                arrayPointerOffset,
+                size_t.sizeof,
+                arrayLengthOffset,
+            );
+        }
     }
 }
 

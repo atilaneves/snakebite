@@ -65,6 +65,18 @@ public DruntimeHook newArrayHook(in bool isZero) @safe @nogc nothrow pure {
 }
 
 
+// The hook that appends a `dchar` to an array of `char` or of `wchar`, whose
+// elements have `elementSize` bytes.
+public DruntimeHook dcharAppendHook(in size_t elementSize)
+    @safe @nogc nothrow pure
+in (elementSize == char.sizeof || elementSize == wchar.sizeof)
+{
+    return elementSize == char.sizeof
+        ? DruntimeHook.arrayAppendChar
+        : DruntimeHook.arrayAppendWchar;
+}
+
+
 // The symbol that druntime calls for the D `main` of a program. The mangler of
 // dmd gives it for the default frontend.
 public enum mainSymbol = "_Dmain";

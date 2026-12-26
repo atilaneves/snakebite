@@ -101,8 +101,8 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.structinfos: structInfo;
-    import snakebite.language.statics.typedata: arrayInfo, pointerInfo,
-        qualifiedInfo, Qualifier, staticArrayInfo;
+    import snakebite.language.statics.typedata: arrayInfo, namedQualifier,
+        pointerInfo, qualifiedInfo, staticArrayInfo;
 
     // `auto`: a type table has no copy, and each use of it changes nothing.
     auto infoOf(in Type inner) {
@@ -123,14 +123,11 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
         const base = isShared
             ? elaboration.qualified(type.unqualified, others)
             : type.unqualified;
-        // Not `const`: each test decides it.
-        auto qualifier = Qualifier.const_;
-        if (isShared)
-            qualifier = Qualifier.shared_;
-        else if (own & Qualifiers.immutable_)
-            qualifier = Qualifier.immutable_;
-        else if (own & Qualifiers.inout_)
-            qualifier = Qualifier.inout_;
+        const qualifier = namedQualifier(
+            isShared,
+            (own & Qualifiers.immutable_) != 0,
+            (own & Qualifiers.inout_) != 0,
+        );
         const info = infoOf(base);
         return made(qualifiedInfo(data, qualifier, info));
     }

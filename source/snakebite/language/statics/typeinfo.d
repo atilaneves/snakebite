@@ -800,18 +800,13 @@ public struct RuntimeTypes {
     }
 
     private Linked!TypeInfo qualified(Type type, Linked!TypeInfo base) {
-        import snakebite.language.statics.typedata: qualifiedInfo, Qualifier;
+        import snakebite.language.statics.typedata:
+            namedQualifier, qualifiedInfo;
 
         if (type.mod == 0)
             return base;
-        // Not `const`: each test decides it.
-        auto qualifier = Qualifier.const_;
-        if (type.isShared)
-            qualifier = Qualifier.shared_;
-        else if (type.isImmutable)
-            qualifier = Qualifier.immutable_;
-        else if (type.isWild)
-            qualifier = Qualifier.inout_;
+        const qualifier =
+            namedQualifier(type.isShared, type.isImmutable, type.isWild);
         return Linked!TypeInfo.held(qualifiedInfo(*_data, qualifier, base));
     }
 

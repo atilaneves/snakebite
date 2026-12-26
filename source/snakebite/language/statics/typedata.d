@@ -82,6 +82,21 @@ public enum Qualifier {
 }
 
 
+// The qualifier that the type information of a type names when the type has the
+// ones that the arguments say, or else `const`.
+public Qualifier namedQualifier(
+    in bool isShared,
+    in bool isImmutable,
+    in bool isInout,
+) @safe @nogc nothrow pure {
+    if (isShared)
+        return Qualifier.shared_;
+    if (isImmutable)
+        return Qualifier.immutable_;
+    return isInout ? Qualifier.inout_ : Qualifier.const_;
+}
+
+
 public TypeInfo_Const qualifiedInfo(Data, Info)(
     ref Data data,
     in Qualifier qualifier,
