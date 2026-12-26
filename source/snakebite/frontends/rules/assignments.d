@@ -13,14 +13,13 @@ import snakebite.frontends.rules.operators:
     writeCombination;
 import snakebite.frontends.rules.pointers: isPointer, moved;
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.reading: placeAt, unplaced;
+import snakebite.frontends.rules.reading: Code, placeAt, unplaced, Wanted;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
-import std.typecons: nullable, Nullable;
 
 
 // The variable or the element that an assignment to the expression at `node`
@@ -32,9 +31,7 @@ private Value targetOf(Reading)(
     in bool isFirst = false,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.constructors: isInConstructor;
-    import snakebite.frontends.rules.lifetimes:
-        hasLifetime, isPlainLiteral;
+    import snakebite.frontends.rules.lifetimes: hasLifetime, isPlainLiteral;
     import std.conv: text;
 
     const item = reading.node(node);
@@ -57,7 +54,8 @@ private Value targetOf(Reading)(
             // D puts the operand in the place of `+a`, after it converts it.
             if (item.operator != Operator.plus)
                 break;
-            const target = targetOf(reading, reading.firstChild(node));
+            const target =
+                targetOf(reading, reading.firstChild(node), isFirst);
             if (reading.isInvalid)
                 return Value.init;
             if (target.basic == target.basic.promoted)
@@ -91,16 +89,8 @@ private Value targetOf(Reading)(
                     node,
                     "an assignment to a member or to elements",
                 );
-            enum constant = Qualifiers.const_ | Qualifiers.immutable_
-                | Qualifiers.inout_;
             if (isFirst)
                 return target;
-            if (target.hasAddress && (target.type.qualifiers & constant)
-                    && isInConstructor(reading))
-                reading.notImplemented(
-                    node,
-                    "an assignment to a constant field in a constructor",
-                );
             if (!target.hasAddress || !canChange(reading, target.type, node))
                 break;
             return target;
@@ -171,7 +161,9 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
-    const target = targetOf(reading, node);
+    import snakebite.frontends.rules.constructors: canSetFirst;
+
+    const target = targetOf(reading, node, canSetFirst(reading, node));
     if (!reading.isInvalid && !target.isNumber
             && !isPointer(reading, target))
         reading.notImplemented(
@@ -182,6 +174,23 @@ private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (target.type.qualifiers & Qualifiers.shared_)
         return reading.invalid;
     return target;
+}
+
+
+// An operator changes `target`, the value of the expression at `node`. For D,
+// the first change of a field in a constructor gives the field its first value,
+// also when it reads the field: only a later one needs a type that can change.
+private void changeNumber(Reading)(
+    ref Reading reading,
+    in Value target,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.constructors: setsFirst;
+
+    if (reading.isInvalid || !reading.isOfConstructor)
+        return;
+    if (!setsFirst(reading, node) && !canChange(reading, target.type, node))
+        reading.invalid;
 }
 
 
@@ -212,30 +221,50 @@ package CodeWriter.Destination destinationOf(in Value target)
 }
 
 
-package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.constructors: setsFirst;
+package Value assignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    import snakebite.frontends.rules.constructors: canSetFirst, setsFirst;
     import snakebite.frontends.rules.lifetimes: construct, replace;
+    import snakebite.frontends.rules.returns: builtAt;
 
     const parts = reading.parts!AssignParts(node);
-    const isFirst = setsFirst(reading, parts.target);
-    // `auto`: it gets the target. The place of a field of `this` never changes.
+    const isFirst = canSetFirst(reading, parts.target);
+    // `auto`: it gets the target.
     auto timed = isFirst
-        ? TimedTarget(targetOf(reading, parts.target, isFirst))
+        ? startFirst(reading, node)
         : startTarget!targetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
+    if (isFirst)
+        reading.wanted = Wanted(Wanted.Taker.field, timed.target.place);
+    const isInitial = isFirst ? IsInitial.yes : IsInitial.no;
     const value = timed.finish(
         reading,
-        valueFor(reading, parts.value, timed.target.type, IsInitial.no),
+        valueFor(reading, parts.value, timed.target.type, isInitial),
     );
+    // dmd reads the new value before it asks whether the field has one.
+    if (setsFirst(reading, parts.target) != isFirst && !reading.isInvalid)
+        reading.notImplemented(
+            node,
+            "an assignment in the value of a field of a constructor",
+        );
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
     if (isFirst)
-        construct(reading, value, target.place, node);
+        construct(
+            reading,
+            builtAt(reading, value, target.place),
+            target.place,
+            node,
+        );
     else
         replace(reading, target, value, node);
     reading.addAssignment;
+    timed.runAgain(reading, kept);
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
     Value result = target;
@@ -245,30 +274,58 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// The target of the assignment at `node`, which gives a field of `this` or a
+// part of one its first value. D makes a new struct or array there.
+private TimedTarget startFirst(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.order: isOrderSeen;
+
+    const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
+    const target = targetOf(reading, parts.target, /*isFirst*/ true);
+    if (reading.isInvalid)
+        return TimedTarget.init;
+    const code = reading.codeSince(start);
+    if (code.first == code.end
+            || !isOrderSeen(reading, parts.target, parts.value))
+        return TimedTarget(target, code);
+    const kind = reading.elaboration.kindOf(target.type);
+    if (kind.isAggregate || kind == TypeTable.Kind.staticArray)
+        reading.notImplemented(
+            node,
+            "a first value for a part of a field that has an index",
+        );
+    return timedTarget(reading, node, target, start);
+}
+
+
 // The target of an assignment, whose place compiled code finds before or after
 // it makes the new value.
 package struct TimedTarget {
     package Value target;
-    // Its code, when it has to run after the one of the value.
-    private Nullable!(CodeWriter.Part) _lateCode;
-
-    private bool isLate() const @safe @nogc nothrow pure {
-        return !_lateCode.isNull;
-    }
-
-    // Whether some code runs late, and not only the load of an address.
-    private bool hasLateCode() const @safe @nogc nothrow pure {
-        return isLate && _lateCode.get.first != _lateCode.get.end;
-    }
+    private Code _code;
+    // Whether the code has to run after the one of the value.
+    private bool _isLate;
 
     // Gives `value`, the new value, whose code is there, for a store in the
     // target.
     package Value finish(Reading)(ref Reading reading, in Value value) {
-        if (_lateCode.isNull || reading.isInvalid)
+        if (!_isLate || reading.isInvalid)
             return value;
         const settled = reading.settled(value);
-        reading.exchange(_lateCode.get.first, _lateCode.get.end);
+        const boundary = reading.exchange(_code.first, _code.end);
+        _code.place = CodeWriter.Part(boundary, reading.position);
         return settled;
+    }
+
+    // The value of the assignment is what is in the target after the store.
+    // dmd finds the target again for it, when that has no effect
+    // (`visitAssign`, `toElemBinAssign`): the store can change where it is.
+    private void runAgain(Reading)(ref Reading reading, in Kept kept) const {
+        if (kept == Kept.newValue && !_code.runsOnce)
+            reading.repeat(_code);
     }
 }
 
@@ -279,28 +336,46 @@ package TimedTarget startTarget(alias read, Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
+    const target = read(reading, parts.target);
+    return reading.isInvalid
+        ? TimedTarget.init
+        : timedTarget(reading, node, target, start);
+}
+
+
+// `target`, whose code came since `start`, as the one of the assignment at
+// `node`.
+private TimedTarget timedTarget(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value target,
+    in Reading.Mark start,
+) {
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.order: isOrderSeen, placedBefore;
 
     const parts = reading.parts!AssignParts(node);
-    if (!isOrderSeen(reading, parts.target, parts.value))
-        return TimedTarget(read(reading, parts.target));
-    const start = reading.mark;
-    const target = read(reading, parts.target);
-    if (reading.isInvalid)
-        return TimedTarget.init;
-    // Such an assignment is a call of a function of the target.
-    const isCall = hasLifetime(reading, target.type);
-    if (isCall || reading.runsOnceSince(start))
-        return TimedTarget(placedBefore(reading, target, parts.value));
+    // Such an assignment is a call of a function of the target, which returns
+    // the target: the program finds it one time, before the value.
+    if (hasLifetime(reading, target.type)) {
+        const once = Code(CodeWriter.Part.init, /*runsOnce*/ true);
+        return TimedTarget(placedBefore(reading, target, parts.value), once);
+    }
     const settled = reading.settled(target);
-    return TimedTarget(settled, reading.codeSince(start).nullable);
+    const code = reading.codeSince(start);
+    const isSeen = isOrderSeen(reading, parts.target, parts.value);
+    return isSeen && code.runsOnce
+        ? TimedTarget(placedBefore(reading, settled, parts.value), code)
+        : TimedTarget(settled, code, isSeen);
 }
 
 
 package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in Kept kept,
 ) {
     import snakebite.frontends.rules.floating: floatingAssignment;
     import snakebite.frontends.rules.order:
@@ -314,7 +389,10 @@ package Value compoundAssignment(Reading)(
         return Value.init;
     if (!timed.target.isNumber) {
         const index = timed.finish(reading, lastOperand(reading, parts.value));
-        return movedTarget(reading, node, timed.target, index);
+        changeNumber(reading, timed.target, parts.target);
+        const target = movedTarget(reading, node, timed.target, index);
+        timed.runAgain(reading, kept);
+        return target;
     }
     const type = timed.target.type;
     if (type.basic == BasicType.bool_ && !operator.isBitwise)
@@ -326,6 +404,8 @@ package Value compoundAssignment(Reading)(
     const operand = type.basic == BasicType.bool_
         ? reading.settled(converted(reading, parts.value, type))
         : lastNumber(reading, parts.value);
+    // dmd reads the operand before it asks whether the field has a value.
+    changeNumber(reading, timed.target, parts.target);
     if (reading.isInvalid)
         return Value.init;
     const isStored = reading.hasStackStoreSince(beforeOperand);
@@ -334,7 +414,8 @@ package Value compoundAssignment(Reading)(
     const written = timed.target;
     const isReadFirst = canChange
         && readsTargetFirst(operator, type.basicOfValues, operand.basic);
-    const late = timed;
+    // `auto`: the code of the target can move.
+    auto late = timed;
     if (isReadFirst) {
         // The code of the target is before the one of the operand here. What
         // follows is the rest of it.
@@ -345,13 +426,11 @@ package Value compoundAssignment(Reading)(
     }
     const value = timed.finish(reading, operand);
     const target = timed.target;
-    // dmd finds a place with no effect again for the value of the assignment.
-    if (isReadFirst && late.hasLateCode && !reading.isUnused(node))
-        reading.notImplemented(
-            node,
-            "the value of an assignment whose target can be another one after it",
-        );
-    const result = isReadFirst && late.isLate ? written : target;
+    if (!isReadFirst)
+        late = timed;
+    // The value of the assignment is at the place that the code of the target
+    // finds again.
+    const result = isReadFirst ? written : target;
     if (target.isFloating || value.isFloating) {
         floatingAssignment(
             reading,
@@ -361,8 +440,11 @@ package Value compoundAssignment(Reading)(
             value,
             isStored,
         );
+        if (reading.isInvalid)
+            return Value.init;
         reading.addAssignment;
-        return reading.isInvalid ? Value.init : result;
+        late.runAgain(reading, kept);
+        return result;
     }
 
     const operationType = commonType(target.basic, value.basic);
@@ -391,6 +473,7 @@ package Value compoundAssignment(Reading)(
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
     reading.addAssignment;
+    late.runAgain(reading, kept);
     return result;
 }
 
@@ -447,10 +530,12 @@ private void writeCompoundShift(Reading)(
 }
 
 
-// Which value `++` or `--` gives.
+// Which value an assignment, `++` or `--` gives.
 package enum Kept {
     newValue,
     oldValue,
+    // The program does not use the value.
+    none,
 }
 
 
@@ -462,16 +547,22 @@ package Value step(Reading)(
     import snakebite.frontends.rules.floating:
         floatingAssignment, floatingConstant;
 
-    const target = numberTargetOf(reading, reading.firstChild(node));
+    const start = reading.mark;
+    const operand = reading.firstChild(node);
+    const target = reading.settled(numberTargetOf(reading, operand));
+    changeNumber(reading, target, operand);
     if (reading.isInvalid)
         return Value.init;
     if (target.basic == BasicType.bool_)
         return reading.invalid;
+    // `auto`: finding it again changes its code.
+    auto timed = TimedTarget(target, reading.codeSince(start));
 
     const result = kept == Kept.oldValue ? reading.owned(target) : target;
     if (!target.isNumber) {
         const step = Value.ofConstant(/*constant*/ 1, BasicType.long_);
         movedTarget(reading, node, target, step);
+        timed.runAgain(reading, kept);
         return result;
     }
     if (target.isFloating) {
@@ -497,5 +588,6 @@ package Value step(Reading)(
         destinationOf(target),
     );
     reading.addAssignment;
+    timed.runAgain(reading, kept);
     return result;
 }

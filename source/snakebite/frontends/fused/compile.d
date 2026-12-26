@@ -343,20 +343,24 @@ private struct Compilation {
         in Index index,
         in char[] text,
     ) {
+        while (addresses.length <= index.value)
+            addresses.put(Address.init);
+        if (addresses[index] == Address.init)
+            addresses[index] = newText(text);
+        return addresses[index];
+    }
+
+    // The address of a new copy of `text`.
+    package(snakebite.frontends) Address newText(in char[] text) {
         import snakebite.native.address: Target;
         import std.string: representation;
 
-        while (addresses.length <= index.value)
-            addresses.put(Address.init);
-        if (addresses[index] == Address.init) {
-            // Native code has a zero after each literal, as wide as the widest
-            // character.
-            // `auto`: it gets the bytes of the text, and then the zeros.
-            auto copy = _program.store.newString(text.length + dchar.sizeof);
-            copy[0 .. text.length] = text.representation;
-            addresses[index] = Address(Target.Kind.adoptedString, copy.ptr);
-        }
-        return addresses[index];
+        // Native code has a zero after each literal, as wide as the widest
+        // character.
+        // `auto`: it gets the bytes of the text, and then the zeros.
+        auto copy = _program.store.newString(text.length + dchar.sizeof);
+        copy[0 .. text.length] = text.representation;
+        return Address(Target.Kind.adoptedString, copy.ptr);
     }
 
     // The start data of the program, whose functions are compiled.

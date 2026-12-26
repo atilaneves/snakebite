@@ -189,9 +189,7 @@ package Value asCondition(Reading)(
     }
     if (isPointerOrNull(reading, value))
         return value.asWord;
-    const kind = reading.elaboration.kindOf(value.type);
-    if (kind != TypeTable.Kind.dynamicArray)
-        reading.notImplemented(node, "a condition of this type");
+    stopWithoutTruth(reading, value.type, node);
     if (value.isConstant)
         return value.asWord;
     // dmd can test the slice after it destroys the values.
@@ -219,6 +217,25 @@ package Value asCondition(Reading)(
     auto result = reading.lastResult(Type(BasicType.ulong_));
     result.assignment = value.assignment;
     return result;
+}
+
+
+// Stops when the rules do not have a value of `type`, that of the expression at
+// `node`, as a condition.
+package void stopWithoutTruth(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.syntax.representation: isNumberOrVoid;
+
+    const values = reading.elaboration.valuesOf(type);
+    const kind = reading.elaboration.kindOf(values);
+    const hasTruth = values.basicOfValues.isNumberOrVoid
+        || values.isAny(BasicType.null_) || kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray;
+    if (!hasTruth)
+        reading.notImplemented(node, "a condition of this type");
 }
 
 

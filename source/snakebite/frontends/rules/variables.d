@@ -865,7 +865,7 @@ private bool writePointer(Lookup)(
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.expressions:
         anyOperand, implicitlyConverted;
-    import snakebite.frontends.rules.initials: writeWord;
+    import snakebite.frontends.rules.initials: addressInData, writeWord;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
@@ -873,11 +873,12 @@ private bool writePointer(Lookup)(
     implicitlyConverted(reading, value, type, node);
     if (reading.isInvalid)
         return false;
+    const character = elaboration.nextOf(type);
     const isSameCharacter = elaboration.nextOf(value.type).unqualified
-        == elaboration.nextOf(type).unqualified;
+        == character.unqualified;
     if (!isSameCharacter)
         scope_.notImplemented(node, "a string with other characters");
-    writeWord(elaboration.addressOfText(value.text).word, bytes);
+    writeWord(addressInData(elaboration, value.text, character), bytes);
     return true;
 }
 

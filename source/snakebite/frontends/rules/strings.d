@@ -107,6 +107,18 @@ package Nullable!Value convertedText(Reading)(
         if (text.isNone)
             return reading.invalid.nullable;
     }
+    if (kind == TypeTable.Kind.pointer) {
+        // D converts no literal with a suffix to a pointer (`committed` in
+        // `implicitConvTo` of dmd), also when a constant has it.
+        const item = reading.node(node);
+        const hasSuffix = item.kind == Node.Kind.string_
+            && reading.source.postfixOf(item) != BasicType.void_;
+        if (hasSuffix)
+            return reading.invalid.nullable;
+        if (item.kind != Node.Kind.string_
+                && elaboration.canHaveSuffix(value.text))
+            reading.notImplemented(node, "a pointer to this string");
+    }
     const slice = Value.ofText(text, elaboration.arrayOf(element));
     if (isArray) {
         const isLonger =

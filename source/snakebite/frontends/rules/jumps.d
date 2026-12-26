@@ -267,7 +267,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
             );
         reading.resolve(forward.jump, place);
     }
-    reading.hasLabel = true;
+    reading.addLabel;
 
     // `auto`: the statement changes it.
     auto result = Flow(Exits(falls: true), Exits(falls: true));

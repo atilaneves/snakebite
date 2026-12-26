@@ -22,7 +22,6 @@ package Meaning memberMeaning(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
-    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.syntax.representation: DotParts;
 
@@ -69,8 +68,10 @@ package Meaning memberMeaning(Lookup)(
             return member;
         }
         case function_, local, runtime, runtimeOfEnum, variable:
-            internalFailure("a value has no member at compile time");
-            return Meaning.invalid;
+            scope_.notImplemented(
+                node,
+                "a member of a value that only the program knows",
+            );
     }
 }
 
@@ -121,25 +122,6 @@ package bool isOfNumber(in IdentifierNumber name) @safe @nogc nothrow pure {
         default:
             return false;
     }
-}
-
-
-// Whether `a.b` at `node` is a member of an enum, and not a property.
-package bool isEnumMember(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.enums: memberOf;
-    import snakebite.frontends.syntax.representation: DotParts;
-
-    const parts = scope_.parts!DotParts(node);
-    const base = meaningOf(elaboration, scope_, parts.base);
-    if (!base.isType || elaboration.kindOf(base.type) != TypeTable.Kind.enum_)
-        return false;
-    const name = scope_.identifierAt(parts.name);
-    return memberOf(elaboration, base.type, name) != Meaning.unset;
 }
 
 
@@ -331,7 +313,7 @@ private bool mayHaveMember(Lookup)(
 
 
 // Whether each type has a property with the name `name`, or none has.
-private bool isOfEachType(in IdentifierNumber name)
+package bool isOfEachType(in IdentifierNumber name)
     @safe @nogc nothrow pure
 {
     return name == WellKnown.init_ || name == WellKnown.sizeof_

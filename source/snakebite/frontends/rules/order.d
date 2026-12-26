@@ -17,6 +17,13 @@
 //   check comes first and has the length on its right (`visitIndex`).
 // - The right one of two structs that `memcmp` compares runs first
 //   (`visitIdentity`: the arguments of that call run from the last one on).
+// - The value of an assignment is read from the place that it changed. The code
+//   finds the place again after the store when that has no effect
+//   (`visitAssign`, `toElemBinAssign`).
+//
+// An effect is a call, an assignment or a read of a `shared` variable
+// (`el_sideeffect` of `elem.d`), also in the code that dmd adds: the check of
+// an index and the comparison of memory are calls.
 //
 // The rules write no code for an operand that is a variable: its value stays
 // where it is, and an instruction reads it there later. The rules read each
@@ -76,9 +83,15 @@ package bool isOrderSeen(Reading)(
     const kind = reading.node(first).kind;
     const isCode = kind != Node.Kind.integer
         && (kind != Node.Kind.slot || meansFunction(reading, first));
-    return Reading.hasCode && isCode
-        && (canAssign(reading, later)
-            || canStop(reading, later, Division.inOrder));
+    return isCode && canBeSeen(reading, later);
+}
+
+
+// Whether the program can show that the code of the expression at `node` runs.
+package bool canBeSeen(Reading)(ref Reading reading, in NodeIndex node) {
+    return Reading.hasCode
+        && (canAssign(reading, node)
+            || canStop(reading, node, Division.inOrder));
 }
 
 

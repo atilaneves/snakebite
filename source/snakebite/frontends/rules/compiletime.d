@@ -185,10 +185,12 @@ private Meaning stringMeaning(Lookup)(
     const postfix = scope_.postfixOf(item);
     const element = postfix == BasicType.void_ ? BasicType.char_ : postfix;
     const text = transcoded(elaboration, scope_.stringOf(item), element);
+    if (text.isNone)
+        return Meaning.invalid;
+    if (postfix != BasicType.void_)
+        elaboration.addSuffix(text);
     const type = stringTypeOf(elaboration, element);
-    return text.isNone
-        ? Meaning.invalid
-        : elaboration.ofValue(TypedValue(type, bitsOf(text)));
+    return elaboration.ofValue(TypedValue(type, bitsOf(text)));
 }
 
 
@@ -243,7 +245,10 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.checking: stopAtFunction;
+
     const meaning = oneMeaningOf(elaboration, scope_, node);
+    stopAtFunction(elaboration, scope_, meaning, node);
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
@@ -505,7 +510,7 @@ private Meaning typesOf(Lookup)(
 
 
 // Whether `meaning` is a function that is no template.
-private bool isPlainFunction(Lookup)(
+package bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {

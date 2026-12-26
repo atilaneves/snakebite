@@ -204,13 +204,22 @@ package Aggregate.LayoutState measure(Lookup)(
 
 // What the rules know, with the layout, of the struct or the union `type`, or
 // of the one that the elements of the static array `type` are. It is null for
-// another type.
+// another type. The rules ask this for most values, and most have a basic type,
+// so that case has no call.
+pragma(inline, true)
 package const(Aggregate)* aggregateIn(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    if (type.isBasic)
-        return null;
+    return type.isBasic ? null : aggregateOfElements(elaboration, type);
+}
+
+
+// As `aggregateIn`, for a type that is not basic.
+private const(Aggregate)* aggregateOfElements(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
     const inner = innermost(elaboration.types, type);
     if (!elaboration.kindOf(inner).isAggregate)
         return null;
@@ -220,6 +229,21 @@ package const(Aggregate)* aggregateIn(Lookup)(
         measure(elaboration, inner);
     }
     return &elaboration.aggregateOf(inner);
+}
+
+
+// Whether a function gets the address of a value of `type` and not the value.
+// This is a struct that is no plain data (`isPOD` in `dsymbolsem.d` of dmd),
+// but not an array of such structs.
+package bool isPassedInMemory(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    if (type.isBasic || !elaboration.kindOf(type).isAggregate)
+        return false;
+    const aggregate = aggregateIn(elaboration, type);
+    return aggregate.hasPostblit || aggregate.hasDestructor
+        || aggregate.hasContext;
 }
 
 
@@ -433,7 +457,7 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
 ) {
     import snakebite.native.value: TypeFacts;
 
-    return parameter.isRef
+    return parameter.hasAddress
         ? TypeFacts.pointer
         : factsOf(elaboration, scope_, parameter.type);
 }
