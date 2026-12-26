@@ -123,9 +123,15 @@ package(snakebite.frontends) struct Modules {
             : _modulePaths.pathOf(declared);
         // `auto`: it gets the module.
         auto place = &placeOf(_modules[index]._path);
-        const isNew = place._module.isNone;
+        const other = place._module;
+        // dmd accepts two files `package.d` with one module name.
+        if (!other.isNone && isPackage(other) && isPackage(index))
+            syntaxOf(index).notImplementedAt(
+                /*position*/ 0,
+                "a second `package.d` with this module name",
+            );
         place._module = index;
-        return isNew;
+        return other.isNone;
     }
 
     private static bool isIdentifier(in char[] name) @safe {
