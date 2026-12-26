@@ -137,13 +137,17 @@ private Operand operandOf(Reading)(
             || kind == TypeTable.Kind.staticArray) {
         const from = elaboration.nextOf(value.type);
         // dmd also takes an array whose elements it can copy.
-        const isCopied = kind == TypeTable.Kind.dynamicArray && !value.isText
+        const isCopied = kind == TypeTable.Kind.dynamicArray
+            && (!value.isText || from.unqualified == element.unqualified)
             && !from.isAny(BasicType.void_) && !element.isAny(BasicType.void_)
             && conversionOf(*elaboration, value.type, type) == Match.none
             && conversionOf(*elaboration, from, element) != Match.none
             && reading.factsOf(from).size == reading.factsOf(element).size;
-        if (isCopied)
-            return Operand(Operand.Kind.array, value.reinterpreted(type));
+        if (isCopied) {
+            // A string constant is no value of a type with other elements.
+            const slice = value.isText ? inFrame(reading, value) : value;
+            return Operand(Operand.Kind.array, slice.reinterpreted(type));
+        }
         if (canConvert(reading, value, type, node))
             return Operand(Operand.Kind.array, as(type));
     }
@@ -156,6 +160,14 @@ private Operand operandOf(Reading)(
     return isText && canConvert(reading, value, dchar_, node)
         ? Operand(Operand.Kind.character, as(dchar_))
         : Operand(Operand.Kind.none);
+}
+
+
+// `value`, a constant, in a place of the frame.
+private Value inFrame(Reading)(ref Reading reading, in Value value) {
+    const place = reading.temporary(value.type);
+    reading.store(value, place);
+    return Value.ofPlace(place, value.type);
 }
 
 
