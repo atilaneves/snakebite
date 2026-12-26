@@ -995,8 +995,8 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.semicolon);
     }
 
-    // `name: statement`, at the `:`. The name is an expression statement, whose
-    // node is `statement`: the label takes its place.
+    // `name: statement`, at the `:`. The name was read as the statement whose
+    // node is `expression`: the node of the label takes its place.
     private void labelStatement(
         in NodeIndex expression,
         in IdentifierNumber name,
@@ -1081,8 +1081,8 @@ package(snakebite.frontends) struct Parser {
         _templates.leaveBlock(outer, token.start);
     }
 
-    // The body of a loop whose variables are in the block that `outer` is
-    // around.
+    // The body of a `foreach`, whose variables are in the block at the
+    // position.
     package void bodyOfLoop() {
         scopedStatement(_isElseAwaited);
     }

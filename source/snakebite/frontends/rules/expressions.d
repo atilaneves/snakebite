@@ -21,7 +21,8 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, doubted, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, isFloating, isIntegerOrVoid, Node, Operator;
+    BasicType, CastParts, isFloating, isIntegerOrVoid, isNumberOrVoid, Node,
+    Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -365,17 +366,34 @@ private Value otherConverted(Reading)(
 
 // Whether dmd can convert the expression `item`, which has not the type of an
 // enum, to one because of its operands, as in `E e = cast(int) E.a;`.
-private bool canHaveEnum(in Node item) @safe @nogc nothrow pure {
+private bool canHaveEnum(in Node item) @safe pure {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.operators: isBitwise;
+    import std.conv: text;
 
-    switch (item.kind) with (Node.Kind) {
+    final switch (item.kind) with (Node.Kind) {
         case integer, boolean, slot, name, dot, call, index, string_, null_,
                 floating_:
             return false;
         case binary:
             return item.operator.isBitwise;
-        default:
+        case unary, conditional, cast_, comma, assign, prefixStep, postfixStep,
+                not, andAnd, orOr, addressOf, dereference, moduleScope,
+                instance, slice, arrayLiteral, dollar, functionLiteral, missing,
+                is_, traits, namedArgument, basicType, obsoleteType, qualified,
+                pointer, functionType, parameterType, typeof_, vector:
             return true;
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, return_, plainName,
+                with_, typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
+        case Node.Kind.expression:
+            internalFailure(text(item.kind, " is not an expression"));
     }
 }
 
@@ -502,7 +520,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.elaboration.kindOf(type.get) == TypeTable.Kind.dynamicArray)
         return castToSlice(reading, value, type.get, node);
     const basic = type.get.basicOfValues;
-    if (!value.isNumber || !(basic.isIntegerOrVoid || basic.isFloating))
+    if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, "a cast that is not one of numbers");
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);

@@ -158,8 +158,8 @@ private bool isRef(in Scope module_, in NodeIndex parameter)
 }
 
 
-// Stops when a function that `symbol` means can refer to the argument at `node`,
-// a `?:`: the rules do not know whether it has an address.
+// Stops when a function that `symbol` means can refer to the argument at
+// `node`, a `?:`: the rules do not know whether it has an address.
 private void checkRef(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,

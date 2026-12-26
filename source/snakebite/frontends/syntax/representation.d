@@ -62,6 +62,13 @@ package(snakebite.frontends) bool isFloating(in BasicType type)
 }
 
 
+package(snakebite.frontends) bool isNumberOrVoid(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type.isIntegerOrVoid || type.isFloating;
+}
+
+
 // The qualifiers of a type. `immutable` is never with another one.
 package(snakebite.frontends) enum Qualifiers : ubyte {
     none = 0,
@@ -1300,7 +1307,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     // Whether the source declares the function only to refuse its use.
     package(snakebite.frontends) bool isDisabled;
     package(snakebite.frontends) bool isLive;
-    // Only of a variable: see `VariableRecord`.
+    // Whether the text has `__gshared`, which has an effect on a variable
+    // only: see `VariableRecord`.
     package(snakebite.frontends) bool isGshared;
     // Whether it has `extern` with no language: another object has the
     // function, whatever the text has as its body.

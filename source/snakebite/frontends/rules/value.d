@@ -8,7 +8,7 @@ import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid;
+    BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
 
 
 private struct TypeSet {
@@ -347,7 +347,7 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool isText() const {
-        return isConstant && !basic.isIntegerOrVoid && !basic.isFloating
+        return isConstant && !basic.isNumberOrVoid
             && _payload != 0;
     }
 

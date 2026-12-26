@@ -10,8 +10,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     AggregateParts, FunctionAttributes, Node, ParameterUse, Qualifiers, SlotUse,
-    Template,
-    TemplateName;
+    Template, TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased;
 

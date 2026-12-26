@@ -93,13 +93,11 @@ private struct DeclaredInstance(Lookup) {
 // when there is none.
 private Nullable!Definition definitionAround(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in InstanceIndex instance,
+    InstanceIndex instance,
 ) {
-    // Not `auto`, which is `const` here: it goes out.
-    InstanceIndex around = instance;
-    for (; !around.isNone; around = elaboration.instance(around).outer)
-        if (elaboration.templateOf(around).isFunction)
-            return Nullable!Definition(whereDefined(elaboration, around));
+    for (; !instance.isNone; instance = elaboration.instance(instance).outer)
+        if (elaboration.templateOf(instance).isFunction)
+            return Nullable!Definition(whereDefined(elaboration, instance));
     return Nullable!Definition.init;
 }
 

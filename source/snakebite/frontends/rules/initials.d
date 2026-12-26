@@ -10,7 +10,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid;
+    BasicType, isFloating, isNumberOrVoid;
 
 
 // Writes the constant `value`, of a type that the rules for functions have, to
@@ -107,8 +107,7 @@ package void writeField(Lookup)(
     auto own = bytesOfField(elaboration, scope_, index, bytes);
     const text = initialText(elaboration, field, initial);
     const basic = field.basicOfValues;
-    const isNumber = basic.isIntegerOrVoid || basic.isFloating;
-    if (isNumber && initial.isValue) {
+    if (basic.isNumberOrVoid && initial.isValue) {
         const value = valueOfTyped(elaboration.valueOf(initial));
         writeConstant(elaboration, scope_, value, own);
     } else if (!text.isNone)
@@ -144,7 +143,7 @@ private TextIndex initialText(Lookup)(
     import snakebite.frontends.rules.meanings: textOfBits;
 
     const basic = type.basicOfValues;
-    return initial.isValue && !basic.isIntegerOrVoid && !basic.isFloating
+    return initial.isValue && !basic.isNumberOrVoid
         ? textOfBits(elaboration.valueOf(initial).bits)
         : TextIndex.init;
 }
@@ -182,28 +181,29 @@ private void writeFloating(
     in BasicType type,
     scope ubyte[] bytes,
 ) @safe @nogc nothrow pure {
-    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.floating: withFloating;
     import snakebite.frontends.syntax.reals: RealBits;
 
-    // The same bytes as a value of this type.
-    static union Bits(T, Word) {
-        private T value;
-        private Word word;
-    }
-    switch (type) with (BasicType) {
-        case float_:
-            const Bits!(float, uint) bits = { value: value };
-            return writeWord(bits.word, bytes);
-        case double_:
-            const Bits!(double, ulong) bits = { value: value };
-            return writeWord(bits.word, bytes);
-        case real_:
+    withFloating!((zero) {
+        alias T = typeof(zero);
+        static if (is(T == real)) {
             const bits = RealBits.of(value);
             writeWord(bits.fraction, bytes[0 .. ulong.sizeof]);
-            return writeWord(bits.signAndExponent, bytes[ulong.sizeof .. $]);
-        default:
-            internalFailure("this type is no floating point type");
-    }
+            writeWord(bits.signAndExponent, bytes[ulong.sizeof .. $]);
+        } else {
+            static if (is(T == float))
+                alias Word = uint;
+            else
+                alias Word = ulong;
+            // The same bytes as a value of each type.
+            static union Bits {
+                private T value;
+                private Word word;
+            }
+            const Bits bits = { value: value };
+            writeWord(bits.word, bytes);
+        }
+    })(type);
 }
 
 

@@ -180,8 +180,8 @@ private Meaning memberOfSubject(Lookup)(
 }
 
 
-// Whether `node` in `scope_` is in the function that has `with_`, or in the value
-// of the member of the enum.
+// Whether `node` in `scope_` is in the function that has `with_`, or in the
+// value of the member of the enum.
 private bool isAround(Lookup)(
     ref Elaboration!Lookup elaboration,
     in With with_,

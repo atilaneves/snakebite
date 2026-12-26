@@ -264,12 +264,13 @@ private Meaning floatingProperty(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.floating: withFloating;
 
-    Meaning of(T)() {
+    return withFloating!((zero) {
         import snakebite.frontends.rules.checking: ofValue;
         import snakebite.frontends.rules.floating: floatingConstant;
 
+        alias T = typeof(zero);
         Meaning floating(in real value) {
             return ofValue(
                 elaboration,
@@ -295,13 +296,7 @@ private Meaning floatingProperty(Lookup)(
             // `min` is one of integers only.
             default: return Meaning.invalid;
         }
-    }
-    switch (type.basic) with (BasicType) {
-        case float_: return of!float;
-        case double_: return of!double;
-        case real_: return of!real;
-        default: internalFailure("this type is no floating point type");
-    }
+    })(type.basic);
 }
 
 

@@ -536,8 +536,8 @@ package(snakebite) struct CodeWriter {
         _numUnplaced += destination.isNull;
     }
 
-    // Converts the value at `source`, of a type with the facts `from`, to one of
-    // a type with the facts `to`, for a kind that reads the whole value.
+    // Converts the value at `source`, of a type with the facts `from`, to one
+    // of a type with the facts `to`, for a kind that reads the whole value.
     package(snakebite) void convertNumber(
         in CastKind kind,
         in Destination destination,

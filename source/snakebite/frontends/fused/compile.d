@@ -160,13 +160,14 @@ private struct Compilation {
     ) {
         import snakebite.native.address: Target;
 
-        // Each name is of the start of its symbol.
-        enum distance = 0;
         // `auto`: the store changes the name.
         auto name = _plans.store.names
-            .named(symbol.idup, distance, declaredBy.idup);
+            .named(symbol.idup, startOfSymbol, declaredBy.idup);
         return Address(Target.Kind.hostSymbol, name);
     }
+
+    // Of a name in its symbol: each one is of the start.
+    private enum startOfSymbol = 0;
 
     package(snakebite.frontends) Address addressOfGuest(
         in Function* code,
@@ -304,14 +305,12 @@ private struct Compilation {
         }
         if (!variable.hasSymbol)
             return Address(Target.Kind.staticData, own.ptr, own.where);
-        // Each name is of the start of its symbol.
-        enum distance = 0;
         // `auto`: a new name goes into them.
         auto names = &_plans.store.names;
         // `auto`: the store changes the name.
         auto name = own.ptr is null
-            ? names.named(symbol, distance, declaredBy)
-            : names.namedWithOwn(symbol, distance, declaredBy, own.ptr);
+            ? names.named(symbol, startOfSymbol, declaredBy)
+            : names.namedWithOwn(symbol, startOfSymbol, declaredBy, own.ptr);
         return Address(Target.Kind.hostSymbol, name);
     }
 

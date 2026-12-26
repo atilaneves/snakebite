@@ -170,8 +170,8 @@ package struct Reading(Lookup, Writer) {
     // How many variables the function declared up to now.
     private uint _numVariables;
     // How many of `Elaboration.targets` are around the innermost part that no
-    // path reaches, or `uint.max` when the position is in no such part.
-    private uint _firstUnreached = uint.max;
+    // path reaches. Null when the position is in no such part.
+    private Nullable!uint _firstUnreached;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
     // The first parameter or variable of the function in `Elaboration.lives`.
@@ -302,13 +302,13 @@ package struct Reading(Lookup, Writer) {
     // Whether the code at the position stays: `readUnreachable` takes back the
     // other one.
     package bool isWritten() const @safe @nogc nothrow pure {
-        return _firstUnreached == uint.max;
+        return _firstUnreached.isNull;
     }
 
     // Whether a jump at the position to the end of the loop or the `switch`
     // `target` stays.
     package bool isReached(in uint target) const @safe @nogc nothrow pure {
-        return target >= _firstUnreached || isWritten;
+        return isWritten || target >= _firstUnreached.get;
     }
 
     // Takes the label, which is for one statement only.
@@ -424,8 +424,7 @@ package struct Reading(Lookup, Writer) {
             if (!value.isInteger && !elaboration.isOfFunctions(value.type))
                 stopAtValue(*elaboration, source);
             return elaboration.constantOf(source, value);
-        }
-        else {
+        } else {
             import snakebite.native.address: Address;
 
             return Address.init;

@@ -289,19 +289,40 @@ package Value floatingArithmetic(Reading)(
 }
 
 
+// `run(zero)`, where `zero` has the floating point type that `type` is.
+package auto withFloating(alias run)(in BasicType type) {
+    import snakebite.failure.report: internalFailure;
+
+    final switch (type) with (BasicType) {
+        case float_:
+            return run(float(0));
+        case double_:
+            return run(double(0));
+        case real_:
+            return run(real(0));
+        case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
+                ulong_, char_, wchar_, dchar_, null_, noreturn_:
+            internalFailure("this type is no floating point type");
+    }
+}
+
+
 private real folded(in Operator operator, in real left, in real right)
     @safe @nogc nothrow pure
 {
+    import snakebite.backends.bytecode.writer: Arithmetic;
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.operators: arithmeticOf;
 
-    switch (operator) with (Operator) {
+    final switch (operator.arithmeticOf) with (Arithmetic) {
         case add: return left + right;
         // dmd writes it this way, and the sign of a NaN shows it.
         case subtract: return left + negated(right);
         case multiply: return left * right;
         case divide: return left / right;
         case modulo: return left % right;
-        default: internalFailure("this operator is not an arithmetic one");
+        case bitAnd, bitOr, bitXor:
+            internalFailure("this operator has no floating point operands");
     }
 }
 

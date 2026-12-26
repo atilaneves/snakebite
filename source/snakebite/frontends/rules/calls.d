@@ -32,15 +32,14 @@ private struct Callee {
     // Whether the code of the callee, such as that of the value that a member
     // is called on, can have an effect.
     private bool hasEffect;
-    // When the callee is a value. `meaning` is then `functionOfType`.
+    // When the callee is a value. `meaning` is then the function that has what
+    // its type says: see `functionOfType`.
     private Nullable!FunctionPointer pointer;
 }
 
 
 // The value of a pointer to a function.
 private struct FunctionPointer {
-    // `functionOfType` of `type`.
-    private FunctionIndex function_;
     // The type of the function.
     private Type type;
     // Where the frame has the pointer.
@@ -351,7 +350,7 @@ private Callee calledValue(Reading)(
     const place = reading.owned(value).place;
     Callee result = {
         meaning: Meaning(function_),
-        pointer: FunctionPointer(function_, type, place).nullable,
+        pointer: FunctionPointer(type, place).nullable,
     };
     return result;
 }
@@ -786,6 +785,7 @@ private Value callOf(Reading)(
         return invokedThrough(
             reading,
             node,
+            meaning.function_,
             callee.pointer.get,
             firstCalled,
         );
@@ -928,16 +928,18 @@ private Value invoked(Reading)(
 }
 
 
-// The value of a call through `pointer`. The arguments are as for `callOf`.
+// The value of a call through `pointer`, where `index` is the function that has
+// what its type says. The arguments are as for `callOf`.
 private Value invokedThrough(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in FunctionIndex index,
     in FunctionPointer pointer,
     in uint firstCalled,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const function_ = elaboration.functionAt(pointer.function_);
+    const function_ = elaboration.functionAt(index);
     const numGiven = elaboration.callArguments.length - firstCalled;
     if (numGiven != function_.numParameters)
         return reading.invalid;
@@ -1218,12 +1220,7 @@ private size_t writeCall(Reading)(
                 arguments,
                 arguments,
                 facts.size,
-                planOfType(
-                    *elaboration,
-                    reading.source,
-                    through.get.type,
-                    through.get.function_,
-                ),
+                planOfType(*elaboration, reading.source, through.get.type),
             );
             // The function can write the result while it reads what an argument
             // refers to, so no variable is the place of it.

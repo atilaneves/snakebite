@@ -55,7 +55,6 @@ private struct LoopVariable {
 
 
 private LoopVariable loopVariable(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.representation: Qualifiers;
     import snakebite.frontends.syntax.types: qualifierOf;
 
     const token = parser.token;
@@ -65,7 +64,7 @@ private LoopVariable loopVariable(ref Parser parser) @safe {
     LoopVariable result;
     result.node = parser.open(Node.Kind.parameter);
     result.isRef = parser.accept(Keyword.ref_);
-    if (endsAfterName(parser, parser.token, parser.peek))
+    if (endsAfterName(parser.token, parser.peek))
         parser.absent;
     else if (isOnlyQualifier(parser)) {
         const qualifier = qualifierOf(parser.token);
@@ -100,14 +99,14 @@ private bool isOnlyQualifier(ref Parser parser) @safe {
     auto name = lexer.next;
     if (name == Keyword.ref_)
         name = lexer.next;
-    return endsAfterName(parser, name, lexer.next);
+    return endsAfterName(name, lexer.next);
 }
 
 
 // Whether `name` is the name of a variable with no type, when `next` is after
 // it.
-private bool endsAfterName(ref Parser parser, in Token name, in Token next)
-    @safe
+private bool endsAfterName(in Token name, in Token next)
+    @safe @nogc nothrow pure
 {
     return name.isName
         && (next == Token.Kind.comma || next == Token.Kind.semicolon);

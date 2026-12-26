@@ -14,8 +14,8 @@ import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid, Node, Qualifiers,
-    StaticVariableParts, VariableRecord;
+    BasicType, isNumberOrVoid, Node, Qualifiers, StaticVariableParts,
+    VariableRecord;
 import snakebite.native.address: Address;
 
 
@@ -335,11 +335,10 @@ package Value variableValue(Reading)(
     auto elaboration = reading.elaboration;
     const variable = elaboration.variableAt(index);
     const basic = variable.type.basicOfValues;
-    const isNumber = basic.isIntegerOrVoid || basic.isFloating;
     // D reads a string for its text only where it needs a constant.
     const isText = !Reading.hasCode && reading.function_.isNone
         && isOfCharacters(elaboration.types, variable.type);
-    const isKnown = variable.isFixed && (isNumber || isText)
+    const isKnown = variable.isFixed && (basic.isNumberOrVoid || isText)
         && !variable.record.isExtern && hasInitializer(*elaboration, variable);
     if (!isKnown)
         return storedVariable(reading, index, node);
@@ -359,11 +358,11 @@ package Value variableValue(Reading)(
 private bool isOfCharacters(ref TypeTable types, in Type type)
     @safe nothrow pure
 {
+    import snakebite.frontends.rules.strings: isCharacter;
+
     if (types.kindOf(type) != TypeTable.Kind.dynamicArray)
         return false;
-    const element = types.nextOf(type);
-    return element.isBasic && element.basic >= BasicType.char_
-        && element.basic <= BasicType.dchar_;
+    return types.nextOf(type).isCharacter;
 }
 
 
@@ -403,8 +402,7 @@ package Value storedVariable(Reading)(
         if (variable.isThreadLocal) {
             reading.loadThreadAddress(place, address);
             reading.addThreadAddress;
-        }
-        else
+        } else
             reading.loadFixedAddress(place, address);
     }
     return value;
@@ -918,7 +916,8 @@ private bool writeAddress(Lookup)(
     const pointed = pointedFunction(reading, node, meaning);
     if (reading.isInvalid)
         return false;
-    const pointer = Value.ofPlace(reading.temporary(pointed.type), pointed.type);
+    const place = reading.temporary(pointed.type);
+    const pointer = Value.ofPlace(place, pointed.type);
     implicitlyConverted(reading, pointer, type, node);
     if (reading.isInvalid)
         return false;

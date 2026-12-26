@@ -457,18 +457,14 @@ private Condition branchOnComparison(Reading)(
 }
 
 
-// As `branchOn`, for a comparison at `node` whose value `answer` no branch
-// gives.
+// As `branchOn`, for a comparison at `node` whose `value` no branch gives.
 private Condition branchOnOthers(Reading)(
     ref Reading reading,
-    in Value answer,
+    Value value,
     in NodeIndex node,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    // Not `auto`, which is `const` here: the end of the full expression can
-    // change it.
-    Value value = answer;
     if (reading.hasTemporaries && !reading.isConditional)
         value = beforeBranch(reading, value, node);
     if (reading.isInvalid)

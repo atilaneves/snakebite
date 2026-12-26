@@ -468,12 +468,10 @@ private Value addressOfFunction(Reading)(
     const pointed = pointedFunction(reading, node, callee);
     if (reading.isInvalid)
         return Value.init;
+    const index = pointed.function_;
     const place = reading.temporary(pointed.type);
     static if (Reading.hasCode)
-        reading.loadFixedAddress(
-            place,
-            addressOf(*reading.elaboration, pointed.function_),
-        );
+        reading.loadFixedAddress(place, addressOf(*reading.elaboration, index));
     return Value.ofPlace(place, pointed.type);
 }
 

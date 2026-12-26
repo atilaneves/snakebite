@@ -284,25 +284,23 @@ private Flow compoundStatement(Reading)(
 // second one.
 private void checkFallThrough(Reading)(
     ref Reading reading,
-    in NodeIndex before,
+    NodeIndex before,
     in NodeIndex next,
 ) {
     if (reading.isInSkipped || !isCase(reading.node(next).kind))
         return;
-    // Not `auto`, which is `const` here: it goes to the last statement in each
-    // block.
-    NodeIndex last = before;
-    while (reading.node(last).kind == Node.Kind.compound) {
+    // The last statement in each block.
+    while (reading.node(before).kind == Node.Kind.compound) {
         // `auto`: a loop goes over it.
-        auto children = reading.children(last);
+        auto children = reading.children(before);
         if (children.empty)
             return;
         foreach (child; children)
-            last = child;
+            before = child;
     }
-    if (!isCase(reading.node(last).kind))
+    if (!isCase(reading.node(before).kind))
         return;
-    foreach (child; reading.children(last))
+    foreach (child; reading.children(before))
         if (reading.node(child).kind == Node.Kind.compound
                 && hasCode(reading, child))
             reading.invalid;

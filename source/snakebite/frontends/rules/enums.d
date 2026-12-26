@@ -236,7 +236,7 @@ private Meaning valueOfMember(Lookup)(
 private bool demandMember(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
-    in uint index,
+    uint index,
 ) {
     const scope_ = elaboration.scopeOfDeclared(enum_);
     bool isStart(in uint each) {
@@ -246,16 +246,16 @@ private bool demandMember(Lookup)(
                 scope_.parts!EnumMemberParts(member.node).value,
             );
     }
-    // Not `auto`, which is `const` here: it goes to the first one to read.
-    uint next = index;
-    while (!isStart(next))
-        --next;
-    for (; next <= index; ++next) {
-        const state = elaboration.enumMembersOf(enum_)[next].state;
+    const end = index + 1;
+    // The first one to read.
+    while (!isStart(index))
+        --index;
+    for (; index != end; ++index) {
+        const state = elaboration.enumMembersOf(enum_)[index].state;
         // One in progress needs its own value.
         if (state == EnumMember.State.unread)
-            readMember(elaboration, enum_, next, scope_);
-        if (elaboration.enumMembersOf(enum_)[next].state
+            readMember(elaboration, enum_, index, scope_);
+        if (elaboration.enumMembersOf(enum_)[index].state
                 != EnumMember.State.valid)
             return false;
     }
