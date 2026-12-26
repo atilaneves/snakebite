@@ -168,11 +168,23 @@ package Nullable!Type commonTypeOfNumbers(
     in Type left,
     in Type right,
 ) @safe nothrow pure {
+    return left == right
+        ? left.found
+        : commonTypeOfTwoNumbers(types, left, right);
+}
+
+
+// As `commonTypeOfNumbers`, for two types that are not the same.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private Nullable!Type commonTypeOfTwoNumbers(
+    ref TypeTable types,
+    in Type left,
+    in Type right,
+) @safe nothrow pure {
     import snakebite.frontends.rules.types:
         commonTypeOfArms, isCharacter, promoted;
 
-    if (left == right)
-        return left.found;
     const areCharacters = left.basic.isCharacter && right.basic.isCharacter;
     if (areCharacters && left.basic == right.basic) {
         if (!canMerge(left, right))

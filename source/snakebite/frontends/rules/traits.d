@@ -167,7 +167,7 @@ private Meaning compiles(Lookup)(
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
-    const inside = scope_.reading(Reads.all);
+    const inside = scope_.reading(Reads.all).inTest;
     foreach (argument; arguments.save) {
         // The operands need no value that is known at compile time.
         const isLogical = scope_.node(argument).isLogical;

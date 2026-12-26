@@ -293,7 +293,6 @@ private struct Compilation {
     private string moduleName() {
         import std.array: join;
         import std.algorithm.iteration: map;
-        import std.path: baseName, stripExtension;
 
         const root = modules.syntaxOf(Modules.root);
         const declared = root.moduleName
@@ -303,6 +302,6 @@ private struct Compilation {
             .join(".");
         return declared.length
             ? declared
-            : root.fileName.baseName.stripExtension;
+            : root.nameOfFile;
     }
 }

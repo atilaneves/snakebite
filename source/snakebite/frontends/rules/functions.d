@@ -9,11 +9,13 @@ import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.layouts: valueOfOtherType;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.nesting: Nesting;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterParts, Qualifiers, Safety;
+    BasicType, FunctionAttributes, ParameterParts, Qualifiers, Safety,
+    Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -83,8 +85,8 @@ package(snakebite.frontends) struct DeclaredFunction {
     // The compiled function. It is empty until its body is compiled.
     package(snakebite.frontends) Function* code;
     package State state;
-    // How many instances that are being made are around it.
-    package uint numAround;
+    // What dmd was reading when something first asked for the body.
+    package Nesting nesting;
     // A part of the declaration with a type that no function can have when it
     // runs, or none. An expression that nothing runs can call the function.
     package NodeIndex notRunnable;
@@ -111,7 +113,6 @@ package Meaning functionMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.layouts: factsOf;
-    import snakebite.frontends.syntax.representation: Template;
     import snakebite.native.value: TypeFacts;
 
     const scope_ = elaboration.scopeOf(instance);
@@ -120,10 +121,6 @@ package Meaning functionMeaning(Lookup)(
     DeclaredFunction result = {
         instance: instance,
         returnsPlace: attributes.isRef,
-        // D does not count around a function that is no template.
-        numAround: template_.form == Template.Form.function_
-            ? 0
-            : elaboration.numInProgress,
     };
     enum maxOfProperty = 2;
     if (attributes.isProperty && template_.numCalledWith > maxOfProperty)
@@ -337,8 +334,10 @@ package bool demandBody(Lookup)(
     auto function_ = &elaboration.functionAt(index);
     if (elaboration.templateOf(function_.instance).block.isNone)
         return true;
-    if (elaboration.numTests == 0
-            && function_.state == DeclaredFunction.State.unread) {
+    const isUnread = function_.state == DeclaredFunction.State.unread;
+    if (isUnread && !function_.isQueued)
+        function_.nesting = elaboration.nesting;
+    if (elaboration.numTests == 0 && isUnread) {
         if (!function_.isQueued)
             elaboration.enqueue(index);
         function_.isQueued = true;
@@ -368,8 +367,6 @@ package bool isInferred(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    import snakebite.frontends.syntax.representation: Template;
-
     const instance = elaboration.functionAt(index).instance;
     const template_ = elaboration.templateOf(instance);
     if (template_.block.isNone)
@@ -380,6 +377,19 @@ package bool isInferred(Lookup)(
     if (scope_.isAbsent(template_.type))
         return true;
     // Of the functions in a template, dmd infers the one with its name.
+    return hasNameOfTemplate(elaboration, index);
+}
+
+
+// Whether the function, which is no template, has the name of the template that
+// it is in.
+package bool hasNameOfTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    const instance = elaboration.functionAt(index).instance;
+    const scope_ = elaboration.scopeOf(instance);
+    const template_ = elaboration.templateOf(instance);
     if (template_.outer.isNone)
         return false;
     const outer = scope_.template_(template_.outer).name;
@@ -393,10 +403,11 @@ private void compile(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.nesting: checkBodies, nestingOfBody;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const instance = elaboration.functionAt(index).instance;
-    const scope_ = elaboration.scopeOf(instance);
+    const scope_ = elaboration.scopeOf(instance).inCode;
     const template_ = elaboration.instance(instance).template_;
     const attributes = scope_.template_(template_).attributes;
     const start = scope_.template_(template_).calledWith;
@@ -407,9 +418,9 @@ private void compile(Lookup)(
     if (!notRunnable.isNone)
         scope_.notImplemented(notRunnable, "a value of this type in a body");
 
-    // The instances that the body asks for are in this one.
-    const numOutside = elaboration.numInProgress
-        .setUntilEnd(elaboration.functionAt(index).numAround);
+    const outerNesting =
+        elaboration.nesting.setUntilEnd(nestingOfBody(elaboration, index));
+    checkBodies(elaboration, scope_, start);
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
@@ -551,6 +562,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
 ) {
     import snakebite.frontends.rules.calls: takesArgument;
     import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -566,8 +578,10 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
         outer: scope_.instance,
     };
     const record = scope_.template_(template_);
-    const instance = elaboration.addInstance(made, record.numSlots);
-    const inner = elaboration.scopeOf(instance);
+    const origin = originAround(elaboration, scope_.instance);
+    const instance = elaboration.addInstance(made, record.numSlots, origin);
+    const own = elaboration.scopeOf(instance).inCode;
+    const inner = scope_.isDetached ? own.detached : own;
     // Not `auto`, which is `const` here: it gets what the function around the
     // literal says.
     FunctionAttributes attributes = record.attributes;

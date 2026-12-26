@@ -706,6 +706,8 @@ private Value asChoice(Reading)(
 
 
 // As `asChoice`, when the arms have two types.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private Value choiceOfTwoTypes(Reading)(
     ref Reading reading,
     in Value first,

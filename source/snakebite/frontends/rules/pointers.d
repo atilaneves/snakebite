@@ -237,11 +237,24 @@ package Value asCondition(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
+    // Almost each condition is an integer.
+    return reading.isInvalid || value.isInteger
+        ? value
+        : otherAsCondition(reading, value, node);
+}
+
+
+// As `asCondition`, for a value that is no integer. It is seldom one, and its
+// code would only make that of each condition larger.
+pragma(inline, false)
+private Value otherAsCondition(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
-    if (reading.isInvalid || value.isInteger)
-        return value;
     if (isPointerOrNull(reading, value))
         return value.asWord;
     static if (!Reading.hasCode) {

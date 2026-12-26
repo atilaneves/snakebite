@@ -112,6 +112,7 @@ package Meaning aliasedMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.properties: isEnumMember;
 
     const meaning = meaningOf(elaboration, scope_, node);
@@ -125,7 +126,9 @@ package Meaning aliasedMeaning(Lookup)(
     if (kind == Node.Kind.index)
         scope_.notImplemented(node, "an alias of a value in a sequence");
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
+        || (kind == Node.Kind.moduleScope
+            && propertyOfModule(elaboration, scope_, node) == Meaning.unset)
+        || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
         || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
     return isName ? meaning : Meaning.invalid;
@@ -140,7 +143,8 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
+    import snakebite.frontends.rules.checking:
+        checkedType, convertedMeaningAt, noValue;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     if (scope_.isAbsent(typeNode)) {
@@ -157,7 +161,7 @@ package Meaning constantMeaning(Lookup)(
                 "a constant with no value in a module that has a test",
             );
         if (!value.isValue)
-            return Meaning.invalid;
+            return noValue(elaboration, inside, value, valueNode);
         const type = elaboration.valueOf(value).type;
         // A trait does not see such a constant as a function.
         if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
@@ -226,6 +230,8 @@ package bool declareOne(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.nesting: nestingAfterBlock;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import std.conv: text;
 
     const item = scope_.node(node);
@@ -271,7 +277,12 @@ package bool declareOne(Lookup)(
             return declareEach(elaboration, scope_, node);
         case staticAssert: {
             const condition = scope_.firstChild(node);
-            const truth = staticCondition(elaboration, scope_, condition);
+            const outer = scope_.isInCode
+                ? elaboration.nesting
+                : nestingAfterBlock(elaboration.nesting);
+            const nesting = elaboration.nesting.setUntilEnd(outer);
+            const truth =
+                staticCondition(elaboration, scope_.detached, condition);
             return !truth.isNull && truth.get;
         }
         case missing:
@@ -414,6 +425,7 @@ package bool hasValidParameters(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
 
     const template_ = templateOf(scope_, node);
     // A use of a name in a parameter says how many templates are between it and
@@ -424,7 +436,8 @@ package bool hasValidParameters(Lookup)(
         template_: template_,
         outer: scope_.instance,
     );
-    const index = elaboration.addInstance(made, /*numSlots*/ 0);
+    const origin = originAround(elaboration, scope_.instance);
+    const index = elaboration.addInstance(made, /*numSlots*/ 0, origin);
     const parameters =
         Parameters(elaboration.scopeOf(index), scope_.parametersOf(template_));
     foreach (parameter; parameters.nodes.save)

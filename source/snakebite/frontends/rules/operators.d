@@ -299,6 +299,8 @@ private bool areFloating(in Operands operands) @safe @nogc nothrow pure {
 
 // The result of `operator` on `operands`, one of which is a floating point
 // number, where only its type counts.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private Value floatingResult(Reading)(
     ref Reading reading,
     in Operator operator,

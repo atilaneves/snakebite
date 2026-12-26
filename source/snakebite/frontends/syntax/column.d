@@ -41,13 +41,18 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return iota(length).map!(index => Index(index));
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) ref inout(T) opIndex(in Index index) inout
         @safe @nogc nothrow pure
     {
         static if (is(Index == uint))
-            return items[index];
+            const place = index;
         else
-            return items[index.value];
+            const place = index.value;
+        assert(place < _length, "this column does not have the item");
+        // Not an item of `items`: that checks two bounds, and the rules read
+        // columns all the time.
+        return _storage[place];
     }
 
     // Appends `item` and returns its index.

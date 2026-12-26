@@ -10,6 +10,51 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ImportIndex, NodeIndex;
 
 
+// What `.stringof` or `.mangleof` at `node`, which is a `.` and a name, means
+// as a property of the module, which has no other one. `Meaning.unset` when it
+// is something else: a declaration can have the name.
+package Meaning propertyOfModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.names: moduleMeaning;
+    import snakebite.frontends.rules.properties: isTextOf;
+    import snakebite.frontends.rules.strings: textMeaning;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    const nameNode = scope_.firstChild(node);
+    const identifier = scope_.identifierAt(nameNode);
+    const name = scope_.node(nameNode).name;
+    const isProperty = identifier.isTextOf
+        && scope_.declarationOf(name).isNone
+        && !moduleMeaning(elaboration, scope_, name, nameNode).isValid;
+    if (!isProperty)
+        return Meaning.unset;
+    if (identifier != Identifiers.WellKnown.stringof_)
+        scope_.notImplemented(node, "this property of a module");
+    return textMeaning(
+        elaboration,
+        "module " ~ lastNameOf(elaboration, scope_),
+    );
+}
+
+
+// The last part of the name of the module of `scope_`.
+private const(char)[] lastNameOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    // `auto`: the loop gives it each part.
+    auto last = NodeIndex.init;
+    foreach (node; scope_.moduleName)
+        last = node;
+    return last.isNone
+        ? scope_.nameOfFile
+        : elaboration.spellingOf(scope_.identifierAt(last));
+}
+
+
 // The module or the package that `identifier` is in the module of `scope_`
 // because an import starts with it, or `Meaning.unset`. The use is at the byte
 // `position`.

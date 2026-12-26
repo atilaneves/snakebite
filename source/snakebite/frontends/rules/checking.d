@@ -98,7 +98,7 @@ package Meaning convertedMeaning(Lookup)(
     if (meaning.isRuntime || meaning.isFunction)
         stopAtRuntime(scope_, node);
     if (!meaning.isValue)
-        return Meaning.invalid;
+        return noValue(elaboration, scope_, meaning, node);
     if (elaboration.valueOf(meaning).type == type)
         return meaning;
     if (type.isAny(BasicType.void_))
@@ -120,6 +120,25 @@ package Meaning convertedMeaning(Lookup)(
             "a conversion of a value to this type at compile time",
         );
     return ofValue(elaboration, value);
+}
+
+
+// The value of the expression at `node`, which means `meaning`: a function with
+// no `()` gives one, and everything else that is no value gives none.
+package Meaning noValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.calls: isFunctionTemplate;
+    import snakebite.frontends.rules.compiletime: valueOfFunction;
+
+    const isFunction = meaning.isFunction
+        || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
+    if (isFunction)
+        scope_.notImplemented(node, valueOfFunction);
+    return Meaning.invalid;
 }
 
 
@@ -256,11 +275,18 @@ package void stopAtTemplate(Reading)(ref Reading reading, in NodeIndex node) {
 // As `stopAtTemplate`, for the operands of the `&&`, `||` or `?:` at `node`
 // that can have the type `void`.
 package void stopAtTemplateIn(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid)
+        stopAtOperandOf(reading, node);
+}
+
+
+// As `stopAtTemplateIn`, in a program that is not valid.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private void stopAtOperandOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.syntax.representation:
         ConditionalParts, OperandParts;
 
-    if (!reading.isInvalid)
-        return;
     if (reading.node(node).kind != Node.Kind.conditional)
         return stopAtTemplate(reading, reading.parts!OperandParts(node).right);
     const parts = reading.parts!ConditionalParts(node);
@@ -286,6 +312,7 @@ package Value knownValue(Lookup)(
     if (meaning.isField)
         scope_.notImplemented(node, fieldAlone);
     if (!meaning.isValue) {
+        noValue(elaboration, scope_, meaning, node);
         if (meaning.isValid && !meaning.isType)
             elaboration.loneTemplate = node;
         return Value.init;

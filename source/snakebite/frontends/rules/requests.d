@@ -238,6 +238,7 @@ package Meaning holdArguments(Lookup)(
     in Meaning symbol,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import std.algorithm.searching: any;
 
     const templateNode = scope_.firstChild(node);
     if (symbol.isSequence)
@@ -258,7 +259,7 @@ package Meaning holdArguments(Lookup)(
         elaboration.holdEach(meaning);
         canHaveFields |= meaning.isField || meaning.isSequence;
     }
-    if (canHaveFields)
+    if (canHaveFields && elaboration.heldFrom(first).any!(m => m.isField))
         holdFields(elaboration, scope_, node, first);
     return symbol;
 }
@@ -372,6 +373,8 @@ private Meaning newMeaning(Lookup)(
     in RequestIndex request,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.nesting:
+        checkOrigin, nestingOfBlock, originIn;
     import snakebite.frontends.rules.overloads: autoRefsOf, choose;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -380,37 +383,47 @@ private Meaning newMeaning(Lookup)(
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
-    const chosen = choose(elaboration, symbol, arguments);
-    if (!chosen.isNone)
-        elaboration.checkDepth(scope_, node, symbol);
-    const isValid = !chosen.isNone
-        && (!arguments.numCalled.isNull || !needsCall(elaboration, chosen));
+    const origin = originIn(elaboration, scope_);
+    const chosen = choose(elaboration, symbol, arguments, origin);
+    const isOfFunction = !chosen.isNone && elaboration.templateOf(chosen).form
+        == Template.Form.functionTemplate;
+    const isValid = !chosen.isNone && (!isOfFunction
+        || !arguments.numCalled.isNull || !needsCall(elaboration, chosen));
     if (!isValid) {
         // The instance only keeps the answer.
         const failed = Instance(symbol: symbol, result: Meaning.invalid);
-        const index = elaboration.addInstance(failed, /*numSlots*/ 0);
+        const index =
+            elaboration.addInstance(failed, /*numSlots*/ 0, origin);
         elaboration.answer(request, index);
         return Meaning.invalid;
     }
 
-    const autoRefs = autoRefsOf(elaboration, chosen, arguments);
+    // The rules read it before the request had this origin.
+    if (isOfFunction)
+        elaboration.setOrigin(chosen, origin);
+    const autoRefs = isOfFunction
+        ? autoRefsOf(elaboration, chosen, arguments)
+        : AutoRefs.init;
     const same = sameInstance(elaboration, symbol, request, chosen, autoRefs);
     elaboration.answer(request, same);
     if (same != chosen)
         return elaboration.instance(same).result;
 
-    const numOutside =
-        elaboration.numInProgress.setUntilEnd(elaboration.numInProgress + 1);
+    const outerNesting = elaboration.nesting.setUntilEnd(
+        nestingOfBlock(elaboration, scope_, node, chosen),
+    );
     const outerSequence =
         elaboration.indexedSequence.setUntilEnd(Meaning.unset);
     const result = resultOf(elaboration, chosen, autoRefs.refs);
     elaboration.finish(chosen, result);
+    if (result.isValid)
+        checkOrigin(elaboration, scope_, node, chosen, result);
     return result;
 }
 
 
-// Whether D refuses the function `chosen` with no call: only an argument says
-// what an `auto ref` parameter is.
+// Whether D refuses the instance `chosen` of a function template with no call:
+// only an argument says what an `auto ref` parameter is.
 private bool needsCall(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex chosen,
@@ -419,8 +432,6 @@ private bool needsCall(Lookup)(
     import snakebite.frontends.syntax.representation: ParameterParts;
     import std.algorithm.searching: any;
 
-    if (elaboration.templateOf(chosen).form != Template.Form.functionTemplate)
-        return false;
     const scope_ = elaboration.scopeOf(chosen);
     const parameters =
         scope_.calledWith(elaboration.instance(chosen).template_);

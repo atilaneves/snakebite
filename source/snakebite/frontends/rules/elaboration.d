@@ -11,6 +11,7 @@ import snakebite.frontends.rules.instances:
 import snakebite.frontends.rules.meanings:
     FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
     Symbol;
+import snakebite.frontends.rules.nesting: Nesting, Origin;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
 import snakebite.frontends.rules.value: Value;
@@ -48,10 +49,53 @@ package(snakebite.frontends) struct Scope {
     // None at the level of the module.
     package InstanceIndex instance;
     package Reads reads;
+    // What follows is for the count of the instances: see `Origin`.
+    // Whether the source is in the body of a function.
+    package bool isInCode;
+    // Whether the source is in a test, but not in a `typeof` in that test.
+    package bool isInTest;
+    // Whether dmd does not see that the instance asks for something.
+    package bool isDetached;
 
     // The same place, in a part of the source where D reads what `reads` says.
     package Scope reading(in Reads reads) const @safe @nogc nothrow pure {
-        return Scope(syntax, module_, instance, reads);
+        // Not `auto`, which is `const` here: it reads another part.
+        Scope result = this;
+        result.reads = reads;
+        return result;
+    }
+
+    // The same place, in the body of the function that the instance is.
+    package Scope inCode() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = this;
+        result.isInCode = true;
+        return result;
+    }
+
+    // The same place, in a `static assert` or a constraint.
+    package Scope detached() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = this;
+        result.isDetached = true;
+        return result;
+    }
+
+    // The same place, in what an `is()` or a `__traits(compiles)` tests.
+    package Scope inTest() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = detached;
+        result.isInTest = true;
+        return result;
+    }
+
+    // The same place, in a `typeof`. dmd reads the instances in it as it does
+    // outside a test (`Scope.fullinst`).
+    package Scope inTypeof() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = this;
+        result.isInTest = false;
+        return result;
     }
 
     // The identifier that the name at `index` is.
@@ -139,8 +183,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The last expression that is not valid because it is a template, a module
     // or a package that stands alone: see `stopAtTemplate`.
     package NodeIndex loneTemplate;
-    // How many instances are being made.
-    package uint numInProgress;
+    // What dmd is reading.
+    package Nesting nesting;
     // The address of the stack where the compile started.
     private size_t _stackStart;
 
@@ -303,16 +347,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(_lookup.syntaxOf(module_), module_, index);
     }
 
-    package(snakebite.frontends) Instance instance(in InstanceIndex index) const
-        @safe @nogc nothrow pure
-    {
+    // The instance stays where it is only until a new one comes.
+    package(snakebite.frontends) ref const(Instance) instance(
+        in InstanceIndex index,
+    ) const return @safe @nogc nothrow pure {
         return _instances.instance(index);
     }
 
     // The template of the instance `index`.
     package ref const(Template) templateOf(in InstanceIndex index) {
-        const item = _instances.instance(index);
-        return scopeOf(item.module_).template_(item.template_);
+        const module_ = _instances.instance(index).module_;
+        const template_ = _instances.instance(index).template_;
+        return scopeOf(module_).template_(template_);
     }
 
     // The templates that `symbol` stands for.
@@ -327,8 +373,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // Whether `symbol` stands for all the templates of its name and there is
     // only one.
     package bool hasOneTemplate(in Symbol symbol) {
-        const first = scopeOf(symbol.module_).template_(symbol.template_);
-        return !symbol.isAlone && first.nextOverload.isNone;
+        return !symbol.isAlone && scopeOf(symbol.module_)
+            .template_(symbol.template_).nextOverload.isNone;
     }
 
     // The instance that has the slot of `use` in `scope_`.
@@ -361,10 +407,24 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // Instances and the requests for them: see `Instances`.
 
-    package InstanceIndex addInstance(Instance instance, in uint numSlots)
-        @safe nothrow pure
+    package InstanceIndex addInstance(
+        Instance instance,
+        in uint numSlots,
+        in Origin origin,
+    ) @safe nothrow pure {
+        return _instances.addInstance(instance, numSlots, origin);
+    }
+
+    package Origin originOf(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
     {
-        return _instances.addInstance(instance, numSlots);
+        return _instances.originOf(instance);
+    }
+
+    package void setOrigin(in InstanceIndex instance, in Origin origin)
+        @safe @nogc nothrow pure
+    {
+        _instances.setOrigin(instance, origin);
     }
 
     package void extend(in InstanceIndex index, in uint numSlots)
@@ -399,32 +459,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     ) @safe nothrow pure {
         return _instances
             .addRequest(hash, symbol, heldFrom(first), instance);
-    }
-
-    // The use at `node` of the template `symbol` needs a new instance. Ends the
-    // compile at the limit of dmd for the number of instances that are in each
-    // other. dmd does the same, whatever asked for the first of them.
-    package void checkDepth(
-        in Scope scope_,
-        in NodeIndex node,
-        in Meaning symbol,
-    ) {
-        import std.conv: text;
-
-        enum maxNested = 500;
-        if (numInProgress < maxNested)
-            return;
-        const template_ = symbolOf(symbol);
-        const owner = scopeOf(template_.module_);
-        const name = owner.template_(template_.template_).name;
-        scope_.refuse(
-            node,
-            text(
-                "template instance of `",
-                spellingOf(owner.identifierOf(name)),
-                "` recursive expansion exceeded allowed nesting limit",
-            ),
-        );
     }
 
     // Two imports of one module give the same name to the template `symbol`.

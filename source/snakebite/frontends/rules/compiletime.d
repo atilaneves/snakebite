@@ -26,6 +26,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
+    import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
@@ -38,6 +39,9 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         case name:
             return moduleMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
+            const property = propertyOfModule(elaboration, scope_, node);
+            if (property != Meaning.unset)
+                return property;
             const nameNode = scope_.firstChild(node);
             const name = scope_.node(nameNode).name;
             return moduleMeaning(elaboration, scope_, name, nameNode);
@@ -182,12 +186,15 @@ package Meaning oneMeaningOf(Lookup)(
     if (meaning.isRuntime)
         scope_.notImplemented(
             node,
-            "a value at compile time that a function gives",
+            valueOfFunction,
         );
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
         : meaning;
 }
+
+
+package enum valueOfFunction = "a value at compile time that a function gives";
 
 
 package enum fieldAlone = "a field with no value that has it";
@@ -211,10 +218,14 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.checking: noValue;
+
     const meaning = oneMeaningOf(elaboration, scope_, node);
     checkOperand(scope_, meaning, node);
-    if (!meaning.isValue)
+    if (!meaning.isValue) {
+        noValue(elaboration, scope_, meaning, node);
         return Nullable!bool.init;
+    }
     const value = elaboration.valueOf(meaning);
     if (!value.type.isBasic || value.type.basic > BasicType.dchar_)
         scope_.notImplemented(node, conditionOfOther);
@@ -400,7 +411,7 @@ private Meaning typeOf(Lookup)(
     // D does not check the attributes of what a `typeof` calls.
     const outer = elaboration.isInTypeof.setUntilEnd(true);
     const child = scope_.firstChild(node);
-    const inside = scope_.reading(Reads.all);
+    const inside = scope_.reading(Reads.all).inTypeof;
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {
         const type = checkedType(elaboration, inside, child);
@@ -472,10 +483,12 @@ private Meaning typesOf(Lookup)(
 
 
 // Whether `meaning` is a function that is no template.
-private bool isPlainFunction(Lookup)(
+package bool isPlainFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    if (!meaning.isSymbol)
+        return false;
     const symbol = elaboration.symbolOf(meaning);
     return elaboration
         .scopeOf(symbol.module_)
@@ -516,6 +529,7 @@ package Meaning indexed(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
+    import snakebite.frontends.rules.checking: noValue;
     import std.range.primitives: empty;
 
     const parts = scope_.parts!IndexParts(node);
@@ -541,7 +555,7 @@ package Meaning indexed(Lookup)(
     if (base.isValue)
         scope_.notImplemented(node, "an index at compile time");
     if (!base.isType)
-        return Meaning.invalid;
+        return noValue(elaboration, scope_, base, parts.base);
     checkBrackets(elaboration, scope_, base.type, node);
 
     const index = meaningOf(elaboration, scope_, parts.index);
@@ -728,12 +742,14 @@ package Meaning dereferenced(Lookup)(
     in NodeIndex node,
     in Meaning operand,
 ) {
+    import snakebite.frontends.rules.checking: noValue;
+
     if (operand.isSequence)
         scope_.notImplemented(node, "`*` before a sequence");
     if (operand.isType && canBeDereferenced(elaboration, operand.type))
         checkOperand(scope_, operand, node);
     if (!operand.isValue)
-        return Meaning.invalid;
+        return noValue(elaboration, scope_, operand, node);
     const type = elaboration.valueOf(operand).type;
     // The value itself cannot be read at compile time: only its type is.
     if (type.isAny(BasicType.null_))

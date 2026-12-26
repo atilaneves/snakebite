@@ -10,6 +10,7 @@ import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.instances: Instance;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
+import snakebite.frontends.rules.nesting: Origin;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
@@ -67,7 +68,9 @@ package InstanceIndex choose(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning symbol,
     in Arguments arguments,
+    in Origin origin,
 ) {
+    import snakebite.frontends.rules.nesting: originAround;
     import snakebite.frontends.rules.plainfunctions: checkNoTemplate;
 
     const set = elaboration.symbolOf(symbol);
@@ -78,17 +81,30 @@ package InstanceIndex choose(Lookup)(
     // Whether another template is as good as the best one.
     bool isAmbiguous;
     foreach (template_; elaboration.overloadsOf(set)) {
-        const isPlain =
-            module_.template_(template_).form == Template.Form.function_;
+        const form = module_.template_(template_).form;
+        const isPlain = form == Template.Form.function_;
         // A function that is no template takes no arguments of a template.
         if (isPlain && !set.isAlone) {
             checkNoTemplate(elaboration, module_, symbol);
             return InstanceIndex.init;
         }
-        const instance =
-            newInstance(elaboration, symbol, set, module_, template_);
-        const match =
-            matched(elaboration, instance, arguments, WithConstraint.yes);
+        const instance = newInstance(
+            elaboration,
+            symbol,
+            set,
+            module_,
+            template_,
+            isPlain ? originAround(elaboration, set.instance) : origin,
+        );
+        if (form == Template.Form.functionTemplate)
+            elaboration.setOrigin(instance, origin.whileMatched);
+        const match = matched(
+            elaboration,
+            instance,
+            arguments,
+            origin,
+            WithConstraint.yes,
+        );
         // An error in the constraint of one template is an error of the
         // program, also when another template matches.
         if (match.isNull)
@@ -206,6 +222,7 @@ private InstanceIndex newInstance(Lookup)(
     in Symbol set,
     in Scope scope_,
     in TemplateIndex template_,
+    in Origin origin,
 ) {
     const made = Instance(
         module_: set.module_,
@@ -214,7 +231,7 @@ private InstanceIndex newInstance(Lookup)(
         symbol: symbol,
     );
     const numSlots = scope_.template_(template_).numSlots;
-    return elaboration.addInstance(made, numSlots);
+    return elaboration.addInstance(made, numSlots, origin);
 }
 
 
@@ -230,6 +247,7 @@ private Nullable!Match matched(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
     in Arguments arguments,
+    in Origin origin,
     in WithConstraint withConstraint,
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
@@ -284,14 +302,16 @@ private Nullable!Match matched(Lookup)(
     const truncated = elaboration.startLocals;
     // The arguments of a call are not for the choice of a plain function.
     if (template_.form == Template.Form.functionTemplate) {
-        const match = matchedCall(elaboration, parameters, index, arguments);
+        const match =
+            matchedCall(elaboration, parameters, index, arguments, origin);
         if (match.isNull || match.get == Match.none)
             return match;
         result = min(result, match.get);
     }
     if (!withConstraint || scope_.isAbsent(template_.constraint))
         return result.nullable;
-    const truth = staticCondition(elaboration, scope_, template_.constraint);
+    const truth =
+        staticCondition(elaboration, scope_.detached, template_.constraint);
     if (truth.isNull)
         return Nullable!Match.init;
     return (truth.get ? result : Match.none).nullable;
@@ -306,13 +326,15 @@ private Nullable!Match matchedCall(Lookup)(
     in Parameters parameters,
     in TemplateIndex index,
     in Arguments arguments,
+    in Origin origin,
 ) {
-    import snakebite.frontends.rules.arguments: defaultMatch;
+    import snakebite.frontends.rules.arguments: deducedMatch, defaultMatch;
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
     import snakebite.frontends.syntax.representation:
         ParameterParts, TemplateParameterParts;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.rules.compiletime: typeAt;
 
     const scope_ = parameters.scope_;
@@ -321,6 +343,9 @@ private Nullable!Match matchedCall(Lookup)(
     auto result = Match.exact;
     // Whether a parameter of the function gets its default argument.
     bool hasDefault;
+    // Whether dmd reads the types of the parameters to choose the function, and
+    // not when it reads the instance.
+    bool isDeduced = !template_.nextOverload.isNone || template_.isVariadic;
     if (!arguments.numCalled.isNull) {
         const numCalled = arguments.numCalled.get;
         uint numDone;
@@ -343,6 +368,7 @@ private Nullable!Match matchedCall(Lookup)(
             const argument = arguments.calledAt(elaboration, number);
             const passedAs = scope_.node(node).passedAs;
             const isRef = passedAs.isRefFor(argument.hasAddress);
+            isDeduced |= passedAs.isAuto;
             if (isRef && !argument.hasAddress)
                 return Match.none.nullable;
             // The argument goes to the type when the arguments of the template
@@ -376,8 +402,8 @@ private Nullable!Match matchedCall(Lookup)(
     foreach (node; parameters.nodes.save) {
         if (place++ < arguments.numArguments)
             continue;
-        const slot = scope_.node(node).parameterUse.slot;
-        if (elaboration.meaningIn(scope_, slot) != Meaning.open) {
+        const use = scope_.node(node).parameterUse;
+        if (elaboration.meaningIn(scope_, use.slot) != Meaning.open) {
             const pattern =
                 scope_.parts!TemplateParameterParts(node).specialisation;
             if (!scope_.isAbsent(pattern))
@@ -385,6 +411,13 @@ private Nullable!Match matchedCall(Lookup)(
                     pattern,
                     "a specialised parameter that a call gives a type",
                 );
+            if (use.kind == ParameterUse.Kind.alias_ && deducedMatch(
+                elaboration,
+                parameters,
+                node,
+            ).get == Match.none)
+                return Match.none.nullable;
+            isDeduced = true;
             continue;
         }
         const default_ = scope_.parts!TemplateParameterParts(node).default_;
@@ -403,6 +436,11 @@ private Nullable!Match matchedCall(Lookup)(
         result = min(result, match);
     }
 
+    if (!isDeduced)
+        elaboration.setOrigin(scope_.instance, origin);
+    const outerNesting = elaboration.nesting.setUntilEnd(
+        isDeduced ? elaboration.nesting : elaboration.nesting.inBlock,
+    );
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
         const parts = scope_.parts!ParameterParts(node);
@@ -564,13 +602,16 @@ private Match asSpecial(Lookup)(
     const set = elaboration.symbolOf(symbol);
     scope held = elaboration.startHolding;
     const first = held.first;
-    const own = newInstance(elaboration, symbol, set, scope_, template_);
+    // Nothing asks for the two instances.
+    const none = Origin.init;
+    const own = newInstance(elaboration, symbol, set, scope_, template_, none);
     const arguments =
         holdAny(elaboration, elaboration.scopeOf(own), template_);
 
     checkDefaults(scope_, other, arguments.numArguments);
-    const taker = newInstance(elaboration, symbol, set, scope_, other);
-    const match = matched(elaboration, taker, arguments, WithConstraint.no);
+    const taker = newInstance(elaboration, symbol, set, scope_, other, none);
+    const match =
+        matched(elaboration, taker, arguments, none, WithConstraint.no);
     if (match.isNull)
         scope_.notImplementedAt(
             scope_.positionOf(scope_.template_(other).parameters),

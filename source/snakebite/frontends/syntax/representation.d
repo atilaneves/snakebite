@@ -1753,6 +1753,15 @@ package(snakebite.frontends) struct Representation {
         return LeftChain(child, last);
     }
 
+    // The name of the module when it declares none.
+    package(snakebite.frontends) string nameOfFile() const
+        @safe nothrow pure
+    {
+        import std.path: baseName, stripExtension;
+
+        return fileName.baseName.stripExtension;
+    }
+
     // The nodes of the parts of the name that the module declares: the first
     // nodes that are names.
     package(snakebite.frontends) auto moduleName() const
