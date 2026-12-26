@@ -93,6 +93,8 @@ package(snakebite) struct Guard {
     // the left operand of the `is`, or that of the variable.
     package size_t target;
     package Operand value;
+    // What a run knows the variable at `target` by.
+    package uint variable;
 }
 
 
@@ -536,9 +538,12 @@ package(snakebite) struct GuardedFunction {
                 check.hazard = Hazard.none;
             check.guardStart = cast(uint) active.length;
             for (; guards.length != 0 && guards[0].instruction == index;
-                    guards = guards[1 .. $])
-                if (isActive(guards[0], instruction, index))
-                    active ~= guards[0];
+                    guards = guards[1 .. $]) {
+                // Not `auto`, which is `const` here: it can get a variable.
+                Guard guard = guards[0];
+                if (isActive(guard, instruction, index))
+                    active ~= guard;
+            }
             check.numGuards = cast(ubyte) (active.length - check.guardStart);
             _checks[index] = check;
             instruction.handler = checkingHandler(check);
@@ -547,9 +552,10 @@ package(snakebite) struct GuardedFunction {
     }
 
     // Whether a run has to do something for `guard` at `instruction`, which has
-    // the place `index`. A guard for a constant changes the instruction here.
+    // the place `index`. A guard for a constant changes the instruction here,
+    // and one for a variable gets the number of it.
     private bool isActive(
-        in Guard guard,
+        ref Guard guard,
         ref Instruction instruction,
         in size_t index,
     ) {
@@ -558,7 +564,7 @@ package(snakebite) struct GuardedFunction {
                 // `orderAsSource` did it.
                 return false;
             case declared, initialised, reference:
-                numberAt(guard.target);
+                guard.variable = numberAt(guard.target);
                 return true;
             case compiling:
                 ++instruction.source;
@@ -592,19 +598,14 @@ package(snakebite) struct GuardedFunction {
         return false;
     }
 
-    private static Instruction.Handler checkingHandler(in Check check) {
+    private static Instruction.Handler checkingHandler(ref const Check check) {
         const isOnlyPlace = check.numGuards == 0 && check.hazard == Hazard.none;
         if (!isOnlyPlace)
             return &checkThenRun;
-        switch (check.places) {
-            case 0:
-                return cast(Instruction.Handler) check.handler;
-            static foreach (field; EnumMembers!Field)
-                case 1 << field:
-                    return &checkPlaceThenRun!field;
-            default:
-                return &checkThenRun;
-        }
+        static foreach (places; 1 .. 1 << numFields)
+            if (check.places == places)
+                return &checkPlacesThenRun!places;
+        return cast(Instruction.Handler) check.handler;
     }
 
     // The operands of `instruction`, which has the form `form`, that are at an
@@ -715,7 +716,7 @@ package(snakebite) struct GuardedFunction {
     // Does the checks `check` of the instruction at `pc`.
     pragma(inline, false)
     private Outcome outcomeOf(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         Activation* active,
         ubyte* frame,
@@ -763,7 +764,7 @@ package(snakebite) struct GuardedFunction {
     }
 
     // Whether the slice that `guard` is for has no elements.
-    private bool isEmpty(in Guard guard, ubyte* frame) {
+    private bool isEmpty(ref const Guard guard, ubyte* frame) {
         import snakebite.native.value: arrayLengthOffset;
 
         const slice = placeOf(guard.target, frame);
@@ -773,7 +774,7 @@ package(snakebite) struct GuardedFunction {
     }
 
     private static const(ubyte)* rightOf(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
@@ -784,7 +785,7 @@ package(snakebite) struct GuardedFunction {
 
     // Where the operand `field` is.
     private static const(ubyte)* storageOf(
-        in Check check,
+        ref const Check check,
         in Field field,
         const(Instruction)* pc,
         ubyte* frame,
@@ -812,7 +813,7 @@ package(snakebite) struct GuardedFunction {
     // instruction with the check `check` is at. The instruction gets it.
     pragma(inline, true)
     private Outcome outcomeAt(
-        in Check check,
+        ref const Check check,
         in Field field,
         ubyte* frame,
     ) {
@@ -849,7 +850,7 @@ package(snakebite) struct GuardedFunction {
     // Writes the address that the instruction at `pc`, with the check `check`,
     // takes. The frame can have a handle in its place.
     private Outcome outcomeOfAddress(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
@@ -888,7 +889,7 @@ package(snakebite) struct GuardedFunction {
     }
 
     private Outcome outcomeOfResult(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         Activation* active,
         ubyte* frame,
@@ -1052,7 +1053,7 @@ package(snakebite) struct GuardedFunction {
     // null when D refuses it.
     pragma(inline, false)
     private const(Instruction)* afterGuards(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
@@ -1094,17 +1095,17 @@ package(snakebite) struct GuardedFunction {
             case skipped:
                 return pc + guard.numInstructions;
             case declared:
-                _host.positionsIn(frame).enter(numberAt(guard.target), frame);
+                _host.positionsIn(frame).enter(guard.variable, frame);
                 return pc;
             case initialised:
-                _host.positionsIn(frame).setValue(numberAt(guard.target));
+                _host.positionsIn(frame).setValue(guard.variable);
                 return pc;
             case reference: {
                 // The call ends, so nothing else reads the parameter.
                 // `auto`: it gets the variable.
                 auto word = cast(size_t*) (frame + guard.target);
                 *word = _host.positionsIn(frame)
-                    .referenceTo(numberAt(guard.target), *word);
+                    .referenceTo(guard.variable, *word);
                 return pc;
             }
             case compiling, first:
@@ -1115,7 +1116,7 @@ package(snakebite) struct GuardedFunction {
     // Does the compound assignment at `pc`, which has the guard `guard`, and
     // returns the instruction after it, or null when D refuses it.
     private const(Instruction)* assigned(
-        in Guard guard,
+        ref const Guard guard,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
@@ -1141,7 +1142,7 @@ package(snakebite) struct GuardedFunction {
     // instruction after it, or null when D refuses it. The answer replaces the
     // first byte of the left operand.
     private const(Instruction)* compared(
-        in Guard guard,
+        ref const Guard guard,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
@@ -1163,7 +1164,7 @@ package(snakebite) struct GuardedFunction {
     // common memory. Returns the instruction after it, `pc` when they have
     // none, or null when D refuses it.
     private const(Instruction)* moved(
-        in Guard guard,
+        ref const Guard guard,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
@@ -1214,9 +1215,9 @@ private const(ubyte)* alignedUp(
 }
 
 
-// The handler of an instruction whose one check is that of the address of its
-// operand `field`.
-private const(Instruction)* checkPlaceThenRun(Field field)(
+// The handler of an instruction whose only checks are those of the addresses of
+// its operands `places`, a bit mask of `1 << Field`.
+private const(Instruction)* checkPlacesThenRun(ubyte places)(
     const(Instruction)* pc,
     Activation* active,
     DispatchState* state,
@@ -1227,9 +1228,11 @@ private const(Instruction)* checkPlaceThenRun(Field field)(
     // `auto`: it can end the run.
     auto function_ = cast(GuardedFunction*) active.function_;
     const check = &function_.checkAt(pc);
-    if (function_.outcomeAt(*check, field, frame)
-            == GuardedFunction.Outcome.refused)
-        return function_.refuse(active, state);
+    static foreach (field; EnumMembers!Field)
+        static if (places & 1 << field)
+            if (function_.outcomeAt(*check, field, frame)
+                    == GuardedFunction.Outcome.refused)
+                return function_.refuse(active, state);
     return check.handler(pc, active, state, frame, r0, fp0);
 }
 
