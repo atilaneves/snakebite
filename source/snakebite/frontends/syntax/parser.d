@@ -621,9 +621,9 @@ package(snakebite.frontends) struct Parser {
     // Opens one node around a statement that can add more than one, or none
     // between other statements.
     private NodeIndex openFor(in Place place) {
-        return place == Place.inBlock
-            ? NodeIndex.init
-            : open(Node.Kind.compound);
+        return place == Place.inStatement
+            ? open(Node.Kind.compound)
+            : NodeIndex.init;
     }
 
     private void closeFor(in NodeIndex compound) {
