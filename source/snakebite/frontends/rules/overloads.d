@@ -384,8 +384,10 @@ private Nullable!Match matchedCall(Lookup)(
                     && typeAt(elaboration, scope_, parts.type).isNull)
                 return Nullable!Match.init;
             if (number >= numCalled) {
-                if (scope_.isAbsent(parts.default_))
+                if (scope_.isAbsent(parts.default_)) {
+                    stopAtSequence(elaboration, scope_, index);
                     return Match.none.nullable;
+                }
                 hasDefault = true;
                 continue;
             }
@@ -419,8 +421,10 @@ private Nullable!Match matchedCall(Lookup)(
             result = min(result, match);
         }
         if (numCalled > template_.numCalledWith
-                && template_.extraArguments == Template.ExtraArguments.none)
+                && template_.extraArguments == Template.ExtraArguments.none) {
+            stopAtSequence(elaboration, scope_, index);
             return Match.none.nullable;
+        }
     }
     uint place;
     foreach (node; parameters.nodes.save) {
@@ -488,6 +492,33 @@ private Nullable!Match matchedCall(Lookup)(
         elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
     }
     return result.nullable;
+}
+
+
+// Stops when a parameter of the function template `index` has the sequence that
+// a parameter `T...` of the template stands for: it takes as many arguments as
+// the sequence has items, and not one.
+private void stopAtSequence(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex index,
+) {
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    if (!scope_.template_(index).isVariadic)
+        return;
+    foreach (parameter; scope_.calledWith(index)) {
+        // Not `auto`, which is `const` here: it goes past the qualifiers.
+        NodeIndex type = scope_.parts!ParameterParts(parameter).type;
+        while (scope_.node(type).kind == Node.Kind.qualified)
+            type = scope_.firstChild(type);
+        const item = scope_.node(type);
+        const isSequence = item.kind == Node.Kind.slot
+            && item.slotUse.depth == 0
+            && elaboration.meaningIn(scope_, item.slotUse.slot).isSequence;
+        if (isSequence)
+            scope_.notImplemented(type, "a sequence in the place of one thing");
+    }
 }
 
 
