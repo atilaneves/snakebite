@@ -316,7 +316,7 @@ private Nullable!Match matchedCall(Lookup)(
     in Arguments arguments,
     in HasOthers hasOthers,
 ) {
-    import snakebite.frontends.rules.arguments: defaultMatch;
+    import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
@@ -419,14 +419,23 @@ private Nullable!Match matchedCall(Lookup)(
         if (place++ < arguments.numArguments)
             continue;
         const slot = scope_.node(node).parameterUse.slot;
-        if (elaboration.meaningIn(scope_, slot) != Meaning.open) {
+        const known = elaboration.meaningIn(scope_, slot);
+        if (known != Meaning.open) {
             const special =
                 scope_.parts!TemplateParameterParts(node).specialisation;
-            if (!scope_.isAbsent(special))
-                scope_.notImplemented(
-                    special,
-                    "a specialised parameter that a call gives a type",
-                );
+            if (scope_.isAbsent(special))
+                continue;
+            // The type that the call gives has to match the specialisation,
+            // which can give a meaning to other parameters.
+            const match = argumentMatch(
+                elaboration,
+                parameters,
+                node,
+                Argument(known),
+            );
+            if (match.isNull || match.get == Match.none)
+                return match;
+            result = min(result, match.get);
             continue;
         }
         const default_ = scope_.parts!TemplateParameterParts(node).default_;
