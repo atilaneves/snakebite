@@ -13,7 +13,7 @@ import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -423,7 +423,8 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
 
 
 private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.arrays: IsInitial, valueFor;
+    import snakebite.frontends.rules.arrays:
+        IsInitial, stopIfShared, valueFor;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
@@ -447,6 +448,8 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
+        if (reading.elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+            stopIfShared(reading, value, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
         value = valueFor(reading, parts.initializer, type, IsInitial.yes);
@@ -478,6 +481,18 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         stopNext(reading, node, StoppedOperation.uninitializedVariable);
     else
         reading.store(value, place);
+    // dmd makes a new one each time that a run comes here. The storage is the
+    // same, so an address that is still there shows it.
+    const kind = reading.elaboration.kindOf(type);
+    const isInLoop = !reading.loop.isNull
+        && (kind.isAggregate || kind == TypeTable.Kind.staticArray);
+    if (isInLoop)
+        reading.guardAddresses(
+            place,
+            reading.factsOf(type).size,
+            node.value,
+            StoppedOperation.variableOfLoop,
+        );
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
@@ -893,12 +908,36 @@ private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
         if (Reading.hasCode)
             checkType(*reading.elaboration, reading.source, node, type);
+        stopIfReturnShared(reading, value, operand);
         returnValue(reading, node, value);
         return;
     }
     if (reading.returnsPlace)
         return returnValue(reading, node, anyOperand(reading, operand));
-    returnValue(reading, node, converted(reading, operand, returned.get));
+    const value = converted(reading, operand, returned.get);
+    if (reading.isInvalid)
+        return;
+    stopIfReturnShared(reading, value, operand);
+    returnValue(reading, node, value);
+}
+
+
+// Stops a run that comes to the `return` of `value`, the one of the expression
+// at `node`, if it is an array that something else can use after the call: see
+// `stopIfShared`. Nothing uses a variable of the function then.
+private void stopIfReturnShared(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.arrays: stopIfShared;
+
+    const isOwn = value.isVariable
+        && reading.node(node).kind == Node.Kind.slot;
+    const isArray =
+        reading.elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
+    if (isArray && !isOwn)
+        stopIfShared(reading, value, node);
 }
 
 

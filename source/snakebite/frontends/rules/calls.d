@@ -695,6 +695,7 @@ private Value passed(Reading)(
     in Type type,
     in bool isRef,
 ) {
+    import snakebite.frontends.rules.arrays: stopIfShared;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.typetable: TypeTable;
 
@@ -708,6 +709,8 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
+        if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+            stopIfShared(reading, value, argument.node);
         return implicitlyConverted(reading, value, type, argument.node);
     }
     const match =

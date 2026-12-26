@@ -180,6 +180,8 @@ package Value assignment(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
+    import snakebite.frontends.rules.order: stopIfReplaced;
+
     const parts = reading.parts!AssignParts(node);
     // A function can take the value, so the target depends on it.
     Value target(ref Reading reading, in NodeIndex targetNode) {
@@ -195,6 +197,10 @@ package Value assignment(Reading)(
     );
     if (reading.isInvalid)
         return Value.init;
+    const isArray = reading.elaboration.kindOf(timed.target.type)
+        == TypeTable.Kind.staticArray;
+    if (isArray)
+        stopIfReplaced(reading, parts.target);
     reading.store(value, timed.target.place);
     reading.addEffect;
     timed.runAgain(reading, node, kept);

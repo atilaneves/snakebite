@@ -23,8 +23,7 @@ address into a variable is **by object**: dmd keeps the value in it.
    run is a constant. No address of a run can refer to storage with another
    use, so an invalid program cannot make the compiler read wrong memory.
 3. A run gives the result of dmd, or it refuses what dmd refuses, or it stops
-   as "not implemented" (ADR 0022, items 3 and 5). The list below has the only
-   exceptions.
+   as "not implemented" (ADR 0022, items 3 and 5).
 4. A compound assignment on integers gives the result that dmd gives at
    compile time, also where a program that runs gets a different result. The
    same source can thus have two results, as with dmd.
@@ -33,25 +32,27 @@ address into a variable is **by object**: dmd keeps the value in it.
    ended, a by-name pointer to a variable of a function that a later call runs
    again, and a pointer into a static array parameter of a call that ended.
 
-## Accepted differences from dmd
+## Where a run stops for now
 
-The owner has not confirmed these. The issue of the work (#1216) has the
-questions.
+The owner requires the same observable behaviour as dmd. dmd and native code
+disagree on each of these, and one emission gives the native result. A run
+that comes to one of them stops as "not implemented", and the same code still
+runs when the program does.
 
-- A struct or a static array that a loop body declares has the same storage in
-  each iteration, as in native code. dmd makes a new one each time. A pointer
-  from an earlier iteration sees the new value. The program has undefined
-  behaviour when it runs. An exact answer needs a second form of the code.
-- dmd refuses some valid programs that give a `ref` parameter to a recursive
-  call. The run accepts them. To find them needs work at each call.
-- After a copy of a static array, dmd uses one array for both at compile time:
-  after `int[2] c = b; c[0] = 9;` the value of `b[0]` is 9. The same is true
-  for a static array as an argument. The specification says that the copy is a
-  different array, and a program that runs has two. A run has two. In the
-  other direction, an assignment to a full static array separates it from its
-  older slices in dmd, and does not do so in a run or in native code.
-- dmd says that the address of a struct and that of its first field are
-  different. In a run they are the same, as in native code.
+- The address of a struct or a static array that a loop body declares. dmd
+  makes a new one in each iteration; native code uses the storage again.
+- A copy of a static array that something else can still use. After
+  `int[2] c = b; c[0] = 9;` the value of `b[0]` is 9 while dmd compiles, and 1
+  in a program that runs.
+- An assignment to a full static array that has an address. dmd gives the
+  variable new elements, and an older slice keeps the old ones.
+- A `ref` or a pointer to a variable of a call, in a later call of the same
+  function that is inside the first one. dmd refuses some of these programs
+  although they are valid.
+- A comparison of `void*`. dmd says that a struct and its first field have two
+  addresses.
+- An expression whose later part changes what an earlier part reads. Native
+  code can find a place after the code beside it ran, or a second time.
 
 ## Considered options
 

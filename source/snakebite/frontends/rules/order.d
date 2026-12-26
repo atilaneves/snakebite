@@ -116,7 +116,12 @@ package void stopIfSeen(Reading)(
         // Only the address of a variable lets the other expression change it
         // in a different way than by its name.
         void stopIfAddressed(in Meaning variable) {
-            .stopIfAddressed(reading, variable, read);
+            .stopIfAddressed(
+                reading,
+                variable,
+                read,
+                StoppedOperation.seenOrder,
+            );
         }
         bool isSeen;
         void compare(in Meaning changed) {
@@ -143,32 +148,63 @@ package void stopIfStoreSeen(Reading)(
     ref Reading reading,
     in NodeIndex target,
 ) {
+    import snakebite.frontends.rules.evaluation: StoppedOperation;
     import snakebite.frontends.rules.meanings: Meaning;
 
     static if (Reading.hasCode) {
         void stopIfAddressed(in Meaning variable) {
-            .stopIfAddressed(reading, variable, target);
+            .stopIfAddressed(
+                reading,
+                variable,
+                target,
+                StoppedOperation.seenOrder,
+            );
         }
         eachRead(reading, target, ReadPart.place, &stopIfAddressed);
     }
 }
 
 
-// Stops a run that comes to the code that follows, for the expression at
-// `node`, if the function takes the address of `variable`.
+// Stops a run that comes to the code that follows, an assignment to the full
+// static array that the expression at `target` is, if something can have an
+// address in the array. dmd gives the variable new elements while it compiles,
+// and an address stays in the old ones.
+package void stopIfReplaced(Reading)(
+    ref Reading reading,
+    in NodeIndex target,
+) {
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+
+    static if (Reading.hasCode) {
+        const variable = rootOf(reading, target);
+        if (variable.isNull)
+            stopNext(reading, target, StoppedOperation.replacedArray);
+        else
+            stopIfAddressed(
+                reading,
+                variable.get,
+                target,
+                StoppedOperation.replacedArray,
+            );
+    }
+}
+
+
+// Stops a run that comes to the code that follows, with `operation` at `node`,
+// if the function takes the address of `variable`.
 private void stopIfAddressed(Reading, Variable)(
     ref Reading reading,
     in Variable variable,
     in NodeIndex node,
+    in imported!"snakebite.frontends.rules.evaluation".StoppedOperation
+        operation,
 ) {
-    import snakebite.frontends.rules.evaluation: StoppedOperation;
-
     const local = reading.elaboration.locals[variable.local];
     reading.guardAddresses(
         local.place,
         reading.factsOf(local.type).size,
         node.value,
-        StoppedOperation.seenOrder,
+        operation,
     );
 }
 

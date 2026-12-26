@@ -408,6 +408,16 @@ package Nullable!Operands wordsOf(Reading)(
     if (!operator.isIdentity && operator != Operator.equal
             && operator != Operator.notEqual)
         stopNext(reading, node, StoppedOperation.pointerOrder);
+    // dmd says that a struct and its first field have two addresses. Only
+    // `void*` lets a program compare them.
+    bool isUntyped(in Value operand) {
+        return !operand.isConstant
+            && elaboration.nextOf(operand.type).isAny(BasicType.void_);
+    }
+    const areUntyped = !operands.left.isConstant && !operands.right.isConstant
+        && (isUntyped(operands.left) || isUntyped(operands.right));
+    if (areUntyped)
+        stopNext(reading, node, StoppedOperation.untypedAddress);
     return Operands(operands.left.asWord, operands.right.asWord).nullable;
 }
 

@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.entities: AssignedSlice;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -428,6 +429,7 @@ package Value valueFor(Reading)(
     if (!isElement(reading, value, element)) {
         const isSlice = !value.isText
             && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
+        stopIfShared(reading, value, node);
         // An assignment also has to find out if the two have common memory.
         return isSlice && isInitial
             ? arrayOfSlice(reading, value, type, node)
@@ -511,4 +513,28 @@ private Value arrayOfSlice(Reading)(
     array.points = source.points;
     copyElements(reading, wholeSlice(reading, array, type, node), source, node);
     return reading.isInvalid ? Value.init : array;
+}
+
+
+// Stops a run that comes to the code that follows, which copies `value`, the
+// one of the expression at `node`, if it is a static array that something else
+// can still use. While dmd compiles, the two are then one array: a change of
+// one is a change of the other.
+package void stopIfShared(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    static if (Reading.hasCode) {
+        if (value.type.isBasic || value.isConstant || value.isNew)
+            return;
+        const kind = reading.elaboration.kindOf(value.type);
+        // A static array can get its elements from a slice.
+        const isArray = kind == TypeTable.Kind.staticArray
+            || kind == TypeTable.Kind.dynamicArray;
+        const isResult = !value.hasAddress
+            && reading.node(node).kind == Node.Kind.call;
+        if (isArray && !isResult)
+            stopNext(reading, node, StoppedOperation.sharedArray);
+    }
 }
