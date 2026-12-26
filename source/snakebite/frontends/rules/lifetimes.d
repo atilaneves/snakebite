@@ -203,7 +203,16 @@ package void constructPart(Reading)(
     // dmd copies what a function made in the storage of its caller.
     const isCopy = value.isResult && isReturnedInMemory(reading, value.type);
     const part = isCopy ? reading.settled(value) : value;
-    construct(reading, part, place, node);
+    // D gives a copy that runs code a variable, and moves that to its place
+    // (`callCpCtor` in `expressionsem.d` of dmd): the postblit has the address
+    // of the variable.
+    const hasVariable =
+        !reading.isInvalid && value.isShared && isCopied(reading, value.type);
+    if (!hasVariable)
+        return construct(reading, part, place, node);
+    const variable = reading.temporary(value.type);
+    construct(reading, part, variable, node);
+    reading.copyValue(place, variable, reading.factsOf(value.type).size);
 }
 
 
@@ -316,7 +325,8 @@ package void endExpression(Reading)(
     foreach (i; first .. reading.numLives)
         if (reading.live(i).state == Live.State.unowned)
             stopAtUse(reading, node);
-    endScope(reading, first, /*isReached*/ true);
+    leave(reading, first);
+    reading.dropLives(first);
 }
 
 
@@ -353,19 +363,6 @@ package Value resultAtEnd(Reading)(
 }
 
 
-// The scope ends whose first value to destroy has the number `first`.
-// `isReached` says whether control gets there.
-package void endScope(Reading)(
-    ref Reading reading,
-    in uint first,
-    in bool isReached,
-) {
-    if (isReached)
-        leave(reading, first);
-    reading.dropLives(first);
-}
-
-
 // Control leaves each scope whose values to destroy have the numbers from
 // `first` on: the code destroys them, the last one first. They stay for the
 // code after it.
@@ -385,23 +382,22 @@ package void begin(Reading)(ref Reading reading, in StoredValue value) {
     if (reading.isInvalid || !isDestroyed(reading, value.type))
         return;
     reading.addLive(Live(value));
-    // D gives the function the attributes of the destructor here, also when
-    // nothing gets to the end of the scope.
-    if (reading.needsAttributes)
-        reading.readUnreachable({ destroy(reading, value); });
+    // D checks the destructor here and gives the function its attributes, also
+    // when nothing gets to the end of the scope.
+    reading.readUnreachable({ destroy(reading, value); });
 }
 
 
-// D gives the function the attributes of the destructor of `value`, the
-// variable that is its result, but the caller destroys it. dmd counts what the
-// destructor throws when control leaves the scope of the variable. The rules
-// know that at a `return`; another exit makes the answer uncertain.
+// D checks the destructor of `value`, the variable that is the result of the
+// function, and gives the function its attributes, but the caller destroys the
+// value. dmd counts what the destructor throws when control leaves the scope of
+// the variable. The rules know that at a `return`; another exit makes the
+// answer uncertain.
 package void addEndOfResult(Reading)(
     ref Reading reading,
     in StoredValue value,
 ) {
-    if (reading.isInvalid || !reading.needsAttributes
-            || !isDestroyed(reading, value.type))
+    if (reading.isInvalid || !isDestroyed(reading, value.type))
         return;
     const start = reading.mark;
     destroy(reading, value);
@@ -442,6 +438,29 @@ private void destroy(Reading)(ref Reading reading, in StoredValue value) {
         if (isDestroyed(reading, field.type))
             destroy(reading, value.ofField(field));
     }
+}
+
+
+// Whether dmd takes the end of `value` as code that can throw.
+package bool canEndThrow(Reading)(ref Reading reading, in StoredValue value) {
+    bool result;
+    const start = reading.mark;
+    // Only the question whether it can throw counts here.
+    const findings = reading.findings;
+    reading.readUnreachable({
+        destroy(reading, value);
+        result = reading.canThrowSince(start);
+    });
+    reading.findings = findings;
+    return result;
+}
+
+
+// The code has the end of `value` on a path that the rules know the program
+// never takes: dmd checks the attributes of the function for it also then.
+package void checkEnd(Reading)(ref Reading reading, in StoredValue value) {
+    if (!reading.isInvalid && isDestroyed(reading, value.type))
+        reading.readUnreachable({ destroy(reading, value); });
 }
 
 

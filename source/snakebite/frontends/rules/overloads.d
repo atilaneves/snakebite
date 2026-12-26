@@ -103,8 +103,9 @@ package InstanceIndex choose(Lookup)(
     in Meaning symbol,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
     import snakebite.frontends.rules.plainfunctions:
-        checkNoTemplate, functionAsSpecial, isPlain, isRepeated;
+        checkNoTemplate, functionAsSpecial, isInProgress, isPlain, isRepeated;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
@@ -133,6 +134,15 @@ package InstanceIndex choose(Lookup)(
                 isProperty = record.attributes.isProperty;
             if (isProperty.get != record.attributes.isProperty)
                 return InstanceIndex.init;
+            // dmd refuses some of these (`functionResolve` in
+            // `templatesem.d`).
+            const canBeInProgress =
+                hasOthers && elaboration.numInProgress != 0;
+            if (canBeInProgress && isInProgress(elaboration, set, template_))
+                module_.notImplementedAt(
+                    module_.positionOf(record.calledWith),
+                    orderOfAnalysis,
+                );
         }
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);
@@ -347,7 +357,7 @@ private Nullable!Match matchedCall(Lookup)(
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
     import snakebite.frontends.rules.constructors: isConstructor;
-    import snakebite.frontends.rules.functions: typeOfThis;
+    import snakebite.frontends.rules.functions: declareThis, typeOfThis;
     import snakebite.frontends.syntax.representation:
         ParameterParts, Template, TemplateParameterParts;
     import snakebite.frontends.rules.compiletime: typeAt;
@@ -360,9 +370,7 @@ private Nullable!Match matchedCall(Lookup)(
     bool hasDefault;
     if (!template_.thisSlot.isNone) {
         const type = typeOfThis(elaboration, scope_.instance);
-        const local =
-            elaboration.addLocal(Local(type, /*place*/ 0, /*isRef*/ true));
-        elaboration.bind(scope_, template_.thisSlot, Meaning(local));
+        declareThis(elaboration, scope_, template_.thisSlot);
         if (arguments.hasReceiver) {
             const receiver = arguments.receiver(elaboration).runtimeType;
             // A constructor gives the value its type, and another function
@@ -402,8 +410,10 @@ private Nullable!Match matchedCall(Lookup)(
                     && typeAt(elaboration, scope_, parts.type).isNull)
                 return Nullable!Match.init;
             if (number >= numCalled) {
-                if (scope_.isAbsent(parts.default_))
+                if (scope_.isAbsent(parts.default_)) {
+                    stopAtSequence(elaboration, scope_, index);
                     return Match.none.nullable;
+                }
                 hasDefault = true;
                 continue;
             }
@@ -437,8 +447,10 @@ private Nullable!Match matchedCall(Lookup)(
             result = min(result, match);
         }
         if (numCalled > template_.numCalledWith
-                && template_.extraArguments == Template.ExtraArguments.none)
+                && template_.extraArguments == Template.ExtraArguments.none) {
+            stopAtSequence(elaboration, scope_, index);
             return Match.none.nullable;
+        }
     }
     uint place;
     foreach (node; parameters.nodes.save) {
@@ -502,10 +514,37 @@ private Nullable!Match matchedCall(Lookup)(
                 return match;
             result = min(result, known);
         }
-        const local = elaboration.addLocal(Local(type.get, /*place*/ 0, isRef));
-        elaboration.bind(scope_, scope_.node(node).memberSlot, Meaning(local));
+        const local = Local(type.get, /*place*/ 0, isRef);
+        elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
     }
     return result.nullable;
+}
+
+
+// Stops when a parameter of the function template `index` has the sequence that
+// a parameter `T...` of the template stands for: it takes as many arguments as
+// the sequence has items, and not one.
+private void stopAtSequence(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex index,
+) {
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    if (!scope_.template_(index).isVariadic)
+        return;
+    foreach (parameter; scope_.calledWith(index)) {
+        // Not `auto`, which is `const` here: it goes past the qualifiers.
+        NodeIndex type = scope_.parts!ParameterParts(parameter).type;
+        while (scope_.node(type).kind == Node.Kind.qualified)
+            type = scope_.firstChild(type);
+        const item = scope_.node(type);
+        const isSequence = item.kind == Node.Kind.slot
+            && item.slotUse.depth == 0
+            && elaboration.meaningIn(scope_, item.slotUse.slot).isSequence;
+        if (isSequence)
+            scope_.notImplemented(type, "a sequence in the place of one thing");
+    }
 }
 
 

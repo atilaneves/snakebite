@@ -37,6 +37,10 @@ package alias FieldIndex = Number!"field";
 package alias LocalIndex = Number!"local";
 
 
+// The place in `Elaboration` of the value of a default argument.
+package alias DefaultIndex = Number!"default";
+
+
 // What a name or an expression stands for: see `Kind`. Two meanings are the
 // same if they are equal.
 package(snakebite.frontends) struct Meaning {
@@ -307,6 +311,9 @@ package struct Meanings {
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
+    // For the place of each text, up to the last one with `true`, whether a
+    // literal with a suffix, such as `"a"w`, gave it.
+    private bool[] _isOfSuffix;
     private Table!RealBits _reals;
 
     // Such an object would not have the two values of `bool`.
@@ -398,7 +405,23 @@ package struct Meanings {
 
     // The place of the text at `left` with the one at `right` after it.
     package TextIndex joined(in TextIndex left, in TextIndex right) {
-        return ofText(textAt(left) ~ textAt(right));
+        const both = ofText(textAt(left) ~ textAt(right));
+        if (canHaveSuffix(left) || canHaveSuffix(right))
+            addSuffix(both);
+        return both;
+    }
+
+    // A literal with a suffix has the text at `index`.
+    package void addSuffix(in TextIndex index) {
+        if (_isOfSuffix.length <= index.value)
+            _isOfSuffix.length = index.value + 1;
+        _isOfSuffix[index.value] = true;
+    }
+
+    // Whether a constant with the text at `index` can be the one of a literal
+    // with a suffix. Equal texts have one place, so it can also be another.
+    package bool canHaveSuffix(in TextIndex index) const @nogc {
+        return index.value < _isOfSuffix.length && _isOfSuffix[index.value];
     }
 
     // The sequence of `items`, none of which is a sequence.

@@ -41,7 +41,7 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return iota(length).map!(index => Index(index));
     }
 
-    // A call costs more than the work.
+    // It is one read, so there is no call for it.
     pragma(inline, true)
     package(snakebite.frontends) ref inout(T) opIndex(in Index index) inout
         @safe @nogc nothrow pure

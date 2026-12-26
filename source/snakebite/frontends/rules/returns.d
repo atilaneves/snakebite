@@ -60,8 +60,10 @@ package size_t placeForNew(Reading)(
     in IsConstructed isConstructed,
 ) {
     final switch (wanted.taker) with (Wanted.Taker) {
-        case unknown:
+        case unknown, variable:
             break;
+        case field:
+            return wanted.place;
         case part:
             if (!isConstructed)
                 return wanted.place;
@@ -78,6 +80,24 @@ package size_t placeForNew(Reading)(
         }
     }
     return reading.reserveVariable(reading.factsOf(type));
+}
+
+
+// `value` after a function that returns it in memory made it at `place`, the
+// place of a variable or of a field of `this`. The caller stores each other
+// value.
+package Value builtAt(Reading)(
+    ref Reading reading,
+    in Value value,
+    in size_t place,
+) {
+    static if (Reading.hasCode)
+        if (value.isResult && isReturnedInMemory(reading, value.type)) {
+            // Nothing calls a constructor with a `this` that is null.
+            reading.placeResultThere(value.instruction, place);
+            return reading.movedTo(value, place);
+        }
+    return value;
 }
 
 
@@ -279,8 +299,11 @@ private void returnValue(Reading)(
     // A pointer to what the caller has can go back to it.
     const isOfCaller =
         value.points == Owner.caller && kind == TypeTable.Kind.pointer;
-    if (isOfCaller)
+    if (isOfCaller) {
         reading.findings.givesAddress = true;
+        if (!givesEachPlace(reading))
+            reading.findings.safe = Finding.unknown;
+    }
     if (value.points != Owner.other && !isOfCaller)
         reading.notImplemented(
             node,
@@ -333,7 +356,7 @@ private void returnInMemory(Reading)(
 }
 
 
-// Whether a `@safe` function can return the place of each of its `ref`
+// Whether a `@safe` function can return the address of each of its `ref`
 // parameters and of `this`: it has `return`, or D infers that.
 private bool givesEachPlace(Reading)(ref Reading reading) {
     import snakebite.frontends.rules.functions: isInferred;

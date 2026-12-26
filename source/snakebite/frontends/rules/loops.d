@@ -12,7 +12,7 @@ import snakebite.frontends.rules.elaboration: Local;
 import snakebite.frontends.rules.jumps:
     endBlock, endTarget, resolveContinues, startTarget;
 import snakebite.frontends.rules.lifetimes:
-    begin, beginExpression, construct, endExpression, endScope, StoredValue;
+    begin, beginExpression, construct, endExpression, StoredValue;
 import snakebite.frontends.rules.operators: Operands, writeArithmetic;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.statements:
@@ -39,7 +39,7 @@ package Flow foreachStatement(Reading)(
         : overNumbers(reading, node, parts);
     if (reading.isInvalid)
         return Flow.init;
-    endScope(reading, firstLive, result.possible.falls);
+    result.endScope(reading, firstLive);
     endBlock(reading, visible);
     return result;
 }
@@ -72,6 +72,7 @@ private Flow counted(Reading, Declare)(
         reading.invalid;
         return Flow.init;
     }
+    scope inLoop = reading.startLoop;
     const target = startTarget(reading, /*isLoop*/ true);
     const start = reading.numInstructions;
     CodeWriter.PendingJumps toEnd;
@@ -103,9 +104,7 @@ private Flow counted(Reading, Declare)(
         return Flow.init;
     // `auto`: the end of the loop changes it.
     auto inside = statement(reading, body_);
-    const end = reading.mark;
-    endScope(reading, firstLive, inside.possible.falls);
-    inside.addEnd(reading, end);
+    inside.endScope(reading, firstLive);
     endBlock(reading, outer);
     const isContinued = resolveContinues(reading, target);
     if (inside.possible.falls || isContinued) {
@@ -395,13 +394,8 @@ private void declareLocal(Reading)(
     in NodeIndex node,
     in Local local,
 ) {
-    import snakebite.frontends.rules.meanings: Meaning;
-
-    reading.elaboration.bind(
-        reading.source,
-        reading.node(node).memberSlot,
-        Meaning(reading.elaboration.addLocal(local)),
-    );
+    const slot = reading.node(node).memberSlot;
+    reading.elaboration.addLocal(reading.source, slot, local);
 }
 
 

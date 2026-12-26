@@ -175,18 +175,11 @@ private Nullable!Match valueMatch(Lookup)(
     in NodeIndex node,
     in Argument argument,
 ) {
-    import snakebite.frontends.rules.checking: convertedMeaning;
+    import snakebite.frontends.rules.checking:
+        convertedMeaning, stopAtFunction;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
-    import snakebite.frontends.rules.plainfunctions: areFunctions;
 
-    const isCalled = argument.meaning.isFunction
-        || (argument.meaning.isSymbol
-            && areFunctions(elaboration, argument.meaning));
-    if (isCalled)
-        scope_.notImplemented(
-            node,
-            "a value at compile time that a function gives",
-        );
+    stopAtFunction(elaboration, scope_, argument.meaning, node);
     if (!argument.meaning.isValue)
         return Match.none.nullable;
     const parts = scope_.parts!TemplateParameterParts(node);

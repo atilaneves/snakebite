@@ -19,7 +19,6 @@ import std.typecons: Nullable;
 
 package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.jumps: endBlock;
-    import snakebite.frontends.rules.lifetimes: endScope;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -37,9 +36,7 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (!subject.value.isNull)
         reading.addVariable(/*canCaseSkip*/ false);
     flow.follow(statement(reading, parts.body_));
-    const end = reading.mark;
-    endScope(reading, firstLive, flow.possible.falls);
-    flow.addEnd(reading, end);
+    flow.endScope(reading, firstLive);
     endBlock(reading, visible);
     return flow;
 }
