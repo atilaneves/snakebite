@@ -212,6 +212,10 @@ private MemberSlot slotInFunction(
         && around.get.kind == kind && parser.isInInnermostBlock(identifier);
     if (!isAlternative)
         parser.missing("a second declaration of this name in a function");
+    // An instance that has both is not valid.
+    const template_ = parser.templatePosition.template_;
+    parser.syntax.setDeclaresTwice(template_);
+    parser.syntax.setCanHideRepeat(template_);
     return around.get.slot;
 }
 

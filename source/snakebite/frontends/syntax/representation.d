@@ -2311,21 +2311,21 @@ package(snakebite.frontends) struct OwnDeclarations {
     private DeclarationIndex _next;
     private DeclarationIndex _end;
 
-    public bool empty() const @safe @nogc nothrow pure {
+    public bool empty() const scope @safe @nogc nothrow pure {
         return _next == _end;
     }
 
-    public DeclarationIndex front() const @safe @nogc nothrow pure {
+    public DeclarationIndex front() const scope @safe @nogc nothrow pure {
         return _next;
     }
 
-    public void popFront() @safe @nogc nothrow pure {
+    public void popFront() scope @safe @nogc nothrow pure {
         ++_next.value;
         goToOwn;
     }
 
     // Goes over the branches inside the branch.
-    private void goToOwn() @safe @nogc nothrow pure {
+    private void goToOwn() scope @safe @nogc nothrow pure {
         while (!empty) {
             // Not `auto`, which is `const` here: it goes out to the outermost
             // one that is inside the branch.
