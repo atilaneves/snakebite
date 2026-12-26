@@ -4776,6 +4776,8 @@ private const(Instruction)* runFrameAddress(Decoded)(
 package(snakebite) enum AddressOf : ubyte {
     // A part of a variable, or other storage.
     place,
+    // A field of a struct.
+    field,
     // A full variable.
     variable,
     // As above, for a `struct` or a static array.

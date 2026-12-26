@@ -329,21 +329,44 @@ package(snakebite) struct CodeWriter {
 
     // Gives the code since `start` a guard: it copies the elements, which have
     // `elementSize` bytes, of the slice at `source` to those of the one at
-    // `target`. dmd permits common memory.
+    // `target`. dmd permits common memory of structs. The others are fields of
+    // `Guard`.
     package(snakebite) void guardMove(
         in Position start,
         in size_t target,
         in size_t source,
         in size_t elementSize,
+        in bool isOfStructs,
+        in Guard.Result result,
     ) {
         const first = start._numInstructions;
         Guard guard = {
             kind: Guard.Kind.moved,
+            result: result,
+            isOfStructs: isOfStructs,
             instruction: cast(uint) first,
             numInstructions: cast(uint) (numInstructions - first),
             numBytes: cast(uint) elementSize,
             target: target,
             value: Guard.Operand(/*isConstant*/ false, source),
+        };
+        _guards ~= guard;
+    }
+
+    // Gives the next instruction a guard: it compares the pointers at `left`
+    // and `right`, which refer to `numBytes` bytes. For 0 bytes the guard takes
+    // the values that they refer to as equal.
+    package(snakebite) void guardPointers(
+        in size_t left,
+        in size_t right,
+        in size_t numBytes,
+    ) {
+        Guard guard = {
+            kind: Guard.Kind.pointers,
+            instruction: cast(uint) numInstructions,
+            numBytes: cast(uint) numBytes,
+            target: left,
+            value: Guard.Operand(/*isConstant*/ false, right),
         };
         _guards ~= guard;
     }

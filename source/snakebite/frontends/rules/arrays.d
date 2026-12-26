@@ -4,6 +4,7 @@ module snakebite.frontends.rules.arrays;
 private:
 
 
+import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.frontends.rules.assignments: Kept;
 import snakebite.frontends.rules.entities: AssignedSlice;
 import snakebite.frontends.rules.evaluation:
@@ -197,12 +198,14 @@ private void assignElements(Reading)(
     in Kept kept,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.layouts: innermost;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(target.slice.type);
     const targetNode = reading.parts!AssignParts(node).target;
-    void copy(in Value source) {
+    void copy(in Value source, in bool isLiteral) {
         const isFill = false;
         const from = reading.settled(source);
         target.finish(reading, isFill);
@@ -211,20 +214,47 @@ private void assignElements(Reading)(
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
-        if (isWholeReference(reading, targetNode))
+        // An element that is an array becomes the one of the source in dmd. It
+        // copies structs.
+        const inner = innermost(elaboration.types, element);
+        const isOfArrays = elaboration.kindOf(element)
+                == TypeTable.Kind.staticArray
+            && !elaboration.kindOf(inner).isAggregate;
+        if (isOfArrays || isWholeReference(reading, targetNode))
             stopNext(reading, node, StoppedOperation.sharedArray);
-        copyElements(reading, target.slice, from, node, kept);
+        const isUsed = kept != Kept.none;
+        // The place is that of a variable, and not of the value alone.
+        if (isUsed && target.slice.isShared)
+            stopNext(reading, node, StoppedOperation.copiedElements);
+        // dmd gives the structs on the right as the value, and new elements for
+        // each other type.
+        const isSource =
+            elaboration.kindOf(inner).isAggregate && !isLiteral;
+        const result = !isUsed
+            ? Guard.Result.none
+            : isSource ? Guard.Result.source : Guard.Result.copy;
+        copyElements(reading, target.slice, from, node, result);
     }
 
     if (reading.node(valueNode).kind == Node.Kind.arrayLiteral) {
         const literal = literalAsElements(reading, element, valueNode);
         if (!reading.isInvalid)
-            copy(literal);
+            copy(literal, /*isLiteral*/ true);
         return;
     }
     const value = reading.settled(anyOperand(reading, valueNode));
     if (reading.isInvalid)
         return;
+    const isNull = value.type.isAny(BasicType.null_)
+        && conversionOf(*elaboration, value.type, element) == Match.none;
+    if (isNull) {
+        // It is a slice with no elements. D compares the lengths when the
+        // assignment runs.
+        const type = elaboration.arrayOf(element);
+        const empty = reading.owned(Value.ofInitial(type));
+        copy(Value.ofPlace(empty.place, type), /*isLiteral*/ false);
+        return;
+    }
     if (isElement(reading, value, element)) {
         const each = reading.settled(
             implicitlyConverted(reading, value, element, valueNode),
@@ -259,7 +289,7 @@ private void assignElements(Reading)(
         == withNoQualifiers(*elaboration, element);
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");
-    copy(source);
+    copy(source, /*isLiteral*/ false);
 }
 
 
@@ -397,14 +427,15 @@ private Value literalAsElements(Reading)(
 
 
 // Copies the elements of `source` to those of `target`. The program ends with
-// an error when they do not have one length, or have common memory. `kept` says
+// an error when they do not have one length, or have common memory. `result`
+// says what the slice at `target` is after the copy while the program compiles,
 // if the program uses the value of the assignment at `node`.
 private void copyElements(Reading)(
     ref Reading reading,
     in Value target,
     in Value source,
     in NodeIndex node,
-    in Kept kept,
+    in Guard.Result result,
 ) {
     if (!target.canHaveLengthOf(source)) {
         reading.invalid;
@@ -421,7 +452,7 @@ private void copyElements(Reading)(
         const to = reading.placeOf(target);
         const from = reading.placeOf(source);
         const conforms = reading.temporary(target.type);
-        if (kept != Kept.none)
+        if (result != Guard.Result.none)
             reading.stopIfEmpty(
                 to,
                 node.value,
@@ -443,8 +474,9 @@ private void copyElements(Reading)(
         // dmd copies structs one by one while it compiles, in the order that
         // reads each one before it changes.
         const inner = innermost(reading.elaboration.types, element);
-        if (reading.elaboration.kindOf(inner).isAggregate)
-            reading.guardMove(start, to, from, size);
+        const isOfStructs = reading.elaboration.kindOf(inner).isAggregate;
+        if (isOfStructs || result != Guard.Result.none)
+            reading.guardMove(start, to, from, size, isOfStructs, result);
     }
 }
 
@@ -570,7 +602,7 @@ private Value arrayOfSlice(Reading)(
         Value.ofNew(reading.reserveVariable(reading.factsOf(type)), type);
     array.points = source.points;
     const elements = wholeSlice(reading, array, type, node);
-    copyElements(reading, elements, source, node, Kept.none);
+    copyElements(reading, elements, source, node, Guard.Result.none);
     return reading.isInvalid ? Value.init : array;
 }
 

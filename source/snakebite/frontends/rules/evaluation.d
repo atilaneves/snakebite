@@ -168,6 +168,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     untypedAddress,
     nestedElement,
     emptyTarget,
+    copiedElements,
     assignedStruct,
     targetWithEffect,
 }
@@ -232,6 +233,9 @@ package(snakebite.frontends) void stopAt(
             case assignedStruct:
                 return "the value of an assignment of a struct at compile"
                     ~ " time";
+            case copiedElements:
+                return "the value of an assignment at compile time to the"
+                    ~ " elements of a slice that is a variable";
             case emptyTarget:
                 return "the value of an assignment at compile time to the"
                     ~ " elements of an empty slice";

@@ -9,6 +9,7 @@ module snakebite.backends.bytecode.guarded;
 private:
 
 
+import snakebite.backends.bytecode.addresses: AddressSet;
 import snakebite.backends.bytecode.positions;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
@@ -52,7 +53,8 @@ package(snakebite) struct Guard {
         // the contents of slices while it compiles.
         identical,
         // The instruction is the first one of a copy between the elements of
-        // two slices, which can have common memory while the program compiles.
+        // two slices. Structs can have common memory while the program
+        // compiles, and `result` is then the slice at `target` after the copy.
         moved,
         // As above, but only when the slice at `target` is empty.
         skippedIfEmpty,
@@ -68,6 +70,12 @@ package(snakebite) struct Guard {
         // The function returns the `ref` parameter that has its argument at
         // `target`, by `ref`.
         reference,
+        // The instruction compares the pointers at `target` and `value`, which
+        // refer to `numBytes` bytes. For dmd two pointers to fields are equal
+        // while it compiles when the fields have equal values.
+        pointers,
+        // The instruction compares values that have pointers in them.
+        valuesWithPointers,
     }
 
     // The right operand of a compound assignment or of an `is`, or the source
@@ -78,7 +86,19 @@ package(snakebite) struct Guard {
         package(snakebite) size_t bits;
     }
 
+    // The value of a copy between the elements of two slices.
+    package(snakebite) enum Result : ubyte {
+        // The program does not use it.
+        none,
+        // New elements.
+        copy,
+        // The elements of the source.
+        source,
+    }
+
     package Kind kind;
+    package Result result;
+    package bool isOfStructs;
     package ubyte construct;
     package CompoundRule rule;
     package uint instruction;
@@ -139,6 +159,8 @@ package(snakebite) struct GuardedHost {
     // The running activations of each run, the outermost run first.
     private Stack!(Activation*) _active;
     private Positions _positions;
+    // The addresses of fields that the runs took.
+    private AddressSet _fields;
 
     // The positions, when the call of `frame` runs and each later one has ended.
     private ref Positions positionsIn(const(ubyte)* frame) return {
@@ -247,6 +269,8 @@ package(snakebite) struct Run {
     ~this() {
         _host.endActivationsFrom(_firstActive);
         _host.positionsIn(_start);
+        if (_firstActive == 0)
+            _host._fields.clear;
         _frames.releaseTo(_start);
     }
 
@@ -408,6 +432,9 @@ package(snakebite) struct GuardedFunction {
     private uint _key;
     // Whether the storage of an activation can have an address.
     private bool _hasAddresses;
+    // Whether the program can take the address of an element that it finds with
+    // an index.
+    private bool _takesElements;
     // Whether the storage of the arguments of its calls can have one.
     private bool _givesAddresses;
 
@@ -440,6 +467,7 @@ package(snakebite) struct GuardedFunction {
                 isReference,
             );
         orderAsSource;
+        noteElements;
         addChecks(facts.givesPointers);
         _parameters = _parameters
             .filter!(each => each.isReference || !each.number.isNull)
@@ -489,6 +517,44 @@ package(snakebite) struct GuardedFunction {
             if (guards[i].kind == Guard.Kind.first)
                 putFirst(guards[i], guards[0 .. i]);
         _guards = guards;
+    }
+
+    // Finds out if the function takes the address of an element of a static
+    // array. An index finds the element, and another instruction writes its
+    // address where the program wants it.
+    private void noteElements() {
+        import std.algorithm.searching: any;
+
+        const forms = handlerForms;
+        const(HandlerForm)* formOf(in Instruction instruction) {
+            return forms.find(instruction.handler);
+        }
+        bool isElementAt(in Instruction instruction, in size_t slot) {
+            const form = formOf(instruction);
+            return form !is null && form.general is &opIndexStatic
+                && instruction.destination == slot;
+        }
+        bool takesElement(in Instruction instruction) {
+            const form = formOf(instruction);
+            if (form is null || form.hazard != Hazard.address
+                    || isInFrame(instruction, *form))
+                return false;
+            const slot = instruction.source.addressSlotOf;
+            return _function.instructions
+                .any!(each => isElementAt(each, slot));
+        }
+        _takesElements = _function.instructions.any!takesElement;
+        _hasAddresses = _takesElements;
+    }
+
+    // Whether the source of `instruction`, which has the form `form`, is in the
+    // frame.
+    private static bool isInFrame(
+        in Instruction instruction,
+        in HandlerForm form,
+    ) {
+        return instruction.source.isFrameOperand
+            && !(form.cleared & 1 << Field.source);
     }
 
     // Exchanges the part that `moved` is for with the code in front of it. The
@@ -606,7 +672,7 @@ package(snakebite) struct GuardedFunction {
             case stopIfAddressed:
                 return hasAddressIn(guard, index);
             case stop, refused, stopIfEmpty, compound, skipped, skippedIfEmpty,
-                    identical, moved:
+                    identical, moved, pointers, valuesWithPointers:
                 return true;
         }
     }
@@ -615,16 +681,18 @@ package(snakebite) struct GuardedFunction {
     // first `numChecked` instructions have their check already.
     private bool hasAddressIn(in Guard guard, in size_t numChecked) const {
         foreach (i, ref instruction; _function.instructions) {
-            const isChecked = i < numChecked;
-            const form =
-                isChecked ? null : handlerForms.find(instruction.handler);
-            const isAddress = isChecked
-                ? _checks[i].handler is &takeAddress
-                : form !is null && form.hazard == Hazard.address;
-            const cleared = isChecked
-                ? _checks[i].cleared
-                : isAddress ? form.cleared : 0;
-            const isInFrame = isAddress && instruction.source.isFrameOperand
+            const isTaken = i < numChecked
+                && _checks[i].handler is &takeAddress;
+            const form = handlerForms.find(
+                i < numChecked ? _checks[i].handler : instruction.handler,
+            );
+            const isAddress = isTaken
+                || (form !is null && (form.hazard == Hazard.address
+                    || (_takesElements && form.general is &opIndexStatic)));
+            if (!isAddress)
+                continue;
+            const cleared = isTaken ? _checks[i].cleared : form.cleared;
+            const isInFrame = instruction.source.isFrameOperand
                 && !(cleared & 1 << Field.source);
             if (isInFrame && instruction.source - guard.target < guard.numBytes)
                 return true;
@@ -685,9 +753,7 @@ package(snakebite) struct GuardedFunction {
     // Notes which storage has to stay because of the address that `instruction`
     // writes.
     private void noteAddress(in Instruction instruction, in HandlerForm form) {
-        const isInFrame = instruction.source.isFrameOperand
-            && !(form.cleared & 1 << Field.source);
-        if (!isInFrame) {
+        if (!isInFrame(instruction, form)) {
             const slot = instruction.source.addressSlotOf;
             _givesAddresses =
                 _givesAddresses || slot == _function.windowSlot;
@@ -706,7 +772,7 @@ package(snakebite) struct GuardedFunction {
     // The number of the variable whose name `instruction` takes, or 0.
     private uint variableOf(in Instruction instruction) {
         final switch (instruction.addressKindOf) with (AddressOf) {
-            case place, pointee:
+            case place, field, pointee:
                 return 0;
             case variable, aggregate:
                 return numberAt(instruction.source);
@@ -904,7 +970,7 @@ package(snakebite) struct GuardedFunction {
             case pointee:
                 address = wordInSlot;
                 break;
-            case place: {
+            case place, field: {
                 const isCleared = (check.cleared & 1 << Field.source) != 0;
                 address = cast(size_t) placeOf(
                     isCleared ? operand | indirectBit : operand,
@@ -915,6 +981,8 @@ package(snakebite) struct GuardedFunction {
         }
         if (address == 0)
             return Outcome.refused;
+        if ((*pc).addressKindOf == AddressOf.field)
+            _host._fields.add(cast(const(ubyte)*) address);
         // `auto`: it gets the address.
         auto destination = cast(size_t*)
             storageOf(check, Field.destination, pc, frame);
@@ -1142,6 +1210,13 @@ package(snakebite) struct GuardedFunction {
                     .referenceTo(guard.variable, *word);
                 return pc;
             }
+            case pointers:
+                checkPointers(guard, frame);
+                return pc;
+            case valuesWithPointers:
+                if (!_host._fields.isEmpty)
+                    stopAtFields;
+                return pc;
             case compiling, first:
                 internalFailure("a run has a guard that is not for it");
         }
@@ -1172,6 +1247,29 @@ package(snakebite) struct GuardedFunction {
         return pc + guard.numInstructions;
     }
 
+    // Ends the compile when dmd says that the two pointers of `guard` are equal
+    // and native code does not, or when this cannot say what dmd does.
+    private void checkPointers(ref const Guard guard, ubyte* frame) {
+        const left = addressAt(guard.target, frame);
+        const right = addressAt(guard.value.bits, frame);
+        const numBytes = guard.numBytes;
+        const areFields = left !is right
+            && _host._fields.has(left) && _host._fields.has(right);
+        if (areFields && left[0 .. numBytes] == right[0 .. numBytes])
+            stopAtFields;
+    }
+
+    private void stopAtFields() {
+        _host.stop(_key, "a comparison of pointers to fields at compile time");
+    }
+
+    // The pointer at the storage operand `operand`, or null when D refuses to
+    // read it.
+    private const(ubyte)* addressAt(in size_t operand, ubyte* frame) {
+        const place = placeOf(operand, frame);
+        return place is null ? null : *cast(const(ubyte)**) place;
+    }
+
     // Does the `is` at `pc`, which has the guard `guard`, and returns the
     // instruction after it, or null when D refuses it. The answer replaces the
     // first byte of the left operand.
@@ -1194,29 +1292,53 @@ package(snakebite) struct GuardedFunction {
         return pc + guard.numInstructions;
     }
 
-    // Does the copy at `pc`, which has the guard `guard`, when the slices have
-    // common memory. Returns the instruction after it, `pc` when they have
-    // none, or null when D refuses it.
+    // Does the copy at `pc`, which has the guard `guard`, when native code does
+    // something else. Returns the instruction after it, `pc` when the
+    // instructions do the same, or null when D refuses it.
     private const(Instruction)* moved(
         ref const Guard guard,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
         import core.stdc.string: memmove;
+        import snakebite.native.value: arrayPointerOffset;
 
-        const target = placeOf(guard.target, frame);
+        // `auto`: it gets the value of the copy.
+        auto target = placeOf(guard.target, frame);
         const source = placeOf(guard.value.bits, frame);
         if (target is null || source is null)
             return null;
         // `auto`: it gets the elements.
         auto to = *cast(ubyte[]*) target;
-        const from = *cast(const(ubyte)[]*) source;
+        // `auto`: the value can be these elements.
+        auto from = *cast(ubyte[]*) source;
         const numBytes = to.length * guard.numBytes;
         const isApart = to.ptr >= from.ptr + numBytes
             || from.ptr >= to.ptr + numBytes;
-        if (to.length != from.length || isApart)
+        // The instructions find what is not valid.
+        const isSame = guard.isOfStructs
+            ? isApart && guard.result == Guard.Result.none
+            : !isApart;
+        if (to.length != from.length || isSame)
             return pc;
         memmove(to.ptr, from.ptr, numBytes);
+        // `auto`: it gets the elements.
+        auto pointer = cast(void**) (target + arrayPointerOffset);
+        final switch (guard.result) with (Guard.Result) {
+            case none:
+                break;
+            case copy: {
+                // Memory for `void` can have pointers.
+                // `auto`: the program can change the elements.
+                auto elements = new void[](numBytes);
+                memmove(elements.ptr, to.ptr, numBytes);
+                *pointer = elements.ptr;
+                break;
+            }
+            case source:
+                *pointer = from.ptr;
+                break;
+        }
         return pc + guard.numInstructions;
     }
 

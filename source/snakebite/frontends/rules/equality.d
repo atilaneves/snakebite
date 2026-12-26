@@ -4,6 +4,7 @@ module snakebite.frontends.rules.equality;
 private:
 
 
+import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.aggregates: Aggregate, demandFields;
 import snakebite.frontends.rules.elaboration: Elaboration;
@@ -57,12 +58,46 @@ package Value comparisonOfOthers(Reading)(
     // dmd reads the value of an empty struct only for an operand with an
     // effect.
     const isTrivial = !canAssign(reading, node);
+    if (Reading.hasCode && hasPointer(*reading.elaboration, same.left.type))
+        reading.guardNext(Guard.Kind.valuesWithPointers);
     const place = isIdentity
         ? valuesEqual(reading, same, isTrivial, Nullable!Type(same.left.type))
         : partsEqual(reading, node, same, isTrivial);
     if (operator == Operator.notEqual || operator == Operator.notIdentical)
         reading.reduceToNot(place, bool.sizeof);
     return Value.ofPlace(place, BasicType.bool_);
+}
+
+
+// Whether a value of `type`, with all that it refers to, can have a pointer.
+private bool hasPointer(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.algorithm.searching: any;
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, functionLiteral, placeholder:
+            return false;
+        case pointer:
+            return true;
+        case dynamicArray, associativeArray: {
+            const element = elaboration.nextOf(type);
+            // A struct can have a slice of itself.
+            return elaboration.kindOf(element).isAggregate
+                || hasPointer(elaboration, element);
+        }
+        case staticArray:
+            return hasPointer(elaboration, elaboration.nextOf(type));
+        case enum_:
+            return hasPointer(elaboration, elaboration.valuesOf(type));
+        case struct_, union_:
+            return demandFields(elaboration, type).indices
+                .any!(index => hasPointer(
+                    elaboration,
+                    elaboration.field(index).type,
+                ));
+    }
 }
 
 

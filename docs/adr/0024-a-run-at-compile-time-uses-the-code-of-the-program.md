@@ -45,7 +45,8 @@ runs when the program does.
   makes a new one in each iteration; native code uses the storage again.
 - A copy of a static array that something else can still use. After
   `int[2] c = b; c[0] = 9;` the value of `b[0]` is 9 while dmd compiles, and 1
-  in a program that runs.
+  in a program that runs. A copy between elements that are static arrays does
+  the same for each element.
 - An assignment to a full static array that has an address. dmd gives the
   variable new elements, and an older slice keeps the old ones.
 - An assignment to all the elements of a `ref` to a static array. dmd makes the
@@ -59,6 +60,10 @@ runs when the program does.
   which gets its value in the same call. dmd takes that value away.
 - A comparison of `void*`. dmd says that a struct and its first field have two
   addresses.
+- A comparison of two pointers to fields that have equal values. dmd says that
+  the pointers are equal, also when the fields are of two variables.
+- The value of an assignment to the elements of a slice that is a variable. In
+  dmd the value is new elements, and not those of the variable.
 
 ## Considered options
 
