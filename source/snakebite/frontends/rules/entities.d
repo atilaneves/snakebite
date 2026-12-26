@@ -46,17 +46,13 @@ package struct Entity {
 
 // What the expression at `node` is.
 package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.expressions: valueAt = expression;
 
     final switch (reading.node(node).kind) with (Node.Kind) {
-        case mixedPart: {
-            const part = unmixed(reading, node);
-            return reading.isInvalid
-                ? Entity(Value.init)
-                : entityOf(reading, part);
-        }
+        case mixedPart:
+            return readPart!entityOf(reading, node, Entity(Value.init));
         case dot: {
             const parts = reading.parts!DotParts(node);
             const NamedMember named = {

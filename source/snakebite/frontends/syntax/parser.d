@@ -79,9 +79,10 @@ package(snakebite.frontends) struct Parser {
     // The names of the templates and the functions that the text is in.
     private TemplateScope _templates;
 
-    // Whether the text is in a branch of a `static if` of a function, and in
-    // no block of that branch.
-    private bool _isConditional;
+    // The level of the template or the function that has the `static if` whose
+    // branch the text is in, or 0 when the text is in none, or in a block of a
+    // function in the branch.
+    private uint _conditionalLevel;
 
     // Whether the text is in the first branch of a condition whose `else` could
     // come next, with no `{` between them.
@@ -208,6 +209,7 @@ package(snakebite.frontends) struct Parser {
 
     package void setMixin(in MemberSlot slot) {
         _templates.setMixin(slot);
+        _syntax.setHasMixinInTemplate;
     }
 
     // Lets the text from the position on use the name with `slot`, which was
@@ -237,7 +239,8 @@ package(snakebite.frontends) struct Parser {
     }
 
     package bool isConditional() const {
-        return _isConditional;
+        return _conditionalLevel != 0
+            && _conditionalLevel == templatePosition.level;
     }
 
     // Reads the operand of `typeof`.
@@ -480,6 +483,12 @@ package(snakebite.frontends) struct Parser {
         return _isElseAwaited.setUntilEnd(false);
     }
 
+    // Until the result goes, the text is in a branch of a `static if` in the
+    // template or the function at the position.
+    package auto enterConditional() return {
+        return _conditionalLevel.setUntilEnd(templatePosition.level);
+    }
+
     // Adds the node of the name at the position; returns the name.
     package NameIndex declaredName() {
         const position = token.start;
@@ -526,7 +535,7 @@ package(snakebite.frontends) struct Parser {
     private void statementsUntilClose(in Visibility visibility) {
         const outer = _templates.enterBlock;
         const isElseAwaited = _isElseAwaited.setUntilEnd(false);
-        const isConditional = _isConditional.setUntilEnd(false);
+        const conditionalLevel = _conditionalLevel.setUntilEnd(0);
         while (token != Token.Kind.braceClose && token != Token.Kind.end)
             nested!statement(Place.inBlock);
         expect(Token.Kind.braceClose);
@@ -537,7 +546,7 @@ package(snakebite.frontends) struct Parser {
     // A branch of a `static if` in a function: `{ ... }` or one statement. It
     // is one node. The text after it can use the names that it declares.
     package void branchOfStaticIf() {
-        const outer = _isConditional.setUntilEnd(true);
+        const outer = enterConditional;
         unscopedStatements;
     }
 
@@ -573,7 +582,7 @@ package(snakebite.frontends) struct Parser {
     // The body of an `if` or of a loop: its variables end with it.
     private void scopedStatement() {
         const outer = _templates.enterBlock;
-        const isConditional = _isConditional.setUntilEnd(false);
+        const conditionalLevel = _conditionalLevel.setUntilEnd(0);
         nested!statement(Place.inStatement);
         _templates.leaveBlock(outer, token.start);
     }
@@ -849,6 +858,8 @@ package(snakebite.frontends) struct Parser {
         const slot = declaredSlot(this, number);
         if (isInvalid)
             return;
+        if (isInTemplate)
+            _syntax.setCanHideRepeat(templatePosition.template_);
         // `auto`: it gets what the text says.
         auto node = _syntax.node(variable);
         node.memberSlot = slot;

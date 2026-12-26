@@ -23,7 +23,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
@@ -36,12 +36,13 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixedPart: {
-            const part = unmixed(elaboration, scope_, node);
-            return part.isNone
-                ? Meaning.invalid
-                : meaningOf(elaboration, scope_, part);
-        }
+        case mixedPart:
+            return ofPart!meaningOf(
+                elaboration,
+                scope_,
+                node,
+                Meaning.invalid,
+            );
         case slot:
             return slotMeaning(elaboration, scope_, node);
         case lateName:
@@ -184,18 +185,24 @@ private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
 package Meaning oneMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex written,
+    in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.frontends.rules.checking: ofLocal;
     import snakebite.frontends.rules.evaluation: evaluated, withValue;
 
-    const node = unmixed(elaboration, scope_, written);
-    if (node.isNone)
-        return Meaning.invalid;
-    if (scope_.node(node).kind == Node.Kind.call)
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
+    if (kind == Node.Kind.mixedPart)
+        return ofPart!oneMeaningOf(
+            elaboration,
+            scope_,
+            node,
+            Meaning.invalid,
+            wanted,
+        );
     const meaning = meaningOf(elaboration, scope_, node);
     // Most are one.
     if (meaning.isValue)
@@ -326,13 +333,10 @@ private bool isOfAggregates(Lookup)(
 package Nullable!bool staticCondition(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex written,
+    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: ofPart;
 
-    const node = unmixed(elaboration, scope_, written);
-    if (node.isNone)
-        return Nullable!bool.init;
     const inside = scope_.reading(Reads.whatDecides);
     final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
         case not: {
@@ -350,6 +354,13 @@ package Nullable!bool staticCondition(Lookup)(
             const chosen = truth.get ? parts.first : parts.second;
             return staticCondition(elaboration, inside, chosen);
         }
+        case mixedPart:
+            return ofPart!staticCondition(
+                elaboration,
+                scope_,
+                node,
+                Nullable!bool.init,
+            );
         case boolean, is_, other:
             return truthOf(elaboration, inside, node);
     }
@@ -435,7 +446,7 @@ private bool cannotFail(in Scope scope_, in NodeIndex node)
                     return false;
             return true;
         }
-        case conditional, other:
+        case conditional, mixedPart, other:
             return false;
     }
 }

@@ -449,6 +449,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _instances.addMixin(mixin_);
     }
 
+    // Whether something made an instance for a mixin.
+    package bool hasMixins() const @safe @nogc nothrow pure {
+        return _instances.hasMixins;
+    }
+
     // What the rules know of `index`, an instance that a mixin made.
     package auto mixinOf(in InstanceIndex index) const
         @safe @nogc nothrow pure

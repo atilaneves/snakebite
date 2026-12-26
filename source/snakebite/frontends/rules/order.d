@@ -37,7 +37,7 @@ module snakebite.frontends.rules.order;
 private:
 
 
-import snakebite.frontends.rules.mixins: unmixed;
+import snakebite.frontends.rules.mixins: readPart, unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -389,12 +389,13 @@ private bool canStop(Reading)(
     }
 
     final switch (reading.node(node).kind) with (Node.Kind) {
-        case mixedPart: {
-            const part = unmixed(reading, node);
-            return reading.isInvalid
-                ? false
-                : canStop(reading, part, division);
-        }
+        case mixedPart:
+            return readPart!canStop(
+                reading,
+                node,
+                /*invalid*/ false,
+                division,
+            );
         case integer, boolean, null_, otherLiteral, string_, slot, dollar,
                 basicType:
             return false;

@@ -132,6 +132,10 @@ package struct Instances {
         return _mixins.put(mixin_);
     }
 
+    package bool hasMixins() const @nogc {
+        return _mixins.length != 0;
+    }
+
     package Mixin mixinOf(in InstanceIndex index) const @nogc {
         return _mixins[_items[index].mixin_];
     }

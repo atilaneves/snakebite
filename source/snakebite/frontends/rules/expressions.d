@@ -28,7 +28,7 @@ import snakebite.frontends.syntax.representation:
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import std.conv: text;
@@ -36,14 +36,10 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixedPart: {
-            const part = unmixed(reading, node);
-            if (reading.isInvalid)
-                return Value.init;
+        case mixedPart:
             // The part is in the place of the mixin.
             reading.wanted = wanted;
-            return .expression(reading, part);
-        }
+            return readPart!(.expression)(reading, node, Value.init);
         case integer:
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
@@ -237,15 +233,15 @@ package Value lastOperand(Reading)(ref Reading reading, in NodeIndex node) {
 // cast.
 package Value converted(Reading)(
     ref Reading reading,
-    in NodeIndex written,
+    in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: readPart;
 
-    const node = unmixed(reading, written);
-    if (reading.isInvalid)
-        return Value.init;
-    if (reading.node(node).kind == Node.Kind.arrayLiteral) {
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.mixedPart)
+        return readPart!converted(reading, node, Value.init, type);
+    if (kind == Node.Kind.arrayLiteral) {
         const literal = literalOf(reading, node, type);
         if (!literal.isNull)
             return literal.get;

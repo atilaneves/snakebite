@@ -178,11 +178,17 @@ package MemberSlot declaredSlot(
         // In the block it hides the parameter.
         if (isParameter(parser, own))
             parser.missing("a member with the name of a parameter");
-        parser.syntax.setDeclaresTwice(parser.templatePosition.template_);
+        const template_ = parser.templatePosition.template_;
+        parser.syntax.setDeclaresTwice(template_);
+        const isAfterConditional = !parser.isConditional
+            && parser.templateNameOf(identifier).get.kind
+                == TemplateName.Kind.conditional;
+        if (isAfterConditional)
+            parser.syntax.setCanHideRepeat(template_);
         return own;
     }
     const around = parser.templateNameOf(identifier);
-    const slot = newSlot(parser, identifier);
+    const slot = newSlot(parser, identifier, kindHere(parser));
     if (!around.isNull)
         hideInBlock(parser, identifier, around.get.level, slot);
     return slot;
@@ -195,9 +201,7 @@ private MemberSlot slotInFunction(
     ref Parser parser,
     in IdentifierNumber identifier,
 ) @safe {
-    const kind = parser.isConditional
-        ? TemplateName.Kind.conditional
-        : TemplateName.Kind.other;
+    const kind = kindHere(parser);
     const around = parser.templateNameOf(identifier);
     if (around.isNull || around.get.level != parser.templatePosition.level)
         return newSlot(parser, identifier, kind);
@@ -209,6 +213,14 @@ private MemberSlot slotInFunction(
     if (!isAlternative)
         parser.missing("a second declaration of this name in a function");
     return around.get.slot;
+}
+
+
+// The kind of a name that a declaration at the position declares.
+private TemplateName.Kind kindHere(in ref Parser parser) @safe {
+    return parser.isConditional
+        ? TemplateName.Kind.conditional
+        : TemplateName.Kind.other;
 }
 
 

@@ -302,7 +302,10 @@ package NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
-    parser.branches((in isElse) { blockOrDeclaration(parser); });
+    parser.branches((in isElse) {
+        const outer = parser.enterConditional;
+        blockOrDeclaration(parser);
+    });
     parser.close(staticIf);
 }
 

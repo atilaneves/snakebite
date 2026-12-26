@@ -610,6 +610,7 @@ package(snakebite.frontends) struct Node {
         logical,
         conditional,
         is_,
+        mixedPart,
         other,
     }
 
@@ -627,6 +628,8 @@ package(snakebite.frontends) struct Node {
                 return ConditionForm.conditional;
             case is_:
                 return ConditionForm.is_;
+            case mixedPart:
+                return ConditionForm.mixedPart;
             case basicType, name, parameter, integer, absent, break_, continue_,
                     slot, plainName, null_, otherLiteral, string_, dollar,
                     obsoleteType, typeKeyword, templateRecord, importedName,
@@ -638,9 +641,8 @@ package(snakebite.frontends) struct Node {
                     qualified, pointer, typeof_, vector, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, lateName, mixedPart,
-                    expansion,
-                    templateMixin:
+                    staticForeach, staticAssert, assert_, lateName,
+                    expansion, templateMixin:
                 return ConditionForm.other;
         }
     }
@@ -1179,7 +1181,19 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) uint numSlots;
     // Whether the text of the block, which is none of a function, declares a
     // name two times. An instance can still be without one of them.
-    package(snakebite.frontends) bool declaresTwice;
+    package bool declaresTwice;
+    // Whether the rules for the members of that block do not see each second
+    // declaration: it has a variable or a mixin with a name, or it declares a
+    // name first in a `static if` and then outside it.
+    package bool canHideRepeat;
+
+    // Whether the block can have a second declaration that the rules for the
+    // members do not see.
+    package(snakebite.frontends) bool hasHiddenRepeat() const
+        @safe @nogc nothrow pure
+    {
+        return declaresTwice && canHideRepeat;
+    }
     // The slot of the member that has the name of the template, or none.
     package(snakebite.frontends) MemberSlot eponymousSlot;
     // The value of the member that has the name of the template, when it is
@@ -1465,6 +1479,9 @@ package(snakebite.frontends) struct Representation {
     // Whether the module has a mixin, or a declaration that is repeated: it
     // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
+    // Whether a template of the module has a mixin. Nothing here says it for a
+    // text that no one read.
+    private bool _hasMixinInTemplate;
     // How many parts of the module can declare names and still wait: the rules
     // did not come to them. The first number is that of the mixins.
     private uint _numWaitingMixins;
@@ -1505,6 +1522,17 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         return _numWaitingMixins != 0;
+    }
+
+    // Whether something in the module can be a mixin that waits.
+    package(snakebite.frontends) bool hasMixin() const
+        @safe @nogc nothrow pure
+    {
+        return _hasMixinInTemplate || hasWaitingMixin;
+    }
+
+    package void setHasMixinInTemplate() @safe @nogc nothrow pure {
+        _hasMixinInTemplate = true;
     }
 
     // Adds the text of the mixin at the node `place`. Returns its first byte.
@@ -1774,6 +1802,12 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         _templates[index].declaresTwice = true;
+    }
+
+    package void setCanHideRepeat(in TemplateIndex index)
+        @safe @nogc nothrow pure
+    {
+        _templates[index].canHideRepeat = true;
     }
 
     package void setArgumentAlias(in TemplateIndex index, in NodeIndex value)

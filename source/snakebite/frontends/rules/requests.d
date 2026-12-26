@@ -312,14 +312,12 @@ private Meaning argumentMeaning(Lookup)(
     import snakebite.frontends.rules.evaluation: withValue;
     import snakebite.frontends.rules.names: stopAtLaterMixin;
 
-    const node = unmixed(elaboration, scope_, written);
-    if (node.isNone)
-        return Meaning.invalid;
-    const meaning = meaningOf(elaboration, scope_, node);
+    const meaning = meaningOf(elaboration, scope_, written);
     if (!meaning.isValid)
-        stopAtLaterMixin(elaboration, scope_, node);
+        stopAtLaterMixin(elaboration, scope_, written);
     if (!meaning.isRuntime)
         return meaning;
+    const node = unmixed(elaboration, scope_, written);
     const item = scope_.node(node);
     return item.kind == Node.Kind.call || item.isOperator
         ? withValue(elaboration, scope_, meaning, node)
@@ -383,14 +381,10 @@ package InstanceIndex knownInstance(Lookup)(
 private Meaning templateAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex written,
+    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.compiletime: meaningOf;
 
-    const node = unmixed(elaboration, scope_, written);
-    if (node.isNone)
-        return Meaning.invalid;
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
         const base = meaningOf(elaboration, scope_, scope_.firstChild(node));

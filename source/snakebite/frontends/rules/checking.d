@@ -129,20 +129,25 @@ package Meaning convertedMeaning(Lookup)(
 package Meaning convertedMeaningAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex written,
+    in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.frontends.rules.arrayconstants: arrayMeaningAs;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.evaluation: evaluated;
     import snakebite.frontends.rules.expressions:
         foldedOperand, implicitlyConverted;
 
-    const node = unmixed(elaboration, scope_, written);
-    if (node.isNone)
-        return Meaning.invalid;
     const item = scope_.node(node);
+    if (item.kind == Node.Kind.mixedPart)
+        return ofPart!convertedMeaningAt(
+            elaboration,
+            scope_,
+            node,
+            Meaning.invalid,
+            type,
+        );
     const kind = elaboration.kindOf(type);
     // D gives a literal the type that its use needs.
     if (item.kind == Node.Kind.arrayLiteral

@@ -136,14 +136,12 @@ package Meaning aliasedMeaning(Lookup)(
     import snakebite.frontends.rules.names: stopAtLaterMixin;
     import snakebite.frontends.rules.properties: isEnumMember;
 
-    const node = unmixed(elaboration, scope_, written);
-    if (node.isNone)
-        return Meaning.invalid;
-    const meaning = meaningOf(elaboration, scope_, node);
+    const meaning = meaningOf(elaboration, scope_, written);
     if (!meaning.isValid)
-        stopAtLaterMixin(elaboration, scope_, node);
+        stopAtLaterMixin(elaboration, scope_, written);
     if (!meaning.isValue)
         return meaning;
+    const node = unmixed(elaboration, scope_, written);
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.traits)
         scope_.notImplemented(node, "an alias of a value that a trait gives");
@@ -165,19 +163,19 @@ package Meaning constantMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex typeNode,
-    in NodeIndex writtenValue,
+    in NodeIndex valueNode,
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
 
-    const valueNode = unmixed(elaboration, scope_, writtenValue);
-    if (valueNode.isNone)
-        return Meaning.invalid;
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = valueMeaningOf(elaboration, inside, valueNode);
-        const item = scope_.node(valueNode);
+        const part = unmixed(elaboration, scope_, valueNode);
+        if (part.isNone)
+            return Meaning.invalid;
+        const item = scope_.node(part);
         // Nothing asks for a constant of a function before the function does.
         const isCallOutside = item.kind == Node.Kind.call
             && (scope_.instance.isNone

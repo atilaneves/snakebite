@@ -33,18 +33,14 @@ private Value targetOf(Reading)(
     in NodeIndex node,
     in NodeIndex assigned = NodeIndex.init,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.failure.report: internalFailure;
     import std.conv: text;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixedPart: {
-            const part = unmixed(reading, node);
-            return reading.isInvalid
-                ? Value.init
-                : targetOf(reading, part, assigned);
-        }
+        case mixedPart:
+            return readPart!targetOf(reading, node, Value.init, assigned);
         case binary: {
             // `size_t* p = null;` looks like an assignment to a product.
             const left = reading.parts!OperandParts(node).left;

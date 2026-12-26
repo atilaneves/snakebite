@@ -94,7 +94,43 @@ package NodeIndex unmixed(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// What the rule `read` gives for the expression or the type that the text of the
+// mixin at `node` has, or `invalid` when the mixin is not valid.
+package Result ofPart(alias read, Lookup, Result, Arguments...)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Result invalid,
+    in Arguments arguments,
+) {
+    // The rule, which calls this for few nodes, stays small.
+    pragma(inline, false);
+
+    const part = partOfMixin(elaboration, scope_, node);
+    return part.isNone
+        ? invalid
+        : read(elaboration, scope_, part, arguments);
+}
+
+
+// As above, for the expression that `reading` reads.
+package Result readPart(alias read, Reading, Result, Arguments...)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Result invalid,
+    auto ref Arguments arguments,
+) {
+    pragma(inline, false);
+
+    const part = partOfMixin(reading, node);
+    return reading.isInvalid ? invalid : read(reading, part, arguments);
+}
+
+
 private NodeIndex partOfMixin(Reading)(ref Reading reading, in NodeIndex node) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
     if (reading.isInvalid)
         return node;
     const result = partOfMixin(*reading.elaboration, reading.source, node);
@@ -109,6 +145,9 @@ private NodeIndex partOfMixin(Lookup)(
     in Scope scope_,
     NodeIndex node,
 ) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
     // A text can be a mixin of itself, without an end.
     enum maxInEachOther = 500;
 
@@ -670,6 +709,8 @@ private Meaning foundIn(alias canUse, Lookup)(
     in Scope scope_,
     in IdentifierNumber identifier,
 ) {
+    if (!elaboration.hasMixins)
+        return Meaning.unset;
     // `auto`: the mixins change it.
     auto found = Found!Lookup(&elaboration, identifier);
     // `auto`: a range.
@@ -1138,9 +1179,23 @@ package bool isSecondDeclaration(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    if (scope_.instance.isNone
-            || !elaboration.templateOf(scope_.instance).declaresTwice)
-        return false;
+    pragma(inline, true);
+
+    // The rules for the other declarations see a second one without this.
+    return !scope_.instance.isNone
+        && elaboration.templateOf(scope_.instance).hasHiddenRepeat
+        && isRepeated(elaboration, scope_, node);
+}
+
+
+private bool isRepeated(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
     const item = scope_.node(node);
     if (!item.declaresName)
         return false;

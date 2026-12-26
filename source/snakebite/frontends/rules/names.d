@@ -43,6 +43,9 @@ private Meaning laterMeaning(Lookup)(
     in SlotUse use,
     in NodeIndex node,
 ) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
     import snakebite.frontends.rules.declarations: demandMember;
 
     const owner = elaboration.ownerOf(scope_, use);
@@ -61,6 +64,9 @@ package Meaning lateMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
     return meaningOutside(elaboration, scope_, scope_.instance, node);
 }
 
@@ -396,7 +402,10 @@ package void stopAtLaterMixin(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    if (elaboration.isInOperand || !hasLaterMixin(elaboration, scope_))
+    // Most programs have no mixin.
+    const canHave = !elaboration.isInOperand
+        && (scope_.hasMixin || elaboration.hasMixins);
+    if (!canHave || !hasLaterMixin(elaboration, scope_))
         return;
     if (hasUnknownName(elaboration, scope_, node))
         scope_.notImplemented(node, laterName);
@@ -409,6 +418,9 @@ private bool hasLaterMixin(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
     import snakebite.frontends.rules.mixins: hasWaitingMixin;
 
     // Not `auto`, which is `const` here: they go out.
@@ -437,17 +449,20 @@ private bool hasUnknownName(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: ofPart;
     import std.algorithm.searching: any;
 
     const item = scope_.node(node);
     with (Node.Kind) switch (item.kind) {
         case name, slot, lateName:
             return !meaningOf(elaboration, scope_, node).isValid;
-        case mixedPart: {
-            const part = unmixed(elaboration, scope_, node);
-            return !part.isNone && hasUnknownName(elaboration, scope_, part);
-        }
+        case mixedPart:
+            return ofPart!hasUnknownName(
+                elaboration,
+                scope_,
+                node,
+                /*invalid*/ false,
+            );
         case dot, qualified, pointer, slice, index, vector:
             return scope_.children(node)
                 .any!(child => hasUnknownName(elaboration, scope_, child));

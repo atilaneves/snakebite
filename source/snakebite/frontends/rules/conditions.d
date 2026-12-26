@@ -101,16 +101,13 @@ package void checkCondition(Reading)(
 // which part cannot be reached.
 package Condition branchOn(Reading)(
     ref Reading reading,
-    in NodeIndex written,
+    in NodeIndex node,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
     in ConditionOf place = ConditionOf.other,
 ) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: readPart;
 
-    const node = unmixed(reading, written);
-    if (reading.isInvalid)
-        return Condition.init;
     const item = reading.node(node);
     if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr) {
         const result = branchOnLogical(reading, node, jumpWhen, jumps);
@@ -121,6 +118,15 @@ package Condition branchOn(Reading)(
         return branchOnNegation(reading, node, jumpWhen, jumps);
     if (item.kind == Node.Kind.binary && item.operator.isComparison)
         return branchOnComparison(reading, node, jumpWhen, jumps);
+    if (item.kind == Node.Kind.mixedPart)
+        return readPart!branchOn(
+            reading,
+            node,
+            Condition.init,
+            jumpWhen,
+            jumps,
+            place,
+        );
 
     const value = conditionAt(reading, node);
     checkCondition(reading, value, place);

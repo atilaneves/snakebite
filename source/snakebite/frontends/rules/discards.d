@@ -44,7 +44,7 @@ package struct Discarded {
 
 // Reads the expression at `node`, whose value nothing uses.
 package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking:
         stopAtTemplate, stopAtTemplateIn;
@@ -60,12 +60,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case mixedPart: {
-            const part = unmixed(reading, node);
-            return reading.isInvalid
-                ? Discarded.init
-                : discarded(reading, part);
-        }
+        case mixedPart:
+            return readPart!discarded(reading, node, Discarded.init);
         case assign: {
             const value = assigned(reading, node, Kept.none);
             reading.drop(value);

@@ -117,6 +117,8 @@ package NameIndex templateMixin(ref Parser parser) @safe {
         ? newSlot(parser, IdentifierNumber.init)
         : declaredSlot(parser, parser.identifierOf(name));
     parser.setMixin(slot);
+    if (!name.isNone)
+        parser.syntax.setCanHideRepeat(parser.templatePosition.template_);
     parser.setMemberSlot(mixin_, slot);
     return name;
 }
