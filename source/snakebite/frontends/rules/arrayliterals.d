@@ -64,27 +64,192 @@ private Owner writeElements(Reading)(
     in Type element,
     in size_t place,
 ) {
+    const start = reading.mark;
+    // `auto`: the elements change it.
+    auto conversions = ElementConversions.init;
+    const points = writeEach(reading, node, element, place, conversions);
+    if (reading.isInvalid || !conversions.isMixed)
+        return points;
+    // The type of all the elements is known only after the last one.
+    reading.discardSince(start);
+    conversions = ElementConversions(commonElement(reading, node));
+    if (reading.isInvalid)
+        return points;
+    return writeEach(reading, node, element, place, conversions);
+}
+
+
+// As above, with `conversions` before the conversion to `element`.
+private Owner writeEach(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type element,
+    in size_t place,
+    ref ElementConversions conversions,
+) {
     import snakebite.backends.bytecode.writer: CodeWriter;
-    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.expressions:
+        anyOperand, converted, implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: constructPart;
-    import snakebite.frontends.rules.reading: Wanted;
+    import snakebite.frontends.rules.reading: canConvert, Wanted;
     import snakebite.frontends.rules.value: joined;
 
     const size = reading.factsOf(element).size;
+    const isNumber = element.isNumber;
     // `auto`: each element can change it.
     auto points = Owner.other;
+    bool hasLiteral;
     size_t offset;
     foreach (child; reading.children(node)) {
         const target = CodeWriter.placeAfter(place, offset);
-        reading.wanted = Wanted(Wanted.Taker.part, target);
-        const value = converted(reading, child, element);
+        // `auto`: it gets the conversions.
+        auto value = Value.init;
+        if (!isNumber)
+            reading.wanted = Wanted(Wanted.Taker.part, target);
+        if (reading.node(child).kind == Node.Kind.arrayLiteral) {
+            hasLiteral = true;
+            value = converted(reading, child, element);
+        } else {
+            value =
+                reading.readFolded(child, () => anyOperand(reading, child));
+            value = conversions.applied(reading, value, child);
+            // The type of all the elements can make a constant fit.
+            if (!conversions.isKnown && !reading.isInvalid && value.isNumber
+                    && !canConvert(reading, value, element, child)) {
+                conversions.isMixed = true;
+                return points;
+            }
+            value = implicitlyConverted(reading, value, element, child);
+        }
         if (reading.isInvalid)
             return points;
         constructPart(reading, value, target, child);
         points = points.joined(value.points);
         offset += size;
     }
+    if (hasLiteral && !areOfOneInteger(reading, node))
+        checkLiterals(reading, node, element);
     return points;
+}
+
+
+// Stops when D can refuse the array literals in the one at `node`, which each
+// convert to `element`.
+private void checkLiterals(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type element,
+) {
+    import std.algorithm.searching: any;
+
+    const common = commonElement(reading, node);
+    // D gives `[]` the type of the others, and then it is no literal that
+    // converts to another type.
+    const hasEmpty = reading.children(node)
+        .any!(child => reading.children(child).empty);
+    if (!reading.isInvalid && hasEmpty && common != element
+            && common != reading.elaboration.arrayOf(Type(BasicType.void_)))
+        reading.notImplemented(
+            node,
+            "`[]` in an array literal that D converts",
+        );
+}
+
+
+// Whether all the elements of the array literals in the one at `node` are
+// integer literals of one type, so that these literals have one type.
+private bool areOfOneInteger(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    Nullable!BasicType known;
+    foreach (literal; reading.children(node)) {
+        if (reading.node(literal).kind != Node.Kind.arrayLiteral
+                || reading.children(literal).empty)
+            return false;
+        foreach (child; reading.children(literal)) {
+            const item = reading.node(child);
+            if (item.kind != Node.Kind.integer)
+                return false;
+            if (!known.isNull && known.get != item.type)
+                return false;
+            known = item.type;
+        }
+    }
+    return true;
+}
+
+
+// The conversions of the numbers of one array literal before the one to the
+// type that the use of the literal needs. D converts each element to the type
+// of a `?:` with the elements before it, and then to the type of a `?:` with
+// all of them. So the -1 in `[4u, -1, 3L]` is 4294967295.
+private struct ElementConversions {
+    // The type of all the elements when they have more than one type.
+    private Nullable!Type _common;
+    // The type of the elements that `applied` got.
+    private Nullable!Type _merged;
+    // Whether `applied` got elements of more than one type.
+    private bool isMixed;
+
+    private this(in Type common) @safe @nogc nothrow pure {
+        _common = common;
+    }
+
+    // Whether the type of all the elements is known.
+    private bool isKnown() const @safe @nogc nothrow pure {
+        return !_common.isNull;
+    }
+
+    // `value`, the next element, after these conversions.
+    private Value applied(Reading)(
+        ref Reading reading,
+        in Value value,
+        in NodeIndex node,
+    ) {
+        import snakebite.frontends.rules.expressions: castTo;
+
+        if (reading.isInvalid)
+            return value;
+        if (_merged.isNull || _merged.get == value.type) {
+            _merged = value.type;
+            return inCommon(reading, value);
+        }
+        isMixed = true;
+        _merged = mergedType(reading, _merged.get, value, node);
+        return inCommon(reading, castTo(reading, value, _merged.get.basic));
+    }
+
+    private Value inCommon(Reading)(ref Reading reading, in Value value) {
+        import snakebite.frontends.rules.expressions: castTo;
+
+        return _common.isNull || !_common.get.isNumber
+            ? value
+            : castTo(reading, value, _common.get.basic);
+    }
+}
+
+
+// The type of a `?:` with a value of the type `before` and `value`, which has
+// another type.
+private Type mergedType(Reading)(
+    ref Reading reading,
+    in Type before,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.conditions: choiceType;
+    import snakebite.frontends.rules.types: commonType;
+
+    if (!before.isNumber || !value.isNumber)
+        reading.notImplemented(
+            node,
+            "an array literal with elements of two types",
+        );
+    const known = Value.ofPlace(/*place*/ 0, before);
+    return known.isInteger && value.isInteger
+        ? choiceType(reading, known, value, node)
+        : Type(commonType(known.basic, value.basic));
 }
 
 
@@ -183,36 +348,33 @@ private Value sliceLiteral(Reading)(
 // The type that D gives the elements of the array literal at `node`: the one of
 // a `?:` with all of them. The elements get no code.
 private Type commonElement(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.conditions: choiceType;
     import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.types: commonType;
 
-    Nullable!Value known;
+    Nullable!Type known;
+    bool hasEmpty;
     foreach (child; reading.children(node)) {
+        // `[]` takes the type of the other elements.
+        if (reading.node(child).kind == Node.Kind.arrayLiteral
+                && reading.children(child).empty) {
+            hasEmpty = true;
+            continue;
+        }
         const start = reading.mark;
         const value = anyOperand(reading, child);
         reading.discardSince(start);
         if (reading.isInvalid)
             return Type.init;
         if (known.isNull) {
-            known = value;
+            known = value.type;
             continue;
         }
-        const before = known.get;
-        if (before.type == value.type)
-            continue;
-        if (!before.isNumber || !value.isNumber || before.isConstant
-                != value.isConstant && before.basic != value.basic)
-            reading.notImplemented(
-                child,
-                "an array literal with elements of two types",
-            );
-        const type = before.isInteger && value.isInteger
-            ? choiceType(reading, before, value, child)
-            : Type(commonType(before.basic, value.basic));
-        known = Value.ofPlace(/*place*/ 0, type);
+        if (known.get != value.type)
+            known = mergedType(reading, known.get, value, child);
     }
-    return known.isNull ? Type(BasicType.void_) : known.get.type;
+    if (!known.isNull)
+        return known.get;
+    const none = Type(BasicType.void_);
+    return hasEmpty ? reading.elaboration.arrayOf(none) : none;
 }
 
 

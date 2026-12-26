@@ -101,6 +101,16 @@ package struct Type {
         return basicOfValues;
     }
 
+    // Whether the values are numbers. `void` has none.
+    package bool isNumber() const @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.representation:
+            isFloating, isIntegerOrVoid;
+
+        const values = basicOfValues;
+        return values.isFloating
+            || (values.isIntegerOrVoid && values != BasicType.void_);
+    }
+
     // The basic type of the values, also of those of an enum, or `null_` for a
     // type that has none.
     package BasicType basicOfValues() const @safe @nogc nothrow pure {
