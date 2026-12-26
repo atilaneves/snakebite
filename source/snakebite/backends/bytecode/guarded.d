@@ -9,6 +9,7 @@ module snakebite.backends.bytecode.guarded;
 private:
 
 
+import snakebite.backends.bytecode.addresses: AddressSet;
 import snakebite.backends.bytecode.positions;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
@@ -69,6 +70,12 @@ package(snakebite) struct Guard {
         // The function returns the `ref` parameter that has its argument at
         // `target`, by `ref`.
         reference,
+        // The instruction compares the pointers at `target` and `value`, which
+        // refer to `numBytes` bytes. For dmd two pointers to fields are equal
+        // while it compiles when the fields have equal values.
+        pointers,
+        // The instruction compares values that have pointers in them.
+        valuesWithPointers,
     }
 
     // The right operand of a compound assignment or of an `is`, or the source
@@ -152,6 +159,8 @@ package(snakebite) struct GuardedHost {
     // The running activations of each run, the outermost run first.
     private Stack!(Activation*) _active;
     private Positions _positions;
+    // The addresses of fields that the runs took.
+    private AddressSet _fields;
 
     // The positions, when the call of `frame` runs and each later one has ended.
     private ref Positions positionsIn(const(ubyte)* frame) return {
@@ -260,6 +269,8 @@ package(snakebite) struct Run {
     ~this() {
         _host.endActivationsFrom(_firstActive);
         _host.positionsIn(_start);
+        if (_firstActive == 0)
+            _host._fields.clear;
         _frames.releaseTo(_start);
     }
 
@@ -661,7 +672,7 @@ package(snakebite) struct GuardedFunction {
             case stopIfAddressed:
                 return hasAddressIn(guard, index);
             case stop, refused, stopIfEmpty, compound, skipped, skippedIfEmpty,
-                    identical, moved:
+                    identical, moved, pointers, valuesWithPointers:
                 return true;
         }
     }
@@ -761,7 +772,7 @@ package(snakebite) struct GuardedFunction {
     // The number of the variable whose name `instruction` takes, or 0.
     private uint variableOf(in Instruction instruction) {
         final switch (instruction.addressKindOf) with (AddressOf) {
-            case place, pointee:
+            case place, field, pointee:
                 return 0;
             case variable, aggregate:
                 return numberAt(instruction.source);
@@ -959,7 +970,7 @@ package(snakebite) struct GuardedFunction {
             case pointee:
                 address = wordInSlot;
                 break;
-            case place: {
+            case place, field: {
                 const isCleared = (check.cleared & 1 << Field.source) != 0;
                 address = cast(size_t) placeOf(
                     isCleared ? operand | indirectBit : operand,
@@ -970,6 +981,8 @@ package(snakebite) struct GuardedFunction {
         }
         if (address == 0)
             return Outcome.refused;
+        if ((*pc).addressKindOf == AddressOf.field)
+            _host._fields.add(cast(const(ubyte)*) address);
         // `auto`: it gets the address.
         auto destination = cast(size_t*)
             storageOf(check, Field.destination, pc, frame);
@@ -1197,6 +1210,13 @@ package(snakebite) struct GuardedFunction {
                     .referenceTo(guard.variable, *word);
                 return pc;
             }
+            case pointers:
+                checkPointers(guard, frame);
+                return pc;
+            case valuesWithPointers:
+                if (!_host._fields.isEmpty)
+                    stopAtFields;
+                return pc;
             case compiling, first:
                 internalFailure("a run has a guard that is not for it");
         }
@@ -1225,6 +1245,28 @@ package(snakebite) struct GuardedFunction {
             return null;
         storeIntegral(target, result, guard.rule.target.size);
         return pc + guard.numInstructions;
+    }
+
+    // Ends the compile when dmd says that the two pointers of `guard` are equal
+    // and native code does not, or when this cannot say what dmd does.
+    private void checkPointers(ref const Guard guard, ubyte* frame) {
+        const left = addressAt(guard.target, frame);
+        const right = addressAt(guard.value.bits, frame);
+        const areFields = left !is right
+            && _host._fields.has(left) && _host._fields.has(right);
+        if (areFields && left[0 .. guard.numBytes] == right[0 .. guard.numBytes])
+            stopAtFields;
+    }
+
+    private void stopAtFields() {
+        _host.stop(_key, "a comparison of pointers to fields at compile time");
+    }
+
+    // The pointer at the storage operand `operand`, or null when D refuses to
+    // read it.
+    private const(ubyte)* addressAt(in size_t operand, ubyte* frame) {
+        const place = placeOf(operand, frame);
+        return place is null ? null : *cast(const(ubyte)**) place;
     }
 
     // Does the `is` at `pc`, which has the guard `guard`, and returns the

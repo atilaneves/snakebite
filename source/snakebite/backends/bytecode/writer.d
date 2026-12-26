@@ -353,6 +353,24 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
+    // Gives the next instruction a guard: it compares the pointers at `left` and
+    // `right` to values of `numBytes` bytes, or to values that only the guard
+    // can compare for 0.
+    package(snakebite) void guardPointers(
+        in size_t left,
+        in size_t right,
+        in size_t numBytes,
+    ) {
+        Guard guard = {
+            kind: Guard.Kind.pointers,
+            instruction: cast(uint) numInstructions,
+            numBytes: cast(uint) numBytes,
+            target: left,
+            value: Guard.Operand(/*isConstant*/ false, right),
+        };
+        _guards ~= guard;
+    }
+
     // Gives the next instruction a guard: it returns, by `ref`, the parameter
     // that has its argument at `place`.
     package(snakebite) void guardReference(in size_t place) {

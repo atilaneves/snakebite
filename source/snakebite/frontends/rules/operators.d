@@ -433,7 +433,41 @@ package Nullable!Operands wordsOf(Reading)(
         && (isUntyped(operands.left) || isUntyped(operands.right));
     if (areUntyped)
         stopNext(reading, node, StoppedOperation.untypedAddress);
-    return Operands(operands.left.asWord, operands.right.asWord).nullable;
+    if (areUntyped || operands.left.isConstant || operands.right.isConstant)
+        return Operands(operands.left.asWord, operands.right.asWord).nullable;
+    const first = reading.settled(operands.left);
+    const second = reading.settled(operands.right);
+    guardPointers(reading, first, second);
+    return Operands(first.asWord, second.asWord).nullable;
+}
+
+
+// Looks at the next instruction for a run while the program compiles. It
+// compares the pointers `left` and `right`.
+private void guardPointers(Reading)(
+    ref Reading reading,
+    in Value left,
+    in Value right,
+) {
+    static if (Reading.hasCode) {
+        import snakebite.frontends.rules.typeconversions:
+            isArithmetic, isFloating;
+
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const pointee = elaboration.nextOf(left.type);
+        const kind = elaboration.kindOf(pointee);
+        // These have an identity of their own in dmd.
+        if (kind.isAggregate || kind == TypeTable.Kind.staticArray)
+            return;
+        const isInteger = pointee.isBasic
+            && pointee.basic.isArithmetic && !pointee.basic.isFloating;
+        reading.guardPointers(
+            left.place,
+            right.place,
+            isInteger ? reading.factsOf(pointee).size : 0,
+        );
+    }
 }
 
 

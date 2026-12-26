@@ -487,11 +487,12 @@ package struct Reading(Lookup, Writer) {
             return isObject ? AddressOf.aggregate : AddressOf.variable;
         }
         // Another value has an address of its own, or is a part.
+        const part = value.path.isField ? AddressOf.field : AddressOf.place;
         if (CodeWriter.slotWithAddressOf(value.place).isNull)
-            return AddressOf.place;
+            return part;
         if (value.path.isVariable)
             return AddressOf.reference;
-        return value.path.isPointee ? AddressOf.pointee : AddressOf.place;
+        return value.path.isPointee ? AddressOf.pointee : part;
     }
 
     // The frame slot that holds the address of what is at `place`.

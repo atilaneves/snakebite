@@ -197,6 +197,8 @@ package struct Path {
     }
 
     private Kind _kind;
+    // Whether it is a field of a struct.
+    package bool isField;
 
     // The path to an element of a static array that has this path.
     package Path toElement(in bool isIndexConstant) const
@@ -218,7 +220,9 @@ package struct Path {
 
     // The path to a field of a struct that has this path.
     package Path toField() const @safe @nogc nothrow pure {
-        return Path(_kind == Kind.pointee ? Kind.fieldOfPointee : Kind.other);
+        const kind =
+            _kind == Kind.pointee ? Kind.fieldOfPointee : Kind.other;
+        return Path(kind, /*isField*/ true);
     }
 
     package bool isVariable() const @safe @nogc nothrow pure {
