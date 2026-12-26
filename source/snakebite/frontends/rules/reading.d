@@ -13,7 +13,7 @@ import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -528,9 +528,23 @@ package struct Reading(Lookup, Writer) {
     // whether the function can be `@safe`: an address that the rules take, and
     // that does not leave the expression.
     package auto keepSafety() @safe @nogc nothrow pure return {
-        import snakebite.frontends.syntax.restored: setUntilEnd;
+        import snakebite.frontends.syntax.restored: Restored, setUntilEnd;
 
-        return findings.isSafe.setUntilEnd(findings.isSafe);
+        static struct Kept {
+            private Restored!bool _isSafe;
+            private Restored!bool _dependsOnScope;
+        }
+
+        return Kept(
+            findings.isSafe.setUntilEnd(findings.isSafe),
+            findings.dependsOnScope.setUntilEnd(findings.dependsOnScope),
+        );
+    }
+
+    // The code makes a reference to storage of `owner`.
+    package void refersTo(in Owner owner) @safe @nogc nothrow pure {
+        if (_elaboration.hasDip1000 && owner != Owner.other)
+            findings.dependsOnScope = true;
     }
 
     // Reads a part that no path of the program reaches. D checks such a part;

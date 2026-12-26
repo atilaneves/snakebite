@@ -95,7 +95,13 @@ package Type typeOfFunction(Lookup)(
     }
     const findings = function_.findings;
     const isTrusted = attributes.safety == Safety.trusted;
-    const safety = findings.isSafe ? Safety.safe : Safety.inferred;
+    const isSafe = findings.safety;
+    if (isSafe.isNull)
+        scope_.notImplemented(
+            node,
+            "a function that `-preview=dip1000` can make not `@safe`",
+        );
+    const safety = isSafe.get ? Safety.safe : Safety.inferred;
     const use = FunctionTypeUse.of(
         attributes.linkage,
         isTrusted ? Safety.trusted : safety,

@@ -469,8 +469,21 @@ private struct Mangler(Lookup) {
             output.put("Nm");
         if (attributes.safety == Safety.trusted)
             output.put("Ne");
-        else if (findings.isSafe)
-            output.put("Nf");
+        else {
+            const isSafe = findings.safety;
+            if (isSafe.isNull) {
+                const scope_ = _elaboration.scopeOf(function_.instance);
+                const start =
+                    _elaboration.templateOf(function_.instance).calledWith;
+                scope_.notImplemented(
+                    start,
+                    "the symbol of a function that `-preview=dip1000` can"
+                        ~ " make not `@safe`",
+                );
+            }
+            if (isSafe.get)
+                output.put("Nf");
+        }
     }
 
     private void storageOf(in ParameterStorage storage, in bool isRef) {

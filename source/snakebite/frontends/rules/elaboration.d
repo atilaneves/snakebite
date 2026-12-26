@@ -188,6 +188,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Meaning indexedSequence;
     // How many instances are being made.
     package uint numInProgress;
+    // Whether the compile has the option `-preview=dip1000`.
+    package(snakebite.frontends) bool hasDip1000;
     // Whether a template made instances that are in each other until the limit
     // of D. D then refuses the program, whatever asked for the first of them.
     package(snakebite.frontends) bool hasEndlessTemplate;

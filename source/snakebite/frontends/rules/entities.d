@@ -450,7 +450,9 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     if (value.isConstant)
         reading.notImplemented(node, "the address of a constant variable");
     // dmd permits the address of a field and of an element in `@safe` code.
-    if (isVariable(reading, operandNode))
+    // With `-preview=dip1000` it permits that of a variable too.
+    if (isVariable(reading, operandNode)
+            && !reading.elaboration.hasDip1000)
         reading.findings.isSafe = false;
     return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
 }
@@ -532,6 +534,7 @@ package Value addressAs(Reading)(
     reading.loadAddress(place, value.place);
     // `auto`: it gets the owner.
     auto pointer = Value.ofPlace(place, type);
+    reading.refersTo(value.owner);
     pointer.points = value.owner;
     return pointer;
 }
@@ -1754,8 +1757,8 @@ private Value part(Reading)(
 
 
 // A slice of all elements of the static array `array`, which the source does
-// not have to ask for. dmd permits it in `@safe` code also for a variable of
-// the function, without its option `-preview=dip1000`.
+// not have to ask for. Without `-preview=dip1000`, dmd permits it in `@safe`
+// code also for a variable of the function.
 package Value sliceOfArray(Reading)(
     ref Reading reading,
     in Value array,
@@ -1781,5 +1784,6 @@ package Value sliceOfArray(Reading)(
     auto slice = Value.ofPlace(place, type);
     // An array with no address is in a temporary of the function.
     slice.points = array.hasAddress ? array.owner : Owner.unknown;
+    reading.refersTo(slice.points);
     return slice.withLength(elaboration.lengthOf(array.type));
 }

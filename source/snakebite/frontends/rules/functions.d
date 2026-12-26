@@ -26,6 +26,10 @@ package struct Findings {
     package bool isPure = true;
     package bool isNothrow = true;
     package bool isNogc = true;
+    // Whether the rules of `-preview=dip1000` for references to storage of the
+    // function or of its caller can make the body not `@safe`: this frontend
+    // does not have those rules.
+    package bool dependsOnScope;
 
     // The body calls a function with the attributes `called`.
     package void addCall(in Findings called) @safe @nogc nothrow pure {
@@ -33,13 +37,22 @@ package struct Findings {
         isPure = isPure && called.isPure;
         isNothrow = isNothrow && called.isNothrow;
         isNogc = isNogc && called.isNogc;
+        dependsOnScope = dependsOnScope || called.dependsOnScope;
+    }
+
+    // Whether D takes the function for a `@safe` one, or null when it is not
+    // certain.
+    package Nullable!bool safety() const @safe @nogc nothrow pure {
+        return isSafe && dependsOnScope
+            ? Nullable!bool.init
+            : Nullable!bool(isSafe);
     }
 
     // Whether the body keeps each promise in `attributes`.
     package bool keeps(in FunctionAttributes attributes) const
         @safe @nogc nothrow pure
     {
-        return (isSafe || attributes.safety != Safety.safe)
+        return (safety.get(false) || attributes.safety != Safety.safe)
             && (isPure || !attributes.isPure)
             && (isNothrow || !attributes.isNothrow)
             && (isNogc || !attributes.isNogc);
@@ -557,6 +570,14 @@ private void compileWith(Lookup, Writer)(
             );
         return;
     }
+    const isUncertain = reading.findings.safety.isNull
+        && template_.attributes.safety == Safety.safe;
+    if (isUncertain)
+        scope_.notImplemented(
+            start,
+            "a reference to storage of a function in `@safe` code with"
+                ~ " `-preview=dip1000`",
+        );
     if (!reading.findings.keeps(template_.attributes))
         scope_.notImplemented(
             start,
@@ -580,6 +601,7 @@ private Findings withPromises(
             break;
         case trusted:
             findings.isSafe = true;
+            findings.dependsOnScope = false;
             break;
         case system:
             findings.isSafe = false;
@@ -644,6 +666,8 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
                 StoredValue(parameter.type, parameter.offset, start),
             );
     beginOut(reading, function_);
+    if (elaboration.hasDip1000)
+        checkScope(reading, function_);
     reading.body_ = reading.source.bodyOf(template_);
     reading.isOfConstructor = isInConstructor(reading);
 
@@ -667,6 +691,46 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         reading.returnVoid;
     }
     return !reading.isInvalid;
+}
+
+
+// Notes that the function has a `scope` parameter, for `-preview=dip1000`. With
+// that option D does not permit such a parameter in what the function returns,
+// also when the function is not `@safe`.
+private void checkScope(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+    import snakebite.frontends.syntax.representation: Template;
+    import std.range: lockstep;
+
+    const index = reading.elaboration.instance(function_.instance).template_;
+    const template_ = reading.source.template_(index);
+    if (template_.extraArguments == Template.ExtraArguments.typed
+            || template_.attributes.isScope)
+        reading.findings.dependsOnScope = true;
+    // `this` has no node in the text.
+    const parameters =
+        reading.elaboration.parametersOf(function_)[function_.hasThis .. $];
+    foreach (parameter, node;
+            parameters.lockstep(reading.source.calledWith(index))) {
+        const storage = reading.source.storageOf(node);
+        const isScope = storage.isScope || storage.isIn;
+        if (!isScope || !hasPointers(*reading.elaboration, parameter.type))
+            continue;
+        reading.findings.dependsOnScope = true;
+        const returned = reading.findings.returnType;
+        const canReturn = !storage.isReturn && (returned.isNull
+            || function_.returnsPlace
+            || hasPointers(*reading.elaboration, returned.get));
+        if (canReturn)
+            reading.notImplemented(
+                node,
+                "a `scope` parameter of a function that returns a reference,"
+                    ~ " with `-preview=dip1000`",
+            );
+    }
 }
 
 

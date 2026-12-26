@@ -25,6 +25,8 @@ package(snakebite) struct Input {
     package(snakebite) const(string)[] debugIdentifiers;
     // Whether a `debug` with no identifier is true.
     package(snakebite) bool isDebug;
+    // Whether the compile has the option `-preview=dip1000`.
+    package(snakebite) bool hasDip1000;
 }
 
 
@@ -53,7 +55,8 @@ package(snakebite) Validity compile(
     auto modules = new Modules(identifiers, input.importPaths, versions);
     if (modules.parseProgram(input.roots) == Validity.invalid)
         return Validity.invalid;
-    return Compilation(modules, &program, &runner).compileProgram;
+    return Compilation(modules, &program, &runner)
+        .compileProgram(input.hasDip1000);
 }
 
 
@@ -129,11 +132,12 @@ private struct Compilation {
         return *_modules;
     }
 
-    private Validity compileProgram() {
+    private Validity compileProgram(in bool hasDip1000) {
         import snakebite.frontends.rules.checks: checkImports, checkModule;
 
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
+        elaboration.hasDip1000 = hasDip1000;
         foreach (root; modules.roots)
             if (checkImports(elaboration, root) == Validity.invalid)
                 return Validity.invalid;
