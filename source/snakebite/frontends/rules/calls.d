@@ -842,11 +842,12 @@ private Value invoked(Reading)(
     if (template_.attributes.isDisabled)
         return reading.invalid;
     if (function_.hasThis && !hasReceiver) {
-        // The type of such a call needs no value in D.
-        if (elaboration.isInTypeof)
+        // The type of such a call needs no value in D. A default argument of a
+        // static member is an error for D only when a call uses it.
+        if (elaboration.isInTypeof || isOfStaticDeclaration(reading))
             reading.notImplemented(
                 node,
-                "the type of a call of a member with no value",
+                "a call of a member with no value",
             );
         return reading.invalid;
     }
@@ -910,6 +911,19 @@ private Value invoked(Reading)(
     }
     addUnowned(reading, result, node);
     return result;
+}
+
+
+// Whether the expression is in the declaration of a static function, as a
+// default argument is, and not in its body.
+private bool isOfStaticDeclaration(Reading)(ref Reading reading) {
+    const instance = reading.source.instance;
+    if (instance.isNone)
+        return false;
+    // `auto`: the elaboration gives no `const` access to it.
+    auto elaboration = reading.elaboration;
+    return elaboration.instance(instance).result == Meaning.inProgress
+        && elaboration.templateOf(instance).attributes.isStatic;
 }
 
 

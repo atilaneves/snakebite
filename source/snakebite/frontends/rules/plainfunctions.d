@@ -29,11 +29,49 @@ package bool areFunctions(Lookup)(
 }
 
 
+// Whether `meaning` is a symbol that stands for functions or for templates of
+// functions.
+package bool isFunctionSymbol(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    if (!meaning.isSymbol)
+        return false;
+    const set = elaboration.symbolOf(meaning);
+    return elaboration
+        .scopeOf(set.module_)
+        .template_(set.template_)
+        .isFunction;
+}
+
+
 // Whether the template is a function with no parameters of a template.
 package bool isPlain(in Scope scope_, in TemplateIndex template_)
     @safe @nogc nothrow pure
 {
     return scope_.template_(template_).form == Template.Form.function_;
+}
+
+
+// Whether the rules are reading the declaration of `template_`, a function of
+// `set` that is no template: its default arguments can call such a function.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+package bool isInProgress(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Symbol set,
+    in TemplateIndex template_,
+) {
+    const alone = elaboration.ofSymbol(
+        Symbol(set.module_, template_, set.instance, /*isAlone*/ true),
+    );
+    uint hash;
+    const known = elaboration.findRequest(alone, elaboration.numHeld, hash);
+    if (known.isNone)
+        return false;
+    const instance = elaboration.instanceOf(known);
+    return !instance.isNone
+        && elaboration.instance(instance).result == Meaning.inProgress;
 }
 
 

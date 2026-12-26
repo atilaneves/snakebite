@@ -375,6 +375,7 @@ private Value bracedValue(Reading)(
         && !declares(*reading.elaboration, type, Identifiers.WellKnown.__ctor_);
     if (!isOfFields)
         reading.notImplemented(node, "`{ a: b }` for no struct of only fields");
+    checkArraysIn(reading, node, type);
     // dmd gives a value in the braces to a constructor of the field.
     foreach (index; demandFields(*reading.elaboration, type).indices) {
         const field = reading.elaboration.field(index).type;
@@ -400,6 +401,36 @@ private Value bracedValue(Reading)(
     );
     addUnowned(reading, literal, node);
     return literal;
+}
+
+
+// Stops when the value `{ a: b }` at `node`, of `type`, can have an array
+// literal with a copy of a value that has a postblit. dmd does not run the
+// postblit there: it gives the literal its type before it looks for copies
+// (`visitArray` in `initsem.d`).
+private void checkArraysIn(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.lifetimes: isCopied;
+    import snakebite.frontends.syntax.representation: NamedArgumentParts;
+
+    if (!isCopied(reading, type))
+        return;
+    const none = reading.firstChild(node);
+    foreach (argument; reading.source.childrenAfter(node, none)) {
+        const isNamed =
+            reading.node(argument).kind == Node.Kind.namedArgument;
+        const value = isNamed
+            ? reading.parts!NamedArgumentParts(argument).value
+            : argument;
+        if (reading.node(value).kind == Node.Kind.arrayLiteral)
+            reading.notImplemented(
+                value,
+                "an array literal in `{ a: b }` of values with a postblit",
+            );
+    }
 }
 
 

@@ -63,6 +63,8 @@ package Meaning calledMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.plainfunctions: isOneFunction;
 
+    if (elaboration.isInDefault)
+        checkOverloads(elaboration, scope_, node, symbol);
     // `auto`: a loop goes over it.
     auto called = elaboration.callArguments.items[firstCalled .. $];
     foreach (ref argument; called) {
@@ -249,11 +251,53 @@ private Meaning requested(Lookup)(
     if (known.isNone) {
         const request = elaboration.addRequest(hash, symbol, first);
         elaboration.checkStack(scope_, node);
-        return newMeaning(elaboration, symbol, request, arguments);
+        return newMeaning(
+            elaboration,
+            scope_,
+            node,
+            symbol,
+            request,
+            arguments,
+        );
     }
     const instance = elaboration.instanceOf(known);
     if (instance.isNone)
         scope_.notImplemented(node, "a constraint that asks for itself");
+    return knownResult(elaboration, scope_, node, instance);
+}
+
+
+// Stops when the rules are reading the declaration of one of the functions that
+// `symbol` means, and there is more than one. The default argument of a
+// function can ask for them. dmd refuses some of these programs
+// (`functionResolve` in `templatesem.d`).
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private void checkOverloads(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    import snakebite.frontends.rules.plainfunctions: isInProgress, isPlain;
+
+    const set = elaboration.symbolOf(symbol);
+    if (set.isAlone)
+        return;
+    const module_ = elaboration.scopeOf(set.module_);
+    foreach (each; elaboration.overloadsOf(set))
+        if (isPlain(module_, each) && isInProgress(elaboration, set, each))
+            scope_.notImplemented(node, orderOfAnalysis);
+}
+
+
+// What `instance`, which a request made before, stands for. `node` asks for it.
+private Meaning knownResult(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex instance,
+) {
     const result = elaboration.instance(instance).result;
     return result == Meaning.inProgress
         ? unfinished(elaboration, scope_, instance, node)
@@ -353,6 +397,8 @@ private Meaning templateAt(Lookup)(
 
 // The meaning of an instance that needs itself: it is known only when the
 // member with its name has one.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private Meaning unfinished(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -373,6 +419,8 @@ private Meaning unfinished(Lookup)(
 // `symbol`, with `arguments`.
 private Meaning newMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Meaning symbol,
     in RequestIndex request,
     in Arguments arguments,
@@ -404,7 +452,7 @@ private Meaning newMeaning(Lookup)(
     const same = sameInstance(elaboration, symbol, request, chosen, refs);
     elaboration.answer(request, same);
     if (same != chosen)
-        return elaboration.instance(same).result;
+        return knownResult(elaboration, scope_, node, same);
 
     const numOutside =
         elaboration.numInProgress.setUntilEnd(elaboration.numInProgress + 1);

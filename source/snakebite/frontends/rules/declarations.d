@@ -118,7 +118,7 @@ package Meaning aliasedMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.properties: isEnumMember;
+    import snakebite.frontends.rules.properties: isDeclaredMember;
 
     const meaning = meaningOf(elaboration, scope_, node);
     if (!meaning.isValue)
@@ -127,7 +127,8 @@ package Meaning aliasedMeaning(Lookup)(
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
-        || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
+        || (kind == Node.Kind.dot
+            && isDeclaredMember(elaboration, scope_, node));
     return isName ? meaning : Meaning.invalid;
 }
 
@@ -140,12 +141,14 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
+    import snakebite.frontends.rules.checking:
+        checkedType, convertedMeaningAt, stopAtFunction;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = oneMeaningOf(elaboration, inside, valueNode);
+        stopAtFunction(elaboration, scope_, value, valueNode);
         const hasOnlyType = !value.isValid
             && scope_.node(valueNode).isOperator
             && !checkedType(elaboration, inside, valueNode).isNull;

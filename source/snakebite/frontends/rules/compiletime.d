@@ -231,7 +231,10 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.checking: stopAtFunction;
+
     const meaning = oneMeaningOf(elaboration, scope_, node);
+    stopAtFunction(elaboration, scope_, meaning, node);
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;

@@ -7,6 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.overloads: HasReceiver;
+import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.properties: isOfType;
 import snakebite.frontends.rules.reading: Code;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
@@ -232,14 +233,6 @@ private bool isSharedRead(in Value value) @safe @nogc nothrow pure {
 }
 
 
-private bool isFunctionSymbol(Reading)(
-    ref Reading reading,
-    in Meaning meaning,
-) {
-    return meaning.isSymbol && templateOf(reading, meaning).isFunction;
-}
-
-
 // The first of the templates that `symbol` stands for.
 private ref templateOf(Reading)(ref Reading reading, in Meaning symbol) {
     const set = reading.elaboration.symbolOf(symbol);
@@ -313,7 +306,9 @@ private Meaning functionOf(Reading)(ref Reading reading, in NodeIndex node) {
     const name = reading.source.identifierAt(parts.name);
     const value = holderOf(reading, own, name, node);
     const member = memberIn(reading, value.type, name, node);
-    return isFunctionSymbol(reading, member) ? member : Meaning.unset;
+    return isFunctionSymbol(*reading.elaboration, member)
+        ? member
+        : Meaning.unset;
 }
 
 
@@ -337,7 +332,7 @@ private bool isRuntime(Reading)(
 ) {
     if (base.isValue || base.meaning.isFunction)
         return true;
-    if (isFunctionSymbol(reading, base.meaning))
+    if (isFunctionSymbol(*reading.elaboration, base.meaning))
         return true;
     const name = reading.source.identifierAt(parts.name);
     return base.meaning.isValue && !isOfType(name);
@@ -369,7 +364,8 @@ private Entity dereferenced(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private bool namesFunction(Reading)(ref Reading reading, in Meaning meaning) {
-    return meaning.isFunction || isFunctionSymbol(reading, meaning);
+    return meaning.isFunction
+        || isFunctionSymbol(*reading.elaboration, meaning);
 }
 
 

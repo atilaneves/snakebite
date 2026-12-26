@@ -81,22 +81,37 @@ package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
 }
 
 
-// Whether `a.b` at `node` is a member of an enum, and not a property.
-package bool isEnumMember(Lookup)(
+// Whether `a.b` at `node`, which has a value at compile time, is a member that
+// the source declares, and not a property.
+package bool isDeclaredMember(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.enums: memberOf;
+    static import snakebite.frontends.rules.aggregates;
+    static import snakebite.frontends.rules.enums;
     import snakebite.frontends.syntax.representation: DotParts;
 
     const parts = scope_.parts!DotParts(node);
     const base = meaningOf(elaboration, scope_, parts.base);
-    if (!base.isType || elaboration.kindOf(base.type) != TypeTable.Kind.enum_)
+    // dmd takes some of these, such as `s.field.member`.
+    if (base.isRuntime)
+        scope_.notImplemented(node, "an alias of a member of this value");
+    if (!base.isType && !base.isLocal)
         return false;
+    const own = base.isType ? base.type : elaboration.locals[base.local].type;
+    // `p.member` for a pointer `p` is `(*p).member`.
+    const isPointer = elaboration.kindOf(own) == TypeTable.Kind.pointer;
+    const type = isPointer ? elaboration.nextOf(own) : own;
     const name = scope_.identifierAt(parts.name);
-    return memberOf(elaboration, base.type, name) != Meaning.unset;
+    const kind = elaboration.kindOf(type);
+    if (kind.isAggregate)
+        return snakebite.frontends.rules.aggregates
+            .memberOf(elaboration, type, name, scope_, node) != Meaning.unset;
+    return kind == TypeTable.Kind.enum_
+        && snakebite.frontends.rules.enums
+            .memberOf(elaboration, type, name) != Meaning.unset;
 }
 
 

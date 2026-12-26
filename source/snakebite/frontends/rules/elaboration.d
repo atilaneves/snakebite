@@ -182,6 +182,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // only a test reads has to keep them, but not in a `typeof`.
     package FunctionAttributes promises;
     package bool isInTypeof;
+    // Whether the rules are reading a default argument of a function, or what
+    // one asks for.
+    package bool isInDefault;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.

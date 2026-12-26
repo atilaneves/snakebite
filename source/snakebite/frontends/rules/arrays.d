@@ -447,8 +447,8 @@ package Value valueFor(Reading)(
                 node,
                 "an array whose elements are copies of a new value",
             );
-        if (each.isShared)
-            finishCopy(reading, StoredValue(type, array.place, node));
+        // D copies the value to each element, also when it is `S.init`.
+        finishCopy(reading, StoredValue(type, array.place, node));
     }
     addUnowned(reading, array, node);
     return array;

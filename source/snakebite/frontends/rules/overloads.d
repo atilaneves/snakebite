@@ -77,8 +77,9 @@ package InstanceIndex choose(Lookup)(
     in Meaning symbol,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
     import snakebite.frontends.rules.plainfunctions:
-        checkNoTemplate, functionAsSpecial, isPlain;
+        checkNoTemplate, functionAsSpecial, isInProgress, isPlain;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
@@ -107,6 +108,15 @@ package InstanceIndex choose(Lookup)(
                 isProperty = record.attributes.isProperty;
             if (isProperty.get != record.attributes.isProperty)
                 return InstanceIndex.init;
+            // dmd refuses some of these (`functionResolve` in
+            // `templatesem.d`).
+            const canBeInProgress =
+                hasOthers && elaboration.numInProgress != 0;
+            if (canBeInProgress && isInProgress(elaboration, set, template_))
+                module_.notImplementedAt(
+                    module_.positionOf(record.calledWith),
+                    orderOfAnalysis,
+                );
         }
         const instance =
             newInstance(elaboration, symbol, set, module_, template_);

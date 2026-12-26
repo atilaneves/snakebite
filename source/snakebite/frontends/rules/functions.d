@@ -342,9 +342,11 @@ private Nullable!Value defaultValue(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
     if (parameter.isRef)
         scope_.notImplemented(parameter.default_, "a default of a `ref`");
+    const outer = elaboration.isInDefault.setUntilEnd(true);
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const type = elaboration.withoutInout(parameter.type, Qualifiers.none);
