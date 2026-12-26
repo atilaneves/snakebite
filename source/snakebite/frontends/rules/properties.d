@@ -71,7 +71,7 @@ package Meaning memberMeaning(Lookup)(
         }
         case module_:
             return memberOfModule(elaboration, scope_, node, base);
-        case function_, local, runtime, variable:
+        case function_, local, runtime, runtimeOfEnum, variable:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
@@ -127,8 +127,9 @@ package bool isOfNumber(in IdentifierNumber name) @safe @nogc nothrow pure {
 }
 
 
-// Whether `a.b` at `node` is a member of an enum, and not a property.
-package bool isEnumMember(Lookup)(
+// Whether `a.b` at `node`, which has a value at compile time, is a constant or
+// a member of an enum, and not a property.
+package bool isConstant(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -139,10 +140,17 @@ package bool isEnumMember(Lookup)(
 
     const parts = scope_.parts!DotParts(node);
     const base = meaningOf(elaboration, scope_, parts.base);
-    if (!base.isType || elaboration.kindOf(base.type) != TypeTable.Kind.enum_)
+    if (base.isModule)
+        return true;
+    if (!base.isType)
         return false;
     const name = scope_.identifierAt(parts.name);
-    return memberOf(elaboration, base.type, name) != Meaning.unset;
+    const kind = elaboration.kindOf(base.type);
+    if (kind == TypeTable.Kind.struct_ || kind == TypeTable.Kind.union_)
+        return !isOfType(name) && name != WellKnown.mangleof_
+            && name != WellKnown.stringof_;
+    return kind == TypeTable.Kind.enum_
+        && memberOf(elaboration, base.type, name) != Meaning.unset;
 }
 
 
@@ -341,6 +349,15 @@ private bool isOfEachType(in IdentifierNumber name)
         || name == WellKnown.alignof_ || name == WellKnown.offsetof_
         || name == WellKnown.mangleof_ || name == WellKnown.stringof_;
 }
+
+
+// The properties that no member of a struct, a union or an enum can have the
+// name of.
+package immutable IdentifierNumber[3] namesOfNoMember = [
+    WellKnown.sizeof_,
+    WellKnown.alignof_,
+    WellKnown.mangleof_,
+];
 
 
 // The value `type.init`.

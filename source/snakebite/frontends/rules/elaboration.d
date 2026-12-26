@@ -747,7 +747,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return onlyPublic ? &names._publiclyImported : &names._imported;
     }
 
-    package auto modulesNaming(in IdentifierNumber identifier) const {
+    package auto modulesNaming(in IdentifierNumber identifier) {
         return _lookup.modulesNaming(identifier);
     }
 
@@ -1017,6 +1017,9 @@ package struct Local {
     package size_t place;
     // Whether the frame has its address instead.
     package bool isRef;
+    // Whether it is the variable of a `foreach` over numbers, which dmd takes
+    // for one that it made.
+    package bool isTemporary;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;

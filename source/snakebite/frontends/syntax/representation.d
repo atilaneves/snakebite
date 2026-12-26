@@ -1806,16 +1806,9 @@ package(snakebite.frontends) struct Representation {
     }
 
     private void readLines() @safe nothrow pure {
-        import std.string: indexOf;
-        import std.utf: byCodeUnit;
+        import snakebite.frontends.syntax.lineends: eachLineStart;
 
-        const ptrdiff_t firstStart = 0;
-        // Not `auto`, which is `const` here: it goes to each line.
-        ptrdiff_t start = firstStart;
-        do {
-            _lineStarts.put(cast(uint) start);
-            start = 1 + text.byCodeUnit.indexOf('\n', start);
-        } while (start != firstStart);
+        text.eachLineStart!(start => _lineStarts.put(cast(uint) start));
     }
 
     // The source has `version = identifier;` or `debug = identifier;`.

@@ -129,7 +129,7 @@ package Meaning aliasedMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.properties: isEnumMember;
+    import snakebite.frontends.rules.properties: isConstant;
 
     const meaning = meaningOf(elaboration, scope_, node);
     if (!meaning.isValue)
@@ -138,7 +138,7 @@ package Meaning aliasedMeaning(Lookup)(
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name
         || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral
-        || (kind == Node.Kind.dot && isEnumMember(elaboration, scope_, node));
+        || (kind == Node.Kind.dot && isConstant(elaboration, scope_, node));
     return isName ? meaning : Meaning.invalid;
 }
 
@@ -400,7 +400,7 @@ private void checkOverloads(Lookup)(
 
 
 // The template that the node `node` declares.
-private TemplateIndex templateOf(in Scope scope_, in NodeIndex node)
+package TemplateIndex templateOf(in Scope scope_, in NodeIndex node)
     @safe @nogc nothrow pure
 {
     return scope_.node(scope_.parts!TemplateParts(node).record).template_;

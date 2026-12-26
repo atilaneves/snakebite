@@ -27,8 +27,12 @@ package void writeConstant(Lookup)(
         writeFloating(elaboration.realOf(value.constant), value.basic, bytes);
     else if (value.isText)
         writeText(elaboration, scope_, value.text, value.type, bytes);
-    else
-        writeInitial(elaboration, scope_, value.type, bytes);
+    else {
+        // The first member of an enum has the type of the enum, and here it is
+        // the initial value of the type below.
+        const type = elaboration.valuesOf(value.type);
+        writeInitial(elaboration, scope_, type, bytes);
+    }
 }
 
 
@@ -149,8 +153,8 @@ private TextIndex initialText(Lookup)(
 }
 
 
-// Writes the string constant of `type`, a slice or a static array, with the
-// text at `index` to `bytes`, which are zero.
+// Writes the string constant of `type`, a slice, a static array or an enum of
+// one, with the text at `index` to `bytes`, which are zero.
 private void writeText(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -163,11 +167,12 @@ private void writeText(Lookup)(
     import std.string: representation;
 
     const text = elaboration.textAt(index);
-    if (elaboration.kindOf(type) == TypeTable.Kind.staticArray) {
+    const values = elaboration.valuesOf(type);
+    if (elaboration.kindOf(values) == TypeTable.Kind.staticArray) {
         bytes[0 .. text.length] = text.representation;
         return;
     }
-    const size = factsOf(elaboration, scope_, elaboration.nextOf(type)).size;
+    const size = factsOf(elaboration, scope_, elaboration.nextOf(values)).size;
     writeWord(text.length / size, wordAt(bytes, arrayLengthOffset));
     const address = elaboration.addressOfText(index);
     writeWord(address.word, wordAt(bytes, arrayPointerOffset));

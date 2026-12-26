@@ -426,7 +426,8 @@ private bool isValidNow(Lookup)(
     }
     final switch (kind) with (Node.Kind) {
         case template_:
-            return hasValidParameters(elaboration, scope_, declaration.node);
+            return hasValidParameters(elaboration, scope_, declaration.node)
+                && hasValidSignature(elaboration, scope_, meaning, declaration);
         case enumType:
             return hasValidMembers(elaboration, meaning.type);
         case aggregate:
@@ -452,6 +453,29 @@ private bool isValidNow(Lookup)(
                 staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
+}
+
+
+// Whether the types of the function that `declaration` declares are valid. dmd
+// reads them at the declaration, and the body of a function after all of the
+// declarations. A template has no types before a use of it.
+private bool hasValidSignature(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in imported!"snakebite.frontends.rules.meanings".Meaning symbol,
+    in Declaration declaration,
+) {
+    import snakebite.frontends.rules.declarations: templateOf;
+    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.syntax.representation: Template;
+
+    const template_ = templateOf(scope_, declaration.node);
+    const record = scope_.template_(template_);
+    if (record.form != Template.Form.function_ || !symbol.isSymbol)
+        return true;
+    const node = record.calledWith;
+    const set = elaboration.symbolOf(symbol);
+    return plainFunction(elaboration, scope_, node, set, template_).isValid;
 }
 
 

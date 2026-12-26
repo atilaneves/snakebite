@@ -5,6 +5,8 @@ private:
 
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.lineends:
+    hasScriptLine, isAfterUnicodeEnd, lineEndLength;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.representation: BasicType;
 import snakebite.frontends.syntax.source: Source;
@@ -37,8 +39,10 @@ package struct Lexer {
 
     // `#!` at the start of a file names the program that runs it.
     private void skipScriptLine() @safe @nogc nothrow pure {
-        if (_text[0] == '#' && at(1) == '!')
-            skipLine;
+        if (!_text.hasScriptLine)
+            return;
+        while (_text[_position] != '\n' && !isAtEnd)
+            ++_position;
     }
 
     // The byte after the last token, or after the last block that was skipped.
@@ -71,6 +75,10 @@ package struct Lexer {
                     continue;
                 case letter:
                     return word;
+                case foreign:
+                    if (!skipUnicodeLineEnd)
+                        return word;
+                    continue;
                 case digit:
                     return number;
                 case end:
@@ -84,6 +92,7 @@ package struct Lexer {
                         return malformedToken(_position);
                     continue;
                 case brace:
+                case star:
                 case other:
                     return symbol;
             }
@@ -109,6 +118,8 @@ package struct Lexer {
                 case space:
                 case letter:
                 case digit:
+                case foreign:
+                case star:
                 case other:
                     continue;
                 case end:
@@ -129,6 +140,13 @@ package struct Lexer {
                     continue;
             }
         }
+    }
+
+    // Moves after the U+2028 or the U+2029 at the position, if there is one.
+    private bool skipUnicodeLineEnd() @safe @nogc nothrow pure {
+        const length = lineEndLength(_text, _position);
+        _position += length;
+        return length != 0;
     }
 
     // Moves from the byte after a token that opens a group to the byte after
@@ -172,8 +190,9 @@ package struct Lexer {
             const c = _text[_position++];
             isAscii = isAscii && isASCII(c);
             hash.put(c);
-        } while (classes[_text[_position]] == Class.letter
-            || classes[_text[_position]] == Class.digit);
+        } while (_text[_position].isOfWord);
+        if (!isAscii)
+            return foreignWord(start);
 
         const spelling = _text[start .. _position];
         // The prefixes of a string literal: raw, hexadecimal, delimited or of
@@ -188,21 +207,48 @@ package struct Lexer {
             return malformedToken(start);
         }
         if (spelling == "q" && next == '{') {
-            if (!skipBlock(_position + 1))
-                return malformedToken(start);
-            return stringToken(start);
+            ++_position;
+            return skipTokens ? stringToken(start) : malformedToken(start);
         }
         // `__EOF__` ends the text.
         if (spelling == "__EOF__")
             return Token(Token.Kind.end, start, start);
-        if (!isAscii)
-            return Token(Token.Kind.foreignIdentifier, start, _position);
         return Token(
             Token.Kind.identifier,
             start,
             _position,
             _identifiers.numberOf(spelling, hash),
         );
+    }
+
+    // As `word`, for the word from `start` up to the position that has a
+    // character that is not ASCII. dmd takes U+2028 and U+2029 in a word as
+    // characters that a word cannot have, and not as the end of a line.
+    private Token foreignWord(in uint start) const
+        @safe @nogc nothrow pure
+    {
+        foreach (position; start .. _position)
+            if (lineEndLength(_text, position) != 0)
+                return malformedToken(start);
+        return Token(Token.Kind.foreignIdentifier, start, _position);
+    }
+
+    // Moves to the byte after the `}` of a `q{` whose `{` is before the
+    // position. False if the text has no such `}` or has something else than
+    // tokens before it.
+    private bool skipTokens() @safe nothrow pure {
+        // `auto`: each brace changes it.
+        auto depth = size_t(1);
+        while (depth != 0) {
+            const kind = next.kind;
+            if (kind == Token.Kind.end || kind == Token.Kind.malformed)
+                return false;
+            if (kind == Token.Kind.braceOpen)
+                ++depth;
+            else if (kind == Token.Kind.braceClose)
+                --depth;
+        }
+        return true;
     }
 
     private enum interpolatedString = "an interpolated string";
@@ -292,9 +338,8 @@ package struct Lexer {
         while (_text[_position] != quote) {
             if (hasEscapes && _text[_position] == '\\')
                 ++_position;
-            if (isAtEnd)
+            if (isAtEnd || !skipCharacter)
                 return false;
-            ++_position;
         }
         ++_position;
         return true;
@@ -315,8 +360,9 @@ package struct Lexer {
             return Source.end;
         if (position == 1)
             return _text[0];
-        const twoBefore = classes[_text[position - 2]];
-        return twoBefore == Class.letter || twoBefore == Class.digit
+        const isInWord = _text[position - 2].isOfWord
+            && !isAfterUnicodeEnd(_text, position - 1);
+        return isInWord
             ? Source.end
             : _text[position - 1];
     }
@@ -325,20 +371,27 @@ package struct Lexer {
     private bool skipDelimited() @safe @nogc nothrow pure {
         const open = _text[_position];
         const start = _position;
+        if (classes[open] == Class.foreign) {
+            _missing = "a delimiter that is not ASCII";
+            return false;
+        }
         if (classes[open] == Class.letter) {
             // The delimiter is an identifier, and ends the text at the start
             // of a line.
-            while (classes[_text[_position]] == Class.letter
-                    || classes[_text[_position]] == Class.digit)
+            while (_text[_position].isOfWord) {
+                if (lineEndLength(_text, _position) != 0)
+                    return false;
                 ++_position;
+            }
             const delimiter = _text[start .. _position];
             while (true) {
-                while (_text[_position] != '\n') {
-                    if (isAtEnd)
+                // `auto`: it goes to the end of the line.
+                auto length = lineEndLength(_text, _position);
+                for (; length == 0; length = lineEndLength(_text, _position)) {
+                    if (isAtEnd || !skipCharacter)
                         return false;
-                    ++_position;
                 }
-                ++_position;
+                _position += length;
                 const end = _position + delimiter.length;
                 if (end < _text.length && _text[end] == '"'
                         && _text[_position .. end] == delimiter) {
@@ -352,9 +405,8 @@ package struct Lexer {
         size_t depth;
         while (true) {
             const c = _text[_position];
-            if (isAtEnd)
+            if (isAtEnd || !skipCharacter)
                 return false;
-            ++_position;
             if (c == close && close != open) {
                 if (--depth == 0)
                     break;
@@ -378,18 +430,44 @@ package struct Lexer {
         }
     }
 
-    private void skipLine() @safe @nogc nothrow pure {
-        while (_text[_position] != '\n' && !isAtEnd)
+    // Moves to the end of the line. False if a character on the way is one that
+    // D does not permit.
+    private bool skipLine() @safe @nogc nothrow pure {
+        while (true) {
+            const c = _text[_position];
+            if (c == '\n' || c == '\r' || classes[c] == Class.end)
+                return true;
+            const isEnd = classes[c] == Class.foreign
+                && lineEndLength(_text, _position) != 0;
+            if (isEnd)
+                return true;
+            if (!skipCharacter)
+                return false;
+        }
+    }
+
+    // Moves after the character at the position. False if D does not permit it
+    // in a comment or a literal.
+    private bool skipCharacter() @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.textliterals: takeSourceCharacter;
+
+        if (classes[_text[_position]] != Class.foreign) {
             ++_position;
+            return true;
+        }
+        // `auto`: it loses the character.
+        auto rest = _text[_position .. $];
+        const isValid = !takeSourceCharacter(rest).isNull;
+        _position = cast(uint) (_text.length - rest.length);
+        return isValid;
     }
 
     // Moves after the comment at the position, or after a `/` that starts
-    // none. False if the comment has no end.
+    // none. False if the comment has no end or is not one of D.
     private bool skipComment() @safe @nogc nothrow pure {
         const kind = at(1);
         if (kind == '/') {
-            skipLine;
-            return true;
+            return skipLine;
         }
         if (kind != '*' && kind != '+') {
             ++_position;
@@ -402,7 +480,16 @@ package struct Lexer {
         _position += markLength;
         // `auto`: each start and each end of a block or comment changes it.
         auto depth = size_t(1);
-        while (!isAtEnd) {
+        while (true) {
+            // Most of the bytes mean nothing here, so they have a loop of their
+            // own.
+            // `auto`: it goes over the bytes.
+            auto position = _position;
+            while (!_text[position].countsInComment)
+                ++position;
+            _position = position;
+            if (isAtEnd)
+                return false;
             if (_text[_position] == kind && at(1) == '/') {
                 _position += markLength;
                 if (--depth == 0)
@@ -410,10 +497,9 @@ package struct Lexer {
             } else if (kind == '+' && _text[_position] == '/' && at(1) == '+') {
                 _position += markLength;
                 ++depth;
-            } else
-                ++_position;
+            } else if (!skipCharacter)
+                return false;
         }
-        return false;
     }
 
     private Token number() @safe @nogc nothrow pure {
@@ -677,24 +763,30 @@ package struct Lexer {
 
 
 // What a character is for the lexer. `next` and `skipBlock` read the table one
-// time for each character. The order matters: see `lastPlain`.
+// time for each character. The order counts: see `lastPlain` and
+// `countsInComment`.
 private enum Class : ubyte {
     // A character that starts no token but itself, or is of no token.
     other,
     space,
-    // A letter, `_`, or a byte of a character that is not ASCII.
+    // A letter or `_`.
     letter,
     digit,
-    quote,
-    slash,
-    brace,
+    // A byte of a character that is not ASCII. Such a character can be in a
+    // word, and two of them end a line.
+    foreign,
+    // `*` or `+`, which with a `/` start a comment and end one.
+    star,
     end,
+    slash,
+    quote,
+    brace,
 }
 
 
 // The last class of a character that does not matter in a block that nothing
 // reads.
-private enum lastPlain = Class.digit;
+private enum lastPlain = Class.star;
 
 
 private immutable Class[256] classes = () {
@@ -707,6 +799,7 @@ private immutable Class[256] classes = () {
             case ' ', '\t', '\v', '\f', '\r', '\n': class_ = space; break;
             case '"', '\'', '`': class_ = quote; break;
             case '/': class_ = slash; break;
+            case '*', '+': class_ = star; break;
             case '{', '}': class_ = brace; break;
             // The two characters that end the text of a D file.
             case '\0', '\x1A': class_ = end; break;
@@ -714,12 +807,28 @@ private immutable Class[256] classes = () {
             default:
                 if (isDigit(c))
                     class_ = digit;
-                else if (isAlpha(c) || !isASCII(c))
+                else if (isAlpha(c))
                     class_ = letter;
+                else if (!isASCII(c))
+                    class_ = foreign;
         }
     }
     return result;
 }();
+
+
+// Whether `c` can end a comment, start one, or be wrong in one.
+private bool countsInComment(in char c) @safe @nogc nothrow pure {
+    const class_ = classes[c];
+    return class_ >= Class.foreign && class_ <= Class.slash;
+}
+
+
+private bool isOfWord(in char c) @safe @nogc nothrow pure {
+    const class_ = classes[c];
+    return class_ == Class.letter || class_ == Class.digit
+        || class_ == Class.foreign;
+}
 
 
 // The base of an integer literal.

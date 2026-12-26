@@ -186,11 +186,14 @@ package bool hasValidMembers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
 ) {
+    import snakebite.frontends.rules.properties: namesOfNoMember;
     import snakebite.frontends.syntax.numbertable: NumberTable;
+    import std.algorithm.searching: canFind;
 
     NumberTable!(IdentifierNumber, NodeIndex) memberOfName;
     foreach (ref member; elaboration.enumMembersOf(enum_)) {
-        if (!memberOfName.find(member.name).isNone)
+        if (!memberOfName.find(member.name).isNone
+                || namesOfNoMember[].canFind(member.name))
             return false;
         memberOfName.add(member.name, member.node);
     }

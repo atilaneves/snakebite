@@ -103,7 +103,6 @@ package(snakebite.frontends) struct Modules {
             if (root._parser.parseModule == Validity.invalid
                     || !nameRoot(index, file.path))
                 return Validity.invalid;
-            _naming.add(index, *root._syntax);
         }
         return hasNameOfPackage ? Validity.invalid : Validity.valid;
     }
@@ -269,7 +268,11 @@ package(snakebite.frontends) struct Modules {
 
     package(snakebite.frontends) auto modulesNaming(
         in IdentifierNumber identifier,
-    ) const @safe @nogc nothrow pure {
+    ) @safe nothrow pure {
+        while (_naming._numModules != _modules.length) {
+            const module_ = ModuleIndex(_naming._numModules);
+            _naming.add(module_, *syntaxOf(module_));
+        }
         return _naming.of(identifier);
     }
 
@@ -361,7 +364,6 @@ package(snakebite.frontends) struct Modules {
                 /*position*/ 0,
                 "an imported file whose module has another name",
             );
-        _naming.add(index, *syntax);
         _modules[index]._path = path;
         placeOf(path)._module = index;
         _modules[index]._parser.isImported = true;
@@ -543,7 +545,8 @@ package(snakebite.frontends) struct Modules {
 
 
 // For each identifier, the modules whose text gives it a meaning at the level
-// of the module: see `Representation.names`.
+// of the module: see `Representation.names`. Only a lookup in many modules needs
+// it, so the first such lookup adds the modules.
 private struct NamingModules {
     @safe nothrow pure:
 
@@ -560,11 +563,14 @@ private struct NamingModules {
 
     private Column!(Item, Index) _items;
     private Column!(Index, IdentifierNumber) _first;
+    // The first modules of the compile are here, and this is how many.
+    private uint _numModules;
 
     private void add(
         in ModuleIndex module_,
         ref const Representation syntax,
     ) {
+        ++_numModules;
         foreach (index; syntax.declarationIndices) {
             const declaration = syntax.declaration(index);
             if (!declaration.isLocal)

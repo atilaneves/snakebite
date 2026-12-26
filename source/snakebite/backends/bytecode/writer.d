@@ -1319,11 +1319,20 @@ package(snakebite) struct CodeWriter {
 
     // Writes the code of `part` again: the program runs it a second time and
     // gets its results in the same places. The part is complete, as for
-    // `exchange`, and has no call.
+    // `exchange`.
     package(snakebite) void repeat(in Part part) {
         const start = position;
-        foreach (i; part.first._numInstructions .. part.end._numInstructions)
-            code.instructions ~= code.instructions[i];
+        foreach (i; part.first._numInstructions .. part.end._numInstructions) {
+            // Not `auto`, which is a reference to an item that can move.
+            Instruction copied = code.instructions[i];
+            if (factsOf(copied.handler).source == Facts.Word.callSite) {
+                // Each call has a site of its own.
+                code.callSites ~= code.callSites[copied.source];
+                copied.source = code.callSites.length - 1;
+                _callsEnd = numInstructions + 1;
+            }
+            code.instructions ~= copied;
+        }
         foreach (i; part.first._numRelocs .. part.end._numRelocs)
             if (code.relocs[i].place.section == Place.Section.instruction)
                 code.relocs ~= code.relocs[i];
