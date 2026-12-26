@@ -7,10 +7,9 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
-import snakebite.frontends.rules.expressions:
-    converted, expression;
-import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.elaboration: Local, Scope;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
@@ -540,6 +539,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
+    const start = reading.position;
     const parts = reading.parts!VariableParts(node);
     // D takes the type of the value when the text has no type.
     const qualifiers = qualifiersOfInferred(reading, parts.type);
@@ -560,7 +560,8 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
-        if (reading.elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+        if (!type.isBasic && reading.elaboration.kindOf(type)
+                == TypeTable.Kind.staticArray)
             stopIfShared(reading, value, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
@@ -608,6 +609,7 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         );
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
+    declared.declaration = CodeWriter.Part(start, reading.position);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
     if (value.isInteger && (type.qualifiers & fixed)
             && item.kind != Node.Kind.uninitialized) {
@@ -1049,8 +1051,9 @@ private void stopIfReturnShared(Reading)(
 
     const isOwn = value.isVariable
         && reading.node(node).kind == Node.Kind.slot;
-    const isArray =
-        reading.elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
+    const isArray = !value.type.isBasic
+        && reading.elaboration.kindOf(value.type)
+            == TypeTable.Kind.staticArray;
     if (isArray && !isOwn)
         stopIfShared(reading, value, node);
 }
@@ -1066,7 +1069,6 @@ private Value asReturned(Reading)(
 ) {
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
-    import snakebite.frontends.syntax.representation: isOfFunctions;
 
     const isKept = value.type.isNumber && returned.isNumber
         && conversionOf(*reading.elaboration, value.type, returned)
@@ -1091,17 +1093,27 @@ private void returnValue(Reading)(
         return;
     const type = value.type;
     if (!reading.returnsPlace) {
-        const isSlice = reading.elaboration.kindOf(type)
-            == TypeTable.Kind.dynamicArray;
-        if (value.points == Owner.function_ && isSlice) {
-            reading.invalid;
-            return;
+        final switch (value.points) with (Owner) {
+            case function_:
+                reading.invalid;
+                return;
+            case unknown:
+                reading.notImplemented(
+                    node,
+                    "a function that returns the address of what a call gives",
+                );
+            case caller:
+                if (reading.isWrittenSafe) {
+                    reading.invalid;
+                    return;
+                }
+                // D infers that the parameter is a `return` one, so the
+                // function can still be `@safe`.
+                reading.findings.givesArgument = true;
+                break;
+            case other:
+                break;
         }
-        if (value.points != Owner.other)
-            reading.notImplemented(
-                node,
-                "a function that returns a slice of its parameter",
-            );
         reading.returnValue(value);
         return;
     }
@@ -1121,5 +1133,7 @@ private void returnValue(Reading)(
         reading.findings.isSafe = false;
     if (type != reading.findings.returnType.get)
         reading.notImplemented(node, "a `ref` to a value of another type");
-    reading.returnLast(reading.addressOf(value.place), TypeFacts.pointer.size);
+    const address = reading.addressOf(value.place);
+    reading.noteReturned(value);
+    reading.returnLast(address, TypeFacts.pointer.size);
 }

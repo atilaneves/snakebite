@@ -9,12 +9,20 @@ module snakebite.backends.bytecode.guarded;
 private:
 
 
+import snakebite.backends.bytecode.positions;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
-import snakebite.language.operators.integral: CompoundRule;
+import snakebite.language.operators.integral:
+    CompoundRule, numBitsPerByte;
 import snakebite.native.value: loadSigned, loadUnsigned, storeIntegral;
 import snakebite.stack.frames: FrameStack;
+import std.algorithm.comparison: max;
+import std.algorithm.iteration: filter;
+import std.algorithm.searching: find;
+import std.array: array;
+import std.traits: EnumMembers;
+import std.typecons: Nullable;
 
 
 // What a run while the program compiles has to know of an instruction that the
@@ -24,6 +32,10 @@ package(snakebite) struct Guard {
         // This frontend does not know if D permits the operation. `construct`
         // is what the host calls it, and `node` is where it is.
         stop,
+        // As `stop`, but only when the slice at `target` is empty.
+        stopIfEmpty,
+        // dmd refuses the operation while it compiles.
+        refused,
         // As `stop`, but only when the function takes an address in the
         // variable at `target`, which has `numBytes` bytes.
         stopIfAddressed,
@@ -36,9 +48,30 @@ package(snakebite) struct Guard {
         // The instruction is the first one of a part that native code runs and
         // that dmd does not run while it compiles.
         skipped,
+        // The instruction is the first one of an `is`, which dmd answers by
+        // the contents of slices while it compiles.
+        identical,
+        // The instruction is the first one of a copy between the elements of
+        // two slices, which can have common memory while the program compiles.
+        moved,
+        // As above, but only when the slice at `target` is empty.
+        skippedIfEmpty,
+        // The instruction is the last one of a part that native code runs after
+        // the `numBefore` instructions in front of the part. dmd runs the part
+        // first while it compiles.
+        first,
+        // The declaration of the variable at `target`, which the program takes
+        // by its name, starts here.
+        declared,
+        // As above, and it has its value here.
+        initialised,
+        // The function returns the `ref` parameter that has its argument at
+        // `target`, by `ref`.
+        reference,
     }
 
-    // The right operand of a compound assignment.
+    // The right operand of a compound assignment or of an `is`, or the source
+    // of a copy.
     package(snakebite) struct Operand {
         // Whether `bits` is the value itself and not its storage operand.
         package(snakebite) bool isConstant;
@@ -52,11 +85,16 @@ package(snakebite) struct Guard {
     package uint node;
     // The number of instructions of the assignment or of the part.
     package uint numInstructions;
+    package uint numBefore;
     package uint numBytes;
-    // The storage operand of what the assignment changes, or that of the
-    // variable.
+    // What the host knows the type of the operands of an `is` by.
+    package uint type;
+    // The storage operand of what the assignment or the copy changes, that of
+    // the left operand of the `is`, or that of the variable.
     package size_t target;
     package Operand value;
+    // What a run knows the variable at `target` by.
+    package uint variable;
 }
 
 
@@ -84,6 +122,15 @@ package(snakebite) struct GuardedHost {
         scope PointerVisitor visit,
     ) eachPointer;
 
+    // Whether `is` of the values at `left` and `right`, in the function `key`,
+    // is true while the program compiles. They have the type `Guard.type`.
+    package(snakebite) bool delegate(
+        in uint key,
+        in uint type,
+        const(ubyte)* left,
+        const(ubyte)* right,
+    ) areIdentical;
+
     package(snakebite) alias PointerVisitor =
         void delegate(const(void)* pointer, in bool isElement);
 
@@ -91,9 +138,59 @@ package(snakebite) struct GuardedHost {
     private Run* _run;
     // The running activations of each run, the outermost run first.
     private Stack!(Activation*) _active;
-    // The activations of each run whose storage stays until the run ends, in
-    // the order of their addresses. They can have ended.
-    private Stack!(Activation*) _kept;
+    private Positions _positions;
+
+    // The positions, when the call of `frame` runs and each later one has ended.
+    private ref Positions positionsIn(const(ubyte)* frame) return {
+        _positions.endAfter(frame);
+        return _positions;
+    }
+
+    // Makes `run` the innermost run, and returns the one that was.
+    private Run* exchangeRun(Run* run) {
+        // `auto`: it becomes the innermost run again.
+        auto outer = _run;
+        _run = run;
+        return outer;
+    }
+
+    private ref Run run() return {
+        return *_run;
+    }
+
+    // D refuses the innermost run.
+    private void refuse() {
+        _run.refuse;
+    }
+
+    // As `Run.unusedAfter`, for the innermost run.
+    private const(ubyte)* unusedAfter(const(ubyte)* address) const {
+        return _run.unusedAfter(address);
+    }
+
+    // The running activations after the first `numBefore` ones.
+    private Activation*[] activationsFrom(in size_t numBefore) return {
+        return _active.items[numBefore .. $];
+    }
+
+    private void enter(Activation* activation) {
+        _active.put(activation);
+    }
+
+    // The activations after the first `numBefore` ones have ended.
+    private void endActivationsFrom(in size_t numBefore) {
+        _active.truncate(numBefore);
+    }
+
+    // The number of a variable of `function_` that the program takes by its
+    // name.
+    private uint numberFor(
+        const(GuardedFunction)* function_,
+        in bool isReference,
+        in size_t offset,
+    ) {
+        return _positions.add(function_, isReference, offset);
+    }
 }
 
 
@@ -136,7 +233,6 @@ package(snakebite) struct Run {
     // No storage that has to stay is at this address or after it.
     private ubyte* _fresh;
     private size_t _firstActive;
-    private size_t _firstKept;
     private bool _isRefused;
 
     package(snakebite) this(GuardedHost* host, ref Runner runner) {
@@ -146,12 +242,11 @@ package(snakebite) struct Run {
         _start = _frames.top;
         _fresh = _start;
         _firstActive = host._active.items.length;
-        _firstKept = host._kept.items.length;
     }
 
     ~this() {
-        _host._active.truncate(_firstActive);
-        _host._kept.truncate(_firstKept);
+        _host.endActivationsFrom(_firstActive);
+        _host.positionsIn(_start);
         _frames.releaseTo(_start);
     }
 
@@ -162,9 +257,8 @@ package(snakebite) struct Run {
         scope void[] result,
     ) {
         // `auto`: it becomes the innermost run again.
-        auto outer = _host._run;
-        _host._run = &this;
-        scope(exit) _host._run = outer;
+        auto outer = _host.exchangeRun(&this);
+        scope(exit) _host.exchangeRun(outer);
         _runner.call(function_.compiled, result.ptr, /*args*/ null);
         _frames.raiseTo(_fresh);
         return !_isRefused;
@@ -195,11 +289,35 @@ package(snakebite) struct Run {
     }
 
     private Activation*[] active() return {
-        return _host._active.items[_firstActive .. $];
+        return _host.activationsFrom(_firstActive);
     }
 
-    private Activation*[] kept() return {
-        return _host._kept.items[_firstKept .. $];
+    private size_t numActive() {
+        return active.length;
+    }
+
+    private void enter(Activation* activation) {
+        _host.enter(activation);
+    }
+
+    // Whether no storage that has to stay is at `address` or after it.
+    private bool isUnusedFrom(const(ubyte)* address) const {
+        return address >= _fresh;
+    }
+
+    // The first address from `address` on where no storage is that has to stay.
+    private const(ubyte)* unusedAfter(const(ubyte)* address) const {
+        const fresh = cast(const(ubyte)*) _fresh;
+        return max(fresh, address);
+    }
+
+    // The storage up to `end` has to stay.
+    private void keepTo(const(ubyte)* end) {
+        _fresh = cast(ubyte*) alignedUp(end, FrameStack.topAlignment);
+    }
+
+    private void refuse() {
+        _isRefused = true;
     }
 
     // Makes `current` the last one of the running activations. The ones after
@@ -209,38 +327,56 @@ package(snakebite) struct Run {
         auto running = active;
         while (running.length != 0 && running[$ - 1] !is current)
             running = running[0 .. $ - 1];
-        _host._active.truncate(_firstActive + running.length);
+        _host.endActivationsFrom(_firstActive + running.length);
         // The first activation is not made by a call of the guest.
         if (running.length == 0)
-            _host._active.put(current);
+            _host.enter(current);
     }
 }
 
 
-// The part of a frame that a variable has whose address an instruction takes by
-// the name of the variable.
-private struct NamedRange {
-    private size_t start;
-    private NamedStorage storage;
-
-    private bool contains(in size_t offset) const @safe @nogc nothrow pure {
-        // An offset before the start wraps around.
-        return offset - start < storage.numBytes;
-    }
+// A variable of a function that the program takes by its name.
+private struct NamedVariable {
+    // Where the frame has it.
+    private size_t offset;
+    // What the table of positions knows it by.
+    private uint number;
 }
+
+
+// A parameter that a call has to look at.
+private struct CheckedParameter {
+    private size_t offset;
+    private bool isReference;
+    // The number of the variable, when the program takes it by its name.
+    private Nullable!uint number;
+}
+
+
+private enum numFields = Field.max + 1;
 
 
 // The checks of one instruction.
 private struct Check {
     // The handler that the instruction has without its checks.
     private Instruction.Handler handler;
-    // The place in the guards of the function after the one that the
-    // instruction has, or 0.
-    private uint guardEnd;
+    // The place in the guards of the function of the first one that the
+    // instruction has.
+    private uint guardStart;
+    private ubyte numGuards;
     // The operands that are at an address that the program computed, as a bit
     // mask of `1 << Field`.
     private ubyte places;
+    // The operands that are at an address with no mark that says so, because
+    // the handler has them nowhere else, as such a mask.
+    private ubyte cleared;
     private Hazard hazard;
+    // The number of the variable whose name the instruction takes.
+    private uint variable;
+    // For each of the operands in `places`, the frame slot that has the
+    // address. The instruction reads the slot of the function for the address
+    // that the check found.
+    private uint[numFields] slots;
     // Whether the right operand is a value and not the place of one.
     private bool isRightConstant;
     // Whether the instruction returns a value of the frame. If not, the value
@@ -262,7 +398,11 @@ package(snakebite) struct GuardedFunction {
     // The guarded copy that each call site calls, or null before its first
     // call.
     private GuardedFunction*[] _callees;
-    private NamedRange[] _named;
+    private NamedVariable[] _named;
+    private CheckedParameter[] _parameters;
+    // The first of the frame slots, one for each field of an instruction, for
+    // the addresses that the checks find.
+    private size_t _addressSlots;
     private GuardedHost* _host;
     // What the host knows the function by.
     private uint _key;
@@ -279,6 +419,8 @@ package(snakebite) struct GuardedFunction {
         package(snakebite) uint key;
         // Whether its result can hold a pointer.
         package(snakebite) bool givesPointers;
+        // Which of its parameters are `ref`, in their order.
+        package(snakebite) const(bool)[] areReferences;
     }
 
     // Makes `own` the function with the checks that its instructions and
@@ -291,7 +433,24 @@ package(snakebite) struct GuardedFunction {
         // The JIT makes code from the instructions, with no checks.
         _function.keepInterpreted;
         _callees = new GuardedFunction*[_function.callSites.length];
+        addAddressSlots;
+        foreach (i, isReference; facts.areReferences)
+            _parameters ~= CheckedParameter(
+                _function.parameterOffsets[i],
+                isReference,
+            );
+        orderAsSource;
         addChecks(facts.givesPointers);
+        _parameters = _parameters
+            .filter!(each => each.isReference || !each.number.isNull)
+            .array;
+    }
+
+    private void addAddressSlots() {
+        _addressSlots = (_function.frameSize + size_t.sizeof - 1)
+            / size_t.sizeof * size_t.sizeof;
+        _function.frameSize = _addressSlots + numFields * size_t.sizeof;
+        _function.fixWindowFacts;
     }
 
     // The copy of `compiled`, which the program can use too. The parameters are
@@ -312,11 +471,83 @@ package(snakebite) struct GuardedFunction {
         return new GuardedFunction(own, facts, host);
     }
 
+    // Gives the parts of each expression the order that dmd has while it
+    // compiles.
+    private void orderAsSource() {
+        import std.algorithm.searching: any;
+
+        // Most functions have the right order.
+        if (!_guards.any!(guard => guard.kind == Guard.Kind.first))
+            return;
+        // The program uses the ones of the function too.
+        _function.targetWords = _function.targetWords.dup;
+        // `auto`: they move with their instructions.
+        auto guards = _guards.dup;
+        // An expression in another one has its guard before the guard of that
+        // one, and all its code moves with a part of that one.
+        foreach (i; 0 .. guards.length)
+            if (guards[i].kind == Guard.Kind.first)
+                putFirst(guards[i], guards[0 .. i]);
+        _guards = guards;
+    }
+
+    // Exchanges the part that `moved` is for with the code in front of it. The
+    // guards `before` are of the code up to there.
+    private void putFirst(in Guard moved, scope Guard[] before) {
+        import std.algorithm.mutation: bringToFront;
+        import std.algorithm.searching: countUntil;
+
+        const end = moved.instruction + 1;
+        const middle = end - moved.numInstructions;
+        const start = middle - moved.numBefore;
+        // Where the instruction at `index` goes.
+        uint placeOf(in uint index) {
+            return index < middle
+                ? index + moved.numInstructions
+                : index - moved.numBefore;
+        }
+        const instructions = _function.instructions.ptr;
+        foreach (ref record; _function.targetWords) {
+            if (record.instruction < start || record.instruction >= end)
+                continue;
+            // `auto`: it gets the target.
+            auto target = targetWordAt(_function.instructions, record);
+            const index = cast(uint)
+                (cast(const(Instruction)*) *target - instructions);
+            // A jump to the end of its part stays in that part.
+            const isLater = record.instruction < middle;
+            const newIndex = isLater
+                ? index + moved.numInstructions
+                : index - moved.numBefore;
+            *target = cast(size_t) (instructions + newIndex);
+            record.instruction = placeOf(record.instruction);
+        }
+        bringToFront(
+            _function.instructions[start .. middle],
+            _function.instructions[middle .. end],
+        );
+
+        const numOutside = before.countUntil!(
+            guard => guard.instruction >= start
+        );
+        if (numOutside < 0)
+            return;
+        // `auto`: they change places.
+        auto inside = before[numOutside .. $];
+        const numLater =
+            inside.countUntil!(guard => guard.instruction >= middle);
+        foreach (ref guard; inside)
+            guard.instruction = placeOf(guard.instruction);
+        if (numLater > 0)
+            bringToFront(inside[0 .. numLater], inside[numLater .. $]);
+    }
+
     private void addChecks(in bool givesPointers) {
         const forms = handlerForms;
         _checks = new Check[_function.instructions.length];
         // `auto`: the loop takes the guards of each instruction from it.
         auto guards = _guards;
+        Guard[] active;
         foreach (index, ref instruction; _function.instructions) {
             const form = forms.find(instruction.handler);
             if (form is null || form.isAmbiguous)
@@ -324,39 +555,59 @@ package(snakebite) struct GuardedFunction {
             Check check = {
                 handler: cast(Instruction.Handler) form.plain,
                 places: placesOf(instruction, *form),
+                cleared: form.cleared,
                 hazard: form.hazard,
                 isRightConstant: !(form.storage & 1 << Field.right),
                 isResultInFrame: form.general is &opReturn,
             };
-            if (form.hazard == Hazard.address)
+            if (form.hazard == Hazard.address) {
                 noteAddress(instruction, *form);
+                check.handler = &takeAddress;
+                check.places &= ~(1 << Field.source);
+                check.variable = variableOf(instruction);
+            }
+            moveAddresses(instruction, check);
             if (form.hazard == Hazard.address
                     || (form.hazard == Hazard.return_ && !givesPointers))
                 check.hazard = Hazard.none;
-            while (guards.length != 0 && guards[0].instruction == index) {
-                const number =
-                    cast(uint) (_guards.length - guards.length + 1);
-                final switch (guards[0].kind) with (Guard.Kind) {
-                    case compiling:
-                        ++instruction.source;
-                        break;
-                    case stopIfAddressed:
-                        if (hasAddressIn(guards[0], index))
-                            check.guardEnd = number;
-                        break;
-                    case stop:
-                        check.guardEnd = number;
-                        break;
-                    case compound, skipped:
-                        // A run stops before it does any of these.
-                        if (check.guardEnd == 0)
-                            check.guardEnd = number;
-                        break;
-                }
-                guards = guards[1 .. $];
+            check.guardStart = cast(uint) active.length;
+            for (; guards.length != 0 && guards[0].instruction == index;
+                    guards = guards[1 .. $]) {
+                // Not `auto`, which is `const` here: it can get a variable.
+                Guard guard = guards[0];
+                if (isActive(guard, instruction, index))
+                    active ~= guard;
             }
+            check.numGuards = cast(ubyte) (active.length - check.guardStart);
             _checks[index] = check;
             instruction.handler = checkingHandler(check);
+        }
+        _guards = active;
+    }
+
+    // Whether a run has to do something for `guard` at `instruction`, which has
+    // the place `index`. A guard for a constant changes the instruction here,
+    // and one for a variable gets the number of it.
+    private bool isActive(
+        ref Guard guard,
+        ref Instruction instruction,
+        in size_t index,
+    ) {
+        final switch (guard.kind) with (Guard.Kind) {
+            case first:
+                // `orderAsSource` did it.
+                return false;
+            case declared, initialised, reference:
+                guard.variable = numberAt(guard.target);
+                return true;
+            case compiling:
+                ++instruction.source;
+                return false;
+            case stopIfAddressed:
+                return hasAddressIn(guard, index);
+            case stop, refused, stopIfEmpty, compound, skipped, skippedIfEmpty,
+                    identical, moved:
+                return true;
         }
     }
 
@@ -364,33 +615,31 @@ package(snakebite) struct GuardedFunction {
     // first `numChecked` instructions have their check already.
     private bool hasAddressIn(in Guard guard, in size_t numChecked) const {
         foreach (i, ref instruction; _function.instructions) {
-            const form = handlerForms.find(
-                i < numChecked ? _checks[i].handler : instruction.handler,
-            );
-            const isInFrame = form !is null && form.hazard == Hazard.address
-                && instruction.source.isFrameOperand
-                && !(form.cleared & 1 << Field.source);
+            const isChecked = i < numChecked;
+            const form =
+                isChecked ? null : handlerForms.find(instruction.handler);
+            const isAddress = isChecked
+                ? _checks[i].handler is &takeAddress
+                : form !is null && form.hazard == Hazard.address;
+            const cleared = isChecked
+                ? _checks[i].cleared
+                : isAddress ? form.cleared : 0;
+            const isInFrame = isAddress && instruction.source.isFrameOperand
+                && !(cleared & 1 << Field.source);
             if (isInFrame && instruction.source - guard.target < guard.numBytes)
                 return true;
         }
         return false;
     }
 
-    private static Instruction.Handler checkingHandler(in Check check) {
-        const isOnlyPlace = check.guardEnd == 0 && check.hazard == Hazard.none;
+    private static Instruction.Handler checkingHandler(ref const Check check) {
+        const isOnlyPlace = check.numGuards == 0 && check.hazard == Hazard.none;
         if (!isOnlyPlace)
             return &checkThenRun;
-        switch (check.places) {
-            case 0:
-                return cast(Instruction.Handler) check.handler;
-            static foreach (field; [
-                Field.destination, Field.source, Field.right,
-            ])
-                case 1 << field:
-                    return &checkPlaceThenRun!field;
-            default:
-                return &checkThenRun;
-        }
+        static foreach (places; 1 .. 1 << numFields)
+            if (check.places == places)
+                return &checkPlacesThenRun!places;
+        return cast(Instruction.Handler) check.handler;
     }
 
     // The operands of `instruction`, which has the form `form`, that are at an
@@ -401,7 +650,7 @@ package(snakebite) struct GuardedFunction {
         // A run refuses it in any case, and its result has no place.
         if (form.hazard == Hazard.nativeCall)
             return places;
-        foreach (field; [Field.destination, Field.source, Field.right]) {
+        foreach (field; [EnumMembers!Field]) {
             const bit = 1 << field;
             const operand = *instruction.operandOf(field);
             const isIndirect = (form.storage & bit)
@@ -416,7 +665,25 @@ package(snakebite) struct GuardedFunction {
         return places;
     }
 
-    // Notes what the address that `instruction` writes is of.
+    // Makes `instruction` read the addresses of its operands where its check
+    // `check` writes them.
+    private void moveAddresses(ref Instruction instruction, ref Check check) {
+        foreach (field; [EnumMembers!Field]) {
+            if (!(check.places & 1 << field))
+                continue;
+            // `auto`: it gets the other slot.
+            auto operand = instruction.operandOf(field);
+            check.slots[field] = cast(uint) (*operand).addressSlotOf;
+            *operand = (*operand).withAddressSlot(addressSlotFor(field));
+        }
+    }
+
+    private size_t addressSlotFor(in Field field) const {
+        return _addressSlots + field * size_t.sizeof;
+    }
+
+    // Notes which storage has to stay because of the address that `instruction`
+    // writes.
     private void noteAddress(in Instruction instruction, in HandlerForm form) {
         const isInFrame = instruction.source.isFrameOperand
             && !(form.cleared & 1 << Field.source);
@@ -431,10 +698,38 @@ package(snakebite) struct GuardedFunction {
                 );
             return;
         }
-        _hasAddresses = true;
-        const storage = NamedStorage.of(instruction);
-        if (!storage.isNone)
-            _named ~= NamedRange(instruction.source, storage);
+        // Nothing gets the address of a variable that has no parts.
+        _hasAddresses = _hasAddresses
+            || instruction.addressKindOf != AddressOf.variable;
+    }
+
+    // The number of the variable whose name `instruction` takes, or 0.
+    private uint variableOf(in Instruction instruction) {
+        final switch (instruction.addressKindOf) with (AddressOf) {
+            case place, pointee:
+                return 0;
+            case variable, aggregate:
+                return numberAt(instruction.source);
+            case reference:
+                return numberAt(instruction.source.addressSlotOf);
+        }
+    }
+
+    // The number of the variable at `offset` in the frame. It gets one if it
+    // has none.
+    private uint numberAt(in size_t offset) {
+        foreach (variable; _named)
+            if (variable.offset == offset)
+                return variable.number;
+        // `auto`: the parameter gets the number.
+        auto parameters = _parameters.find!(each => each.offset == offset);
+        const isReference =
+            parameters.length != 0 && parameters[0].isReference;
+        const number = _host.numberFor(&this, isReference, offset);
+        _named ~= NamedVariable(offset, number);
+        if (parameters.length != 0)
+            parameters[0].number = number;
+        return number;
     }
 
     package(snakebite) const(Function)* compiled() const return {
@@ -455,31 +750,22 @@ package(snakebite) struct GuardedFunction {
     // Does the checks `check` of the instruction at `pc`.
     pragma(inline, false)
     private Outcome outcomeOf(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         Activation* active,
         ubyte* frame,
     ) {
-        if (check.guardEnd != 0) {
-            const guard = _guards[check.guardEnd - 1];
-            final switch (guard.kind) with (Guard.Kind) {
-                case stop, stopIfAddressed:
-                    _host.stopAt(_key, guard.node, guard.construct);
-                    break;
-                case compiling, compound, skipped:
-                    break;
-            }
-        }
-        foreach (field; [Field.destination, Field.source, Field.right])
-            if (check.places & 1 << field) {
-                const operand = *(*pc).operandOf(field);
-                if (outcomeAt(operand, active, frame) == Outcome.refused)
-                    return Outcome.refused;
-            }
+        foreach (field; [EnumMembers!Field])
+            if (check.places & 1 << field
+                    && outcomeAt(check, field, frame) == Outcome.refused)
+                return Outcome.refused;
         final switch (check.hazard) with (Hazard) {
             case signedDivision:
-                return isDivision(
-                    loadSigned(operandStorage(frame, pc.source), pc.width),
+                return outcomeOfDivision(
+                    loadSigned(
+                        storageOf(check, Field.source, pc, frame),
+                        pc.width,
+                    ),
                     loadSigned(rightOf(check, pc, frame), pc.width),
                     pc.width,
                 );
@@ -488,13 +774,14 @@ package(snakebite) struct GuardedFunction {
                     ? Outcome.refused
                     : Outcome.permitted;
             case shift:
-                return loadUnsigned(rightOf(check, pc, frame), pc.width)
+                // D converts the count to `int` before the shift.
+                return loadUnsigned(rightOf(check, pc, frame), int.sizeof)
                         >= pc.width * numBitsPerByte
                     ? Outcome.refused
                     : Outcome.permitted;
             case assertion:
                 return loadUnsigned(
-                        operandStorage(frame, pc.destination),
+                        storageOf(check, Field.destination, pc, frame),
                         pc.width,
                     ) == 0
                     ? Outcome.refused
@@ -510,17 +797,42 @@ package(snakebite) struct GuardedFunction {
         }
     }
 
+    // Whether the slice that `guard` is for has no elements.
+    private bool isEmpty(ref const Guard guard, ubyte* frame) {
+        import snakebite.native.value: arrayLengthOffset;
+
+        const slice = placeOf(guard.target, frame);
+        // The instruction refuses it.
+        return slice !is null
+            && *cast(const(size_t)*) (slice + arrayLengthOffset) == 0;
+    }
+
     private static const(ubyte)* rightOf(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         ubyte* frame,
     ) {
         return check.isRightConstant
             ? cast(const(ubyte)*) pc.sourceWidth
-            : operandStorage(frame, pc.sourceWidth);
+            : storageOf(check, Field.right, pc, frame);
     }
 
-    private static Outcome isDivision(
+    // Where the operand `field` is.
+    private static const(ubyte)* storageOf(
+        ref const Check check,
+        in Field field,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        const operand = *(*pc).operandOf(field);
+        const isCleared = (check.cleared & 1 << field) != 0;
+        return operandStorage(
+            frame,
+            isCleared ? operand | indirectBit : operand,
+        );
+    }
+
+    private static Outcome outcomeOfDivision(
         in long left,
         in long right,
         in size_t width,
@@ -531,175 +843,137 @@ package(snakebite) struct GuardedFunction {
         return right == 0 || isOverflow ? Outcome.refused : Outcome.permitted;
     }
 
-    // Whether D permits the use of the address in the frame slot that the
-    // operand `operand` names.
+    // Whether D permits the use of the address that the operand `field` of an
+    // instruction with the check `check` is at. The instruction gets it.
     pragma(inline, true)
     private Outcome outcomeAt(
-        in size_t operand,
-        Activation* active,
+        ref const Check check,
+        in Field field,
         ubyte* frame,
     ) {
-        const pointer = *cast(const(ubyte)**) (frame + operand.addressSlotOf);
-        if (pointer is null)
-            return Outcome.refused;
-        const address = pointer + cast(uint) operand;
-        // Most addresses are in an array or in the function that runs.
-        const isKnown = !_host._run._frames.contains(address)
-            || cast(size_t) address - cast(size_t) frame < _function.frameSize;
-        return isKnown
-            ? Outcome.permitted
-            : outcomeInOther(address, active, Use.access);
+        const address = addressIn(check.slots[field], frame);
+        *cast(const(ubyte)**) (frame + addressSlotFor(field)) = address;
+        return address is null ? Outcome.refused : Outcome.permitted;
     }
 
-    private enum Use {
-        access,
-        // The function returns the address.
-        return_,
-        // As above, in an element of an array.
-        returnInElement,
+    // The address that the frame slot `slot` has, or null when D refuses to use
+    // it.
+    pragma(inline, true)
+    private const(ubyte)* addressIn(in size_t slot, ubyte* frame) {
+        const word = *cast(const(size_t)*) (frame + slot);
+        return word.isHandle
+            ? addressOfVariable(word, frame)
+            : cast(const(ubyte)*) word;
     }
 
-    // Whether D permits the use `use` of `address`, which is in the frame stack
-    // and, for an access, not in the frame of `active`, which runs.
     pragma(inline, false)
-    private Outcome outcomeInOther(
-        const(ubyte)* address,
-        Activation* active,
-        in Use use,
+    private const(ubyte)* addressOfVariable(in size_t handle, ubyte* frame) {
+        return _host.positionsIn(frame).addressOf(handle);
+    }
+
+    // Where the storage operand `operand` is, or null when D refuses to use it.
+    private ubyte* placeOf(in size_t operand, ubyte* frame) {
+        if (operand.isFrameOperand)
+            return frame + operand;
+        const address = addressIn(operand.addressSlotOf, frame);
+        return address is null
+            ? null
+            : cast(ubyte*) address + cast(uint) operand;
+    }
+
+    // Writes the address that the instruction at `pc`, with the check `check`,
+    // takes. The frame can have a handle in its place.
+    private Outcome outcomeOfAddress(
+        ref const Check check,
+        const(Instruction)* pc,
+        ubyte* frame,
     ) {
-        import std.algorithm.searching: canFind;
-        import std.range: assumeSorted;
-
-        // `auto`: it gets the activation.
-        auto run = _host._run;
-        run.returnTo(active);
-        // `auto`: the elements are pointers to what the VM changes.
-        auto running = run.active;
-        foreach_reverse (i, activation; running) {
-            const offset =
-                cast(size_t) address - cast(size_t) activation.frame;
-            if (offset >= activation.function_.frameSize)
-                continue;
-            const named = guardedOf(activation).namedAt(offset);
-            if (named.isNone)
-                return Outcome.permitted;
-            const isOwn = activation is active;
-            if (use != Use.access)
-                return isOwn ? returned(named, use) : Outcome.permitted;
-            // dmd finds the variable by its name, in the last call.
-            const isHidden = running[i + 1 .. $]
-                .canFind!(later => later.function_ is activation.function_);
-            if (isHidden)
-                _host.stop(_key, "a pointer to a variable of an earlier call "
-                    ~ "of a function that runs again, at compile time");
-            return Outcome.permitted;
+        const operand = pc.source;
+        size_t wordInSlot() {
+            return *cast(const(size_t)*) (frame + operand.addressSlotOf);
         }
-
-        const numBefore = run.kept
-            .assumeSorted!((a, b) => cast(size_t) a < cast(size_t) b)
-            .lowerBound(cast(Activation*) address)
-            .length;
-        if (numBefore != 0) {
-            const owner = run.kept[numBefore - 1];
-            const offset = cast(size_t) address - cast(size_t) owner.frame;
-            if (offset < owner.function_.frameSize) {
-                const isRunning = running
-                    .canFind!(later => later.function_ is owner.function_);
-                return outcomeInEnded(
-                    *guardedOf(owner),
-                    offset,
-                    isRunning,
-                    use,
+        size_t address;
+        final switch ((*pc).addressKindOf) with (AddressOf) {
+            case variable, aggregate:
+                address = handleOf(check.variable);
+                break;
+            case reference:
+                address = _host.positionsIn(frame)
+                    .referenceTo(check.variable, wordInSlot);
+                break;
+            case pointee:
+                address = wordInSlot;
+                break;
+            case place: {
+                const isCleared = (check.cleared & 1 << Field.source) != 0;
+                address = cast(size_t) placeOf(
+                    isCleared ? operand | indirectBit : operand,
+                    frame,
                 );
+                break;
             }
         }
-        _host.stop(_key, "the address of a temporary at compile time");
-        return Outcome.refused;
-    }
-
-    // As above, for the address at `offset` in the frame of a call of `owner`
-    // that has ended. `isRunning` says that another call of it runs.
-    private Outcome outcomeInEnded(
-        ref const GuardedFunction owner,
-        in size_t offset,
-        in bool isRunning,
-        in Use use,
-    ) {
-        const named = owner.namedAt(offset);
-        if (named.isNone) {
-            // dmd can give the parameter the array of the caller.
-            if (owner.isInParameter(offset))
-                _host.stop(_key, "a pointer into a parameter of a function "
-                    ~ "that has ended, at compile time");
-            return Outcome.permitted;
-        }
-        if (use != Use.access)
-            return returned(named, use);
-        if (named.isAggregate || isRunning)
-            _host.stop(_key, "a pointer to a variable of a function that has "
-                ~ "ended, at compile time");
-        return Outcome.refused;
-    }
-
-    // What D does with the return of the address of a variable of a call that
-    // ends or has ended, when a function took it by the name of the variable.
-    private Outcome returned(in NamedStorage named, in Use use) {
-        // dmd permits an address in a variable but not that of the whole one,
-        // and both can be one address.
-        if (named.isAggregate || use == Use.returnInElement)
-            _host.stop(_key, "the return of a pointer to a variable of a "
-                ~ "function that ends, at compile time");
-        return Outcome.refused;
+        if (address == 0)
+            return Outcome.refused;
+        // `auto`: it gets the address.
+        auto destination = cast(size_t*)
+            storageOf(check, Field.destination, pc, frame);
+        *destination = address;
+        return Outcome.permitted;
     }
 
     private Outcome outcomeOfResult(
-        in Check check,
+        ref const Check check,
         const(Instruction)* pc,
         Activation* active,
         ubyte* frame,
     ) {
         const value = check.isResultInFrame
-            ? operandStorage(frame, pc.source)
+            ? storageOf(check, Field.source, pc, frame)
             : cast(const(ubyte)*) active.returnPlace;
+        const positions = &_host.positionsIn(frame);
         Outcome outcome;
         void visit(const(void)* pointer, in bool isElement) {
-            const isOther = pointer is null
-                || !_host._run._frames.contains(pointer);
-            if (isOther || outcome == Outcome.refused)
+            const isLeaving =
+                positions.isLeaving(cast(size_t) pointer, frame);
+            if (!isLeaving || outcome == Outcome.refused)
                 return;
-            outcome = outcomeInOther(
-                cast(const(ubyte)*) pointer,
-                active,
-                isElement ? Use.returnInElement : Use.return_,
-            );
+            // dmd looks at the elements of an array, and not at those of a
+            // slice of one.
+            if (isElement)
+                _host.stop(_key, "the return of a pointer to a variable in an "
+                    ~ "element of a slice at compile time");
+            outcome = Outcome.refused;
         }
-        _host.eachPointer(_key, *_host._run, value, &visit);
+        _host.eachPointer(_key, _host.run, value, &visit);
         return outcome;
     }
 
-    private static inout(GuardedFunction)* guardedOf(
-        inout(Activation)* activation,
-    ) {
-        return cast(inout(GuardedFunction)*) activation.function_;
-    }
-
-    // The variable whose storage has the byte `offset` of the frame, if an
-    // instruction takes its address by its name.
-    private NamedStorage namedAt(in size_t offset) const {
-        foreach (range; _named)
-            if (range.contains(offset))
-                return range.storage;
-        return NamedStorage.init;
-    }
-
-    private bool isInParameter(in size_t offset) const {
-        import std.algorithm.searching: any;
-        import std.range: zip;
-
-        return zip(
-            _function.parameterOffsets,
-            _function.signature.parameters,
-        ).any!(parameter => offset - parameter[0] < parameter[1].size);
+    // Gives the parameters of a new call of this function, of `frame`, their
+    // positions in `positions`.
+    private void enterParameters(ref Positions positions, ubyte* frame) {
+        foreach (parameter; _parameters) {
+            // `auto`: it can get another variable.
+            auto argument = cast(size_t*) (frame + parameter.offset);
+            const isNamed = !parameter.number.isNull;
+            if (isNamed)
+                positions.enter(parameter.number.get, frame);
+            bool isAlias;
+            if (parameter.isReference && positions.isOwn(*argument, &this)) {
+                const isItself = isNamed
+                    && *argument == handleOf(parameter.number.get);
+                // dmd takes the value of that parameter away.
+                if (!isItself && positions.isIn(*argument, frame))
+                    _host.stop(_key, "a `ref` argument that is a parameter "
+                        ~ "of the same function at compile time");
+                *argument = positions.aliased(*argument, frame, isAlias);
+            }
+            if (!isNamed)
+                continue;
+            positions.setValue(parameter.number.get);
+            if (isAlias)
+                positions.setAlias(parameter.number.get);
+        }
     }
 
     // Does the call at `pc` of `active`, or returns null when D refuses it. The
@@ -711,13 +985,12 @@ package(snakebite) struct GuardedFunction {
         ubyte* frame,
     ) {
         import core.stdc.string: memcpy;
-        import std.algorithm.comparison: max;
 
         // dmd refuses a call when this many are in each other.
         enum maxDepth = 1000;
 
         // `auto`: it gets the activation.
-        auto run = _host._run;
+        auto run = &_host.run();
         run.returnTo(active);
         const site = &_function.callSites[pc.source];
         const base = *cast(ubyte**) (frame + site.windowSlot);
@@ -730,20 +1003,20 @@ package(snakebite) struct GuardedFunction {
                 return null;
             _callees[pc.source] = callee;
         }
-        if (run.active.length > maxDepth)
+        if (run.numActive > maxDepth)
             return null;
 
         const facts = &callee._function.windowFacts;
         const written = base + site.windowDisp;
         const stays = callee._hasAddresses || _givesAddresses;
         // The next arguments go to the window, so what stays cannot be there.
-        const canUseWindow = !stays && written >= run._fresh
+        const canUseWindow = !stays && run.isUnusedFrom(written)
             && callee._function.activationAlignment <= site.windowAlignment;
         const scratchSize = site.windowDisp - site.windowScratch;
         const place = canUseWindow
             ? written
             : alignedUp(
-                max(run._fresh, windowsEnd) + scratchSize,
+                run.unusedAfter(windowsEnd) + scratchSize,
                 facts.alignment,
             );
         // The VM changes it.
@@ -763,12 +1036,17 @@ package(snakebite) struct GuardedFunction {
                 base + site.windowEnd - start,
             );
         }
-        if (stays) {
-            run._fresh =
-                cast(ubyte*) alignedUp(end, FrameStack.topAlignment);
-            _host._kept.put(activation);
-        }
-        _host._active.put(activation);
+        if (stays)
+            run.keepTo(end);
+        run.enter(activation);
+        // The new frame can have the address of one that ended.
+        // `auto`: the parameters change it.
+        auto positions = &_host.positionsIn(frame);
+        if (callee._parameters.length != 0)
+            callee.enterParameters(
+                *positions,
+                cast(ubyte*) place + facts.frameOffset,
+            );
         return enterActivation(
             pc,
             active,
@@ -790,14 +1068,12 @@ package(snakebite) struct GuardedFunction {
         DispatchState* state,
         const(ubyte)* windowsEnd,
     ) {
-        import std.algorithm.comparison: max;
-
         // The compiler can start another run now, which gets its storage after
         // that of this one.
         state.current = active;
         const mark = state.frames.mark;
-        const fresh = cast(const(ubyte)*) _host._run._fresh;
-        state.frames.raiseTo(cast(ubyte*) max(fresh, windowsEnd));
+        state.frames
+            .raiseTo(cast(ubyte*) _host.unusedAfter(windowsEnd));
         // `auto`: it runs.
         auto callee = _host.functionFor(site.calleeNumber);
         state.frames.release(mark);
@@ -806,28 +1082,89 @@ package(snakebite) struct GuardedFunction {
         return callee;
     }
 
+    // Does what the guards of the instruction at `pc` say. Returns the
+    // instruction that the run goes on with, `pc` when they permit this one, or
+    // null when D refuses it.
+    pragma(inline, false)
+    private const(Instruction)* afterGuards(
+        ref const Check check,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        const end = check.guardStart + check.numGuards;
+        foreach (ref guard; _guards[check.guardStart .. end]) {
+            const next = afterGuard(guard, pc, frame);
+            if (next !is pc)
+                return next;
+        }
+        return pc;
+    }
+
+    // As above, for one guard.
+    private const(Instruction)* afterGuard(
+        ref const Guard guard,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        const(Instruction)* stopped() {
+            _host.stopAt(_key, guard.node, guard.construct);
+            return null;
+        }
+
+        final switch (guard.kind) with (Guard.Kind) {
+            case stop, stopIfAddressed:
+                return stopped;
+            case stopIfEmpty:
+                return isEmpty(guard, frame) ? stopped : pc;
+            case refused:
+                return null;
+            case compound:
+                return assigned(guard, pc, frame);
+            case identical:
+                return compared(guard, pc, frame);
+            case moved:
+                return this.moved(guard, pc, frame);
+            case skippedIfEmpty:
+                return isEmpty(guard, frame) ? pc + guard.numInstructions : pc;
+            case skipped:
+                return pc + guard.numInstructions;
+            case declared:
+                _host.positionsIn(frame).enter(guard.variable, frame);
+                return pc;
+            case initialised:
+                _host.positionsIn(frame).setValue(guard.variable);
+                return pc;
+            case reference: {
+                // The call ends, so nothing else reads the parameter.
+                // `auto`: it gets the variable.
+                auto word = cast(size_t*) (frame + guard.target);
+                *word = _host.positionsIn(frame)
+                    .referenceTo(guard.variable, *word);
+                return pc;
+            }
+            case compiling, first:
+                internalFailure("a run has a guard that is not for it");
+        }
+    }
+
     // Does the compound assignment at `pc`, which has the guard `guard`, and
     // returns the instruction after it, or null when D refuses it.
     private const(Instruction)* assigned(
-        in Guard guard,
+        ref const Guard guard,
         const(Instruction)* pc,
-        Activation* active,
         ubyte* frame,
     ) {
-        const isRefused = isRefusedAt(guard.target, active, frame)
-            || (!guard.value.isConstant
-                && isRefusedAt(guard.value.bits, active, frame));
-        if (isRefused)
-            return null;
         // `auto`: it gets the result.
-        auto target = operandStorage(frame, guard.target);
+        auto target = placeOf(guard.target, frame);
+        const value = guard.value.isConstant
+            ? null
+            : placeOf(guard.value.bits, frame);
+        if (target is null || (value is null && !guard.value.isConstant))
+            return null;
         const left = extended(target, guard.rule.target);
         const right = guard.value.isConstant
             ? guard.value.bits
-            : extended(
-                operandStorage(frame, guard.value.bits),
-                guard.rule.value,
-            );
+            : extended(value, guard.rule.value);
         ulong result;
         if (!guard.rule.compute(left, right, result))
             return null;
@@ -835,13 +1172,52 @@ package(snakebite) struct GuardedFunction {
         return pc + guard.numInstructions;
     }
 
-    private bool isRefusedAt(
-        in size_t operand,
-        Activation* active,
+    // Does the `is` at `pc`, which has the guard `guard`, and returns the
+    // instruction after it, or null when D refuses it. The answer replaces the
+    // first byte of the left operand.
+    private const(Instruction)* compared(
+        ref const Guard guard,
+        const(Instruction)* pc,
         ubyte* frame,
     ) {
-        return !operand.isFrameOperand
-            && outcomeAt(operand, active, frame) == Outcome.refused;
+        // `auto`: it gets the answer.
+        auto left = placeOf(guard.target, frame);
+        const right = placeOf(guard.value.bits, frame);
+        if (left is null || right is null)
+            return null;
+        *cast(bool*) left = _host.areIdentical(
+            _key,
+            guard.type,
+            left,
+            right,
+        );
+        return pc + guard.numInstructions;
+    }
+
+    // Does the copy at `pc`, which has the guard `guard`, when the slices have
+    // common memory. Returns the instruction after it, `pc` when they have
+    // none, or null when D refuses it.
+    private const(Instruction)* moved(
+        ref const Guard guard,
+        const(Instruction)* pc,
+        ubyte* frame,
+    ) {
+        import core.stdc.string: memmove;
+
+        const target = placeOf(guard.target, frame);
+        const source = placeOf(guard.value.bits, frame);
+        if (target is null || source is null)
+            return null;
+        // `auto`: it gets the elements.
+        auto to = *cast(ubyte[]*) target;
+        const from = *cast(const(ubyte)[]*) source;
+        const numBytes = to.length * guard.numBytes;
+        const isApart = to.ptr >= from.ptr + numBytes
+            || from.ptr >= to.ptr + numBytes;
+        if (to.length != from.length || isApart)
+            return pc;
+        memmove(to.ptr, from.ptr, numBytes);
+        return pc + guard.numInstructions;
     }
 
     private static ulong extended(
@@ -858,13 +1234,10 @@ package(snakebite) struct GuardedFunction {
         Activation* active,
         DispatchState* state,
     ) {
-        _host._run._isRefused = true;
+        _host.refuse;
         return endDispatch(active, state);
     }
 }
-
-
-private enum numBitsPerByte = 8;
 
 
 private const(ubyte)* alignedUp(
@@ -876,9 +1249,9 @@ private const(ubyte)* alignedUp(
 }
 
 
-// The handler of an instruction whose one check is that of the address of its
-// operand `field`.
-private const(Instruction)* checkPlaceThenRun(Field field)(
+// The handler of an instruction whose only checks are those of the addresses of
+// its operands `places`, a bit mask of `1 << Field`.
+private const(Instruction)* checkPlacesThenRun(ubyte places)(
     const(Instruction)* pc,
     Activation* active,
     DispatchState* state,
@@ -888,11 +1261,32 @@ private const(Instruction)* checkPlaceThenRun(Field field)(
 ) {
     // `auto`: it can end the run.
     auto function_ = cast(GuardedFunction*) active.function_;
-    const operand = *(*pc).operandOf(field);
-    if (function_.outcomeAt(operand, active, frame)
+    const check = &function_.checkAt(pc);
+    static foreach (field; EnumMembers!Field)
+        static if (places & 1 << field)
+            if (function_.outcomeAt(*check, field, frame)
+                    == GuardedFunction.Outcome.refused)
+                return function_.refuse(active, state);
+    return check.handler(pc, active, state, frame, r0, fp0);
+}
+
+
+// The handler of an instruction that takes an address.
+private const(Instruction)* takeAddress(
+    const(Instruction)* pc,
+    Activation* active,
+    DispatchState* state,
+    ubyte* frame,
+    ulong r0,
+    double fp0,
+) {
+    // `auto`: it can end the run.
+    auto function_ = cast(GuardedFunction*) active.function_;
+    if (function_.outcomeOfAddress(function_.checkAt(pc), pc, frame)
             == GuardedFunction.Outcome.refused)
         return function_.refuse(active, state);
-    return function_.checkAt(pc).handler(pc, active, state, frame, r0, fp0);
+    const next = pc + 1;
+    return next.handler(next, active, state, frame, r0, fp0);
 }
 
 
@@ -908,21 +1302,15 @@ private const(Instruction)* checkThenRun(
     // `auto`: a call changes the function.
     auto function_ = cast(GuardedFunction*) active.function_;
     const check = &function_.checkAt(pc);
-    if (check.guardEnd != 0) {
-        const guard = &function_._guards[check.guardEnd - 1];
-        if (guard.kind == Guard.Kind.compound) {
-            const next = function_.assigned(*guard, pc, active, frame);
-            return next is null
-                ? function_.refuse(active, state)
-                : next.handler(next, active, state, frame, r0, fp0);
-        }
-        if (guard.kind == Guard.Kind.skipped) {
-            const next = pc + guard.numInstructions;
+    if (check.numGuards != 0) {
+        const next = function_.afterGuards(*check, pc, frame);
+        if (next is null)
+            return function_.refuse(active, state);
+        if (next !is pc)
             return next.handler(next, active, state, frame, r0, fp0);
-        }
     }
-    const isPlainCall = check.hazard == Hazard.windowCall
-        && check.places == 0 && check.guardEnd == 0;
+    const isPlainCall =
+        check.hazard == Hazard.windowCall && check.places == 0;
     if (!isPlainCall && function_.outcomeOf(*check, pc, active, frame)
             == GuardedFunction.Outcome.refused)
         return function_.refuse(active, state);

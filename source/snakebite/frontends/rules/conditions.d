@@ -517,7 +517,7 @@ package Value conditionalValue(Reading)(
     const isInMemory = first.isUsable && isMemory(reading, first);
     if (isInMemory) {
         place = reading.reserveTemporary(TypeFacts.pointer);
-        reading.loadAddress(place, reading.placeOf(first));
+        reading.storeAddress(first, place);
     } else if (first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
@@ -545,7 +545,7 @@ package Value conditionalValue(Reading)(
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
         if (isInMemory)
-            reading.loadAddress(place, reading.placeOf(second));
+            reading.storeAddress(second, place);
         else
             reading.store(second, place);
         reading.resolveHere(afterFirst);

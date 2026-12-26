@@ -162,11 +162,14 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     pointerOrder,
     pointerArithmetic,
     uninitializedVariable,
-    seenOrder,
     sharedArray,
     replacedArray,
     variableOfLoop,
     untypedAddress,
+    nestedElement,
+    emptyTarget,
+    assignedStruct,
+    targetWithEffect,
 }
 
 
@@ -183,6 +186,14 @@ package void stopNext(Reading)(
 }
 
 
+// dmd refuses a run that comes to the next instruction.
+package void refuseNext(Reading)(ref Reading reading) {
+    import snakebite.backends.bytecode.guarded: Guard;
+
+    reading.guardNext(Guard.Kind.refused);
+}
+
+
 // Stops: a run came to the operation `operation` at `node` in the source of
 // `scope_`.
 package(snakebite.frontends) void stopAt(
@@ -192,6 +203,9 @@ package(snakebite.frontends) void stopAt(
 ) {
     static string nameOf(in StoppedOperation operation) {
         final switch (operation) with (StoppedOperation) {
+            case targetWithEffect:
+                return "an assignment at compile time to the elements of what"
+                    ~ " an assignment or a call gives";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:
@@ -212,9 +226,15 @@ package(snakebite.frontends) void stopAt(
                     ~ " of a loop at compile time";
             case untypedAddress:
                 return "a comparison of `void*` at compile time";
-            case seenOrder:
-                return "an expression at compile time that changes what the"
-                    ~ " part before it reads";
+            case nestedElement:
+                return "the address of an element of an array in an array at"
+                    ~ " compile time";
+            case assignedStruct:
+                return "the value of an assignment of a struct at compile"
+                    ~ " time";
+            case emptyTarget:
+                return "the value of an assignment at compile time to the"
+                    ~ " elements of an empty slice";
         }
     }
 
@@ -239,6 +259,113 @@ package(snakebite.frontends) void stopIn(Lookup)(
         elaboration.templateOf(instance).calledWith,
         construct,
     );
+}
+
+
+// Whether `is` of the values at `left` and `right`, which have the type with
+// the number `typeNumber`, is true while dmd compiles (`ctfeIdentity`). dmd
+// compares the contents of two slices, and a slice that is null is not one that
+// is empty.
+package(snakebite.frontends) bool areIdentical(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in uint typeNumber,
+    const(ubyte)* left,
+    const(ubyte)* right,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import snakebite.native.value: arrayPointerOffset;
+
+    static bool isNull(const(ubyte)* slice) {
+        return *cast(const(void)**) (slice + arrayPointerOffset) is null;
+    }
+
+    const type = Type.ofNumber(typeNumber);
+    if (elaboration.kindOf(type) == TypeTable.Kind.dynamicArray) {
+        const isLeftNull = isNull(left);
+        if (isLeftNull || isNull(right))
+            return isLeftNull && isNull(right);
+    }
+    return haveEqualParts(elaboration, scope_, type, left, right);
+}
+
+
+// As above, for a part of a value: a null slice there is an empty one
+// (`ctfeRawCmp`).
+private bool haveEqualParts(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+    const(ubyte)* left,
+    const(ubyte)* right,
+) {
+    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+    import std.algorithm.searching: all;
+    import std.range: iota;
+
+    bool haveEqualElements(
+        in ulong length,
+        const(ubyte)* leftStart,
+        const(ubyte)* rightStart,
+    ) {
+        const element = elaboration.nextOf(type);
+        const size = factsOf(elaboration, scope_, element).size;
+        return iota(cast(size_t) length).all!(i => haveEqualParts(
+            elaboration,
+            scope_,
+            element,
+            leftStart + i * size,
+            rightStart + i * size,
+        ));
+    }
+
+    static size_t wordAt(const(ubyte)* place) {
+        return *cast(const(size_t)*) place;
+    }
+
+    static const(ubyte)* startOf(const(ubyte)* slice) {
+        return *cast(const(ubyte)**) (slice + arrayPointerOffset);
+    }
+
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, pointer: {
+            const size = factsOf(elaboration, scope_, type).size;
+            return left[0 .. size] == right[0 .. size];
+        }
+        case enum_:
+            return haveEqualParts(
+                elaboration,
+                scope_,
+                elaboration.valuesOf(type),
+                left,
+                right,
+            );
+        case dynamicArray: {
+            const length = wordAt(left + arrayLengthOffset);
+            return length == wordAt(right + arrayLengthOffset)
+                && haveEqualElements(length, startOf(left), startOf(right));
+        }
+        case staticArray:
+            return haveEqualElements(elaboration.lengthOf(type), left, right);
+        case struct_:
+            return elaboration.aggregateOf(type).indices.all!((index) {
+                const field = elaboration.field(index);
+                return haveEqualParts(
+                    elaboration,
+                    scope_,
+                    field.type,
+                    left + field.offset,
+                    right + field.offset,
+                );
+            });
+        case union_, associativeArray, functionLiteral, placeholder:
+            scope_.notImplemented(
+                NodeIndex.init,
+                "`is` on values of this type at compile time",
+            );
+    }
 }
 
 

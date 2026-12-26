@@ -8,10 +8,11 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration:
     CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.layouts: canHoldAddress;
 import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
-import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Access, Owner, Value;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Access, Owner, Path, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, Qualifiers;
 import std.typecons: nullable, Nullable;
@@ -229,7 +230,6 @@ private Taken takenBy(Lookup)(
     in uint index,
     in Value argument,
 ) {
-    import snakebite.frontends.rules.typetable: TypeTable;
     import std.range: dropExactly, walkLength;
 
     const isArray =
@@ -438,7 +438,7 @@ private Value invoked(Reading)(
         elaboration.addCallArgument(default_);
     }
 
-    const isOfOwn = passArguments(reading, function_, actual, firstCalled);
+    const owners = passArguments(reading, function_, actual, firstCalled);
     if (reading.isInvalid)
         return Value.init;
     const canBePure = isInferred(*elaboration, index)
@@ -455,9 +455,54 @@ private Value invoked(Reading)(
     const place = writeCall(reading, index, type, firstCalled);
     if (type.isAny(BasicType.void_))
         return Value.init;
-    return function_.returnsPlace
-        ? ofPlaceReturned(place, type, isOfOwn)
-        : reading.lastResult(type);
+    if (function_.returnsPlace)
+        return ofPlaceReturned(place, type, owners.isAnyOwn);
+    // `auto`: it gets the owner of what it refers to.
+    auto result = reading.lastResult(type);
+    const canRefer = owners.isAnyOwn && !type.isBasic
+        && canHoldAddress(*elaboration, type);
+    if (canRefer)
+        result.points = ownerOfResult(reading, index, owners);
+    return result;
+}
+
+
+// Whose storage the result of the function `index` refers to, for D: a function
+// can return the address of the argument of a `ref` parameter. D sees that in a
+// `return` parameter and in the body of a function that it infers the
+// attributes of. It permits the return of an argument with no `ref`.
+private Owner ownerOfResult(Reading)(
+    ref Reading reading,
+    in FunctionIndex index,
+    in PassedOwners passed,
+) {
+    import snakebite.frontends.rules.functions:
+        DeclaredFunction, isInferred, readNow;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const instance = elaboration.functionAt(index).instance;
+    const attributes = elaboration.templateOf(instance).attributes;
+    const isMarked = attributes.hasMore || attributes.isReturn;
+    const isInferring = isInferred(*elaboration, index);
+    if (!isMarked && !isInferring)
+        return Owner.other;
+    // `@safe` code cannot return a slice of a `ref` parameter.
+    if (passed.hasSliceOfCaller && reading.isWrittenSafe)
+        return Owner.unknown;
+    if (passed.byReference == Owner.other)
+        return Owner.other;
+    // This frontend does not know which parameter has the attribute.
+    if (isMarked)
+        return Owner.unknown;
+    // D reads the body of such a function before the first call.
+    readNow(*elaboration, index);
+    const callee = elaboration.functionAt(index);
+    if (callee.state == DeclaredFunction.State.inProgress)
+        return Owner.unknown;
+    return callee.findings.givesArgument
+        ? passed.byReference
+        : Owner.other;
 }
 
 
@@ -471,6 +516,7 @@ private Value ofPlaceReturned(
     // `auto`: it gets the owner.
     auto value = Value.ofStorage(place, type);
     value.owner = isOfOwn ? Owner.unknown : Owner.other;
+    value.path = Path(Path.Kind.referent);
     return value;
 }
 
@@ -511,10 +557,42 @@ private Type withActual(Lookup)(
 }
 
 
+// Whose storage the arguments of a call are in or refer to.
+private struct PassedOwners {
+    // Whether one is that of the function that has the call, or of its caller.
+    private bool isAnyOwn;
+    // The owner of the arguments of the `ref` parameters, when it is the same
+    // one for all of them.
+    private Owner byReference;
+    // Whether another parameter gets the address of the argument of a `ref`
+    // parameter.
+    private bool hasSliceOfCaller;
+    private bool _hasReference;
+
+    @safe @nogc nothrow pure:
+
+    // The argument of a `ref` parameter is `value`.
+    private void addReference(in Value value) {
+        const isSame = !_hasReference || byReference == value.owner;
+        byReference = isSame ? value.owner : Owner.unknown;
+        _hasReference = true;
+        isAnyOwn = isAnyOwn || value.owner != Owner.other
+            || value.points != Owner.other;
+    }
+
+    // The argument of another parameter is `value`, or a slice of it.
+    private void addValue(in Value value, in bool isSlice) {
+        const isOwn = isSlice && value.owner != Owner.other;
+        isAnyOwn = isAnyOwn || isOwn || value.points != Owner.other;
+        hasSliceOfCaller = hasSliceOfCaller || value.points == Owner.caller
+            || (isOwn && value.owner == Owner.caller);
+    }
+}
+
+
 // Makes each argument of the call the value that the parameter of `function_`
-// gets. The result says whether the function can get the address of a variable
-// of the function that has the call.
-private bool passArguments(Reading)(
+// gets.
+private PassedOwners passArguments(Reading)(
     ref Reading reading,
     in DeclaredFunction function_,
     in Nullable!Qualifiers actual,
@@ -522,21 +600,28 @@ private bool passArguments(Reading)(
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    bool isOfOwn;
+    PassedOwners owners;
     foreach (i, parameter; elaboration.parametersOf(function_)) {
         const type = withActual(*elaboration, parameter.type, actual);
         const place = firstCalled + cast(uint) i;
         const argument = elaboration.callArguments[place];
-        // An array becomes a slice of itself for a parameter that is a slice.
-        const isOwn = argument.value.owner != Owner.other
-            && (parameter.isRef || argument.value.type != type);
-        isOfOwn = isOfOwn || isOwn || argument.value.points != Owner.other;
+        if (parameter.isRef)
+            owners.addReference(argument.value);
+        else if (argument.value.owner != Owner.other
+                || argument.value.points != Owner.other) {
+            // An array becomes a slice of itself for a parameter that is a
+            // slice.
+            const isSlice = argument.value.type != type
+                && elaboration.kindOf(argument.value.type)
+                    == TypeTable.Kind.staticArray;
+            owners.addValue(argument.value, isSlice);
+        }
         const value = passed(reading, argument, type, parameter.isRef);
         if (reading.isInvalid)
-            return false;
+            return PassedOwners.init;
         elaboration.callArguments[place].value = value;
     }
-    return isOfOwn;
+    return owners;
 }
 
 
@@ -672,7 +757,6 @@ private Qualifiers qualifiersFor(Lookup)(
     in Type parameter,
     in Type argument,
 ) {
-    import snakebite.frontends.rules.typetable: TypeTable;
 
     if (parameter.qualifiers & Qualifiers.inout_)
         return argument.qualifiers;
@@ -700,7 +784,6 @@ private Value passed(Reading)(
 ) {
     import snakebite.frontends.rules.arrays: stopIfShared;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
-    import snakebite.frontends.rules.typetable: TypeTable;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -712,7 +795,8 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
-        if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+        if (!type.isBasic
+                && elaboration.kindOf(type) == TypeTable.Kind.staticArray)
             stopIfShared(reading, value, argument.node);
         return implicitlyConverted(reading, value, type, argument.node);
     }
@@ -729,6 +813,7 @@ private Value passed(Reading)(
     // `auto`: it is the same variable.
     auto place = Value.ofPlace(reading.placeOf(argument.value), type);
     place.isVariable = argument.value.isVariable;
+    place.path = argument.value.path;
     return place;
 }
 
@@ -743,7 +828,6 @@ package Nullable!Match matchOf(Lookup)(
 ) {
     import snakebite.frontends.rules.strings: isCharacter;
     import snakebite.frontends.rules.typeconversions: conversionOf;
-    import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.comparison: min;
 
     if (from == to)

@@ -173,6 +173,76 @@ package enum Access : ubyte {
 }
 
 
+// How an expression gets to the storage of its value. dmd rewrites `&a[1]` for
+// some of them while it analyses the program, and it cannot run the result.
+package struct Path {
+    package enum Kind : ubyte {
+        other,
+        // It is the name of a variable.
+        variable,
+        // `*p`, which can be implicit.
+        pointee,
+        // The full value that a call or a `?:` gives a `ref` to.
+        referent,
+        // `p.field`, where `p` is a pointer.
+        fieldOfPointee,
+        // `a[i]`.
+        element,
+        // `a[1]`, where `a` is a static array that is a variable.
+        elementOfVariable,
+        // As above, for an element of such an element.
+        elementOfElement,
+        // `a[i][1]` or `p.field[1]`.
+        misplaced,
+    }
+
+    private Kind _kind;
+
+    // The path to an element of a static array that has this path.
+    package Path toElement(in bool isIndexConstant) const
+        @safe @nogc nothrow pure
+    {
+        if (!isIndexConstant)
+            return Path(Kind.element);
+        final switch (_kind) with (Kind) {
+            case other, pointee, referent:
+                return Path(element);
+            case variable:
+                return Path(elementOfVariable);
+            case elementOfVariable, elementOfElement:
+                return Path(elementOfElement);
+            case fieldOfPointee, element, misplaced:
+                return Path(misplaced);
+        }
+    }
+
+    // The path to a field of a struct that has this path.
+    package Path toField() const @safe @nogc nothrow pure {
+        return Path(_kind == Kind.pointee ? Kind.fieldOfPointee : Kind.other);
+    }
+
+    package bool isVariable() const @safe @nogc nothrow pure {
+        return _kind == Kind.variable;
+    }
+
+    // Whether it is all of what an address refers to.
+    package bool isPointee() const @safe @nogc nothrow pure {
+        return _kind == Kind.pointee || _kind == Kind.referent;
+    }
+
+    // Whether dmd refuses the address of what has this path (`SymOffExp`).
+    package bool isRefused() const @safe @nogc nothrow pure {
+        return _kind == Kind.elementOfElement;
+    }
+
+    // Whether dmd adds the index to a pointer to the whole array. A use of the
+    // result fails or ends dmd with a crash.
+    package bool isMisplaced() const @safe @nogc nothrow pure {
+        return _kind == Kind.misplaced;
+    }
+}
+
+
 // The owner of what a value refers to that has parts that refer to storage of
 // `left` and of `right`.
 package Owner joined(in Owner left, in Owner right) @safe @nogc nothrow pure {
@@ -231,6 +301,7 @@ package(snakebite.frontends) struct Value {
     // Whether this is the value of a `?:`. D casts each arm of it alone.
     package bool isChoice;
     package Assignment assignment;
+    package Path path;
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
 
@@ -240,6 +311,7 @@ package(snakebite.frontends) struct Value {
         // Not `auto`, which is `const` here: it loses the name.
         Value value = this;
         value.isVariable = false;
+        value.path = Path.init;
         return value;
     }
 

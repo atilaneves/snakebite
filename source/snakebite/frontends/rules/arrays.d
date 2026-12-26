@@ -4,11 +4,13 @@ module snakebite.frontends.rules.arrays;
 private:
 
 
+import snakebite.frontends.rules.assignments: Kept;
 import snakebite.frontends.rules.entities: AssignedSlice;
-import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.evaluation:
+    refuseNext, stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Addressable, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -71,6 +73,7 @@ package imported!"std.typecons".Nullable!Value literalOf(Reading)(
 package Value elementsAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in Kept kept,
 ) {
     import snakebite.frontends.rules.assignments: canChange;
     import snakebite.frontends.rules.value: Assignment;
@@ -88,7 +91,7 @@ package Value elementsAssignment(Reading)(
     if (!canChange(reading, element, node))
         return reading.invalid;
 
-    assignElements(reading, target, parts.value, node);
+    assignElements(reading, target, parts.value, node, kept);
     if (reading.isInvalid)
         return Value.init;
     reading.addEffect;
@@ -126,16 +129,21 @@ private ElementsTarget startElements(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.entities: assignedSlice;
-    import snakebite.frontends.rules.order: isOrderSeen, ReadPart, stopIfSeen;
+    import snakebite.frontends.rules.order: isOrderSeen;
 
     const parts = reading.parts!AssignParts(node);
     const target = sliceOf(reading, parts.target);
-    stopIfSeen(reading, target, ReadPart.place, parts.value);
     const isSeen = isOrderSeen(reading, target, parts.value)
         || changesFirst(reading, target)
         || reading.node(reading.firstChild(target)).kind == Node.Kind.assign;
-    if (!isSeen)
-        return ElementsTarget(reading.settled(sliceToAssign(reading, target)));
+    if (!isSeen) {
+        const start = reading.mark;
+        const slice = reading.settled(sliceToAssign(reading, target));
+        // As for `assignedSlice`.
+        if (reading.runsOnceSince(start))
+            stopNext(reading, node, StoppedOperation.targetWithEffect);
+        return ElementsTarget(slice);
+    }
     scope safety = reading.keepSafety;
     // `auto`: the target keeps it and changes it.
     auto assigned = assignedSlice(reading, target);
@@ -186,12 +194,14 @@ private void assignElements(Reading)(
     ref ElementsTarget target,
     in NodeIndex valueNode,
     in NodeIndex node,
+    in Kept kept,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(target.slice.type);
+    const targetNode = reading.parts!AssignParts(node).target;
     void copy(in Value source) {
         const isFill = false;
         const from = reading.settled(source);
@@ -201,7 +211,9 @@ private void assignElements(Reading)(
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
-        copyElements(reading, target.slice, from, node);
+        if (isWholeReference(reading, targetNode))
+            stopNext(reading, node, StoppedOperation.sharedArray);
+        copyElements(reading, target.slice, from, node, kept);
     }
 
     if (reading.node(valueNode).kind == Node.Kind.arrayLiteral) {
@@ -226,6 +238,8 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
+        if (isWholeReference(reading, targetNode))
+            refuseNext(reading);
         reading.fillElements(
             reading.placeOf(target.slice),
             reading.placeOf(loaded),
@@ -246,6 +260,34 @@ private void assignElements(Reading)(
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");
     copy(source);
+}
+
+
+// Whether the slice at `node`, the target of an assignment, is all of a `ref`
+// variable with a static array. While dmd compiles, it drops the `[]` there: a
+// copy makes the variable refer to the array on the right, and one value for
+// all the elements gives an unknown error.
+private bool isWholeReference(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: hasBounds;
+    import snakebite.frontends.rules.order: variableAt;
+
+    static if (!Reading.hasCode)
+        return false;
+    else {
+        if (hasBounds(reading, node))
+            return false;
+        const local = variableAt(reading, reading.firstChild(node));
+        if (local.isNull)
+            return false;
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const variable = elaboration.locals[local.get];
+        return variable.isRef && elaboration.kindOf(variable.type)
+            == TypeTable.Kind.staticArray;
+    }
 }
 
 
@@ -355,12 +397,14 @@ private Value literalAsElements(Reading)(
 
 
 // Copies the elements of `source` to those of `target`. The program ends with
-// an error when they do not have one length, or have common memory.
+// an error when they do not have one length, or have common memory. `kept` says
+// if the program uses the value of the assignment at `node`.
 private void copyElements(Reading)(
     ref Reading reading,
     in Value target,
     in Value source,
     in NodeIndex node,
+    in Kept kept,
 ) {
     if (!target.canHaveLengthOf(source)) {
         reading.invalid;
@@ -369,13 +413,21 @@ private void copyElements(Reading)(
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.writer: CodeWriter;
         import snakebite.frontends.rules.entities: failBounds;
+        import snakebite.frontends.rules.layouts: innermost;
         import snakebite.language.call.druntimehook: DruntimeHook;
 
-        const size =
-            reading.factsOf(reading.elaboration.nextOf(target.type)).size;
+        const element = reading.elaboration.nextOf(target.type);
+        const size = reading.factsOf(element).size;
         const to = reading.placeOf(target);
         const from = reading.placeOf(source);
         const conforms = reading.temporary(target.type);
+        if (kept != Kept.none)
+            reading.stopIfEmpty(
+                to,
+                node.value,
+                StoppedOperation.emptyTarget,
+            );
+        const start = reading.position;
         reading.copyConformingElements(to, from, size, conforms, () {
             CodeWriter.PendingJumps valid;
             const isWhenValid = true;
@@ -387,6 +439,12 @@ private void copyElements(Reading)(
             failBounds(reading, DruntimeHook.rangeError, noPlaces, node);
             reading.resolveHere(valid);
         });
+        reading.skipIfEmpty(start, to);
+        // dmd copies structs one by one while it compiles, in the order that
+        // reads each one before it changes.
+        const inner = innermost(reading.elaboration.types, element);
+        if (reading.elaboration.kindOf(inner).isAggregate)
+            reading.guardMove(start, to, from, size);
     }
 }
 
@@ -405,7 +463,7 @@ package Value valueFor(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
+    if (type.isBasic || elaboration.kindOf(type) != TypeTable.Kind.staticArray
             || reading.node(node).kind == Node.Kind.arrayLiteral)
         return converted(reading, node, type);
     const value = reading.readFolded(node, () => anyOperand(reading, node));
@@ -511,7 +569,8 @@ private Value arrayOfSlice(Reading)(
     auto array =
         Value.ofNew(reading.reserveVariable(reading.factsOf(type)), type);
     array.points = source.points;
-    copyElements(reading, wholeSlice(reading, array, type, node), source, node);
+    const elements = wholeSlice(reading, array, type, node);
+    copyElements(reading, elements, source, node, Kept.none);
     return reading.isInvalid ? Value.init : array;
 }
 

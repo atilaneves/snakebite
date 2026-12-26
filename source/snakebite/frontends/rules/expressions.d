@@ -25,6 +25,9 @@ import snakebite.frontends.syntax.representation:
     BasicType, CastParts, isOfFunctions, Node, Operator, Qualifiers;
 
 
+package enum literalInExpression = "an array literal in an expression";
+
+
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
@@ -79,7 +82,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 addressOf, dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
-            reading.notImplemented(node, "an array literal in an expression");
+            reading.notImplemented(node, literalInExpression);
         case null_, otherLiteral, string_, functionLiteral, missing, is_,
                 basicType, obsoleteType, qualified, pointer, typeof_, vector:
             return knownAt(reading, node);
@@ -107,7 +110,7 @@ package Value assigned(Reading)(
         return compoundAssignment(reading, node, kept);
     const target = reading.node(reading.firstChild(node));
     if (target.kind == Node.Kind.slice)
-        return elementsAssignment(reading, node);
+        return elementsAssignment(reading, node, kept);
     return kept == Kept.none
         ? assignment(reading, node, kept)
         : usedAssignment(reading, node);

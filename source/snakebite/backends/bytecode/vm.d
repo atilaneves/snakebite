@@ -4771,45 +4771,25 @@ private const(Instruction)* runFrameAddress(Decoded)(
 }
 
 // What the address that `opFrameAddress` writes is of, for a run while the
-// program compiles: the address of a variable, taken by its name, or another
-// one. dmd has a rule of its own for the first (ADR 0022).
-package(snakebite) struct NamedStorage {
-    // The number of bytes of the variable, and a bit for one that is a `struct`
-    // or a static array. Zero for an address that is not of a whole variable.
-    private size_t _word;
+// program compiles. dmd has a rule of its own for a variable that the program
+// takes by its name (ADR 0024).
+package(snakebite) enum AddressOf : ubyte {
+    // A part of a variable, or other storage.
+    place,
+    // A full variable.
+    variable,
+    // As above, for a `struct` or a static array.
+    aggregate,
+    // All of what a `ref` parameter refers to.
+    reference,
+    // All of what another address refers to.
+    pointee,
+}
 
-    // The highest bits of an operand have a meaning for other handlers.
-    private enum aggregateBit = size_t(1) << 31;
-
-    package(snakebite) this(in size_t numBytes, in bool isAggregate)
-        @safe @nogc nothrow pure
-    {
-        _word = numBytes | (isAggregate ? aggregateBit : 0);
-    }
-
-    package static NamedStorage of(in Instruction instruction)
-        @safe @nogc nothrow pure
-    {
-        NamedStorage result;
-        result._word = instruction.sourceWidth;
-        return result;
-    }
-
-    package size_t word() const @safe @nogc nothrow pure {
-        return _word;
-    }
-
-    package bool isNone() const @safe @nogc nothrow pure {
-        return _word == 0;
-    }
-
-    package bool isAggregate() const @safe @nogc nothrow pure {
-        return (_word & aggregateBit) != 0;
-    }
-
-    package size_t numBytes() const @safe @nogc nothrow pure {
-        return _word & ~aggregateBit;
-    }
+package AddressOf addressKindOf(in Instruction instruction)
+    @safe @nogc nothrow pure
+{
+    return cast(AddressOf) instruction.sourceWidth;
 }
 
 // Reserves the `size_t` bytes held at `execution.source` and writes their
@@ -5394,8 +5374,10 @@ private ubyte storageFields(alias handler)(in Facts facts) {
     }
     static if (isExecuted!handler) {
         alias Arguments = TemplateArgsOf!handler;
-        const destination = isStorage(Arguments[1]);
-        const source = isStorage(Arguments[2]);
+        enum destinationKind = 1;
+        enum sourceKind = 2;
+        const destination = isStorage(Arguments[destinationKind]);
+        const source = isStorage(Arguments[sourceKind]);
     } else {
         const destination = isStorageWord(facts.destination);
         const source = isStorageWord(facts.source);
@@ -5459,15 +5441,17 @@ private Facts factsOfChecked(in CheckedInstance instance)
 // address is known only at load time, so the program fills the table when it
 // runs. An `Entry` names its handler `handler`, which is null in a free place.
 private struct HandlerTable(Entry, size_t firstCapacity) {
-    Entry[] entries;
-    size_t numEntries;
-    size_t shift;
+    private Entry[] entries;
+    private size_t numEntries;
+    private size_t shift;
 
-    size_t slotOf(in Instruction.Handler handler) const @nogc nothrow {
+    private size_t slotOf(in Instruction.Handler handler) const @nogc nothrow {
         return (cast(size_t) handler * 0x9E37_79B9_7F4A_7C15UL) >> shift;
     }
 
-    inout(Entry)* find(in Instruction.Handler handler) inout @nogc nothrow {
+    package inout(Entry)* find(in Instruction.Handler handler) inout
+        @nogc nothrow
+    {
         if (entries.length == 0)
             return null;
         auto slot = slotOf(handler);
@@ -5480,7 +5464,7 @@ private struct HandlerTable(Entry, size_t firstCapacity) {
     }
 
     // Adds `entry`, unless the table has one for its handler.
-    void add(Entry entry) nothrow {
+    private void add(Entry entry) nothrow {
         if ((numEntries + 1) * 2 > entries.length)
             grow;
         auto slot = slotOf(entry.handler);
@@ -5816,7 +5800,7 @@ private struct Specialisation {
     // As a bit mask of `1 << Field`: the fields that name storage in a handler
     // that has no other form. No pass gives such a handler another one, so
     // only `handlerForms` reads it.
-    ubyte aloneStorage;
+    private ubyte aloneStorage;
     // The fused load-then-copy also runs the next instruction.
     bool pairWithNext;
     Facts facts;
@@ -6287,7 +6271,10 @@ package struct HandlerForm {
     package bool isAmbiguous;
 }
 
-private alias HandlerForms = HandlerTable!(HandlerForm, 8192);
+// Enough for the forms of all the handlers, so that the table does not grow.
+private enum numFormSlots = 8192;
+
+private alias HandlerForms = HandlerTable!(HandlerForm, numFormSlots);
 
 private shared(immutable(HandlerForms)*) _handlerForms;
 
@@ -6297,8 +6284,9 @@ private shared(immutable(HandlerForms)*) _handlerForms;
 package immutable(HandlerForms)* handlerForms() nothrow {
     import core.atomic: atomicLoad, cas, MemoryOrder;
 
-    if (auto made = atomicLoad!(MemoryOrder.acq)(_handlerForms))
+    if (const made = atomicLoad!(MemoryOrder.acq)(_handlerForms))
         return made;
+    // `auto`: it gets the forms.
     auto fresh = new HandlerForms;
     foreach (ref entry; specialisationTable.entries)
         if (entry.general !is null)
@@ -6311,7 +6299,7 @@ package immutable(HandlerForms)* handlerForms() nothrow {
                 form.handler = cast(Instruction.Handler) counted;
                 fresh.add(form);
             }
-    auto frozen = cast(immutable(HandlerForms)*) fresh;
+    const frozen = cast(immutable(HandlerForms)*) fresh;
     if (cas(&_handlerForms, cast(immutable(HandlerForms)*) null, frozen))
         return frozen;
     return atomicLoad!(MemoryOrder.acq)(_handlerForms);

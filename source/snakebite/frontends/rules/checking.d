@@ -151,12 +151,13 @@ package Meaning convertedMeaningAt(Lookup)(
             Meaning.invalid,
             type,
         );
-    const kind = elaboration.kindOf(type);
     // D gives a literal the type that its use needs.
-    if (item.kind == Node.Kind.arrayLiteral
-            && (kind == TypeTable.Kind.dynamicArray
-                || kind == TypeTable.Kind.staticArray))
-        return arrayMeaningAs(elaboration, scope_, node, type);
+    if (item.kind == Node.Kind.arrayLiteral) {
+        const kind = elaboration.kindOf(type);
+        if (kind == TypeTable.Kind.dynamicArray
+                || kind == TypeTable.Kind.staticArray)
+            return arrayMeaningAs(elaboration, scope_, node, type);
+    }
     const wanted = Nullable!Type(type);
     // A `&&`, `||` or `!` converts as its value does.
     const isWritten = item.conditionForm == Node.ConditionForm.other

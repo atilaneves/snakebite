@@ -47,7 +47,7 @@ package(snakebite) Validity compile(
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.ffi.plan: PlanCache;
-    import snakebite.backends.bytecode.guarded: 
+    import snakebite.backends.bytecode.guarded:
         Guard, GuardedFunction, GuardedHost, Run;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
@@ -237,11 +237,18 @@ private struct Compilation {
         in Type type,
     ) {
         import snakebite.frontends.rules.layouts: canHoldAddress;
+        import std.algorithm.iteration: map;
+        import std.array: array;
 
         return GuardedFunction.Facts(
             guards,
             index.value,
             canHoldAddress(elaboration, type),
+            index.isNone
+                ? null
+                : elaboration.parametersOf(elaboration.functionAt(index))
+                    .map!(parameter => parameter.isRef)
+                    .array,
         );
     }
 
@@ -288,7 +295,8 @@ private struct Compilation {
         return
     {
         import snakebite.frontends.rules.evaluation:
-            eachPointer, guardedFunction, stopAt, stopIn, StoppedOperation;
+            areIdentical, eachPointer, guardedFunction, stopAt, stopIn,
+            StoppedOperation;
 
         // `auto`: the rules change it.
         auto rules = &elaboration;
@@ -329,6 +337,18 @@ private struct Compilation {
                 visit,
             );
         };
+        host.areIdentical = (
+            in uint key,
+            in uint type,
+            const(ubyte)* left,
+            const(ubyte)* right,
+        ) => areIdentical(
+            *rules,
+            scopeOf(key),
+            type,
+            left,
+            right,
+        );
         return host;
     }
 

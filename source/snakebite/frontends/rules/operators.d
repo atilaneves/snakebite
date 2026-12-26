@@ -13,7 +13,7 @@ import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
     commonType, factsOf, normalised, promoted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.value: Conversions, Value;
+import snakebite.frontends.rules.value: Assignment, Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Node, OperandParts, Operator;
@@ -106,6 +106,7 @@ private Operands operandsAfter(Reading)(
 // As above, for arrays and structs that compiled code compares where they are,
 // after both operands ran. The code of the left operand starts at `start` when
 // `isSeen` says that the order of the operands can count.
+pragma(inline, false)
 private Operands operandsInMemory(Reading)(
     ref Reading reading,
     in Value left,
@@ -114,8 +115,9 @@ private Operands operandsInMemory(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.equality: needsParts;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.order:
-        heldBefore, placedBefore, ReadPart, stopIfSeen;
+        heldBefore, placedBefore, Taken, takenInTurn;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -130,21 +132,34 @@ private Operands operandsInMemory(Reading)(
         && reading.node(node).operator.isIdentity;
     const isLeftLate = isSeen && !isOfAddresses
         && (isRightFirst || !reading.runsOnceSince(start));
-    stopIfSeen(reading, parts.left, ReadPart.value, parts.right);
-    stopIfSeen(reading, parts.right, ReadPart.value, parts.left);
     Operands operands;
     operands.left = reading.settled(left);
     if (isSeen && !isLeftLate)
         operands.left = kind == TypeTable.Kind.dynamicArray
             ? heldBefore(reading, operands.left, parts.right)
             : placedBefore(reading, operands.left, parts.right);
-    const middle = reading.position;
+    // `auto`: the code of the right operand can move, and what counts is if
+    // one of the two has an effect.
+    auto turn = reading.turn;
     operands.right =
         reading.settled(operandOf(reading, operator, parts.right));
+    // While dmd compiles, the value of an assignment of a struct is the one on
+    // its right, and not the variable that gets it.
+    const isAssigned =
+        left.assignment != Assignment.none && kind.isAggregate;
+    if (Reading.hasCode && isAssigned && reading.canChangeSince(turn))
+        stopNext(reading, parts.left, StoppedOperation.assignedStruct);
+    // `auto`: the code can move.
+    auto leftStart = reading.position;
     if (isLeftLate && !reading.isInvalid) {
         operands.right = placedBefore(reading, operands.right, parts.left);
-        reading.exchange(reading.codeSince(start).first, middle);
+        const middle = turn.place;
+        turn = start.turn;
+        leftStart = reading.exchange(turn.place, middle);
     }
+    operands.left = kind == TypeTable.Kind.dynamicArray
+        ? takenInTurn!(Taken.value)(reading, operands.left, turn, leftStart)
+        : takenInTurn!(Taken.place)(reading, operands.left, turn, leftStart);
     return operands;
 }
 

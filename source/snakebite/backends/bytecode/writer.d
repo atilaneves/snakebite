@@ -239,6 +239,8 @@ package(snakebite) struct CodeWriter {
     private size_t _returnSlot = size_t.max;
     // The checks for a run while the program compiles.
     private CompileBuffer!Guard _guards;
+    // The declarations of the variables that the program takes by their names.
+    private CompileBuffer!Declaration _declarations;
     // The records of the instructions, while `completeInto` makes them.
     private CompileBuffer!TargetWord _targetWords;
     private CompileBuffer!CountingSite _countingSites;
@@ -254,15 +256,18 @@ package(snakebite) struct CodeWriter {
         auto targetWords = _targetWords;
         auto countingSites = _countingSites;
         auto guards = _guards;
+        auto declarations = _declarations;
         code.clear;
         targetWords.truncate(0);
         countingSites.truncate(0);
         guards.truncate(0);
+        declarations.truncate(0);
         this = CodeWriter(_program);
         this.code = code;
         _targetWords = targetWords;
         _countingSites = countingSites;
         _guards = guards;
+        _declarations = declarations;
     }
 
     // Gives the next instruction a guard for a run while the program compiles.
@@ -302,6 +307,58 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
+    // Gives the code since `start` a guard: it is the `is` of the values at
+    // `left` and `right`, whose type the host knows by `type`.
+    package(snakebite) void guardIdentity(
+        in Position start,
+        in size_t left,
+        in size_t right,
+        in uint type,
+    ) {
+        const first = start._numInstructions;
+        Guard guard = {
+            kind: Guard.Kind.identical,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            type: type,
+            target: left,
+            value: Guard.Operand(/*isConstant*/ false, right),
+        };
+        _guards ~= guard;
+    }
+
+    // Gives the code since `start` a guard: it copies the elements, which have
+    // `elementSize` bytes, of the slice at `source` to those of the one at
+    // `target`. dmd permits common memory.
+    package(snakebite) void guardMove(
+        in Position start,
+        in size_t target,
+        in size_t source,
+        in size_t elementSize,
+    ) {
+        const first = start._numInstructions;
+        Guard guard = {
+            kind: Guard.Kind.moved,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            numBytes: cast(uint) elementSize,
+            target: target,
+            value: Guard.Operand(/*isConstant*/ false, source),
+        };
+        _guards ~= guard;
+    }
+
+    // Gives the next instruction a guard: it returns, by `ref`, the parameter
+    // that has its argument at `place`.
+    package(snakebite) void guardReference(in size_t place) {
+        Guard guard = {
+            kind: Guard.Kind.reference,
+            instruction: cast(uint) numInstructions,
+            target: place,
+        };
+        _guards ~= guard;
+    }
+
     // Gives the next instruction a guard: the function cannot run while the
     // program compiles if it takes an address in the variable at `place`,
     // which has `size` bytes. The others are fields of `Guard`.
@@ -325,10 +382,73 @@ package(snakebite) struct CodeWriter {
     // Writes the code in `part` again. dmd does not run it again while it
     // compiles.
     package(snakebite) void repeatWhenRun(in Part part) {
-        const first = numInstructions;
+        const start = position;
         repeatInstructions(part);
+        skipWhileCompiling(start);
+    }
+
+    // The code since `middle` finds a part of an expression that comes in the
+    // source before the part whose code is from `first` to there. Native code
+    // finds it where it is. While the program compiles, it is the first of the
+    // two. Each is complete, as for `exchange`.
+    package(snakebite) void runFirst(in Position first, in Position middle) {
+        const numFirst = numInstructions - middle._numInstructions;
+        const numLater = middle._numInstructions - first._numInstructions;
+        if (numFirst == 0 || numLater == 0)
+            return;
+        // It is at its last instruction, so the guards stay in order.
+        Guard guard = {
+            kind: Guard.Kind.first,
+            instruction: cast(uint) lastInstruction,
+            numInstructions: cast(uint) numFirst,
+            numBefore: cast(uint) numLater,
+        };
+        _guards ~= guard;
+    }
+
+    // As `guardNext` with the kind `stopIfEmpty`, for the slice at `slice`.
+    package(snakebite) void stopIfEmpty(
+        in size_t slice,
+        in uint node,
+        in ubyte construct,
+    ) {
+        Guard guard = {
+            kind: Guard.Kind.stopIfEmpty,
+            construct: construct,
+            instruction: cast(uint) numInstructions,
+            node: node,
+            target: slice,
+        };
+        _guards ~= guard;
+    }
+
+    // The code since `start` copies the elements of a slice to those of the one
+    // at `target`. dmd does nothing for a target with none while it compiles.
+    package(snakebite) void skipIfEmpty(in Position start, in size_t target) {
+        const first = start._numInstructions;
+        Guard guard = {
+            kind: Guard.Kind.skippedIfEmpty,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            target: target,
+        };
+        _guards ~= guard;
+    }
+
+    // The code since `start` finds a part of an expression again. dmd does not
+    // do that while it compiles.
+    package(snakebite) void skipWhileCompiling(in Position start) {
+        const first = start._numInstructions;
         if (numInstructions == first)
             return;
+        // No run comes to the other guards of the code. Its first instruction
+        // can be the first one of a shorter part that no run needs.
+        bool isInside(in Guard guard) {
+            return guard.instruction > first || (guard.instruction == first
+                && guard.kind == Guard.Kind.skipped);
+        }
+        while (_guards.length != 0 && isInside(_guards.data[$ - 1]))
+            _guards.truncate(_guards.length - 1);
         Guard guard = {
             kind: Guard.Kind.skipped,
             instruction: cast(uint) first,
@@ -712,18 +832,18 @@ package(snakebite) struct CodeWriter {
     }
 
     // Writes the address of `place` to `destination`. `named` says if it is the
-    // address of a variable that the program takes by the name.
+    // address of a variable that the program takes by its name.
     package(snakebite) void loadAddress(
         in size_t destination,
         in size_t place,
-        in NamedStorage named = NamedStorage.init,
+        in AddressOf named = AddressOf.place,
     ) {
         emit(
             &opFrameAddress,
             destination,
             place,
             size_t.sizeof,
-            named.word,
+            named,
         );
     }
 
@@ -1194,6 +1314,12 @@ package(snakebite) struct CodeWriter {
         }
     }
 
+    // The code that declares the variable at `place`.
+    private struct Declaration {
+        private size_t place;
+        private Part code;
+    }
+
     // Exchanges the code from `first` to `middle` with the code from there to
     // the end. Each of the two is complete: it jumps only to its own code or to
     // its end, no result in it waits for a place, and nothing outside jumps
@@ -1431,6 +1557,7 @@ package(snakebite) struct CodeWriter {
             internalFailure("the result of an instruction has no place");
         endCode;
         code.chooseHandlers;
+        guardDeclarations;
         const resultPlace = _returnSlot == size_t.max
             ? ReturnPlace.init
             : ReturnPlace(_returnSlot, returnFacts.size, returnFacts.alignment);
@@ -1468,6 +1595,42 @@ package(snakebite) struct CodeWriter {
         return _guards.data.length == 0
             ? null
             : arrays.guards.keep(_guards.data);
+    }
+
+    // Notes that the program takes the address of the variable at `place` by its
+    // name. The instructions `declaration` give the variable its first value.
+    package(snakebite) void noteNamed(in size_t place, in Part declaration) {
+        const declared = Declaration(place, declaration);
+        foreach (each; _declarations.data)
+            if (each == declared)
+                return;
+        _declarations ~= declared;
+    }
+
+    // Gives the noted declarations their guards.
+    private void guardDeclarations() {
+        import std.algorithm.mutation: SwapStrategy;
+        import std.algorithm.sorting: sort;
+
+        // Most functions have none.
+        if (_declarations.length == 0)
+            return;
+        void add(in Guard.Kind kind, in size_t place, in Position position) {
+            Guard guard = {
+                kind: kind,
+                instruction: cast(uint) position._numInstructions,
+                target: place,
+            };
+            _guards ~= guard;
+        }
+        foreach (declared; _declarations.data) {
+            add(Guard.Kind.declared, declared.place, declared.code.first);
+            add(Guard.Kind.initialised, declared.place, declared.code.end);
+        }
+        _guards.data.sort!(
+            (a, b) => a.instruction < b.instruction,
+            SwapStrategy.stable,
+        );
     }
 
     // Dispatch tests no end of the code: the last instruction leaves it, and no

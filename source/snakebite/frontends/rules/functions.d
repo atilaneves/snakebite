@@ -27,6 +27,9 @@ package struct Findings {
     package bool isPure = true;
     package bool isNothrow = true;
     package bool isNogc = true;
+    // Whether a `return` gives an address in the argument of a `ref` parameter.
+    // D infers then that it is a `return` parameter.
+    package bool givesArgument;
 
     // The body calls a function with the attributes `called`.
     package void addCall(in Findings called) @safe @nogc nothrow pure {
@@ -104,6 +107,7 @@ package(snakebite.frontends) struct DeclaredFunction {
 
 // The function that the instance is. `refs` has a bit for each `auto ref`
 // parameter whose argument has an address.
+pragma(inline, true)
 package Meaning functionMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
@@ -253,6 +257,7 @@ private bool holdsAddress(Lookup)(
 
 // The parameter at `node`, with no place yet, or null when it has no valid
 // type.
+pragma(inline, true)
 private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -575,6 +580,7 @@ private InstanceIndex literalInstance(Lookup)(
 
 
 // The function that the literal at `node` is, for a call of it that runs.
+pragma(inline, false)
 package Meaning literalFunction(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,

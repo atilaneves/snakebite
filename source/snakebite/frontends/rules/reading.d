@@ -14,7 +14,7 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
-import snakebite.backends.bytecode.vm: NamedStorage;
+import snakebite.backends.bytecode.vm: AddressOf;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
@@ -33,6 +33,15 @@ package struct Code {
     alias place this;
     // Whether it has an effect: see `Reading.runsOnceSince`.
     package bool runsOnce;
+}
+
+
+// The turn of a part of an expression: where its code starts, and what the code
+// before it does.
+package struct CodeTurn {
+    package CodeWriter.Position place;
+    // The number of effects and calls.
+    private size_t _numChanges;
 }
 
 
@@ -126,6 +135,17 @@ package struct Reading(Lookup, Writer) {
 
     package bool isOwn(in LocalIndex local) const @safe @nogc nothrow pure {
         return local.value >= firstOwn.value;
+    }
+
+    // Whether the source says that the function is `@safe`.
+    package bool isWrittenSafe() {
+        import snakebite.frontends.syntax.representation: Safety;
+
+        if (function_.isNone)
+            return false;
+        const instance = elaboration.functionAt(function_).instance;
+        return elaboration.templateOf(instance).attributes.safety
+            == Safety.safe;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -225,6 +245,11 @@ package struct Reading(Lookup, Writer) {
         private size_t _numPureCalls;
         private size_t _numThrowing;
         private size_t _numHidden;
+
+        // The turn of the part that starts here.
+        package CodeTurn turn() const @safe @nogc nothrow pure {
+            return CodeTurn(_code.position, _numEffects + _numPureCalls);
+        }
     }
 
     package Mark mark() {
@@ -244,6 +269,17 @@ package struct Reading(Lookup, Writer) {
         _numPureCalls = mark._numPureCalls;
         _numThrowing = mark._numThrowing;
         _numHidden = mark._numHidden;
+    }
+
+    package CodeTurn turn() const @safe @nogc nothrow pure {
+        return CodeTurn(writer.position, _numEffects + _numPureCalls);
+    }
+
+    // Whether the code since `turn` can change a variable.
+    package bool canChangeSince(in CodeTurn turn) const
+        @safe @nogc nothrow pure
+    {
+        return _numEffects + _numPureCalls != turn._numChanges;
     }
 
     // The code since `mark`.
@@ -411,19 +447,51 @@ package struct Reading(Lookup, Writer) {
     // Writes the address of the variable or the other storage that has `value`
     // to `destination`, for a program that names it.
     package void storeAddress(in Value value, in size_t destination) {
-        writer.loadAddress(destination, value.place, namedStorageOf(value));
+        const kind = addressKindOf(value);
+        writer.loadAddress(destination, value.place, kind);
+        if (Reading.hasCode && value.isVariable)
+            noteNamed(value.place);
     }
 
-    private NamedStorage namedStorageOf(in Value value) {
+    // The next instruction returns `value`, or its address, from a function
+    // that returns `ref`.
+    package void noteReturned(in Value value) {
+        import snakebite.backends.bytecode.guarded: Guard;
+
+        if (Reading.hasCode && addressKindOf(value) == AddressOf.reference)
+            writer.guardReference(addressOf(value.place));
+    }
+
+    // Notes that the program takes the variable at `place` by its name.
+    private void noteNamed(in size_t place) {
+        import snakebite.frontends.rules.meanings: LocalIndex;
+
+        foreach_reverse (i; firstOwn.value .. elaboration.locals.next.value) {
+            const local = elaboration.locals[LocalIndex(i)];
+            if (local.isRef || local.place != place)
+                continue;
+            // The call gives a parameter its value.
+            if (!local.declaration.isNull)
+                writer.noteNamed(place, local.declaration.get);
+            return;
+        }
+    }
+
+    private AddressOf addressKindOf(in Value value) {
         import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
 
-        if (!value.isVariable)
-            return NamedStorage.init;
-        const kind = elaboration.kindOf(value.type);
-        return NamedStorage(
-            factsOf(value.type).size,
-            kind.isAggregate || kind == TypeTable.Kind.staticArray,
-        );
+        if (value.isVariable) {
+            const kind = elaboration.kindOf(value.type);
+            const isObject =
+                kind.isAggregate || kind == TypeTable.Kind.staticArray;
+            return isObject ? AddressOf.aggregate : AddressOf.variable;
+        }
+        // Another value has an address of its own, or is a part.
+        if (CodeWriter.slotWithAddressOf(value.place).isNull)
+            return AddressOf.place;
+        if (value.path.isVariable)
+            return AddressOf.reference;
+        return value.path.isPointee ? AddressOf.pointee : AddressOf.place;
     }
 
     // The frame slot that holds the address of what is at `place`.
@@ -473,7 +541,9 @@ package struct Reading(Lookup, Writer) {
             else if (value.isConstant) {
                 const constant = constantOf(value);
                 writer.loadConstant(place, constant, facts.size);
-                if (!value.type.isBasic)
+                const canHaveText = !value.type.isBasic
+                    && (facts.isDynamicArray || facts.canHoldAddress);
+                if (canHaveText)
                     storeTexts(
                         this,
                         value.type,

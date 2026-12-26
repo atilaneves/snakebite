@@ -17,6 +17,7 @@ import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Operator;
 import snakebite.language.operators.equality: EqualityPlan;
+import std.typecons: Nullable;
 
 
 // The value of the comparison at `node` of `operands`, which are arrays or
@@ -57,7 +58,7 @@ package Value comparisonOfOthers(Reading)(
     // effect.
     const isTrivial = !canAssign(reading, node);
     const place = isIdentity
-        ? valuesEqual(reading, same, isTrivial)
+        ? valuesEqual(reading, same, isTrivial, Nullable!Type(same.left.type))
         : partsEqual(reading, node, same, isTrivial);
     if (operator == Operator.notEqual || operator == Operator.notIdentical)
         reading.reduceToNot(place, bool.sizeof);
@@ -166,12 +167,14 @@ private Operands sliced(Reading)(
 }
 
 
-// Compares the operands as `is` does. `isTrivial` says that neither has an
-// effect. The result is the place of a `bool`.
+// Compares the bytes of the operands. `isTrivial` says that neither has an
+// effect. dmd has another rule for the `is` of two values of `identityType`
+// while it compiles. The result is the place of a `bool`.
 private size_t valuesEqual(Reading)(
     ref Reading reading,
     in Operands operands,
     in bool isTrivial,
+    in Nullable!Type identityType = Nullable!Type.init,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -187,15 +190,17 @@ private size_t valuesEqual(Reading)(
     // dmd compares the two words of a slice with an instruction.
     if (isStruct && plan.kind != EqualityPlan.Kind.equal)
         reading.addHidden;
-    return equalAs(reading, plan, operands);
+    return equalAs(reading, plan, operands, identityType);
 }
 
 
 // Compares the operands as `plan` says. The result is the place of a `bool`.
+// `identityType` is as for `valuesEqual`.
 private size_t equalAs(Reading)(
     ref Reading reading,
     in EqualityPlan plan,
     in Operands operands,
+    in Nullable!Type identityType = Nullable!Type.init,
 ) {
     size_t compared(in size_t left, in size_t right) {
         reading.compareValues(plan, left, right, /*isNegated*/ false);
@@ -209,7 +214,17 @@ private size_t equalAs(Reading)(
         case bytes, elements: {
             // The instruction writes the result to the left operand.
             const left = reading.owned(operands.left).place;
-            return compared(left, reading.placeOf(operands.right));
+            const right = reading.placeOf(operands.right);
+            const start = reading.position;
+            compared(left, right);
+            if (!identityType.isNull)
+                reading.guardIdentity(
+                    start,
+                    left,
+                    right,
+                    identityType.get.number,
+                );
+            return left;
         }
     }
 }
