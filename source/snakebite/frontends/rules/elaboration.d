@@ -469,8 +469,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             .namesWith(instance(scope_.instance).template_, identifier);
     }
 
-    // Adds a name that a mixin gives to the instance `outer`, or to the level of
-    // `module_` when that is none.
+    // Adds a name that a mixin gives to the instance `outer`, or to the level
+    // of `module_` when that is none.
     package void addMixedName(
         in ModuleIndex module_,
         in InstanceIndex outer,

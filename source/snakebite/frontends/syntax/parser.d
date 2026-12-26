@@ -745,8 +745,8 @@ package(snakebite.frontends) struct Parser {
         return isBasic || startsVariable;
     }
 
-    // Whether the name, the `typeof` or the `mixin` at the position is the start
-    // of a type, and the name of a variable follows that type.
+    // Whether the name, the `typeof` or the `mixin` at the position is the
+    // start of a type, and the name of a variable follows that type.
     private bool startsVariable() {
         // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;

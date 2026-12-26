@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
-import snakebite.frontends.syntax.parser: Parser, Validity;
+import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, Extent, Node, Template;
 import snakebite.frontends.syntax.templates: newSlot;

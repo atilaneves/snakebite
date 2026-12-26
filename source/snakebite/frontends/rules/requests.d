@@ -51,8 +51,8 @@ package Meaning instanceMeaning(Lookup)(
 }
 
 
-// The instance of the `mixin template` with arguments at `node`, or none when it
-// is not valid. It has the arguments, but not the meaning of the other names:
+// The instance of the `mixin template` with arguments at `node`, or none when
+// it is not valid. It has the arguments, but not the meaning of the other names:
 // these depend on the place of the mixin.
 package InstanceIndex mixinDefinition(Lookup)(
     ref Elaboration!Lookup elaboration,

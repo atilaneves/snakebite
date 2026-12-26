@@ -13,8 +13,7 @@ import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, MemberSlot, ModuleIndex, NameIndex,
     NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Condition, Declaration, Node, SlotUse, Template, TemplateName,
-    Visibility;
+    BasicType, Condition, Declaration, Node, SlotUse, Visibility;
 
 
 // What the slot that the node `node` uses means.

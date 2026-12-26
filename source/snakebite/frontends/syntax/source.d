@@ -5,9 +5,9 @@ private:
 
 
 // The text of one source file. The lexer needs an end that it can read, so the
-// text has the character `end` after its last one. The text of each string mixin
-// comes after the text of the file, with such an end too: so one number says
-// where a byte is, whichever text has it.
+// text has the character `end` after its last one. The text of each string
+// mixin comes after the text of the file, with such an end too: so one number
+// says where a byte is, whichever text has it.
 package(snakebite) struct Source {
     package(snakebite.frontends) enum char end = '\0';
 

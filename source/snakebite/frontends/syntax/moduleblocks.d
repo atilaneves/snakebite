@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.mixins: startWaiting;
 import snakebite.frontends.syntax.numbers: ConditionIndex, NameIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation: Condition, Node, Template;
-import snakebite.frontends.syntax.token: Keyword, Token;
+import snakebite.frontends.syntax.token: Token;
 
 
 // The `static if` at the position. The module has the declarations of a branch

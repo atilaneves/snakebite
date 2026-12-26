@@ -94,8 +94,8 @@ package NodeIndex unmixed(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// What the rule `read` gives for the expression or the type that the text of the
-// mixin at `node` has, or `invalid` when the mixin is not valid.
+// What the rule `read` gives for the expression or the type that the text of
+// the mixin at `node` has, or `invalid` when the mixin is not valid.
 package Result ofPart(alias read, Lookup, Result, Arguments...)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
