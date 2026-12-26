@@ -4,9 +4,10 @@ module snakebite.frontends.rules.meanings;
 private:
 
 
-import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.hashindex: HashIndex;
+import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: EnumTarget;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ModuleIndex, Number, TemplateIndex, TextIndex;
@@ -60,6 +61,9 @@ package(snakebite.frontends) struct Meaning {
         variable,
         // A module or a package: see `ofModule`.
         module_,
+        // As `runtime`, for an expression that D converts to an enum although
+        // it has another type: see `EnumTarget`. It has no address.
+        runtimeOfEnum,
     }
 
     private enum Absence : uint {
@@ -331,6 +335,27 @@ package struct Meanings {
     in (meaning.isValue)
     {
         return _values[meaning.index];
+    }
+
+    // An expression of `type` that D converts to `target`.
+    package Meaning ofRuntime(in Type type, in EnumTarget target) {
+        const both = TypedValue(type, target.number);
+        return Meaning(Meaning.Kind.runtimeOfEnum, _values.intern(both));
+    }
+
+    // The enum of an expression whose meaning is `meaning`, or none.
+    package EnumTarget enumTargetOf(in Meaning meaning) const @nogc {
+        return meaning.kind == Meaning.Kind.runtimeOfEnum
+            ? EnumTarget.ofNumber(cast(uint) _values[meaning.index].bits)
+            : EnumTarget.init;
+    }
+
+    // The type of an expression whose value is known only when the program
+    // runs.
+    package Type runtimeTypeOf(in Meaning meaning) const @nogc {
+        return meaning.isRuntime
+            ? meaning.runtimeType
+            : _values[meaning.index].type;
     }
 
     package Meaning ofSymbol(in Symbol symbol) {

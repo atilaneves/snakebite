@@ -157,6 +157,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
 
     if (reading.isInvalid)
         return Flow.init;
+    reading.startStatement(node);
     const start = reading.mark;
     const kind = reading.node(node).kind;
     final switch (kind) with (Node.Kind) {
@@ -181,9 +182,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 staticVariable, staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
-            // D permits a `goto` to skip the last one of these.
             if (kind == staticVariable || kind == enumConstant)
-                reading.visible.last = 0;
+                reading.addOutsideVariable;
             return Flow.of(falling);
         case missing:
             reading.elaboration.stopAt(reading.source, node);

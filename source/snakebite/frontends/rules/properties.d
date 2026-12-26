@@ -71,7 +71,7 @@ package Meaning memberMeaning(Lookup)(
         }
         case module_:
             return memberOfModule(elaboration, scope_, node, base);
-        case function_, local, runtime, variable:
+        case function_, local, runtime, runtimeOfEnum, variable:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
@@ -349,6 +349,15 @@ private bool isOfEachType(in IdentifierNumber name)
         || name == WellKnown.alignof_ || name == WellKnown.offsetof_
         || name == WellKnown.mangleof_ || name == WellKnown.stringof_;
 }
+
+
+// The properties that no member of a struct, a union or an enum can have the
+// name of.
+package immutable IdentifierNumber[3] namesOfNoMember = [
+    WellKnown.sizeof_,
+    WellKnown.alignof_,
+    WellKnown.mangleof_,
+];
 
 
 // The value `type.init`.

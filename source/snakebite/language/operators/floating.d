@@ -61,3 +61,38 @@ package(snakebite) size_t operationSizeFor(
         return real.sizeof;
     return operationSize == float.sizeof ? double.sizeof : operationSize;
 }
+
+
+// Whether an operation with a floating point operand takes the operand from the
+// x87 stack. dmd then computes the operand there too: an operator and a cast in
+// it do not round to their type, so `real r = a + b;` for two of `float` keeps
+// bits that `float c = a + b; real r = c;` loses. A variable, a constant and
+// the result of a call are rounded. `isRemainder` says whether the operation is
+// `%`, and `result` has the facts of the type that another operation, which is
+// a cast, gives.
+//
+// The code generator of dmd uses such a value a second time when a function has
+// the same expression two times, and that one is rounded or not as the
+// registers are free. So there is no exact rule for the bits that are left.
+package(snakebite) bool keepsExcess(in bool isRemainder, in TypeFacts result)
+    @safe @nogc nothrow pure
+{
+    if (isRemainder)
+        return true;
+    return result.isIntegral
+        ? result.isUnsigned
+            && (result.size == ulong.sizeof || result.size == ushort.sizeof)
+        : result.size == real.sizeof;
+}
+
+
+// Whether native code changes an `ulong` before a compound assignment on it,
+// whose operation has a type of `operationSize` bytes, computes with it. It
+// makes a `double` of the number on the x87 stack, and above `long.max` that
+// is two times the half of it: the lowest bit goes into the one above it.
+package(snakebite) bool losesLowestBit(
+    in bool isUlong,
+    in size_t operationSize,
+) @safe @nogc nothrow pure {
+    return isUlong && operationSize != real.sizeof;
+}
