@@ -602,6 +602,7 @@ package Value initialOf(Reading)(ref Reading reading, in Type type) {
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.conditions: conditionAt;
     import snakebite.frontends.rules.value: Assignment;
+    import snakebite.language.call.druntimehook: defaultAssertMessage;
 
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
@@ -612,7 +613,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (value.assignment != Assignment.none)
         reading.notImplemented(node, "an `assert` of an assignment");
     const message = reading.isAbsent(parts.message)
-        ? "Assertion failure"
+        ? defaultAssertMessage(isInUnittest(reading))
         : messageAt(reading, parts.message);
     if (reading.isInvalid)
         return Flow.init;
@@ -633,6 +634,18 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     return value.truth == Truth.alwaysFalse
         ? Flow.of(leaving)
         : flowSince(reading, start);
+}
+
+
+// Whether the source of the reading is directly in a `unittest` block.
+private bool isInUnittest(Reading)(ref Reading reading) {
+    import snakebite.start.data: StartRole;
+
+    const instance = reading.source.instance;
+    if (instance.isNone)
+        return false;
+    const role = reading.elaboration.templateOf(instance).startRole;
+    return !role.isNull && role.get == StartRole.unitTest;
 }
 
 

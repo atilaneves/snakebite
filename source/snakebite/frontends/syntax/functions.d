@@ -12,11 +12,14 @@ import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, FunctionAttributes, FunctionTypeUse, Node, ParameterStorage,
     PassedAs, Passing, passingOf, Qualifiers, Safety, Template, Visibility;
+import snakebite.frontends.syntax.skimmer: visibilityOf;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import snakebite.ffi.argumentplan: Linkage;
+import snakebite.start.data: StartRole;
 import std.typecons: nullable, Nullable;
 
 
@@ -40,12 +43,16 @@ package struct FunctionHead {
     package bool isPostblit;
     // The keywords before the name.
     package SeenKeywords seen;
+    // Of a function that the start of the program calls, or null.
+    package Nullable!StartRole startRole;
 }
 
 
 // What the attributes at a place of a module are for.
 package enum AttributesOf {
     oneDeclaration,
+    // The one that the token starts, which is no function and no variable.
+    nextDeclaration,
     manyDeclarations,
 }
 
@@ -55,7 +62,9 @@ package enum AttributesOf {
 //
 // The text can instead be attributes with a `:` or a `{}` after them, for each
 // declaration that follows or is in it. Then nothing is added, and the token is
-// the `:` or the `{`: `outerAttributes` gets the attributes.
+// the `:` or the `{`: `outerAttributes` gets the attributes. It gets them also
+// when they are before an alias, a type or a template, which the token starts
+// then.
 //
 // Of these, a template or a function has only the variables here.
 package AttributesOf functionOrVariables(ref Parser parser) @safe {
@@ -79,6 +88,16 @@ package AttributesOf functionOrVariables(ref Parser parser) @safe {
     }
     if (hasAttributes && startsGroup(parser, node, head.attributes))
         return AttributesOf.manyDeclarations;
+    if (hasAttributes && !parser.isInTemplate
+            && startsNamedDeclaration(parser.token)) {
+        applyToOthers(parser, node, head.attributes);
+        return AttributesOf.nextDeclaration;
+    }
+    if (startsStartFunction(parser)) {
+        startFunction(parser, head);
+        parser.close(node);
+        return AttributesOf.oneDeclaration;
+    }
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign) {
         variables(parser, node, head.attributes, position);
@@ -158,7 +177,7 @@ private Attribute readAttributesBefore(
 
     // Not `auto`, which is `const` here: the loop changes it.
     Attribute last;
-    while (true) {
+    while (!startsStartFunction(parser)) {
         // `auto`: a qualifier changes it.
         auto next = Attribute.storageClass;
         if (hasBareQualifier(parser))
@@ -169,6 +188,7 @@ private Attribute readAttributesBefore(
             return last;
         last = next;
     }
+    return last;
 }
 
 
@@ -183,12 +203,39 @@ package bool startsGroup(
     if (parser.token != Token.Kind.colon
             && parser.token != Token.Kind.braceOpen)
         return false;
+    applyToOthers(parser, node, attributes);
+    return true;
+}
+
+
+// The `attributes` before the position are not for a function or a variable
+// alone: `outerAttributes` gets them, and the node at `node` goes.
+private void applyToOthers(
+    ref Parser parser,
+    in NodeIndex node,
+    in FunctionAttributes attributes,
+) @safe {
     parser.takeBack(node);
     if (attributes.isRef || attributes.isAuto
+            || attributes.isCrtConstructor || attributes.isCrtDestructor
             || !attributes.symbolName.isNone)
-        parser.missing("this attribute for more than one declaration");
+        parser.missing("this attribute for this declaration");
     parser.outerAttributes = attributes.within(parser.outerAttributes);
-    return true;
+}
+
+
+// Whether an alias, an enum, a struct, a template or another declaration that
+// has a keyword before its name starts with `token`.
+private bool startsNamedDeclaration(in Token token) @safe @nogc nothrow pure {
+    if (!token.isKeyword)
+        return false;
+    with (Keyword) switch (token.keyword) {
+        case alias_, enum_, struct_, union_, class_, interface_, template_,
+                mixin_:
+            return true;
+        default:
+            return false;
+    }
 }
 
 
@@ -208,6 +255,96 @@ private bool startsDeclaration(ref Parser parser) @safe {
 }
 
 
+// Whether a function that the start of the program calls is at the position: a
+// `unittest`, or a constructor or a destructor of the module with no attribute
+// before it.
+package bool startsStartFunction(ref Parser parser) @safe {
+    if (parser.token == Keyword.unittest_)
+        return true;
+    if (parser.token != Keyword.static_ && parser.token != Keyword.shared_)
+        return false;
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    if (parser.token == Keyword.shared_ && lexer.next != Keyword.static_)
+        return false;
+    const first = lexer.next;
+    return first == Keyword.this_
+        || (first == Token.Kind.tilde && lexer.next == Keyword.this_);
+}
+
+
+// Reads the function that `startsStartFunction` found. `head` has the
+// attributes before it.
+package void startFunction(ref Parser parser, ref FunctionHead head) @safe {
+    const hasMore = head.attributes.isStatic || head.attributes.isRef
+        || head.attributes.isAuto || head.attributes.isGshared
+        || head.attributes.isExtern
+        || head.attributes.qualifiers != Qualifiers.none
+        || !head.attributes.symbolName.isNone;
+    if (hasMore)
+        parser.missing("this attribute of a function that starts the program");
+
+    const start = parser.token;
+    if (parser.accept(Keyword.unittest_))
+        head.startRole = StartRole.unitTest;
+    else {
+        const isShared = parser.accept(Keyword.shared_);
+        parser.expect(Token.Kind.identifier);
+        const isDestructor = parser.accept(Token.Kind.tilde);
+        parser.expect(Token.Kind.identifier);
+        with (StartRole) {
+            const destructor = isShared ? sharedDestructor : threadDestructor;
+            const constructor =
+                isShared ? sharedConstructor : threadConstructor;
+            head.startRole = isDestructor ? destructor : constructor;
+        }
+    }
+    head.result = FunctionHead.Result.nothing;
+    head.nameNode = parser.addPlainName(
+        parser.numberOf(nameOfStartFunction(parser, head.startRole.get, start)),
+        start.start,
+    );
+    const template_ = functionAfterName(parser, head);
+    if (parser.isInvalid || !parser.template_(template_).block.isNone)
+        return;
+    // Only a `unittest` always has a body.
+    if (head.startRole.get == StartRole.unitTest)
+        return parser.fail;
+    parser.missing("a function with no body that starts the program");
+}
+
+
+// The name that dmd gives the function with `role` that starts with the token
+// `start`.
+private string nameOfStartFunction(
+    ref Parser parser,
+    in StartRole role,
+    in Token start,
+) @safe {
+    import snakebite.failure.report: internalFailure;
+    import std.conv: text;
+
+    const place = parser.placeOf(start.start);
+    string named(in string prefix) {
+        return text(prefix, "_L", place.line, "_C", place.column);
+    }
+    final switch (role) with (StartRole) {
+        case unitTest:
+            return named("__unittest");
+        case threadConstructor:
+            return named("_staticCtor");
+        case threadDestructor:
+            return named("_staticDtor");
+        case sharedConstructor:
+            return named("_sharedStaticCtor");
+        case sharedDestructor:
+            return named("_sharedStaticDtor");
+        case independentConstructor, crtConstructor, crtDestructor:
+            internalFailure("this function has a name in the text");
+    }
+}
+
+
 // The rest of the declaration of the function `head`, from its parameters on.
 // Returns the function.
 package TemplateIndex functionAfterName(
@@ -219,7 +356,8 @@ package TemplateIndex functionAfterName(
 
     // `auto`: `skipGroup` moves it.
     auto lexer = parser.lexerAfterToken;
-    const isTemplate = lexer.skipGroup && lexer.next == Token.Kind.parenOpen;
+    const isTemplate = head.startRole.isNull
+        && lexer.skipGroup && lexer.next == Token.Kind.parenOpen;
     const form = isTemplate
         ? Template.Form.functionTemplate
         : Template.Form.function_;
@@ -227,6 +365,10 @@ package TemplateIndex functionAfterName(
     const template_ =
         addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
+    const isCrt =
+        head.attributes.isCrtConstructor || head.attributes.isCrtDestructor;
+    if (isCrt && (isTemplate || parser.isInTemplate))
+        parser.missing("a function of the C runtime that is not in the module");
     const outer = parser.enterTemplate(template_);
     // Not `auto`, which is `const` here: it gets what the text says. The names
     // of the function go into it at the end.
@@ -246,7 +388,7 @@ package TemplateIndex functionAfterName(
 
     const isStatic =
         head.attributes.isStatic || parser.outerAttributes.isStatic;
-    if (isMember && !isStatic)
+    if (isMember && !isStatic && head.startRole.isNull)
         record.thisSlot = newSlot(parser, thisIdentifier);
 
     record.type = parser.nextNode;
@@ -264,9 +406,12 @@ package TemplateIndex functionAfterName(
     if (isTemplate && !parser.isInvalid)
         bindTemplateParameters(parser, record.parameters);
 
-    if (head.isPostblit) {
+    const isUnitTest = !head.startRole.isNull
+        && head.startRole.get == StartRole.unitTest;
+    if (head.isPostblit || isUnitTest) {
         record.calledWith = record.calledWithEnd = parser.nextNode;
-        parser.skipGroup;
+        if (head.isPostblit)
+            parser.skipGroup;
     } else
         calledWith(parser, record);
     const place = isMember ? Place.afterMember : Place.after;
@@ -276,6 +421,15 @@ package TemplateIndex functionAfterName(
     if (parser.outerAttributes.qualifiers != Qualifiers.none)
         parser.missing("a qualifier for more than one function");
     record.attributes = record.attributes.within(parser.outerAttributes);
+    record.startRole = head.startRole;
+    if (!head.startRole.isNull) {
+        // It takes no argument, and it is a function of D, whatever is around
+        // it.
+        if (record.numCalledWith != 0
+                || record.extraArguments != Template.ExtraArguments.none)
+            parser.fail;
+        record.attributes.linkage = Linkage.d;
+    }
     if (isTemplate)
         constraint(parser, record);
     else {
@@ -349,7 +503,7 @@ package bool readAttributesOfMember(
 ) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
-    while (true) {
+    while (!startsStartFunction(parser)) {
         if (hasBareQualifier(parser))
             readQualifier(parser, attributes, seen);
         else if (readVisibility(parser, visibility))
@@ -361,6 +515,7 @@ package bool readAttributesOfMember(
                 == Attribute.none)
             return true;
     }
+    return true;
 }
 
 
@@ -371,12 +526,11 @@ package bool readVisibility(
     ref Parser parser,
     ref Nullable!Visibility visibility,
 ) @safe {
-    const isPrivate = parser.token == Keyword.private_;
-    if (!isPrivate && parser.token != Keyword.public_)
+    if (parser.token != Keyword.private_ && parser.token != Keyword.public_)
         return false;
     if (!visibility.isNull)
         parser.fail;
-    visibility = isPrivate ? Visibility.private_ : Visibility.public_;
+    visibility = visibilityOf(parser.token);
     parser.advance;
     return true;
 }
@@ -550,9 +704,9 @@ private Attribute readAttribute(
             attributes.isReturn = true;
             attributes.isReturnScope = parser.peek == scope_;
             break;
-        // `readVisibility` has the visibility of a member of a struct, and the
-        // skimmer has that of another function.
+        // `readVisibility` has the visibility of a member of a struct.
         case private_, public_, protected_, export_:
+            parser.ownVisibility = visibilityOf(parser.token);
             result = Attribute.notInPlaceOfType;
             break;
         default:
@@ -589,6 +743,8 @@ private Attribute readAttributeWithArgument(
             seen.add(parser);
             if (parser.isInvalid)
                 return Attribute.none;
+            if (isVisibility)
+                parser.ownVisibility = Visibility.package_;
             readUnusedArgument(parser);
             break;
         default:
@@ -628,8 +784,6 @@ private void readLinkage(
     ref Parser parser,
     ref FunctionAttributes attributes,
 ) @safe {
-    import snakebite.ffi.argumentplan: Linkage;
-
     if (!parser.accept(Token.Kind.parenOpen)) {
         addAttribute(parser, attributes.isExtern);
         return;
@@ -686,6 +840,14 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
         case inline_.value:
             readInline(parser);
             break;
+        case crt_constructor_.value:
+            attributes.isCrtConstructor = true;
+            endCrt(parser);
+            break;
+        case crt_destructor_.value:
+            attributes.isCrtDestructor = true;
+            endCrt(parser);
+            break;
         // D asks for a linkage and for parameters that the function must have
         // with them. They give messages that `bin/sb` does not print.
         case printf_.value, scanf_.value:
@@ -697,6 +859,14 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
             parser.missing("this `pragma`");
     }
     parser.expect(Token.Kind.parenClose);
+}
+
+
+// The rest of a `pragma` of the C runtime, up to its `)`.
+private void endCrt(ref Parser parser) @safe {
+    parser.advance;
+    if (parser.token == Token.Kind.comma)
+        parser.missing("an argument of this `pragma`");
 }
 
 
@@ -775,13 +945,84 @@ private Attribute readNamedAttribute(
             // Only `__traits(getAttributes)` can see such an attribute, and
             // this frontend stops at that trait. When it reads the trait, it
             // must not go past the attributes of an imported module here.
-            if (!parser.isImported)
-                parser.missing("this attribute of a function");
+            if (!parser.isImported) {
+                if (parser.isInTemplate || !isBeforeUnitTest(parser))
+                    parser.missing("this attribute of a function");
+                parser.sourceAttributes.put(parser.token.start);
+            }
             skipSourceAttribute(parser);
             return Attribute.storageClass;
     }
     parser.advance;
     return Attribute.storageClass;
+}
+
+
+// Whether only attributes are between the `@` before the position and a
+// `unittest`.
+private bool isBeforeUnitTest(ref Parser parser) @safe {
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    // Not `auto`, which is `const` here: it goes over the attributes.
+    Token next = parser.token;
+    // What is after a `@`, up to the next attribute.
+    bool skipAttribute() {
+        if (next.isName)
+            next = lexer.next;
+        if (next == Token.Kind.bang) {
+            next = lexer.next;
+            if (next != Token.Kind.parenOpen)
+                next = lexer.next;
+        }
+        if (next != Token.Kind.parenOpen)
+            return true;
+        if (!lexer.skipGroup)
+            return false;
+        next = lexer.next;
+        return true;
+    }
+    if (!skipAttribute)
+        return false;
+    while (true) {
+        if (next == Keyword.unittest_)
+            return true;
+        const isPlain = next == Keyword.pure_ || next == Keyword.nothrow_;
+        if (!isPlain && next != Token.Kind.at_)
+            return false;
+        next = lexer.next;
+        if (!isPlain && !skipAttribute)
+            return false;
+    }
+}
+
+
+// Reads the attribute of a `unittest` whose text after the `@` is at the byte
+// `start`. D evaluates it also when nothing asks for it.
+package void sourceAttribute(ref Parser parser, in uint start) @safe {
+    parser.moveTo(start);
+    const isList = parser.token == Token.Kind.parenOpen;
+    if (!isList)
+        return addSourceAttribute(parser);
+    parser.advance;
+    if (parser.token == Token.Kind.parenClose)
+        return parser.fail;
+    while (!parser.isInvalid && parser.token != Token.Kind.parenClose) {
+        addSourceAttribute(parser);
+        if (parser.token != Token.Kind.parenClose)
+            parser.expect(Token.Kind.comma);
+    }
+}
+
+
+private void addSourceAttribute(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.representation: ConditionalNode;
+
+    const node = parser.nextNode;
+    parser.wholeAssignment;
+    if (!parser.isInvalid && !parser.isDiscarded)
+        parser.addSourceAttribute(
+            ConditionalNode(node, parser.outerCondition),
+        );
 }
 
 

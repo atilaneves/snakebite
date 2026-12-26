@@ -165,23 +165,19 @@ public struct AssertFailure {
     public imported!"snakebite.frontend.ast".Expression messageExpression;
 }
 
-// `function_` is the function that holds the assertion: druntime's failure
-// hook for an assertion directly in a `unittest` block has its own default
-// message.
+// `function_` is the function that holds the assertion.
 public AssertFailure assertFailureOf(
     imported!"snakebite.frontend.ast".AssertExp expression,
     imported!"snakebite.frontend.ast".FuncDeclaration function_,
 ) {
+    import snakebite.language.call.druntimehook: defaultAssertMessage;
     import std.string: fromStringz;
 
     auto literal = expression.msg is null ? null : expression.msg.isStringExp;
     const inUnittest = function_ !is null
         && function_.isUnitTestDeclaration !is null;
-    const defaultMessage = inUnittest
-        ? "unittest failure"
-        : "Assertion failure";
     const message = literal is null
-        ? defaultMessage
+        ? defaultAssertMessage(inUnittest)
         : literal.toStringz.fromStringz.idup;
 
     return AssertFailure(

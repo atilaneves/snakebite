@@ -31,6 +31,11 @@ public void reportInlineAsmDiagnostics(
         module_.accept(collector);
 }
 
+// The `version` identifier that no root module has, whichever frontend compiles
+// it (see docs/adr/0012).
+public enum inlineAsmVersion = "D_InlineAsm_X86_64";
+
+
 // Snakebite does not implement `D_InlineAsm_X86_64` (see docs/adr/0012).
 // Walk `rootModule`'s syntax tree once. Pre-compute every
 // `D_InlineAsm_X86_64` `VersionCondition` that no semantic pass has
@@ -302,7 +307,7 @@ private extern(C++) class InlineAsmVersionGate
     private bool[Dsymbol] _aliasTargets;
 
     private extern(D) this(Module module_) {
-        _inlineAsmIdent = Identifier.idPool("D_InlineAsm_X86_64");
+        _inlineAsmIdent = Identifier.idPool(inlineAsmVersion);
         _module = module_;
     }
 

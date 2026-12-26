@@ -12,12 +12,15 @@ import snakebite.frontends.syntax.numbers:
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
-    StaticVariableParts, Template, TypeKeyword;
+    Condition, ConditionalNode, Declaration, EnumConstantParts, ForeachUse,
+    FunctionAttributes, IsSyntaxKnown, Node, StaticVariableParts, Template, TemplateParts,
+    TypeKeyword, Visibility;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templates:
     addName, declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased;
+import snakebite.frontends.syntax.versions: Versions;
 import std.typecons: Nullable;
 
 
@@ -27,7 +30,6 @@ package(snakebite.frontends) Validity parseDeclaration(
     in DeclarationIndex index,
 ) @safe {
     const start = parser.declaration(index).start;
-    parser.isImported = true;
     parser.outerAttributes =
         attributesOf(parser, parser.declaration(index).group);
     parser.moveTo(start);
@@ -90,44 +92,271 @@ package void conditionInParentheses(ref Parser parser) @safe {
 }
 
 
-// Reads a declaration of the module of the program, or attributes and the
+// Reads a declaration of a module of the program, or attributes and the
 // declarations in the `{}` after them.
 package void moduleDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: sourceAttribute;
     import snakebite.frontends.syntax.skimmer: readImport;
 
-    if (parser.token == Keyword.import_) {
-        parser.readWith!readImport;
-        return;
-    }
-    if (parser.token == Keyword.static_ && parser.peek == Keyword.assert_) {
-        staticAssert(parser);
+    if (startsImport(parser)) {
+        parser.readWith!readImport(
+            parser.outerVisibility,
+            parser.outerCondition,
+            parser.isDiscarded,
+        );
         return;
     }
     const start = parser.token.start;
     const node = parser.nextNode;
-    const outer = parser.outerAttributes;
-    if (moduleMember(parser) == AttributesOf.manyDeclarations) {
-        if (parser.accept(Token.Kind.colon))
+    if (parser.token == Keyword.static_) {
+        const next = parser.peek;
+        if (next == Keyword.assert_) {
+            staticAssert(parser);
+            if (!parser.isDiscarded && !parser.isInvalid)
+                parser.addStaticAssert(ConditionalNode(node, parser.outerCondition));
             return;
-        parser.advance;
-        while (parser.token != Token.Kind.braceClose
-                && parser.token != Token.Kind.end)
-            if (!parser.accept(Token.Kind.semicolon))
-                moduleDeclaration(parser);
-        parser.expect(Token.Kind.braceClose);
+        }
+        if (next == Keyword.if_)
+            return staticIfOfModule(parser);
+    }
+    if (parser.token == Keyword.version_ || parser.token == Keyword.debug_)
+        return versionOfModule(parser);
+
+    const outer = parser.outerAttributes;
+    parser.ownVisibility.nullify;
+    parser.sourceAttributes.truncate(0);
+    const of = moduleMember(parser);
+    const visibility = parser.ownVisibility.isNull
+        ? parser.outerVisibility
+        : parser.ownVisibility;
+    if (of == AttributesOf.manyDeclarations) {
+        if (parser.accept(Token.Kind.colon)) {
+            parser.outerVisibility = visibility;
+            return;
+        }
+        const aroundBlock = parser.outerVisibility.setUntilEnd(visibility);
+        blockOfModule(parser);
         parser.outerAttributes = outer;
         return;
     }
-    if (parser.isInvalid)
+    if (parser.sourceAttributes.length != 0 && !parser.isInvalid) {
+        const next = parser.token.start;
+        foreach (attribute; parser.sourceAttributes.items)
+            sourceAttribute(parser, attribute);
+        if (!parser.isInvalid)
+            parser.moveTo(next);
+        // Only a `unittest` has them.
+        return;
+    }
+    if (parser.isInvalid || parser.isDiscarded)
         return;
     foreach (declared; parser.nodesFrom(node)) {
+        if (isStartFunction(parser, declared))
+            continue;
         const declaration = Declaration(
+            visibility: visibility.get(Visibility.public_),
             name: nameAt(parser, declared),
             start: start,
             node: declared,
+            condition: parser.outerCondition,
         );
         parser.declare(declaration);
     }
+}
+
+
+// Whether an `import` is at the position, maybe with a visibility or `static`
+// before it.
+private bool startsImport(ref Parser parser) @safe {
+    if (parser.token == Keyword.import_)
+        return true;
+    if (!canStartImport(parser.token))
+        return false;
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    // Not `auto`, which is `const` here: it goes over the keywords.
+    Token next = lexer.next;
+    while (canStartImport(next))
+        next = lexer.next;
+    return next == Keyword.import_;
+}
+
+
+private bool canStartImport(in Token token) @safe @nogc nothrow pure {
+    if (!token.isKeyword)
+        return false;
+    with (Keyword) switch (token.keyword) {
+        case public_, private_, protected_, package_, export_, static_:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
+// Whether the node at `node` is a function that only the start of the program
+// calls: no source can name it.
+private bool isStartFunction(ref Parser parser, in NodeIndex node) @safe {
+    if (parser.node(node).kind != Node.Kind.template_)
+        return false;
+    const record = parser.parts!TemplateParts(node).record;
+    return !parser.template_(parser.node(record).template_).startRole.isNull;
+}
+
+
+// The declarations of the module up to the `}` or the end of the text, which
+// stays the token.
+private void declarationsOfModule(ref Parser parser) @safe {
+    while (parser.token != Token.Kind.braceClose
+            && parser.token != Token.Kind.end)
+        if (!parser.accept(Token.Kind.semicolon))
+            moduleDeclaration(parser);
+}
+
+
+// `{ ... }` with declarations of the module.
+private void blockOfModule(ref Parser parser) @safe {
+    const isElseAwaited = parser.awaitElse(false);
+    parser.advance;
+    declarationsOfModule(parser);
+    parser.expect(Token.Kind.braceClose);
+}
+
+
+// What a condition of the module is for: the declarations in `{}`, one
+// declaration, or those after a `:`. Attributes with a `:` in it have no effect
+// after it. `isBeforeElse` says whether an `else` can follow it.
+private void branchOfModule(ref Parser parser, in bool isBeforeElse) @safe {
+    const attributes =
+        parser.outerAttributes.setUntilEnd(parser.outerAttributes);
+    const visibility =
+        parser.outerVisibility.setUntilEnd(parser.outerVisibility);
+    if (parser.token == Token.Kind.braceOpen)
+        blockOfModule(parser);
+    else if (parser.accept(Token.Kind.colon))
+        declarationsOfModule(parser);
+    else if (parser.token == Token.Kind.semicolon)
+        parser.missing("an empty branch of a condition");
+    else {
+        const isElseAwaited =
+            parser.awaitElse(isBeforeElse || parser.isElseAwaited);
+        moduleDeclaration(parser);
+    }
+}
+
+
+private void staticIfOfModule(ref Parser parser) @safe {
+    const outer = parser.outerCondition;
+    parser.advance;
+    parser.advance;
+    const start = parser.token.start;
+    const node = parser.nextNode;
+    conditionInParentheses(parser);
+    void branch(in bool isElse) {
+        // dmd does not evaluate a condition in a branch of a `version` that is
+        // not taken.
+        const own = parser.isDiscarded
+            ? outer
+            : parser.addCondition(Condition(start, isElse, outer, node));
+        const condition = parser.outerCondition.setUntilEnd(own);
+        branchOfModule(parser, /*isBeforeElse*/ !isElse);
+    }
+    branch(/*isElse*/ false);
+    if (parser.accept(Keyword.else_)) {
+        branch(/*isElse*/ true);
+        parser.checkElse;
+    }
+}
+
+
+// A `version` or a `debug` of the module: its definition, or a condition.
+private void versionOfModule(ref Parser parser) @safe {
+    const isDebug = parser.token == Keyword.debug_;
+    parser.advance;
+    if (parser.accept(Token.Kind.assign))
+        return versionDefinition(parser, isDebug);
+    const isTaken = versionCondition(parser, isDebug);
+    void branch(in bool isInModule, in bool isBeforeElse) {
+        const isDiscarded =
+            parser.isDiscarded.setUntilEnd(parser.isDiscarded || !isInModule);
+        branchOfModule(parser, isBeforeElse);
+    }
+    branch(isTaken, /*isBeforeElse*/ true);
+    if (parser.accept(Keyword.else_)) {
+        branch(!isTaken, /*isBeforeElse*/ false);
+        parser.checkElse;
+    }
+}
+
+
+// The rest of `version = identifier;`, from the identifier on.
+private void versionDefinition(ref Parser parser, in bool isDebug) @safe {
+    import snakebite.frontends.syntax.versions: isReservedVersion;
+
+    const name = parser.token;
+    if (!name.isName)
+        return parser.fail;
+    parser.advance;
+    parser.expect(Token.Kind.semicolon);
+    if (parser.isDiscarded || parser.isInvalid)
+        return;
+    // dmd reads it only when it takes the branch.
+    if (!parser.outerCondition.isNone)
+        parser.missing("a definition of a `version` in a `static if`");
+    if (!isDebug && isReservedVersion(parser.textOf(name)))
+        return parser.fail;
+    final switch (parser.defineVersion(kindOf(isDebug), name.identifier))
+            with (Versions.Definition) {
+        case valid:
+            return;
+        case afterUse:
+            return parser.fail;
+        case afterUseInStaticIf:
+            parser.missing("a definition of a `version` after its use");
+    }
+}
+
+
+private Versions.Kind kindOf(in bool isDebug) @safe @nogc nothrow pure {
+    return isDebug ? Versions.Kind.debug_ : Versions.Kind.version_;
+}
+
+
+// Reads the condition after a `version`, or after a `debug`, which can have
+// none. Returns whether it is true in the module.
+package bool versionCondition(ref Parser parser, in bool isDebug) @safe {
+    if (isDebug && parser.token != Token.Kind.parenOpen)
+        return parser.isDebug;
+    parser.expect(Token.Kind.parenOpen);
+    const isTaken = readVersion(parser, isDebug);
+    parser.expect(Token.Kind.parenClose);
+    return isTaken;
+}
+
+
+// Reads the identifier of a `version(...)`, or of a `debug(...)`. Returns
+// whether the module has it.
+private bool readVersion(ref Parser parser, in bool isDebug) @safe {
+    const token = parser.token;
+    const isWord = token.isName || (!isDebug
+        && (token == Keyword.unittest_ || token == Keyword.assert_));
+    if (!isWord) {
+        if (token == Token.Kind.integer)
+            parser.missing("a number in a `version` or a `debug`");
+        parser.fail;
+        return false;
+    }
+    parser.advance;
+    const kind = kindOf(isDebug);
+    const isDefined = parser.hasVersion(kind, token.identifier);
+    // dmd reads the functions after all definitions.
+    if (!isDefined && !parser.isInTemplate && !parser.isDiscarded)
+        parser.useAbsentVersion(
+            kind,
+            token.identifier,
+            /*isInStaticIf*/ !parser.outerCondition.isNone,
+        );
+    return isDefined;
 }
 
 
@@ -136,13 +365,25 @@ package void moduleDeclaration(ref Parser parser) @safe {
 private AttributesOf moduleMember(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionOrVariables;
 
-    const isKnown = knownDeclaration(parser);
-    if (isKnown)
+    if (namedDeclaration(parser))
         return AttributesOf.oneDeclaration;
+    const outer = parser.outerAttributes;
+    const of = functionOrVariables(parser);
+    if (of != AttributesOf.nextDeclaration)
+        return of;
+    namedDeclaration(parser);
+    parser.outerAttributes = outer;
+    return AttributesOf.oneDeclaration;
+}
+
+
+// As `knownDeclaration`, but it stops at one that a module can have and that
+// this frontend does not have.
+private bool namedDeclaration(ref Parser parser) @safe {
     if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
             || parser.token == Keyword.mixin_)
         parser.missingAtToken("this declaration");
-    return functionOrVariables(parser);
+    return knownDeclaration(parser);
 }
 
 
@@ -188,6 +429,7 @@ private bool startsAggregate(in Token token) @safe @nogc nothrow pure {
 
 // The declarations in the block of a template or in a struct.
 package void declarationsUntilClose(ref Parser parser) @safe {
+    const isElseAwaited = parser.awaitElse(false);
     while (parser.token != Token.Kind.braceClose
             && parser.token != Token.Kind.end)
         declaration(parser);
@@ -273,10 +515,14 @@ private NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
-    blockOrDeclaration(parser);
-    if (parser.accept(Keyword.else_))
+    {
+        const isElseAwaited = parser.awaitElse(true);
         blockOrDeclaration(parser);
-    else
+    }
+    if (parser.accept(Keyword.else_)) {
+        blockOrDeclaration(parser);
+        parser.checkElse;
+    } else
         parser.absent;
     parser.close(staticIf);
 }
@@ -353,7 +599,7 @@ private void localImport(ref Parser parser) @safe {
     const position = parser.token.start;
     const firstImport = parser.nextImport;
     const firstName = parser.nextDeclaration;
-    parser.readWith!readLocalImport;
+    parser.readWith!readLocalImport(parser.isDiscarded);
     const own = parser.ownTemplate.name;
     foreach (i; firstName.value .. parser.nextDeclaration.value) {
         const index = DeclarationIndex(i);
@@ -368,10 +614,20 @@ private void localImport(ref Parser parser) @safe {
         const import_ = parser.import_(ImportIndex(i));
         if (import_.isOpen || import_.isRenamed)
             parser.addMissing(
-                "an import of a full module in a template",
+                missingImport(parser),
                 position,
+                IsSyntaxKnown.yes,
             );
     }
+}
+
+
+private string missingImport(ref Parser parser) @safe {
+    if (parser.isInMembers)
+        return "an import of a full module in a struct";
+    return parser.templatePosition.isFunction
+        ? "an import of a full module in a function"
+        : "an import of a full module in a template";
 }
 
 
@@ -442,7 +698,7 @@ package void missingInstead(
 
     const position = parser.positionOf(node);
     parser.takeBack(node);
-    parser.addMissing(construct, position);
+    parser.addMissing(construct, position, IsSyntaxKnown.no);
     parser.moveTo(position);
     parser.readWith!skipDeclaration;
 }

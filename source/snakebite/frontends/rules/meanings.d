@@ -4,6 +4,7 @@ module snakebite.frontends.rules.meanings;
 private:
 
 
+import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.column: Column;
@@ -57,6 +58,8 @@ package(snakebite.frontends) struct Meaning {
         field,
         // A variable that is not in the frame of a function.
         variable,
+        // A module or a package: see `ofModule`.
+        module_,
     }
 
     private enum Absence : uint {
@@ -152,10 +155,44 @@ package(snakebite.frontends) struct Meaning {
         return VariableIndex(index);
     }
 
+    // Some kinds have a flag in the lowest bit of `index`.
+    private enum numFlagBits = 1;
+    private enum uint flagBit = 1;
+
+    private static uint withFlag(in uint number, in bool flag)
+        @safe @nogc nothrow pure
+    {
+        return number << numFlagBits | flag;
+    }
+
+    // The module or the package with the name `path`. `isImported` says whether
+    // an import of it is visible, and not only one of something in it.
+    package static Meaning ofModule(in ModulePath path, in bool isImported)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.module_, withFlag(path.value, isImported));
+    }
+
+    package bool isModule() const @safe @nogc nothrow pure {
+        return kind == Kind.module_;
+    }
+
+    package ModulePath modulePath() const @safe @nogc nothrow pure
+    in (isModule)
+    {
+        return ModulePath(index >> numFlagBits);
+    }
+
+    package bool isImported() const @safe @nogc nothrow pure
+    in (isModule)
+    {
+        return (index & flagBit) != 0;
+    }
+
     package static Meaning ofRuntime(in Type type, in bool hasAddress)
         @safe @nogc nothrow pure
     {
-        return Meaning(Kind.runtime, type.number << 1 | hasAddress);
+        return Meaning(Kind.runtime, withFlag(type.number, hasAddress));
     }
 
     package bool isFunction() const @safe @nogc nothrow pure {
@@ -185,13 +222,13 @@ package(snakebite.frontends) struct Meaning {
     package Type runtimeType() const @safe @nogc nothrow pure
     in (isRuntime)
     {
-        return Type.ofNumber(index >> 1);
+        return Type.ofNumber(index >> numFlagBits);
     }
 
     package bool hasAddress() const @safe @nogc nothrow pure
     in (isRuntime)
     {
-        return (index & 1) != 0;
+        return (index & flagBit) != 0;
     }
 
     package bool isValid() const @safe @nogc nothrow pure {

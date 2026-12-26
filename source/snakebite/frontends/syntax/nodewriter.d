@@ -106,9 +106,18 @@ package struct NodeWriter {
             && _lateParents[base]._node.kind == Node.Kind.slice;
     }
 
-    // Takes back the nodes from `first` on, which are complete.
+    // Takes back the nodes from `first` on, which are complete, and the late
+    // parents of them. They can be a part of an expression.
     package void takeBack(in NodeIndex first) @nogc {
+        import std.algorithm.comparison: max, min;
+
         _syntax.takeBackNodes(first);
+        const start = _expressionStart.value;
+        const numBefore = max(first.value, start) - start;
+        _outermost.truncate(min(_outermost.length, numBefore));
+        while (_lateParents.length != 0
+                && _lateParents.items[$ - 1]._first.value >= first.value)
+            _lateParents.truncate(_lateParents.length - 1);
         if (_lastAssignmentEnd.value > first.value)
             _lastAssignmentEnd = first;
     }

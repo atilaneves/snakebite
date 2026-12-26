@@ -210,6 +210,22 @@ public string compilerPath(in string path, in string directory) {
     return relative is null ? path : relative;
 }
 
+// The name that the program sees for the root file `filePath`, and so its
+// `__FILE__`. dub compiles a package from its own directory with paths relative
+// to it, so a file under `rootDirectory` gets that same relative name.
+public string rootFileName(
+    in string filePath,
+    in string[] importPaths,
+    in string rootDirectory,
+) {
+    if (const underRoot = pathUnder(filePath, rootDirectory))
+        return underRoot;
+    foreach (importPath; importPaths)
+        if (const underImportPath = pathUnder(filePath, importPath))
+            return underImportPath;
+    return filePath;
+}
+
 // `path` relative to `directory`, or null when it is not under it.
 private string pathUnder(in string path, in string directory) {
     import std.algorithm.searching: startsWith;
@@ -1160,7 +1176,7 @@ final class Compiler {
     }
 
     // Whether `sourcePath` resolves to `absPath`. A parsed module keeps
-    // the name `dmdFileName` gave it, relative to the root directory or
+    // the name `rootFileName` gave it, relative to the root directory or
     // to an import path, so a relative name is resolved against each of
     // those the way it was made.
     private bool moduleSourceMatches(
@@ -1205,27 +1221,9 @@ final class Compiler {
         // DMD treats null as a request to reopen the filename, which
         // is relative for __FILE__ and may not exist in the current directory.
         return dmdParseModule(
-            owned(dmdFileName(filePath, importPaths, rootDirectory)),
+            owned(rootFileName(filePath, importPaths, rootDirectory)),
             source is null ? "" : source,
         );
-    }
-
-    // The name dmd sees for a root file, and so its `__FILE__`. dub compiles
-    // a package from its own directory with paths relative to it, so a file
-    // under `rootDirectory` gets that same relative name.
-    private string dmdFileName(
-        in string filePath,
-        in string[] importPaths,
-        in string rootDirectory,
-    ) const {
-        if (const underRoot = pathUnder(filePath, rootDirectory))
-            return underRoot;
-        foreach (importPath; importPaths) {
-            if (const underImportPath = pathUnder(filePath, importPath))
-                return underImportPath;
-        }
-
-        return filePath;
     }
 }
 

@@ -7,7 +7,10 @@ private:
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 import snakebite.frontends.rules.enums: EnumMember;
+import snakebite.frontends.rules.importedmodules:
+    ImportedModules, OnlyPublic;
 import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.manglednames: MangledName;
@@ -18,6 +21,7 @@ import snakebite.frontends.rules.meanings:
     FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
     Symbol, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
+import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
@@ -79,14 +83,28 @@ package(snakebite.frontends) struct Scope {
 //   `importedModule(module_, import_)`: the module that an import names;
 //   `hasImported(module_, import_)`: whether there is such a module;
 //   `objectModule`: the module that each module imports;
+//   `modulesNaming(identifier)`: the modules whose text gives the identifier a
+//     meaning at the level of the module: see `Representation.names`;
+//   `canBeLoaded(path)`: whether there can be a module with the name `path`,
+//     or one in the package `path`;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
+//   `isPackage(module_)`: whether the module is the `package.d` of a package;
 //   `spellingOf(identifier)`: the text of an identifier;
 //   `nameOf(module_)`: the identifiers of the name of a module;
 //   `isRoot(module_)`: whether the module is one of the program;
 //   `isReserved(identifier)`: whether D keeps it for the compiler;
-//   `startsModuleName(identifier)`: whether it is the first part of the name
-//     of a module that the compile read or that such a module imports;
+//   `pathOf(name)`, `pathIn(package_, name)`, `packageOf(path)`,
+//   `isIn(path, outer)`: see `ModulePaths`;
+//   `pathOf(module_)`: the name of a module as a module path;
+//   `pathOf(module_, import_)`: the name of the module that an import names;
+//   `loadedModule(path)`: the module with the name `path` that the compile
+//     read, or none;
+//   `moduleAt(path)`: as `loadedModule`, but reads the module; none when no
+//     file has it;
+//   `addStart(module_, role, function_, position, isInStruct)`: adds a function
+//     that the start of the program calls, which is at a byte of the source
+//     file;
 //   `demandDeclaration(module_, declaration)`,
 //   `demandCondition(module_, condition)`,
 //   `demandBody(module_, template_)`: read the text of an item if nothing
@@ -124,6 +142,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!Meaning _held;
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
+    private AnalysisPlace _analysisPlace;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
@@ -197,6 +216,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         // Whether a lookup in the public imports of the module is not done
         // yet.
         private bool _isSearched;
+        // For a lookup from the module, and for one from another module, which
+        // only the public imports count for.
+        private ImportedModules _imported;
+        private ImportedModules _publiclyImported;
 
         private Meaning meaningOf(in NameIndex name) const
             @safe @nogc nothrow pure
@@ -691,6 +714,37 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         namesOf(module_).bind(name, meaning);
     }
 
+    package ImportedModules* importedModulesOf(
+        in ModuleIndex module_,
+        in OnlyPublic onlyPublic,
+    ) @safe nothrow pure {
+        // `auto`: the caller changes it.
+        auto names = namesOf(module_);
+        return onlyPublic ? &names._publiclyImported : &names._imported;
+    }
+
+    package auto modulesNaming(in IdentifierNumber identifier) const {
+        return _lookup.modulesNaming(identifier);
+    }
+
+    package bool canBeLoaded(in ModulePath path) {
+        return _lookup.canBeLoaded(path);
+    }
+
+    package const(Representation)* syntaxOf(in ModuleIndex module_) const {
+        return _lookup.syntaxOf(module_);
+    }
+
+    package AnalysisPlace analysisPlace() const @safe @nogc nothrow pure {
+        return _analysisPlace;
+    }
+
+    package void analysisPlace(in AnalysisPlace place)
+        @safe @nogc nothrow pure
+    {
+        _analysisPlace = place;
+    }
+
     // Records that the public imports of the module are being searched, or
     // that this is done. Returns what was recorded before.
     package bool setSearched(in ModuleIndex module_, in bool isSearched)
@@ -774,6 +828,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.isInPackageOf(user, module_);
     }
 
+    package bool isPackage(in ModuleIndex module_) const {
+        return _lookup.isPackage(module_);
+    }
+
     package const(char)[] spellingOf(in IdentifierNumber identifier) const {
         return _lookup.spellingOf(identifier);
     }
@@ -790,8 +848,55 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.isReserved(identifier);
     }
 
-    package bool startsModuleName(in IdentifierNumber identifier) const {
-        return _lookup.startsModuleName(identifier);
+    package ModulePath pathOf(in IdentifierNumber name) {
+        return _lookup.pathOf(name);
+    }
+
+    package ModulePath pathIn(
+        in ModulePath package_,
+        in IdentifierNumber name,
+    ) {
+        return _lookup.pathIn(package_, name);
+    }
+
+    package ModulePath packageOf(in ModulePath path) const {
+        return _lookup.packageOf(path);
+    }
+
+    package bool isIn(in ModulePath path, in ModulePath outer) const {
+        return _lookup.isIn(path, outer);
+    }
+
+    package ModulePath pathOf(in ModuleIndex module_) const {
+        return _lookup.pathOf(module_);
+    }
+
+    package ModulePath pathOf(in ModuleIndex module_, in ImportIndex import_) {
+        return _lookup.pathOf(module_, import_);
+    }
+
+    package ModuleIndex loadedModule(in ModulePath path) const {
+        return _lookup.loadedModule(path);
+    }
+
+    package ModuleIndex moduleAt(in ModulePath path) {
+        return _lookup.moduleAt(path);
+    }
+
+    package void addStart(
+        in ModuleIndex module_,
+        in imported!"snakebite.start.data".StartRole role,
+        in FunctionIndex function_,
+        in uint position,
+        in bool isInStruct,
+    ) {
+        _lookup.addStart(
+            module_,
+            role,
+            _functions[function_].code,
+            position,
+            isInStruct,
+        );
     }
 
     package void demandDeclaration(
