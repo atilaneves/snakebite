@@ -18,7 +18,8 @@ package Nullable!Value literalOf(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.expressions: checkRunnable;
+    import snakebite.frontends.rules.expressions:
+        checkRunnable, implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: addUnowned;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
     import std.range: walkLength;
@@ -26,8 +27,14 @@ package Nullable!Value literalOf(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const wanted = reading.takeWanted;
-    if (elaboration.kindOf(type) == TypeTable.Kind.dynamicArray)
-        return sliceLiteral(reading, node, type).nullable;
+    if (elaboration.kindOf(type) == TypeTable.Kind.dynamicArray) {
+        if (!elaboration.nextOf(type).unqualified.isAny(BasicType.void_)
+                || reading.children(node).empty)
+            return sliceLiteral(reading, node, type).nullable;
+        // No element has this type: the slice gets it after the literal.
+        const own = literalValue(reading, node);
+        return implicitlyConverted(reading, own, type, node).nullable;
+    }
     if (elaboration.kindOf(type) != TypeTable.Kind.staticArray)
         return Nullable!Value.init;
     if (reading.children(node).walkLength != elaboration.lengthOf(type))
@@ -209,6 +216,29 @@ private Type commonElement(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Whether an element of the array literal at `node` has a side effect. The
+// elements get no code.
+package bool hasEffects(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    foreach (child; reading.children(node)) {
+        // The memory of a literal is not an effect.
+        if (reading.node(child).kind == Node.Kind.arrayLiteral) {
+            if (hasEffects(reading, child))
+                return true;
+            continue;
+        }
+        const start = reading.mark;
+        anyOperand(reading, child);
+        const hasEffect = reading.hasEffectSince(start);
+        reading.discardSince(start);
+        if (hasEffect)
+            return true;
+    }
+    return false;
+}
+
+
 // Whether D converts the array literal at `node` to `type`: each element
 // converts to the one of `type`. The literal gets no code.
 package bool canBeLiteral(Reading)(
@@ -230,6 +260,8 @@ package bool canBeLiteral(Reading)(
             != elaboration.lengthOf(type))
         return false;
     const element = elaboration.nextOf(type);
+    if (!isStatic && element.unqualified.isAny(BasicType.void_))
+        return true;
     foreach (child; reading.children(node)) {
         if (reading.node(child).kind == Node.Kind.arrayLiteral) {
             if (!canBeLiteral(reading, child, element))

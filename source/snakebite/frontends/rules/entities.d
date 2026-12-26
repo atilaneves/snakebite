@@ -611,6 +611,7 @@ private Entity memberAt(Reading)(
     in NodeIndex node,
     in DotParts parts,
 ) {
+    import snakebite.frontends.rules.arrayliterals: hasEffects;
     import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.properties: ofType;
 
@@ -675,6 +676,15 @@ private Entity memberAt(Reading)(
     }
     if (reading.elaboration.kindOf(value.type) == TypeTable.Kind.class_)
         reading.notImplemented(node, "a member of a class");
+    // dmd often, but not always, takes the length of a literal and drops the
+    // effects of its elements.
+    if (name == Identifiers.WellKnown.length_
+            && reading.node(parts.base).kind == Node.Kind.arrayLiteral
+            && hasEffects(reading, parts.base))
+        reading.notImplemented(
+            node,
+            "the length of an array literal with a side effect",
+        );
     if (isProperty(reading, value, name, node))
         return property(reading, reading.withoutEnum(value), name, node);
     return Entity(callWithoutParentheses(

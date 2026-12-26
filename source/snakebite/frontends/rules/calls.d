@@ -536,7 +536,7 @@ private bool readArguments(Reading)(
     in uint firstCalled,
     in Callee callee,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: anyOperand, converted;
     import snakebite.frontends.rules.lifetimes: isDestroyed;
     import snakebite.frontends.rules.order: canAssign;
     import snakebite.frontends.rules.typetable: isAggregate;
@@ -565,9 +565,11 @@ private bool readArguments(Reading)(
             if (earlier.isShared && isAffected)
                 keepBefore(reading, callee, firstCalled, i, argument);
         }
+        const literalType = typeForLiteral(reading, callee, number, argument);
         // `auto`: the call can get a copy.
-        auto value =
-            reading.readFolded(argument, () => anyOperand(reading, argument));
+        auto value = literalType.isNull
+            ? reading.readFolded(argument, () => anyOperand(reading, argument))
+            : converted(reading, argument, literalType.get);
         if (reading.isInvalid)
             return false;
         // An array can become a slice of itself, which is no copy.
@@ -599,6 +601,47 @@ private bool readArguments(Reading)(
             );
     }
     return true;
+}
+
+
+// The type of the parameter `index` of `callee` when the argument at `node` is
+// an array literal that D converts to it, element by element. Null for another
+// argument, and when `callee` can mean more than one function.
+private Nullable!Type typeForLiteral(Reading)(
+    ref Reading reading,
+    in Callee callee,
+    in uint index,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.arrayliterals: canBeLiteral;
+    import snakebite.frontends.rules.plainfunctions: isOneFunction;
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (reading.node(node).kind != Node.Kind.arrayLiteral
+            || !callee.meaning.isSymbol)
+        return Nullable!Type.init;
+    const set = elaboration.symbolOf(callee.meaning);
+    if (!isOneFunction(*elaboration, set))
+        return Nullable!Type.init;
+    const function_ = plainFunction(
+        *elaboration,
+        reading.source,
+        node,
+        set,
+        set.template_,
+    );
+    if (!function_.isFunction)
+        return Nullable!Type.init;
+    const parameters = elaboration
+        .parametersOf(elaboration.functionAt(function_.function_));
+    const isKnown = index < parameters.length && !parameters[index].isRef
+        && !elaboration.hasInout(parameters[index].type)
+        && canBeLiteral(reading, node, parameters[index].type);
+    return isKnown
+        ? Nullable!Type(parameters[index].type)
+        : Nullable!Type.init;
 }
 
 
@@ -833,6 +876,29 @@ private bool canTakeMore(Lookup)(
 // `Elaboration.callArguments` has from `firstCalled` on, and with the
 // arguments for the template that are held from `firstHeld` on.
 private Value callOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Callee callee,
+    in uint firstHeld,
+    in uint firstCalled,
+) {
+    const value = validCall(reading, node, callee, firstHeld, firstCalled);
+    if (!reading.isInvalid)
+        return value;
+    // D gives the elements of a literal the type that the parameter needs, and
+    // the search for the function saw the type of the literal alone.
+    foreach (argument; reading.elaboration.callArguments.items[firstCalled .. $])
+        if (reading.node(argument.node).kind == Node.Kind.arrayLiteral)
+            reading.notImplemented(
+                argument.node,
+                "an array literal as an argument of such a call",
+            );
+    return value;
+}
+
+
+// As above, but the call can have an argument that D converts.
+private Value validCall(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Callee callee,

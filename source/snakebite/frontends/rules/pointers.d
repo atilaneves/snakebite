@@ -155,6 +155,7 @@ package Value sliceOfBytes(Reading)(
         reading.notImplemented(node, "a conversion of a string to `void[]`");
     // `auto`: it is the same slice with another length.
     auto result = reading.owned(value).reinterpreted(type);
+    result.range = Range.of(BasicType.ulong_);
     const length = byteOffset(reading, lengthOf(reading, result), stride);
     reading.store(
         length,
