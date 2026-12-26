@@ -4,6 +4,7 @@ module snakebite.frontends.rules.assignments;
 private:
 
 
+import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
@@ -13,13 +14,15 @@ import snakebite.frontends.rules.operators:
     writeCombination;
 import snakebite.frontends.rules.pointers: isPointer, moved;
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.reading: placeAt, unplaced;
+import snakebite.frontends.rules.reading: Code, placeAt, unplaced;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
+import snakebite.language.operators.integral: CompoundRule;
+import std.typecons: nullable, Nullable;
 
 
 // The variable or the element that an assignment to the expression at `node`
@@ -52,15 +55,13 @@ private Value targetOf(Reading)(
             break;
         }
         case assign, prefixStep, conditional, cast_:
-            reading.notImplemented(
-                node,
-                "an assignment to an expression that is no variable",
-            );
+            reading.notImplemented(node, assignmentToValue);
         case unary: {
             // D puts the operand in the place of `+a`, after it converts it.
             if (item.operator != Operator.plus)
                 break;
-            const target = targetOf(reading, reading.firstChild(node), assigned);
+            const operand = reading.firstChild(node);
+            const target = targetOf(reading, operand, assigned);
             if (reading.isInvalid)
                 return Value.init;
             if (target.basic == target.basic.promoted)
@@ -105,6 +106,10 @@ private Value targetOf(Reading)(
     }
     return reading.invalid;
 }
+
+
+private enum assignmentToValue =
+    "an assignment to an expression that is no variable";
 
 
 // Whether the assignment at `node` can change a variable or an element of
@@ -162,14 +167,11 @@ private Value movedTarget(Reading)(
 ) {
     if (reading.isInvalid)
         return Value.init;
-    import snakebite.frontends.rules.touches: noteChange;
-
     const operator = reading.node(node).operator;
     if (operator != Operator.add && operator != Operator.subtract)
         return reading.invalid;
     const value = moved(reading, node, operator, target, index);
     reading.store(value, target.place);
-    noteChange(reading, target);
     reading.addEffect;
     return target;
 }
@@ -183,30 +185,39 @@ private CodeWriter.Destination destinationOf(in Value target)
 }
 
 
-package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.order: placedBefore;
-    import snakebite.frontends.rules.touches: nextTouch, noteChange;
+package Value assignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    import snakebite.frontends.rules.order: stopIfReplaced;
 
     const parts = reading.parts!AssignParts(node);
-    const start = nextTouch(reading);
-    const target = placedBefore(
+    // A function can take the value, so the target depends on it.
+    Value target(ref Reading reading, in NodeIndex targetNode) {
+        return targetOf(reading, targetNode, parts.value);
+    }
+    // `auto`: it gets the target.
+    auto timed = startTarget!target(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    const value = timed.finish(
         reading,
-        targetOf(reading, parts.target, parts.value),
-        parts.value,
+        valueFor(reading, parts.value, timed.target.type, IsInitial.no),
     );
-    const middle = nextTouch(reading);
     if (reading.isInvalid)
         return Value.init;
-    const value = valueFor(reading, parts.value, target.type, IsInitial.no);
-    if (reading.isInvalid)
-        return Value.init;
-    checkTarget(reading, target, start, middle, node);
-    reading.store(value, target.place);
-    noteChange(reading, target);
+    const isArray = !timed.target.type.isBasic
+        && reading.elaboration.kindOf(timed.target.type)
+            == TypeTable.Kind.staticArray;
+    if (isArray)
+        stopIfReplaced(reading, parts.target);
+    reading.store(value, timed.target.place);
     reading.addEffect;
+    timed.runAgain(reading, node, kept);
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
-    Value result = target;
+    Value result = timed.target;
     result.range = value.range;
     result.assignment = Assignment.itself;
     return result;
@@ -221,7 +232,7 @@ package Value usedAssignment(Reading)(
 ) {
     import snakebite.frontends.rules.arrays: isForEachElement;
 
-    const result = assignment(reading, node);
+    const result = assignment(reading, node, Kept.newValue);
     if (reading.isInvalid)
         return Value.init;
     const value = reading.parts!AssignParts(node).value;
@@ -234,69 +245,101 @@ package Value usedAssignment(Reading)(
 }
 
 
-// Stops at the assignment at `node` when the new value changes what gives the
-// address of `target`: some compilers read that after they make the value. They
-// agree on an element of a slice in a variable, because its index has a check.
-// The code of the target has the touches from `start` to `middle`.
-private void checkTarget(Reading)(
+// The target of an assignment, whose place compiled code finds before or after
+// it makes the new value.
+package struct TimedTarget {
+    package Value target;
+    private Code _code;
+    // Whether the code has to run after the one of the value.
+    private bool _isLate;
+
+    // Gives `value`, the new value, whose code is there, for a store in the
+    // target.
+    package Value finish(Reading)(ref Reading reading, in Value value) {
+        if (!_isLate || reading.isInvalid)
+            return value;
+        const settled = reading.settled(value);
+        const boundary = reading.exchange(_code.first, _code.end);
+        _code.place = CodeWriter.Part(boundary, reading.position);
+        return settled;
+    }
+
+    // The value of the assignment is what is in the target after the store.
+    // Native code finds the target again for it, when that has no effect
+    // (`visitAssign`, `toElemBinAssign`): the store can change where it is.
+    // While dmd compiles, it does not.
+    private void runAgain(Reading)(
+        ref Reading reading,
+        in NodeIndex node,
+        in Kept kept,
+    ) {
+        import snakebite.frontends.rules.order: stopIfStoreSeen;
+
+        if (kept != Kept.newValue || _code.runsOnce)
+            return;
+        reading.repeatWhenRun(_code);
+        stopIfStoreSeen(reading, reading.parts!AssignParts(node).target);
+    }
+}
+
+
+// Reads the target of the assignment at `node` with `read`, before the new
+// value.
+package TimedTarget startTarget(alias read, Reading)(
     ref Reading reading,
-    in Value target,
-    in uint start,
-    in uint middle,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.order: partType;
-    import snakebite.frontends.rules.touches: checkOrder, nextTouch;
+    import snakebite.frontends.rules.order:
+        isOrderSeen, placedBefore, ReadPart, stopIfSeen;
 
-    if (nextTouch(reading) == middle || CodeWriter.isInFrame(target.place))
-        return;
-    const targetNode = reading.firstChild(node);
-    if (reading.node(targetNode).kind == Node.Kind.index) {
-        const array = partType(reading, reading.firstChild(targetNode));
-        if (!array.isNull && reading.elaboration.kindOf(array.get)
-                == TypeTable.Kind.dynamicArray)
-            return;
-    }
-    checkOrder(reading, start, middle, node);
+    const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
+    const target = reading.settled(read(reading, parts.target));
+    if (reading.isInvalid)
+        return TimedTarget.init;
+    const code = reading.codeSince(start);
+    const isSeen = isOrderSeen(reading, parts.target, parts.value);
+    if (isSeen && code.runsOnce)
+        return TimedTarget(placedBefore(reading, target, parts.value), code);
+    stopIfSeen(reading, parts.target, ReadPart.place, parts.value);
+    return TimedTarget(target, code, isSeen);
 }
 
 
 package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in Kept kept,
 ) {
-    import snakebite.frontends.rules.order: placedBefore;
-    import snakebite.frontends.rules.touches: nextTouch, noteChange;
-
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
-    const start = nextTouch(reading);
-    const target = placedBefore(
-        reading,
-        numberTargetOf(reading, parts.target),
-        parts.value,
-    );
-    const middle = nextTouch(reading);
+    // `auto`: it gets the target.
+    auto timed = startTarget!numberTargetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
-    if (!target.isInteger) {
-        const index = lastOperand(reading, parts.value);
-        if (!reading.isInvalid)
-            checkTarget(reading, target, start, middle, node);
-        return movedTarget(reading, node, target, index);
+    if (!timed.target.isInteger) {
+        const index = timed.finish(reading, lastOperand(reading, parts.value));
+        const target = movedTarget(reading, node, timed.target, index);
+        timed.runAgain(reading, node, kept);
+        return target;
     }
-    if (target.basic == BasicType.bool_ && !operator.isBitwise)
+    const type = timed.target.type;
+    if (type.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
     // The right operand comes first: its effects can change the target.
-    const value = target.basic == BasicType.bool_
-        ? reading.settled(converted(reading, parts.value, target.type))
+    const operand = type.basic == BasicType.bool_
+        ? reading.settled(converted(reading, parts.value, type))
         : lastOperand(reading, parts.value);
+    const right = timed.finish(reading, operand);
     if (reading.isInvalid)
         return Value.init;
-    checkTarget(reading, target, start, middle, node);
+    const target = timed.target;
 
-    const operationType = commonType(target.basic, value.basic);
+    const operationType = commonType(target.basic, right.basic);
+    const rule = differentRule(operator, target, right, operationType);
+    const value = rule.isNull ? right : reading.settled(right);
+    const start = reading.position;
     // The operation can write the target only when it has the same size.
     const isSameSize = operationType.factsOf.size == target.basic.factsOf.size;
     const destination = isSameSize ? destinationOf(target) : unplaced;
@@ -307,7 +350,6 @@ package Value compoundAssignment(Reading)(
             return Value.init;
         writeCompoundShift(
             reading,
-            node,
             operator,
             target,
             value,
@@ -322,9 +364,67 @@ package Value compoundAssignment(Reading)(
     }
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
-    noteChange(reading, target);
+    if (!rule.isNull) {
+        const source = Guard.Operand(
+            value.isConstant,
+            value.isConstant ? value.constant : value.place,
+        );
+        reading.guardCompound(start, rule.get, target.place, source);
+    }
     reading.addEffect;
+    timed.runAgain(reading, node, kept);
     return target;
+}
+
+
+// The rule by which dmd computes `target operator= value` at compile time, when
+// it can give another result than the operation at the type `type`.
+private Nullable!CompoundRule differentRule(
+    in Operator operator,
+    in Value target,
+    in Value value,
+    in BasicType type,
+) @safe nothrow pure {
+    import snakebite.frontends.rules.bound: Bound;
+
+    CompoundRule.Operator kind;
+    final switch (operator) with (Operator) {
+        case divide:
+            kind = CompoundRule.Operator.divide;
+            break;
+        case modulo:
+            kind = CompoundRule.Operator.modulo;
+            break;
+        case shiftLeft:
+            kind = CompoundRule.Operator.shiftLeft;
+            break;
+        case shiftRight:
+            kind = CompoundRule.Operator.shiftRight;
+            break;
+        case unsignedShiftRight:
+            kind = CompoundRule.Operator.shiftRightUnsigned;
+            break;
+        // The low bits of the result are those of the operands, for each type.
+        case none, add, subtract, multiply, bitAnd, bitOr, bitXor, lessThan,
+                lessOrEqual, greaterThan, greaterOrEqual, equal, notEqual,
+                identical, notIdentical, negate, plus, complement,
+                concatenate:
+            return Nullable!CompoundRule.init;
+    }
+    enum numBitsPerByte = 8;
+    const greatestCount = type.factsOf.size * numBitsPerByte - 1;
+    const isNegative = value.range.least < Bound.zero;
+    // `auto`: a `Nullable` of a `const` value is a different type.
+    auto rule = CompoundRule(
+        kind,
+        CompoundRule.Operand(target.basic.factsOf),
+        CompoundRule.Operand(value.basic.factsOf),
+    );
+    const canDiffer = rule.canDiffer(
+        isNegative,
+        /*isCountSmall*/ !isNegative && value.range.isUpTo(greatestCount),
+    );
+    return canDiffer ? rule.nullable : Nullable!CompoundRule.init;
 }
 
 
@@ -348,18 +448,16 @@ private void writeNarrowed(Reading)(
 }
 
 
-// Writes the shift of `target` by `count` that the assignment at `node` has, at
-// the size of `type`.
+// Writes the shift of `target` by `count` of a compound assignment, at the size
+// of `type`.
 private void writeCompoundShift(Reading)(
     ref Reading reading,
-    in NodeIndex node,
     in Operator operator,
     in Value target,
     in Value count,
     in BasicType type,
     in CodeWriter.Destination destination,
 ) {
-    import snakebite.backends.bytecode.guarded: Guard;
     import snakebite.backends.bytecode.writer: shiftHandler;
     import snakebite.language.operators.integral: ShiftPlan;
     import snakebite.native.value: CastKind;
@@ -380,15 +478,15 @@ private void writeCompoundShift(Reading)(
         operands.left = reading.settled(wide);
     }
     writeCombination(reading, shiftHandler(plan), operands, destination);
-    if (!operands.right.isConstant)
-        reading.guardShift(Guard.Kind.compoundShift, node.value);
 }
 
 
-// Which value `++` or `--` gives.
+// Which value an assignment, `++` or `--` gives.
 package enum Kept {
     newValue,
     oldValue,
+    // The program does not use the value.
+    none,
 }
 
 
@@ -397,18 +495,21 @@ package Value step(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
-    import snakebite.frontends.rules.touches: noteChange;
-
-    const target = numberTargetOf(reading, reading.firstChild(node));
+    const start = reading.mark;
+    const target =
+        reading.settled(numberTargetOf(reading, reading.firstChild(node)));
     if (reading.isInvalid)
         return Value.init;
     if (target.basic == BasicType.bool_)
         return reading.invalid;
+    // `auto`: finding it again changes its code.
+    auto timed = TimedTarget(target, reading.codeSince(start));
 
     const result = kept == Kept.oldValue ? reading.owned(target) : target;
     if (!target.isInteger) {
         const step = Value.ofConstant(/*constant*/ 1, BasicType.long_);
         movedTarget(reading, node, target, step);
+        timed.runAgain(reading, node, kept);
         return result;
     }
     const one = Value.ofConstant(/*constant*/ 1, target.basic);
@@ -418,7 +519,7 @@ package Value step(Reading)(
         Operands(target, one),
         destinationOf(target),
     );
-    noteChange(reading, target);
     reading.addEffect;
+    timed.runAgain(reading, node, kept);
     return result;
 }

@@ -24,6 +24,11 @@ package(snakebite.frontends) alias FunctionIndex = Number!"function";
 package alias LocalIndex = Number!"local";
 
 
+// The place of a field in `Elaboration.fields`. The fields of an aggregate
+// follow each other there.
+package alias FieldIndex = Number!"field";
+
+
 // What a name or an expression stands for: see `Kind`. Two meanings are the
 // same if they are equal.
 package(snakebite.frontends) struct Meaning {
@@ -144,7 +149,7 @@ package(snakebite.frontends) struct Meaning {
     }
 
     package this(
-        in imported!"snakebite.frontends.rules.aggregates".FieldIndex field,
+        in FieldIndex field,
         in Qualifiers qualifiers,
     ) @safe @nogc nothrow pure {
         this(Kind.field, field.value << numQualifierBits | qualifiers);
@@ -176,8 +181,6 @@ package(snakebite.frontends) struct Meaning {
     package auto field() const @safe @nogc nothrow pure
     in (isField)
     {
-        import snakebite.frontends.rules.aggregates: FieldIndex;
-
         return FieldIndex(index >> numQualifierBits);
     }
 

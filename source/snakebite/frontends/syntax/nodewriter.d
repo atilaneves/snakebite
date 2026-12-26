@@ -85,6 +85,15 @@ package struct NodeWriter {
         endLate(startLate(first, parent));
     }
 
+    // The kind of the outermost late parent whose nodes start at `first`, or
+    // `Node.Kind.absent` when there is none.
+    package Node.Kind kindOfLate(in NodeIndex first) const @nogc {
+        const offset = first.value - _expressionStart.value;
+        if (offset >= _outermost.length || _outermost[offset].isNone)
+            return Node.Kind.absent;
+        return _lateParents[_outermost[offset]]._node.kind;
+    }
+
     // Whether the nodes from `first` on, which an expression has, are an index
     // of a slice, as `a[][b]`, or an index of such an index.
     package bool isIndexOfSlice(in NodeIndex first) const @nogc {

@@ -15,11 +15,29 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 import std.typecons: Nullable;
 
 
-// One arm of a `?:`. The type changes while the rules look for a common one.
-private struct Arm {
+// One arm of a `?:`, as far as the common type depends on it. The type changes
+// while the rules look for a common one.
+package struct Arm {
     private Type _type;
     // Whether D sees the arm as `null`, of whatever type.
     private bool _isNull;
+    private bool _isConstant;
+    // Whether the arm is a string literal or a `new`.
+    private bool _isLiteral;
+}
+
+
+// `value` as an arm.
+package Arm armOf(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Value value,
+) {
+    return Arm(
+        value.type,
+        isNull(elaboration, value),
+        value.isConstant,
+        value.isText || value.isNew,
+    );
 }
 
 
@@ -29,18 +47,18 @@ package Nullable!Type commonTypeOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in Value first,
-    in Value second,
+    in Arm first,
+    in Arm second,
 ) {
-    const left = first.type;
-    const right = second.type;
+    const left = first._type;
+    const right = second._type;
     if (left == right || right.isAny(BasicType.noreturn_))
         return left.found;
     if (left.isAny(BasicType.noreturn_))
         return right.found;
     if (left.isAny(BasicType.void_) || right.isAny(BasicType.void_))
         return Type(BasicType.void_).found;
-    if (first.isText || second.isText || first.isNew || second.isNew)
+    if (first._isLiteral || second._isLiteral)
         scope_.notImplemented(
             node,
             "a `?:` of a literal and a value of another type",
@@ -48,18 +66,12 @@ package Nullable!Type commonTypeOf(Lookup)(
     // The initial value of a static array is a literal too.
     const isStatic = elaboration.kindOf(left) == TypeTable.Kind.staticArray
         && elaboration.kindOf(right) == TypeTable.Kind.staticArray;
-    if (isStatic && (first.isConstant || second.isConstant))
+    if (isStatic && (first._isConstant || second._isConstant))
         scope_.notImplemented(
             node,
             "a `?:` of two static arrays with different types",
         );
-    return merged(
-        elaboration,
-        scope_,
-        node,
-        Arm(left, isNull(elaboration, first)),
-        Arm(right, isNull(elaboration, second)),
-    );
+    return merged(elaboration, scope_, node, first, second);
 }
 
 
@@ -91,8 +103,6 @@ private Nullable!Type merged(Lookup)(
     Arm first,
     Arm second,
 ) {
-    alias None = Nullable!Type;
-
     const isSameEnum = first._type.unqualified == second._type.unqualified
         && elaboration.kindOf(first._type) == TypeTable.Kind.enum_;
     if (isSameEnum)
@@ -103,8 +113,8 @@ private Nullable!Type merged(Lookup)(
 
     // The type of the first arm, when the two arms become the same in the
     // course of the search.
-    // Not `auto`, which is `const` here: a change of the arm changes it.
-    Type own = elaboration.valuesOf(first._type);
+    // `auto`: a change of the arm changes it.
+    auto own = elaboration.valuesOf(first._type);
     first._type = own;
     second._type = elaboration.valuesOf(second._type);
     // Each change gives both arms the same qualifiers, or ends the search.
@@ -113,7 +123,7 @@ private Nullable!Type merged(Lookup)(
         const right = second._type;
         if (left.isBasic && right.isBasic && left.basic.isArithmetic
                 && right.basic.isArithmetic)
-            return ofNumbers(elaboration, left, right);
+            return commonTypeOfNumbers(elaboration, left, right);
         if (left == right)
             return own.found;
 
@@ -135,7 +145,7 @@ private Nullable!Type merged(Lookup)(
             const isLast = elaboration.nextOf(left).qualifiers
                 == elaboration.nextOf(right).qualifiers;
             if (isLast)
-                return None.init;
+                return Nullable!Type.init;
         } else {
             const common = ofArrays(elaboration, first, second);
             if (!common.isNull)
@@ -144,7 +154,7 @@ private Nullable!Type merged(Lookup)(
 
         if (leftKind.isAggregate && left.unqualified == right.unqualified) {
             if (!canMerge(left, right))
-                return None.init;
+                return Nullable!Type.init;
             const both = mergedQualifiers(left, right);
             return elaboration.qualified(left.unqualified, both).found;
         }
@@ -155,7 +165,7 @@ private Nullable!Type merged(Lookup)(
             return ofLast(elaboration, first, second);
         const qualifiers = sharedQualifiers(elaboration, first, second);
         if (qualifiers.isNull)
-            return None.init;
+            return Nullable!Type.init;
         first._type = withNext(elaboration, left, qualifiers.get);
         second._type = withNext(elaboration, right, qualifiers.get);
         own = first._type;
@@ -165,7 +175,7 @@ private Nullable!Type merged(Lookup)(
 
 // The type of a `?:` with arms of these types, which are numbers, characters or
 // `bool`s, or null when D has none.
-package Nullable!Type ofNumbers(
+package Nullable!Type commonTypeOfNumbers(
     ref TypeTable types,
     in Type left,
     in Type right,
@@ -275,8 +285,6 @@ private Nullable!Type ofArrays(Lookup)(
     in Arm first,
     in Arm second,
 ) {
-    alias Result = Nullable!Type;
-
     const isLeftArray = elaboration.kindOf(first._type).isArray;
     const isRightArray = elaboration.kindOf(second._type).isArray;
     if (isLeftArray && conversionOf(elaboration, first._type, second._type)
@@ -285,7 +293,7 @@ private Nullable!Type ofArrays(Lookup)(
     if (isRightArray && conversionOf(elaboration, second._type, first._type)
             != Match.none)
         return first._type.found;
-    return Result.init;
+    return Nullable!Type.init;
 }
 
 
@@ -295,8 +303,6 @@ private Nullable!Type ofLast(Lookup)(
     in Arm first,
     in Arm second,
 ) {
-    alias Result = Nullable!Type;
-
     // `null` converts to the same type with any qualifiers.
     const isAlike = elaboration.qualified(first._type, Qualifiers.immutable_)
         == elaboration.qualified(second._type, Qualifiers.immutable_);
@@ -308,14 +314,14 @@ private Nullable!Type ofLast(Lookup)(
         elaboration.kindOf(first._type) == TypeTable.Kind.staticArray
         && elaboration.kindOf(second._type) == TypeTable.Kind.staticArray;
     if (!areStatic)
-        return Result.init;
+        return Nullable!Type.init;
     const slice = elaboration.arrayOf(elaboration.nextOf(first._type));
     if (conversionOf(elaboration, second._type, slice) != Match.none)
         return slice.found;
     const other = elaboration.arrayOf(elaboration.nextOf(second._type));
     return conversionOf(elaboration, first._type, other) != Match.none
         ? other.found
-        : Result.init;
+        : Nullable!Type.init;
 }
 
 

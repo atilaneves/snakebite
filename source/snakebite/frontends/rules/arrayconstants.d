@@ -19,7 +19,7 @@ package Meaning arrayMeaning(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: knownValue;
-    import snakebite.frontends.rules.commontypes: commonTypeOf;
+    import snakebite.frontends.rules.commontypes: Arm, armOf, commonTypeOf;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import std.typecons: Nullable;
 
@@ -40,8 +40,8 @@ package Meaning arrayMeaning(Lookup)(
             elaboration,
             scope_,
             node,
-            valueOfType(common.get),
-            value,
+            Arm(common.get),
+            armOf(elaboration, value),
         );
         if (common.isNull)
             return Meaning.invalid;
@@ -51,14 +51,6 @@ package Meaning arrayMeaning(Lookup)(
         scope_.notImplemented(node, "an array literal of `const` elements");
     const type = elaboration.arrayOf(common.get);
     return arrayMeaningAs(elaboration, scope_, node, type);
-}
-
-
-// A value of `type` that is not a literal.
-private auto valueOfType(in Type type) @safe @nogc nothrow pure {
-    import snakebite.frontends.rules.value: Value;
-
-    return Value.ofPlace(/*place*/ 0, type);
 }
 
 
@@ -84,7 +76,7 @@ package Meaning arrayMeaningAs(Lookup)(
             "an array literal with another length than its static array",
         );
     const element = elaboration.nextOf(type);
-    const size = factsOf(elaboration, element).size;
+    const size = factsOf(elaboration, scope_, element).size;
     // `auto`: it gets its bytes.
     auto image = new ubyte[length * size];
     size_t start;
@@ -94,8 +86,13 @@ package Meaning arrayMeaningAs(Lookup)(
         if (!meaning.isValue)
             return Meaning.invalid;
         const value = elaboration.valueOf(meaning);
-        writeImage(elaboration, value, image[start .. start + size]);
+        writeImage(
+            elaboration,
+            scope_,
+            value,
+            image[start .. start + size],
+        );
         start += size;
     }
-    return elaboration.ofValue(ofElements(elaboration, type, image));
+    return elaboration.ofValue(ofElements(elaboration, scope_, type, image));
 }

@@ -27,9 +27,12 @@ package struct Arguments {
     // How many arguments the call has that follows them, or null when none
     // does. The elaboration holds one more item before those arguments.
     package Nullable!uint numCalled;
-    // A bit for each argument: see `Argument.Kind`.
+    // The bit `i` says that the argument `i` is of `Argument.Kind.any`, and in
+    // the other mask of `Argument.Kind.specialised`. Only the comparison of two
+    // templates has such arguments, and it stops when there are more
+    // parameters than bits. Bits need no storage for each request.
     private ulong _any;
-    private ulong _special;
+    private ulong _specialised;
 
     // The argument `index` of the call.
     private Meaning calledAt(Lookup)(
@@ -41,17 +44,19 @@ package struct Arguments {
 
     private enum maxNumAny = CHAR_BIT * _any.sizeof;
 
+    private Argument.Kind kindAt(in uint index) const {
+        if (index >= maxNumAny)
+            return Argument.Kind.one;
+        if (_specialised >> index & 1)
+            return Argument.Kind.specialised;
+        return _any >> index & 1 ? Argument.Kind.any : Argument.Kind.one;
+    }
+
     private Argument at(Lookup)(
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        const isAny = index < maxNumAny && (_any >> index & 1) != 0;
-        const isSpecial = index < maxNumAny && (_special >> index & 1) != 0;
-        const kind = isAny ? Argument.Kind.any : Argument.Kind.one;
-        return Argument(
-            elaboration.heldFrom(first)[index],
-            isSpecial ? Argument.Kind.special : kind,
-        );
+        return Argument(elaboration.heldFrom(first)[index], kindAt(index));
     }
 }
 
@@ -102,7 +107,7 @@ package InstanceIndex choose(Lookup)(
                     module_.positionOf(
                         module_.template_(template_).calledWith,
                     ),
-                    "the choice between two functions that both match",
+                    twoMatches,
                 );
             if (isNewBetter)
                 best = instance;
@@ -131,6 +136,9 @@ package InstanceIndex choose(Lookup)(
     }
     return isAmbiguous ? InstanceIndex.init : best;
 }
+
+
+package enum twoMatches = "the choice between two functions that both match";
 
 
 // Whether D prefers the function `function_` to `other`, which matches the
@@ -319,6 +327,8 @@ private Nullable!Match matchedCall(Lookup)(
         foreach (node; scope_.calledWith(index)) {
             const number = numDone++;
             const parts = scope_.parts!ParameterParts(node);
+            if (template_.isVariadic)
+                checkOneParameter(elaboration, scope_, parts.type);
             // dmd reads a type that depends on no argument here. An error in
             // it is an error of the call, also when another function matches.
             if (!parameters.areIn(parts.type)
@@ -368,11 +378,11 @@ private Nullable!Match matchedCall(Lookup)(
             continue;
         const slot = scope_.node(node).parameterUse.slot;
         if (elaboration.meaningIn(scope_, slot) != Meaning.open) {
-            const special =
+            const pattern =
                 scope_.parts!TemplateParameterParts(node).specialisation;
-            if (!scope_.isAbsent(special))
+            if (!scope_.isAbsent(pattern))
                 scope_.notImplemented(
-                    special,
+                    pattern,
                     "a specialised parameter that a call gives a type",
                 );
             continue;
@@ -488,29 +498,57 @@ private Match matchedDefaults(Lookup)(
 }
 
 
-// A bit for each `auto ref` parameter of the function `chosen` whose argument
-// has an address.
-package ulong refsOf(Lookup)(
+// Stops when the type at `node` of a parameter of a function is a sequence: D
+// then has a parameter for each item.
+private void checkOneParameter(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.deduction: withoutQualifiers;
+
+    const type = withoutQualifiers(scope_, node).node;
+    const item = scope_.node(type);
+    const isSequence = item.kind == Node.Kind.slot && item.slotUse.depth == 0
+        && elaboration.meaningIn(scope_, item.slotUse.slot).isSequence;
+    if (isSequence)
+        scope_.notImplemented(type, "a sequence as the type of a parameter");
+}
+
+
+// The `auto ref` parameters of a function that a call gives an argument.
+package struct AutoRefs {
+    // Whether there is one.
+    package bool hasAny;
+    // A bit for each one whose argument has an address.
+    package ulong refs;
+}
+
+
+// The `auto ref` parameters of the function `chosen`, called with `arguments`.
+package AutoRefs autoRefsOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex chosen,
     in Arguments arguments,
 ) {
     const scope_ = elaboration.scopeOf(chosen);
     const index = elaboration.instance(chosen).template_;
-    ulong refs;
+    AutoRefs result;
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
         const number = numDone++;
         if (number == arguments.numCalled.get(0))
             break;
-        if (!scope_.node(node).passedAs.isAuto
-                || !arguments.calledAt(elaboration, number).hasAddress)
+        if (!scope_.node(node).passedAs.isAuto)
+            continue;
+        result.hasAny = true;
+        if (!arguments.calledAt(elaboration, number).hasAddress)
             continue;
         if (number >= Arguments.maxNumAny)
             scope_.notImplemented(node, "so many `auto ref` parameters");
-        refs |= 1UL << number;
+        result.refs |= 1UL << number;
     }
-    return refs;
+    return result;
 }
 
 
@@ -618,10 +656,10 @@ private Arguments holdAny(Lookup)(
             );
         } else if (isReadable(parameters, parts.specialisation))
             elaboration.hold(
-                special(elaboration, scope_, parts.specialisation),
+                specialisedFor(elaboration, scope_, parts.specialisation),
             );
         else {
-            result._special |= 1UL << numDone;
+            result._specialised |= 1UL << numDone;
             elaboration.hold(plain);
         }
         ++numDone;
@@ -696,7 +734,7 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
 
 // What the specialisation at `node` of a parameter means, where the parameters
 // in it stand for any type.
-private Meaning special(Lookup)(
+private Meaning specialisedFor(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,

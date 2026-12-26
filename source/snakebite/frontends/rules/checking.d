@@ -4,6 +4,7 @@ module snakebite.frontends.rules.checking;
 private:
 
 
+import snakebite.frontends.rules.compiletime: fieldAlone;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.nocode: NoCode;
@@ -135,7 +136,8 @@ package Meaning convertedMeaningAt(Lookup)(
     import snakebite.frontends.rules.arrayconstants: arrayMeaningAs;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.evaluation: evaluated;
-    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.expressions:
+        foldedOperand, implicitlyConverted;
 
     const node = unmixed(elaboration, scope_, written);
     if (node.isNone)
@@ -147,32 +149,30 @@ package Meaning convertedMeaningAt(Lookup)(
             && (kind == TypeTable.Kind.dynamicArray
                 || kind == TypeTable.Kind.staticArray))
         return arrayMeaningAs(elaboration, scope_, node, type);
-    if (!isConvertedAsWritten(item, type)) {
-        const wanted = Nullable!Type(type);
+    const wanted = Nullable!Type(type);
+    // A `&&`, `||` or `!` converts as its value does.
+    const isWritten = item.conditionForm == Node.ConditionForm.other
+        && item.isOperator && type.isNumber;
+    if (!isWritten) {
         const meaning = valueMeaningOf(elaboration, scope_, node, wanted);
         return convertedMeaning(elaboration, scope_, meaning, type, node);
     }
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    const value = converted(reading, node, type);
+    const value = foldedOperand(reading, node);
     checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
-    if (value.isConstant)
-        return ofValue(elaboration, value);
-    return evaluated(elaboration, scope_, node, Nullable!Type(type));
-}
-
-
-// Whether D converts the expression `item` to `type` as it is written, and not
-// its value.
-package bool isConvertedAsWritten(in Node item, in Type type)
-    @safe @nogc nothrow pure
-{
-    // A `&&`, `||` or `!` converts as its value does.
-    return item.conditionForm == Node.ConditionForm.other
-        && item.isOperator && type.isBasic
-        && type.basic.isOfFunctions && type.basic != BasicType.void_;
+    if (!value.isConstant) {
+        // D converts the result of the run, which can fit when the type of the
+        // expression does not.
+        const result = evaluated(elaboration, scope_, node, wanted);
+        return convertedMeaning(elaboration, scope_, result, type, node);
+    }
+    const constant = implicitlyConverted(reading, value, type, node);
+    return reading.isInvalid
+        ? Meaning.invalid
+        : ofValue(elaboration, constant);
 }
 
 
@@ -268,6 +268,35 @@ package Meaning readMeaning(Lookup)(
 }
 
 
+// Stops when the expression at `node` is a template, a module or a package that
+// stands alone, after it made the program not valid. For D it is an expression
+// of the type `void`. The caller read it in one of the places that take one:
+// see also `stopAtTemplateIn`.
+package void stopAtTemplate(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid && reading.elaboration.loneTemplate == node)
+        reading.notImplemented(
+            node,
+            "a template or a module in the place of a value",
+        );
+}
+
+
+// As `stopAtTemplate`, for the operands of the `&&`, `||` or `?:` at `node`
+// that can have the type `void`.
+package void stopAtTemplateIn(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.syntax.representation:
+        ConditionalParts, OperandParts;
+
+    if (!reading.isInvalid)
+        return;
+    if (reading.node(node).kind != Node.Kind.conditional)
+        return stopAtTemplate(reading, reading.parts!OperandParts(node).right);
+    const parts = reading.parts!ConditionalParts(node);
+    stopAtTemplate(reading, parts.first);
+    stopAtTemplate(reading, parts.second);
+}
+
+
 // What the rules for expressions know of `meaning`, which is what `node`
 // means. It has no value when the meaning is not one.
 package Value knownValue(Lookup)(
@@ -283,9 +312,12 @@ package Value knownValue(Lookup)(
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
         stopAtRuntime(scope_, node);
     if (meaning.isField)
-        scope_.notImplemented(node, "a field with no value that has it");
-    if (!meaning.isValue)
+        scope_.notImplemented(node, fieldAlone);
+    if (!meaning.isValue) {
+        if (meaning.isValid && !meaning.isType)
+            elaboration.loneTemplate = node;
         return Value.init;
+    }
     const value = elaboration.valueOf(meaning);
     if (value.type.isBasic && value.type.basic.isOfFunctions) {
         // `auto`: it gets the qualifiers.

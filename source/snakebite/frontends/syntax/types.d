@@ -165,11 +165,15 @@ private void suffixes(
             default:
                 if (parser.token == Keyword.function_
                         || parser.token == Keyword.delegate_)
-                    parser.missing("the type of a function");
+                    parser.missing(functionTypeMessage);
                 return;
         }
     }
 }
+
+
+package(snakebite.frontends) enum functionTypeMessage =
+    "the type of a function";
 
 
 // The part of a type that a keyword starts, with no suffix.
@@ -235,7 +239,7 @@ package void aliased(ref Parser parser) @safe {
         parser.missing("an attribute of an `alias`");
     parser.wholeType;
     if (parser.token == Token.Kind.parenOpen)
-        parser.missing("the type of a function");
+        parser.missing(functionTypeMessage);
 }
 
 
@@ -247,6 +251,8 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
     in bool isInParentheses,
 ) @safe {
     parser.advance;
+    // No type starts with a parenthesis: `(int)` is an expression for D.
+    const isValueAsked = parser.token == Token.Kind.parenOpen;
     // `auto`: a `..` changes it.
     auto kind = Node.Kind.index;
     if (parser.token == Token.Kind.bracketClose) {
@@ -267,7 +273,7 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
     // `(a)[b]` and `a[b].c` are no types.
     const isInExpression =
         isInParentheses || parser.token == Token.Kind.dot;
-    parser.wrap(first, Node.ofBrackets(kind, isInExpression));
+    parser.wrap(first, Node.ofBrackets(kind, isInExpression, isValueAsked));
     return kind;
 }
 

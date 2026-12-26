@@ -5,9 +5,10 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.expressions: castTo, guardUnknown;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.expressions: castTo;
 import snakebite.frontends.rules.operators:
-    Operands, writeArithmetic, writeCombination;
+    Operands, operatorOnOther, typedOnly, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -58,10 +59,7 @@ package Value pointerArithmetic(Reading)(
     if (!isMove && !canBeOperand(reading, operands))
         return reading.invalid;
     if (!isMove)
-        reading.notImplemented(
-            node,
-            "an operator on a value that is not an integer",
-        );
+        reading.notImplemented(node, operatorOnOther);
     return isLeft
         ? moved(reading, node, operator, operands.left, operands.right)
         : moved(reading, node, operator, operands.right, operands.left);
@@ -69,8 +67,8 @@ package Value pointerArithmetic(Reading)(
 
 
 // Whether D can have an arithmetic operator for the operands. It has none for
-// arrays with an address and no `[]`, and a struct has one only when it declares
-// it.
+// arrays with an address and no `[]`, and a struct has one only when it
+// declares it.
 private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
     import snakebite.frontends.rules.aggregates: demandFields;
 
@@ -108,7 +106,7 @@ package Value moved(Reading)(
 ) {
     // D has the range of a memory access to check in `@safe` code.
     reading.findings.isSafe = false;
-    guardUnknown(reading, node);
+    stopNext(reading, node, StoppedOperation.pointerArithmetic);
     const offset = byteOffset(
         reading,
         index,
@@ -173,8 +171,8 @@ private Value difference(Reading)(
 ) {
     if (operands.left.type.unqualified != operands.right.type.unqualified
             || operands.areConstant)
-        reading.notImplemented(node, "a difference of these pointers");
-    guardUnknown(reading, node);
+        reading.notImplemented(node, pointerDifference);
+    stopNext(reading, node, StoppedOperation.pointerArithmetic);
     writeArithmetic(
         reading,
         Operator.subtract,
@@ -186,7 +184,7 @@ private Value difference(Reading)(
     if (stride == 1)
         return reading.lastResult(type);
     if (stride == 0)
-        reading.notImplemented(node, "a difference of these pointers");
+        reading.notImplemented(node, pointerDifference);
     writeArithmetic(
         reading,
         Operator.divide,
@@ -198,6 +196,9 @@ private Value difference(Reading)(
     );
     return reading.lastResult(type);
 }
+
+
+private enum pointerDifference = "a difference of these pointers";
 
 
 // Whether D takes a value of `type`, which is neither an integer nor a pointer,
@@ -250,10 +251,7 @@ package Value asCondition(Reading)(
         const canBe = canBeCondition(reading, value.type);
         if (!canBe.isNull)
             return canBe.get
-                ? Value.ofPlace(
-                    reading.temporary(BasicType.bool_),
-                    BasicType.bool_,
-                )
+                ? typedOnly(reading, Type(BasicType.bool_))
                 : reading.invalid;
     }
     const kind = reading.elaboration.kindOf(value.type);

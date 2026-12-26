@@ -216,12 +216,15 @@ package(snakebite.frontends) struct Value {
     // something else.
     package bool isShared;
     package Access access;
+    // Whether the storage is all of that of a variable, and an instruction gets
+    // to it with no pointer.
+    package bool isVariable;
     // Whether the storage was made for this value alone, so that a variable
     // can take it. This is the value of a literal with more than one part: D
     // folds the constants of one.
     package bool isNew;
     // The values that an integer can have, or the lengths that a slice can
-    // have.
+    // have. For the address of a constant text, the length of that text.
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -230,6 +233,15 @@ package(snakebite.frontends) struct Value {
     package Assignment assignment;
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
+
+    // The same storage, for a use that does not find it by the name of a
+    // variable.
+    package Value withoutName() const {
+        // Not `auto`, which is `const` here: it loses the name.
+        Value value = this;
+        value.isVariable = false;
+        return value;
+    }
 
     package bool hasAddress() const {
         return addressable == Addressable.yes;

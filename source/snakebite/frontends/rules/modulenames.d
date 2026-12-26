@@ -20,9 +20,9 @@ package Meaning startOfImport(Lookup)(
     in uint position,
 ) {
     foreach (index; scope_.importIndices) {
-        const names = scope_.pathOf(index)[0] == identifier
+        const isStart = scope_.pathOf(index)[0] == identifier
             && isUsable(elaboration, scope_, index);
-        if (names)
+        if (isStart)
             return withName(
                 elaboration,
                 scope_,
@@ -43,12 +43,14 @@ package Meaning partOfPackage(Lookup)(
     in PackageName package_,
     in IdentifierNumber name,
 ) {
+    import std.algorithm.searching: startsWith;
+
     const scope_ = elaboration.scopeOf(package_.module_);
     const start = scope_.pathOf(package_.import_)[0 .. package_.numParts];
     foreach (index; scope_.importIndices) {
         const path = scope_.pathOf(index);
         const hasPart = path.length > start.length
-            && path[0 .. start.length] == start && path[start.length] == name;
+            && path.startsWith(start) && path[start.length] == name;
         if (hasPart && isUsable(elaboration, scope_, index))
             return withName(
                 elaboration,
@@ -69,14 +71,15 @@ private Meaning withName(Lookup)(
     in PackageName name,
     in uint position,
 ) {
+    import std.algorithm.searching: startsWith;
+
     const start = scope_.pathOf(name.import_)[0 .. name.numParts];
     // `auto`: an import gives it a value.
     auto exact = ImportIndex.init;
     bool isPackage;
     foreach (index; scope_.importIndices) {
         const path = scope_.pathOf(index);
-        const starts = path.length >= start.length
-            && path[0 .. start.length] == start
+        const starts = path.startsWith(start)
             && isUsable(elaboration, scope_, index);
         if (!starts)
             continue;

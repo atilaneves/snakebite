@@ -4,68 +4,248 @@ module snakebite.backends.bytecode.guarded;
 // Runs a compiled function while the program that has it compiles. D refuses
 // some operations then that a program can do when it runs, and a function has
 // one compiled form for both. So such a run uses a copy of the instructions, in
-// which each of these operations has a check before it.
+// which each of these operations has a check before it. Most checks follow from
+// the instruction. The compiler records a `Guard` for the others.
 private:
 
 
+import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
-import snakebite.native.value: loadSigned, loadUnsigned;
+import snakebite.failure.report: internalFailure;
+import snakebite.language.operators.integral: CompoundRule;
+import snakebite.native.value: loadSigned, loadUnsigned, storeIntegral;
 import snakebite.stack.frames: FrameStack;
 
 
-// A check before one instruction of a function, for a run while the program
-// compiles.
+// What a run while the program compiles has to know of an instruction that the
+// instruction does not say.
 package(snakebite) struct Guard {
     package(snakebite) enum Kind : ubyte {
-        // The instruction calls the function that `fact` names.
-        call,
-        // The instruction divides `left` by `right`.
-        signedDivision,
-        unsignedDivision,
-        // The instruction shifts by `right` and D refuses a count that is not
-        // less than the number of bits of the value.
-        shift,
-        // As `shift`, for one where D accepts such a count, with a result that
-        // the instruction does not give. `fact` says which part of the source
-        // it is.
-        compoundShift,
-        // The instruction can use the pointer in the frame slot `left`. D
-        // refuses one that is null or has the address of a variable of a
-        // function that has ended.
-        pointer,
-        // D refuses the operation.
-        refused,
-        // It is not known here whether D refuses the operation. `fact` says
-        // which part of the source it is.
-        unknown,
+        // This frontend does not know if D permits the operation. `construct`
+        // is what the host calls it, and `node` is where it is.
+        stop,
+        // As `stop`, but only when the function takes an address in the
+        // variable at `target`, which has `numBytes` bytes.
+        stopIfAddressed,
         // The instruction loads the first one of two constants: whether the
         // program compiles now. The copy loads the second one.
         compiling,
+        // The instruction is the first one of a compound assignment that dmd
+        // computes by `rule` while it compiles.
+        compound,
+        // The instruction is the first one of a part that native code runs and
+        // that dmd does not run while it compiles.
+        skipped,
+    }
+
+    // The right operand of a compound assignment.
+    package(snakebite) struct Operand {
+        // Whether `bits` is the value itself and not its storage operand.
+        package(snakebite) bool isConstant;
+        package(snakebite) size_t bits;
     }
 
     package Kind kind;
-    // Whether `right` is the address of a constant and not a storage operand.
-    package bool isRightConstant;
+    package ubyte construct;
+    package CompoundRule rule;
     package uint instruction;
-    package uint fact;
-    package size_t left;
-    package size_t right;
-    package size_t width;
-    // The handler that the instruction has without its checks.
-    private Instruction.Handler _handler;
+    package uint node;
+    // The number of instructions of the assignment or of the part.
+    package uint numInstructions;
+    package uint numBytes;
+    // The storage operand of what the assignment changes, or that of the
+    // variable.
+    package size_t target;
+    package Operand value;
 }
 
 
 // What a run needs of the compiler that starts it.
 package(snakebite) struct GuardedHost {
-    // The guarded copy of the function that the fact of a `call` names, or
-    // null when D refuses to call it.
-    package(snakebite) GuardedFunction* delegate(in uint fact) functionFor;
-    // Ends the compile: the function `key` came to the operation `fact`.
-    package(snakebite) void delegate(in uint key, in uint fact) stop;
+    // The guarded copy of the function that has the number `callee`
+    // (`CallSite.calleeNumber`), or null when D refuses to call it.
+    package(snakebite) GuardedFunction* delegate(in uint callee) functionFor;
+    // Ends the compile: the function `key` came to the operation `construct`
+    // at `node`.
+    package(snakebite) void delegate(
+        in uint key,
+        in uint node,
+        in ubyte construct,
+    ) stopAt;
+    // Ends the compile: the function `key` used memory in a way that this
+    // frontend does not have.
+    package(snakebite) void delegate(in uint key, in string construct) stop;
+    // Calls `visit` with each pointer that the result of the function `key`,
+    // at `value`, holds. `isElement` says that it is in an element of a slice.
+    package(snakebite) void delegate(
+        in uint key,
+        ref const Run run,
+        const(ubyte)* value,
+        scope PointerVisitor visit,
+    ) eachPointer;
 
-    // The first activation of the run.
-    private const(Activation)* _root;
+    package(snakebite) alias PointerVisitor =
+        void delegate(const(void)* pointer, in bool isElement);
+
+    // The run that is the innermost one now.
+    private Run* _run;
+    // The running activations of each run, the outermost run first.
+    private Stack!(Activation*) _active;
+    // The activations of each run whose storage stays until the run ends, in
+    // the order of their addresses. They can have ended.
+    private Stack!(Activation*) _kept;
+}
+
+
+// Elements that go in and out at the end. It keeps its memory.
+private struct Stack(T) {
+    private T[] _storage;
+    private size_t _length;
+
+    private inout(T)[] items() inout return @safe @nogc nothrow pure {
+        return _storage[0 .. _length];
+    }
+
+    private void put(T item) @safe nothrow pure {
+        if (_length == _storage.length) {
+            enum firstCapacity = 64;
+            _storage.length = _length == 0 ? firstCapacity : 2 * _length;
+        }
+        _storage[_length++] = item;
+    }
+
+    private void truncate(in size_t length) @safe @nogc nothrow pure {
+        _length = length;
+    }
+}
+
+
+// One execution of an expression while the program compiles, with all the calls
+// in it. Storage of the run that can have an address is not used again before
+// the run ends, so an address that a function keeps never refers to a different
+// variable. The result can have addresses too, so the run has to live until
+// nothing reads the result any more. A run can start in another one.
+package(snakebite) struct Run {
+    @disable this(this);
+    @disable this();
+
+    private GuardedHost* _host;
+    private Runner* _runner;
+    private FrameStack* _frames;
+    private ubyte* _start;
+    // No storage that has to stay is at this address or after it.
+    private ubyte* _fresh;
+    private size_t _firstActive;
+    private size_t _firstKept;
+    private bool _isRefused;
+
+    package(snakebite) this(GuardedHost* host, ref Runner runner) {
+        _host = host;
+        _runner = &runner;
+        _frames = runner.frames;
+        _start = _frames.top;
+        _fresh = _start;
+        _firstActive = host._active.items.length;
+        _firstKept = host._kept.items.length;
+    }
+
+    ~this() {
+        _host._active.truncate(_firstActive);
+        _host._kept.truncate(_firstKept);
+        _frames.releaseTo(_start);
+    }
+
+    // Runs `function_`, which has no parameters. Its value goes to `result`.
+    // False when D refuses it.
+    package(snakebite) bool execute(
+        ref GuardedFunction function_,
+        scope void[] result,
+    ) {
+        // `auto`: it becomes the innermost run again.
+        auto outer = _host._run;
+        _host._run = &this;
+        scope(exit) _host._run = outer;
+        _runner.call(function_.compiled, result.ptr, /*args*/ null);
+        _frames.raiseTo(_fresh);
+        return !_isRefused;
+    }
+
+    // The `numBytes` bytes at `address`, which the result of the run gives. No
+    // address of a guest comes from anywhere but the storage of the run, an
+    // allocation or a constant, and each one was checked to be in its array.
+    package(snakebite) const(ubyte)[] bytesAt(
+        in ulong address,
+        in size_t numBytes,
+    ) const @trusted {
+        import core.memory: GC;
+
+        if (numBytes == 0)
+            return null;
+        const start = cast(const(ubyte)*) address;
+        const end = start + numBytes;
+        if (_frames.contains(start)) {
+            if (start < _start || end > _frames.top)
+                internalFailure("a result is not in the storage of its run");
+            return start[0 .. numBytes];
+        }
+        const block = GC.query(cast(void*) start);
+        if (block.base !is null && end > block.base + block.size)
+            internalFailure("a result is not in its allocation");
+        return start[0 .. numBytes];
+    }
+
+    private Activation*[] active() return {
+        return _host._active.items[_firstActive .. $];
+    }
+
+    private Activation*[] kept() return {
+        return _host._kept.items[_firstKept .. $];
+    }
+
+    // Makes `current` the last one of the running activations. The ones after
+    // it have ended.
+    private void returnTo(Activation* current) {
+        // `auto`: the loop makes it shorter.
+        auto running = active;
+        while (running.length != 0 && running[$ - 1] !is current)
+            running = running[0 .. $ - 1];
+        _host._active.truncate(_firstActive + running.length);
+        // The first activation is not made by a call of the guest.
+        if (running.length == 0)
+            _host._active.put(current);
+    }
+}
+
+
+// The part of a frame that a variable has whose address an instruction takes by
+// the name of the variable.
+private struct NamedRange {
+    private size_t start;
+    private NamedStorage storage;
+
+    private bool contains(in size_t offset) const @safe @nogc nothrow pure {
+        // An offset before the start wraps around.
+        return offset - start < storage.numBytes;
+    }
+}
+
+
+// The checks of one instruction.
+private struct Check {
+    // The handler that the instruction has without its checks.
+    private Instruction.Handler handler;
+    // The place in the guards of the function after the one that the
+    // instruction has, or 0.
+    private uint guardEnd;
+    // The operands that are at an address that the program computed, as a bit
+    // mask of `1 << Field`.
+    private ubyte places;
+    private Hazard hazard;
+    // Whether the right operand is a value and not the place of one.
+    private bool isRightConstant;
+    // Whether the instruction returns a value of the frame. If not, the value
+    // is at the place that the caller gave already.
+    private bool isResultInFrame;
 }
 
 
@@ -76,204 +256,610 @@ package(snakebite) struct GuardedFunction {
     // The VM knows the running function by the address of this field.
     private Function _function;
     static assert(_function.offsetof == 0);
-    private Guard[] _guards;
+    // The checks of each instruction.
+    private Check[] _checks;
+    private const(Guard)[] _guards;
+    // The guarded copy that each call site calls, or null before its first
+    // call.
+    private GuardedFunction*[] _callees;
+    private NamedRange[] _named;
     private GuardedHost* _host;
     // What the host knows the function by.
     private uint _key;
+    // Whether the storage of an activation can have an address.
+    private bool _hasAddresses;
+    // Whether the storage of the arguments of its calls can have one.
+    private bool _givesAddresses;
 
-    // Makes `own` the function with the checks `guards`, which are in the order
-    // of its instructions. Nothing else uses its code or the checks. `key` is
-    // for `GuardedHost.stop`.
-    package(snakebite) this(
-        Function own,
-        Guard[] guards,
-        in uint key,
-        GuardedHost* host,
-    ) {
+    // What the host tells of a function.
+    package(snakebite) struct Facts {
+        // The guards of the function, in the order of its instructions.
+        package(snakebite) const(Guard)[] guards;
+        // What the host knows the function by.
+        package(snakebite) uint key;
+        // Whether its result can hold a pointer.
+        package(snakebite) bool givesPointers;
+    }
+
+    // Makes `own` the function with the checks that its instructions and
+    // `facts` ask for. Nothing else uses its code.
+    package(snakebite) this(Function own, in Facts facts, GuardedHost* host) {
         _function = own;
-        _guards = guards;
-        _key = key;
+        _guards = facts.guards;
+        _key = facts.key;
         _host = host;
-        addGuards;
+        // The JIT makes code from the instructions, with no checks.
+        _function.keepInterpreted;
+        _callees = new GuardedFunction*[_function.callSites.length];
+        addChecks(facts.givesPointers);
     }
 
     // The copy of `compiled`, which the program can use too. The parameters are
     // as above.
     package(snakebite) static GuardedFunction* copyOf(
         const(Function)* compiled,
-        in Guard[] guards,
-        in uint key,
+        in Facts facts,
         GuardedHost* host,
     ) {
-        // The copy changes only what `copyCode` makes its own.
-        Function own = *cast(Function*) compiled;
-        copyCode(own);
-        return new GuardedFunction(own, guards.dup, key, host);
+        // The copy changes only its instructions.
+        // `auto`: it gets them.
+        auto own = *cast(Function*) compiled;
+        own.instructions = compiled.instructions.dup;
+        const distance = cast(size_t) own.instructions.ptr
+            - cast(size_t) compiled.instructions.ptr;
+        foreach (record; own.targetWords)
+            *targetWordAt(own.instructions, record) += distance;
+        return new GuardedFunction(own, facts, host);
     }
 
-    private static void copyCode(ref Function function_) {
-        const original = function_.instructions;
-        function_.instructions = original.dup;
-        const distance = cast(size_t) function_.instructions.ptr
-            - cast(size_t) original.ptr;
-        foreach (record; function_.targetWords)
-            *targetWordAt(function_.instructions, record) += distance;
-        function_.callSites = function_.callSites.dup;
-        foreach (ref site; function_.callSites)
-            site.fast = CallSite.FastCall.init;
-    }
-
-    private void addGuards() {
-        foreach (ref guard; _guards) {
-            // `auto`: it gets its check.
-            auto instruction = &_function.instructions[guard.instruction];
-            if (guard.kind == Guard.Kind.compiling) {
-                ++instruction.source;
-                continue;
+    private void addChecks(in bool givesPointers) {
+        const forms = handlerForms;
+        _checks = new Check[_function.instructions.length];
+        // `auto`: the loop takes the guards of each instruction from it.
+        auto guards = _guards;
+        foreach (index, ref instruction; _function.instructions) {
+            const form = forms.find(instruction.handler);
+            if (form is null || form.isAmbiguous)
+                internalFailure("the VM does not know what a handler does");
+            Check check = {
+                handler: cast(Instruction.Handler) form.plain,
+                places: placesOf(instruction, *form),
+                hazard: form.hazard,
+                isRightConstant: !(form.storage & 1 << Field.right),
+                isResultInFrame: form.general is &opReturn,
+            };
+            if (form.hazard == Hazard.address)
+                noteAddress(instruction, *form);
+            if (form.hazard == Hazard.address
+                    || (form.hazard == Hazard.return_ && !givesPointers))
+                check.hazard = Hazard.none;
+            while (guards.length != 0 && guards[0].instruction == index) {
+                const number =
+                    cast(uint) (_guards.length - guards.length + 1);
+                final switch (guards[0].kind) with (Guard.Kind) {
+                    case compiling:
+                        ++instruction.source;
+                        break;
+                    case stopIfAddressed:
+                        if (hasAddressIn(guards[0], index))
+                            check.guardEnd = number;
+                        break;
+                    case stop:
+                        check.guardEnd = number;
+                        break;
+                    case compound, skipped:
+                        // A run stops before it does any of these.
+                        if (check.guardEnd == 0)
+                            check.guardEnd = number;
+                        break;
+                }
+                guards = guards[1 .. $];
             }
-            // Only the first check of an instruction needs its handler.
-            if (instruction.handler is &checkThenRun)
-                continue;
-            guard._handler = instruction.handler;
-            instruction.handler = &checkThenRun;
+            _checks[index] = check;
+            instruction.handler = checkingHandler(check);
         }
+    }
+
+    // Whether an instruction takes an address in the variable of `guard`. The
+    // first `numChecked` instructions have their check already.
+    private bool hasAddressIn(in Guard guard, in size_t numChecked) const {
+        foreach (i, ref instruction; _function.instructions) {
+            const form = handlerForms.find(
+                i < numChecked ? _checks[i].handler : instruction.handler,
+            );
+            const isInFrame = form !is null && form.hazard == Hazard.address
+                && instruction.source.isFrameOperand
+                && !(form.cleared & 1 << Field.source);
+            if (isInFrame && instruction.source - guard.target < guard.numBytes)
+                return true;
+        }
+        return false;
+    }
+
+    private static Instruction.Handler checkingHandler(in Check check) {
+        const isOnlyPlace = check.guardEnd == 0 && check.hazard == Hazard.none;
+        if (!isOnlyPlace)
+            return &checkThenRun;
+        switch (check.places) {
+            case 0:
+                return cast(Instruction.Handler) check.handler;
+            static foreach (field; [
+                Field.destination, Field.source, Field.right,
+            ])
+                case 1 << field:
+                    return &checkPlaceThenRun!field;
+            default:
+                return &checkThenRun;
+        }
+    }
+
+    // The operands of `instruction`, which has the form `form`, that are at an
+    // address that the program computed. The addresses of the call windows and
+    // of the place of the result are of the VM.
+    private ubyte placesOf(in Instruction instruction, in HandlerForm form) {
+        ubyte places;
+        // A run refuses it in any case, and its result has no place.
+        if (form.hazard == Hazard.nativeCall)
+            return places;
+        foreach (field; [Field.destination, Field.source, Field.right]) {
+            const bit = 1 << field;
+            const operand = *instruction.operandOf(field);
+            const isIndirect = (form.storage & bit)
+                && ((form.cleared & bit) || !operand.isFrameOperand);
+            if (!isIndirect)
+                continue;
+            const slot = operand.addressSlotOf;
+            if (slot != _function.windowSlot
+                    && slot != _function.returnPlace.offset)
+                places |= bit;
+        }
+        return places;
+    }
+
+    // Notes what the address that `instruction` writes is of.
+    private void noteAddress(in Instruction instruction, in HandlerForm form) {
+        const isInFrame = instruction.source.isFrameOperand
+            && !(form.cleared & 1 << Field.source);
+        if (!isInFrame) {
+            const slot = instruction.source.addressSlotOf;
+            _givesAddresses =
+                _givesAddresses || slot == _function.windowSlot;
+            // The storage is of the function that called this one.
+            if (slot == _function.returnPlace.offset)
+                internalFailure(
+                    "a function takes the address of the place of its result",
+                );
+            return;
+        }
+        _hasAddresses = true;
+        const storage = NamedStorage.of(instruction);
+        if (!storage.isNone)
+            _named ~= NamedRange(instruction.source, storage);
     }
 
     package(snakebite) const(Function)* compiled() const return {
         return &_function;
     }
 
-    // Does the checks before the instruction at `pc`, and returns the handler
-    // of the instruction.
+    pragma(inline, true)
+    private ref const(Check) checkAt(const(Instruction)* pc) const return {
+        return _checks[pc - _function.instructions.ptr];
+    }
+
+    // What the run does at an instruction with a check.
+    private enum Outcome {
+        permitted,
+        refused,
+    }
+
+    // Does the checks `check` of the instruction at `pc`.
     pragma(inline, false)
-    private Instruction.Handler checked(
+    private Outcome outcomeOf(
+        in Check check,
         const(Instruction)* pc,
         Activation* active,
-        const(FrameStack)* frames,
         ubyte* frame,
     ) {
-        // The position of a throw.
-        active.pc = pc;
-        const index = cast(uint) (pc - _function.instructions.ptr);
-        const first = firstGuardOf(index);
-        foreach (guard; _guards[first .. $]) {
-            if (guard.instruction != index)
-                break;
-            check(guard, pc, active, frames, frame);
+        if (check.guardEnd != 0) {
+            const guard = _guards[check.guardEnd - 1];
+            final switch (guard.kind) with (Guard.Kind) {
+                case stop, stopIfAddressed:
+                    _host.stopAt(_key, guard.node, guard.construct);
+                    break;
+                case compiling, compound, skipped:
+                    break;
+            }
         }
-        return _guards[first]._handler;
-    }
-
-    // The place in `_guards` of the first check of the instruction `index`,
-    // which has one.
-    private size_t firstGuardOf(in uint index) const @safe @nogc nothrow pure {
-        size_t start;
-        size_t end = _guards.length;
-        while (start < end) {
-            const middle = start + (end - start) / 2;
-            if (_guards[middle].instruction < index)
-                start = middle + 1;
-            else
-                end = middle;
-        }
-        return start;
-    }
-
-    private void check(
-        in Guard guard,
-        const(Instruction)* pc,
-        const(Activation)* active,
-        const(FrameStack)* frames,
-        ubyte* frame,
-    ) {
-        final switch (guard.kind) with (Guard.Kind) {
-            case call:
-                return checkCall(guard.fact, pc.source, active);
+        foreach (field; [Field.destination, Field.source, Field.right])
+            if (check.places & 1 << field) {
+                const operand = *(*pc).operandOf(field);
+                if (outcomeAt(operand, active, frame) == Outcome.refused)
+                    return Outcome.refused;
+            }
+        final switch (check.hazard) with (Hazard) {
             case signedDivision:
-                return checkDivision(
-                    loadSigned(operandStorage(frame, guard.left), guard.width),
-                    loadSigned(rightOf(guard, frame), guard.width),
-                    guard.width,
+                return isDivision(
+                    loadSigned(operandStorage(frame, pc.source), pc.width),
+                    loadSigned(rightOf(check, pc, frame), pc.width),
+                    pc.width,
                 );
             case unsignedDivision:
-                if (loadUnsigned(rightOf(guard, frame), guard.width) == 0)
-                    refuse;
-                return;
+                return loadUnsigned(rightOf(check, pc, frame), pc.width) == 0
+                    ? Outcome.refused
+                    : Outcome.permitted;
             case shift:
-                if (isCountTooLarge(guard, frame))
-                    refuse;
-                return;
-            case compoundShift:
-                if (isCountTooLarge(guard, frame))
-                    _host.stop(_key, guard.fact);
-                return;
-            case pointer:
-                const pointer = *cast(const(void)**) (frame + guard.left);
-                if (pointer is null || frames.isReleased(pointer))
-                    refuse;
-                return;
-            case refused:
-                refuse;
-                return;
-            case unknown:
-                _host.stop(_key, guard.fact);
-                return;
-            case compiling:
-                return;
+                return loadUnsigned(rightOf(check, pc, frame), pc.width)
+                        >= pc.width * numBitsPerByte
+                    ? Outcome.refused
+                    : Outcome.permitted;
+            case assertion:
+                return loadUnsigned(
+                        operandStorage(frame, pc.destination),
+                        pc.width,
+                    ) == 0
+                    ? Outcome.refused
+                    : Outcome.permitted;
+            case return_:
+                return outcomeOfResult(check, pc, active, frame);
+            case nativeCall:
+                // D has no source of a native function to run. The only ones
+                // here are those of druntime that report a failed check.
+                return Outcome.refused;
+            case none, windowCall, address:
+                return Outcome.permitted;
         }
     }
 
-    private static bool isCountTooLarge(in Guard guard, ubyte* frame) {
-        return loadUnsigned(rightOf(guard, frame), guard.width)
-            >= guard.width * numBitsPerByte;
-    }
-
-    private static const(ubyte)* rightOf(in Guard guard, ubyte* frame)
-        @trusted
-    {
-        return guard.isRightConstant
-            ? cast(const(ubyte)*) guard.right
-            : operandStorage(frame, guard.right);
-    }
-
-    // Prepares the call of the function `fact` through the call site
-    // `siteIndex`.
-    private void checkCall(
-        in uint fact,
-        in size_t siteIndex,
-        const(Activation)* active,
+    private static const(ubyte)* rightOf(
+        in Check check,
+        const(Instruction)* pc,
+        ubyte* frame,
     ) {
-        if (active.parent is null)
-            _host._root = active;
-        if (isTooDeep(active))
-            refuse;
-        // `auto`: it gets its callee.
-        auto site = &_function.callSites[siteIndex];
-        if (site.fast.state != CallSite.FastCall.State.unprepared)
-            return;
-        // Other runs can start before it returns.
-        const root = _host._root;
-        const callee = _host.functionFor(fact);
-        _host._root = root;
-        if (callee is null)
-            refuse;
-        site.callee = callee.compiled;
-        site.prepareFast;
+        return check.isRightConstant
+            ? cast(const(ubyte)*) pc.sourceWidth
+            : operandStorage(frame, pc.sourceWidth);
     }
 
-    // Whether D refuses one more call in `active`. dmd counts the calls that
-    // are in each other.
-    private bool isTooDeep(const(Activation)* active) const @trusted {
+    private static Outcome isDivision(
+        in long left,
+        in long right,
+        in size_t width,
+    ) {
+        // The one quotient that the type does not have.
+        const isOverflow = right == -1 && width >= int.sizeof
+            && left == long.min >> (long.sizeof - width) * numBitsPerByte;
+        return right == 0 || isOverflow ? Outcome.refused : Outcome.permitted;
+    }
+
+    // Whether D permits the use of the address in the frame slot that the
+    // operand `operand` names.
+    pragma(inline, true)
+    private Outcome outcomeAt(
+        in size_t operand,
+        Activation* active,
+        ubyte* frame,
+    ) {
+        const pointer = *cast(const(ubyte)**) (frame + operand.addressSlotOf);
+        if (pointer is null)
+            return Outcome.refused;
+        const address = pointer + cast(uint) operand;
+        // Most addresses are in an array or in the function that runs.
+        const isKnown = !_host._run._frames.contains(address)
+            || cast(size_t) address - cast(size_t) frame < _function.frameSize;
+        return isKnown
+            ? Outcome.permitted
+            : outcomeInOther(address, active, Use.access);
+    }
+
+    private enum Use {
+        access,
+        // The function returns the address.
+        return_,
+        // As above, in an element of an array.
+        returnInElement,
+    }
+
+    // Whether D permits the use `use` of `address`, which is in the frame stack
+    // and, for an access, not in the frame of `active`, which runs.
+    pragma(inline, false)
+    private Outcome outcomeInOther(
+        const(ubyte)* address,
+        Activation* active,
+        in Use use,
+    ) {
+        import std.algorithm.searching: canFind;
+        import std.range: assumeSorted;
+
+        // `auto`: it gets the activation.
+        auto run = _host._run;
+        run.returnTo(active);
+        // `auto`: the elements are pointers to what the VM changes.
+        auto running = run.active;
+        foreach_reverse (i, activation; running) {
+            const offset =
+                cast(size_t) address - cast(size_t) activation.frame;
+            if (offset >= activation.function_.frameSize)
+                continue;
+            const named = guardedOf(activation).namedAt(offset);
+            if (named.isNone)
+                return Outcome.permitted;
+            const isOwn = activation is active;
+            if (use != Use.access)
+                return isOwn ? returned(named, use) : Outcome.permitted;
+            // dmd finds the variable by its name, in the last call.
+            const isHidden = running[i + 1 .. $]
+                .canFind!(later => later.function_ is activation.function_);
+            if (isHidden)
+                _host.stop(_key, "a pointer to a variable of an earlier call "
+                    ~ "of a function that runs again, at compile time");
+            return Outcome.permitted;
+        }
+
+        const numBefore = run.kept
+            .assumeSorted!((a, b) => cast(size_t) a < cast(size_t) b)
+            .lowerBound(cast(Activation*) address)
+            .length;
+        if (numBefore != 0) {
+            const owner = run.kept[numBefore - 1];
+            const offset = cast(size_t) address - cast(size_t) owner.frame;
+            if (offset < owner.function_.frameSize) {
+                const isRunning = running
+                    .canFind!(later => later.function_ is owner.function_);
+                return outcomeInEnded(
+                    *guardedOf(owner),
+                    offset,
+                    isRunning,
+                    use,
+                );
+            }
+        }
+        _host.stop(_key, "the address of a temporary at compile time");
+        return Outcome.refused;
+    }
+
+    // As above, for the address at `offset` in the frame of a call of `owner`
+    // that has ended. `isRunning` says that another call of it runs.
+    private Outcome outcomeInEnded(
+        ref const GuardedFunction owner,
+        in size_t offset,
+        in bool isRunning,
+        in Use use,
+    ) {
+        const named = owner.namedAt(offset);
+        if (named.isNone) {
+            // dmd can give the parameter the array of the caller.
+            if (owner.isInParameter(offset))
+                _host.stop(_key, "a pointer into a parameter of a function "
+                    ~ "that has ended, at compile time");
+            return Outcome.permitted;
+        }
+        if (use != Use.access)
+            return returned(named, use);
+        if (named.isAggregate || isRunning)
+            _host.stop(_key, "a pointer to a variable of a function that has "
+                ~ "ended, at compile time");
+        return Outcome.refused;
+    }
+
+    // What D does with the return of the address of a variable of a call that
+    // ends or has ended, when a function took it by the name of the variable.
+    private Outcome returned(in NamedStorage named, in Use use) {
+        // dmd permits an address in a variable but not that of the whole one,
+        // and both can be one address.
+        if (named.isAggregate || use == Use.returnInElement)
+            _host.stop(_key, "the return of a pointer to a variable of a "
+                ~ "function that ends, at compile time");
+        return Outcome.refused;
+    }
+
+    private Outcome outcomeOfResult(
+        in Check check,
+        const(Instruction)* pc,
+        Activation* active,
+        ubyte* frame,
+    ) {
+        const value = check.isResultInFrame
+            ? operandStorage(frame, pc.source)
+            : cast(const(ubyte)*) active.returnPlace;
+        Outcome outcome;
+        void visit(const(void)* pointer, in bool isElement) {
+            const isOther = pointer is null
+                || !_host._run._frames.contains(pointer);
+            if (isOther || outcome == Outcome.refused)
+                return;
+            outcome = outcomeInOther(
+                cast(const(ubyte)*) pointer,
+                active,
+                isElement ? Use.returnInElement : Use.return_,
+            );
+        }
+        _host.eachPointer(_key, *_host._run, value, &visit);
+        return outcome;
+    }
+
+    private static inout(GuardedFunction)* guardedOf(
+        inout(Activation)* activation,
+    ) {
+        return cast(inout(GuardedFunction)*) activation.function_;
+    }
+
+    // The variable whose storage has the byte `offset` of the frame, if an
+    // instruction takes its address by its name.
+    private NamedStorage namedAt(in size_t offset) const {
+        foreach (range; _named)
+            if (range.contains(offset))
+                return range.storage;
+        return NamedStorage.init;
+    }
+
+    private bool isInParameter(in size_t offset) const {
+        import std.algorithm.searching: any;
+        import std.range: zip;
+
+        return zip(
+            _function.parameterOffsets,
+            _function.signature.parameters,
+        ).any!(parameter => offset - parameter[0] < parameter[1].size);
+    }
+
+    // Does the call at `pc` of `active`, or returns null when D refuses it. The
+    // called function gets a frame where no storage is that has to stay.
+    private const(Instruction)* called(
+        const(Instruction)* pc,
+        Activation* active,
+        DispatchState* state,
+        ubyte* frame,
+    ) {
+        import core.stdc.string: memcpy;
+        import std.algorithm.comparison: max;
+
+        // dmd refuses a call when this many are in each other.
         enum maxDepth = 1000;
 
-        // So many activations need more bytes of the stack than this.
-        const numBytes = cast(size_t) active - cast(size_t) _host._root;
-        if (numBytes < maxDepth * Activation.sizeof)
-            return false;
-        size_t depth;
-        for (; active.parent !is null; active = active.parent)
-            ++depth;
-        return depth >= maxDepth;
+        // `auto`: it gets the activation.
+        auto run = _host._run;
+        run.returnTo(active);
+        const site = &_function.callSites[pc.source];
+        const base = *cast(ubyte**) (frame + site.windowSlot);
+        const windowsEnd = base + _function.windowBytes;
+        // `auto`: it runs.
+        auto callee = _callees[pc.source];
+        if (callee is null) {
+            callee = calleeOf(*site, active, state, windowsEnd);
+            if (callee is null)
+                return null;
+            _callees[pc.source] = callee;
+        }
+        if (run.active.length > maxDepth)
+            return null;
+
+        const facts = &callee._function.windowFacts;
+        const written = base + site.windowDisp;
+        const stays = callee._hasAddresses || _givesAddresses;
+        // The next arguments go to the window, so what stays cannot be there.
+        const canUseWindow = !stays && written >= run._fresh
+            && callee._function.activationAlignment <= site.windowAlignment;
+        const scratchSize = site.windowDisp - site.windowScratch;
+        const place = canUseWindow
+            ? written
+            : alignedUp(
+                max(run._fresh, windowsEnd) + scratchSize,
+                facts.alignment,
+            );
+        // The VM changes it.
+        auto activation = cast(Activation*) place;
+        const end = place + facts.reachBytes;
+        if (!state.frames.hasSpaceTo(end))
+            _host.stop(_key, "so much storage of calls at compile time");
+        if (!canUseWindow) {
+            state.frames.commitTo(cast(ubyte*) end);
+            const start = alignedUp(
+                written + Activation.sizeof,
+                site.windowAlignment,
+            );
+            memcpy(
+                cast(ubyte*) place + facts.frameOffset,
+                start,
+                base + site.windowEnd - start,
+            );
+        }
+        if (stays) {
+            run._fresh =
+                cast(ubyte*) alignedUp(end, FrameStack.topAlignment);
+            _host._kept.put(activation);
+        }
+        _host._active.put(activation);
+        return enterActivation(
+            pc,
+            active,
+            state,
+            frame,
+            &callee._function,
+            *facts,
+            activation,
+            cast(ubyte*) place - scratchSize,
+        );
+    }
+
+    // The function that `site` calls, for its first call. `windowsEnd` is the
+    // end of the storage of `active`.
+    pragma(inline, false)
+    private GuardedFunction* calleeOf(
+        in CallSite site,
+        Activation* active,
+        DispatchState* state,
+        const(ubyte)* windowsEnd,
+    ) {
+        import std.algorithm.comparison: max;
+
+        // The compiler can start another run now, which gets its storage after
+        // that of this one.
+        state.current = active;
+        const mark = state.frames.mark;
+        const fresh = cast(const(ubyte)*) _host._run._fresh;
+        state.frames.raiseTo(cast(ubyte*) max(fresh, windowsEnd));
+        // `auto`: it runs.
+        auto callee = _host.functionFor(site.calleeNumber);
+        state.frames.release(mark);
+        if (callee !is null && !callee._function.windowCallable)
+            internalFailure("a call window cannot hold the called function");
+        return callee;
+    }
+
+    // Does the compound assignment at `pc`, which has the guard `guard`, and
+    // returns the instruction after it, or null when D refuses it.
+    private const(Instruction)* assigned(
+        in Guard guard,
+        const(Instruction)* pc,
+        Activation* active,
+        ubyte* frame,
+    ) {
+        const isRefused = isRefusedAt(guard.target, active, frame)
+            || (!guard.value.isConstant
+                && isRefusedAt(guard.value.bits, active, frame));
+        if (isRefused)
+            return null;
+        // `auto`: it gets the result.
+        auto target = operandStorage(frame, guard.target);
+        const left = extended(target, guard.rule.target);
+        const right = guard.value.isConstant
+            ? guard.value.bits
+            : extended(
+                operandStorage(frame, guard.value.bits),
+                guard.rule.value,
+            );
+        ulong result;
+        if (!guard.rule.compute(left, right, result))
+            return null;
+        storeIntegral(target, result, guard.rule.target.size);
+        return pc + guard.numInstructions;
+    }
+
+    private bool isRefusedAt(
+        in size_t operand,
+        Activation* active,
+        ubyte* frame,
+    ) {
+        return !operand.isFrameOperand
+            && outcomeAt(operand, active, frame) == Outcome.refused;
+    }
+
+    private static ulong extended(
+        const(ubyte)* place,
+        in CompoundRule.Operand type,
+    ) {
+        return type.isUnsigned
+            ? loadUnsigned(place, type.size)
+            : loadSigned(place, type.size);
+    }
+
+    // Ends the run: D refuses it.
+    private const(Instruction)* refuse(
+        Activation* active,
+        DispatchState* state,
+    ) {
+        _host._run._isRefused = true;
+        return endDispatch(active, state);
     }
 }
 
@@ -281,24 +867,36 @@ package(snakebite) struct GuardedFunction {
 private enum numBitsPerByte = 8;
 
 
-private void checkDivision(in long left, in long right, in size_t width) {
-    // The one quotient that the type does not have.
-    const isOverflow = right == -1 && width >= int.sizeof
-        && left == long.min >> (long.sizeof - width) * numBitsPerByte;
-    if (right == 0 || isOverflow)
-        refuse;
+private const(ubyte)* alignedUp(
+    const(ubyte)* address,
+    in size_t alignment,
+) @trusted @nogc nothrow pure {
+    const mask = alignment - 1;
+    return cast(const(ubyte)*) ((cast(size_t) address + mask) & ~mask);
 }
 
 
-// Ends the run. No code of the program sees the exception.
-private void refuse() {
-    import snakebite.failure.halt: Halted;
-
-    throw new Halted;
+// The handler of an instruction whose one check is that of the address of its
+// operand `field`.
+private const(Instruction)* checkPlaceThenRun(Field field)(
+    const(Instruction)* pc,
+    Activation* active,
+    DispatchState* state,
+    ubyte* frame,
+    ulong r0,
+    double fp0,
+) {
+    // `auto`: it can end the run.
+    auto function_ = cast(GuardedFunction*) active.function_;
+    const operand = *(*pc).operandOf(field);
+    if (function_.outcomeAt(operand, active, frame)
+            == GuardedFunction.Outcome.refused)
+        return function_.refuse(active, state);
+    return function_.checkAt(pc).handler(pc, active, state, frame, r0, fp0);
 }
 
 
-// The handler of an instruction with a check.
+// The handler of another instruction with a check.
 private const(Instruction)* checkThenRun(
     const(Instruction)* pc,
     Activation* active,
@@ -307,8 +905,29 @@ private const(Instruction)* checkThenRun(
     ulong r0,
     double fp0,
 ) {
-    // `auto`: the check of a call changes the function.
+    // `auto`: a call changes the function.
     auto function_ = cast(GuardedFunction*) active.function_;
-    const handler = function_.checked(pc, active, state.frames, frame);
-    return handler(pc, active, state, frame, r0, fp0);
+    const check = &function_.checkAt(pc);
+    if (check.guardEnd != 0) {
+        const guard = &function_._guards[check.guardEnd - 1];
+        if (guard.kind == Guard.Kind.compound) {
+            const next = function_.assigned(*guard, pc, active, frame);
+            return next is null
+                ? function_.refuse(active, state)
+                : next.handler(next, active, state, frame, r0, fp0);
+        }
+        if (guard.kind == Guard.Kind.skipped) {
+            const next = pc + guard.numInstructions;
+            return next.handler(next, active, state, frame, r0, fp0);
+        }
+    }
+    const isPlainCall = check.hazard == Hazard.windowCall
+        && check.places == 0 && check.guardEnd == 0;
+    if (!isPlainCall && function_.outcomeOf(*check, pc, active, frame)
+            == GuardedFunction.Outcome.refused)
+        return function_.refuse(active, state);
+    if (check.hazard != Hazard.windowCall)
+        return check.handler(pc, active, state, frame, r0, fp0);
+    const first = function_.called(pc, active, state, frame);
+    return first is null ? function_.refuse(active, state) : first;
 }

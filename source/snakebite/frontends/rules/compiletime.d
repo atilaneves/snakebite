@@ -13,6 +13,7 @@ import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, IndexParts, IsParts, isOfFunctions, Node,
     OperandParts, Qualifiers, SliceParts, Template;
+import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: nullable, Nullable;
 
 
@@ -196,10 +197,13 @@ package Meaning oneMeaningOf(Lookup)(
     if (scope_.node(node).kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
     const meaning = meaningOf(elaboration, scope_, node);
+    // Most are one.
+    if (meaning.isValue)
+        return meaning;
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
-        scope_.notImplemented(node, "a field with no value that has it");
+        scope_.notImplemented(node, fieldAlone);
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
         : withValue(elaboration, scope_, meaning, node, wanted);
@@ -218,12 +222,17 @@ package Meaning valueMeaningOf(Lookup)(
     import snakebite.frontends.rules.evaluation: evaluated;
 
     const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
+    if (meaning.isValue)
+        return meaning;
     const isFunction = meaning.isFunction
         || (meaning.isSymbol && isFunctionTemplate(elaboration, meaning));
     return isFunction
         ? evaluated(elaboration, scope_, node, wanted)
         : meaning;
 }
+
+
+package enum fieldAlone = "a field with no value that has it";
 
 
 // The type at `node`, or null when it is not a valid type.
@@ -250,9 +259,12 @@ package Nullable!bool truthOf(Lookup)(
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
     if (!value.type.isBasic || value.type.basic > BasicType.dchar_)
-        scope_.notImplemented(node, "a condition that is not an integer");
+        scope_.notImplemented(node, conditionOfOther);
     return nullable(value.bits != 0);
 }
+
+
+private enum conditionOfOther = "a condition that is not an integer";
 
 
 // Stops when `operand`, which is what the operand at `node` means, is a type.
@@ -385,7 +397,7 @@ private bool isValidDropped(Lookup)(
         return false;
     if (!type.get.isBasic || !type.get.basic.isOfFunctions
             || type.get.basic == BasicType.void_)
-        scope_.notImplemented(node, "a condition that is not an integer");
+        scope_.notImplemented(node, conditionOfOther);
     return true;
 }
 
@@ -465,7 +477,7 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
             if (isPlainFunction(elaboration, meaning))
-                scope_.notImplemented(node, "the type of a function");
+                scope_.notImplemented(node, functionTypeMessage);
             // D gives a template the type `void`.
             return Meaning(Type(BasicType.void_));
         case container:
@@ -554,6 +566,7 @@ package Meaning indexed(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
+    import snakebite.frontends.rules.evaluation: withValue;
     import std.range.primitives: empty;
 
     const parts = scope_.parts!IndexParts(node);
@@ -582,11 +595,14 @@ package Meaning indexed(Lookup)(
         return Meaning.invalid;
     checkBrackets(elaboration, scope_, base.type, node);
 
-    const index = meaningOf(elaboration, scope_, parts.index);
+    const meaning = meaningOf(elaboration, scope_, parts.index);
+    const index = withValue(elaboration, scope_, meaning, parts.index);
     // D has no table whose keys are a sequence.
     if (index.isSequence)
         return Meaning.invalid;
     if (index.isType) {
+        if (scope_.node(node).isValueAsked)
+            return Meaning.invalid;
         checkBrackets(elaboration, scope_, index.type, node);
         // Neither the keys nor the values of a table can be `void`.
         const isTable = !base.type.isAny(BasicType.void_)

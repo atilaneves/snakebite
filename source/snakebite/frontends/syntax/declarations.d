@@ -174,11 +174,18 @@ package void declaration(ref Parser parser) @safe {
         mixinDeclaration, startsMixedText, templateMixin;
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
-    const isPrivate = parser.token == Keyword.private_;
-    if (isPrivate || parser.token == Keyword.public_) {
+    if (isVisibility(parser.token)) {
+        const isPrivate = parser.token == Keyword.private_;
         const firstSlot = parser.templatePosition.numSlots;
         parser.advance;
-        declaration(parser);
+        if (parser.token == Token.Kind.colon)
+            parser.missing("an attribute with a `:`");
+        if (parser.token == Token.Kind.braceOpen)
+            parser.missing("an attribute with a block");
+        // D permits one of them only.
+        if (isVisibility(parser.token))
+            return parser.fail;
+        someDeclaration(parser);
         if (isPrivate)
             parser.makePrivate(firstSlot);
         return;
@@ -224,6 +231,21 @@ package void declaration(ref Parser parser) @safe {
 }
 
 
+private bool isVisibility(in Token token)
+    @safe @nogc nothrow pure
+{
+    return token == Keyword.private_ || token == Keyword.public_;
+}
+
+
+// A declaration that is not a `;` alone, which D permits only in a block.
+private void someDeclaration(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.semicolon)
+        return parser.fail;
+    declaration(parser);
+}
+
+
 // A function in the block of a template.
 private void memberFunction(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionDeclaration;
@@ -248,7 +270,7 @@ private void blockOrDeclaration(ref Parser parser) @safe {
     if (parser.accept(Token.Kind.braceOpen))
         declarationsUntilClose(parser);
     else
-        declaration(parser);
+        someDeclaration(parser);
     parser.close(block);
 }
 
@@ -582,6 +604,9 @@ private void enumDeclaration(ref Parser parser) @safe {
     }
 
     const name = parser.plainName;
+    // It is an error only for what uses it.
+    if (hasType && parser.token != Token.Kind.assign)
+        return missingInstead(parser, enum_, "a constant with no value");
     parser.expect(Token.Kind.assign);
     parser.wholeAssignment;
     setSlot(parser, enum_, name);
@@ -606,7 +631,7 @@ private void enumType(ref Parser parser) @safe {
     } else
         parser.absent;
     if (parser.token == Token.Kind.semicolon)
-        parser.missing("an enum with no members");
+        parser.missing(emptyEnum);
     parser.expect(Token.Kind.braceOpen);
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
@@ -614,6 +639,9 @@ private void enumType(ref Parser parser) @safe {
     setSlot(parser, enum_, name);
     parser.close(enum_);
 }
+
+
+package(snakebite.frontends) enum emptyEnum = "an enum with no members";
 
 
 private void enumMember(ref Parser parser) @safe {
@@ -655,8 +683,9 @@ private void aggregate(ref Parser parser) @safe {
     }
     parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
-    fieldsUntilClose(parser);
+    // The fields can use the name, as in `S* next;`.
     setSlot(parser, aggregate, name);
+    fieldsUntilClose(parser);
     parser.close(aggregate);
 }
 

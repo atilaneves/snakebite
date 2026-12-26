@@ -8,16 +8,17 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.expressions:
-    converted, expression, guardUnknown;
+    converted, expression;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, Node,
-    OperandParts, Operator, Qualifiers, StaticForeachParts, StaticIfParts,
+    OperandParts, Operator, Qualifiers, ForeachParts, StaticIfParts,
     VariableParts, WhileParts;
 import std.typecons: Nullable;
 
@@ -195,7 +196,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
                 enumMember, field, templateParameter, lateName, mixin_:
-            internalFailure(text(kind, " is not a statement"));
+            internalFailure(text(kind, notStatement));
     }
 }
 
@@ -268,15 +269,14 @@ private Flow foreachStatement(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.loops: eachElement;
+    import snakebite.frontends.rules.loops: eachElement, firstSlotOfBody;
     import snakebite.frontends.syntax.numbers: MemberSlot;
 
     const source = reading.source;
-    const parts = reading.parts!StaticForeachParts(node);
+    const parts = reading.parts!ForeachParts(node);
     const form = reading.node(parts.form);
     const isStatic = form.foreachUse.isStatic;
-    const firstSlot =
-        reading.node(node).memberSlot.value + 1 + form.foreachUse.hasIndex;
+    const firstSlot = firstSlotOfBody(reading.node(node), form.foreachUse);
     // `auto`: it goes back into the reading.
     auto outer = reading.loop;
     CodeWriter.PendingJumps breaks;
@@ -315,9 +315,9 @@ private Flow foreachStatement(Reading)(
             isAnyLast = isAnyLast
                 || !(exits.falls || exits.breaks || exits.continues);
             // `auto`: its jumps get their targets.
-            auto loop = reading.loop.get;
-            reading.resolveHere(loop.continues);
-            breaks = loop.breaks;
+            auto jumps = reading.loop.get;
+            reading.resolveHere(jumps.continues);
+            breaks = jumps.breaks;
             flow.endIteration;
         }
         result.follow(flow);
@@ -358,7 +358,7 @@ private bool isMixinOf(
         if (item.kind == Node.Kind.staticForeach)
             return isMixinOf(
                 source,
-                source.parts!StaticForeachParts(child).body_,
+                source.parts!ForeachParts(child).body_,
                 slot,
             );
         if (item.kind != Node.Kind.staticIf)
@@ -379,7 +379,7 @@ private void checkNames(Reading)(
     in NodeIndex node,
     in bool isStatic,
 ) {
-    const body_ = reading.parts!StaticForeachParts(node).body_;
+    const body_ = reading.parts!ForeachParts(node).body_;
     if (isStatic)
         checkVisibleNames(reading, body_);
     // The rules can ask for a part of such a declaration later, when the
@@ -409,10 +409,17 @@ private void checkVisibleNames(Reading)(
             case name:
                 reading.invalid;
                 break;
-            case unknown:
+            case ofSomeElements:
                 reading.notImplemented(
                     child,
-                    "this declaration in a `static foreach` in a function",
+                    "a declaration for some elements of a `static foreach` in "
+                        ~ "a function",
+                );
+            case template_:
+                reading.notImplemented(
+                    child,
+                    "a function or a template in a `static foreach` in a "
+                        ~ "function",
                 );
         }
     }
@@ -424,15 +431,20 @@ private void checkVisibleNames(Reading)(
 private enum Visible {
     no,
     name,
-    // Only some elements can have the declaration, or another one can be its
-    // overload.
-    unknown,
+    // Only some elements can have the declaration.
+    ofSomeElements,
+    // Another element can declare an overload.
+    template_,
 }
+
+
+private enum notStatement = " is not a statement";
 
 
 private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
     import snakebite.failure.report: internalFailure;
     import std.algorithm.searching: any;
+    import std.conv: text;
 
     bool isAnyVisible(in NodeIndex block) {
         return source.children(block).any!(child =>
@@ -448,14 +460,14 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
             const parts = source.parts!StaticIfParts(node);
             const isAny = isAnyVisible(parts.body_)
                 || (!source.isAbsent(parts.else_) && isAnyVisible(parts.else_));
-            return isAny ? Visible.unknown : Visible.no;
+            return isAny ? Visible.ofSomeElements : Visible.no;
         }
         case staticForeach: {
-            const body_ = source.parts!StaticForeachParts(node).body_;
-            return isAnyVisible(body_) ? Visible.unknown : Visible.no;
+            const body_ = source.parts!ForeachParts(node).body_;
+            return isAnyVisible(body_) ? Visible.ofSomeElements : Visible.no;
         }
         case template_:
-            return Visible.unknown;
+            return Visible.template_;
         // The next element checks the names that its text declares.
         case mixinDeclaration, templateMixin, compound, expression, if_, while_,
                 do_, for_, return_, break_, continue_, assert_, staticAssert,
@@ -470,13 +482,14 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
                 enumMember, field, templateParameter, aliasAssign, lateName,
                 mixin_:
-            internalFailure("this node is not a statement");
+            internalFailure(text(source.node(node).kind, notStatement));
     }
 }
 
 
 private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.arrays: IsInitial, valueFor;
+    import snakebite.frontends.rules.arrays:
+        IsInitial, stopIfShared, valueFor;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
@@ -500,6 +513,8 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
+        if (reading.elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+            stopIfShared(reading, value, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
         value = valueFor(reading, parts.initializer, type, IsInitial.yes);
@@ -518,14 +533,32 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         value = initialOf(reading, type);
 
     const item = reading.node(node);
+    // D permits it in `@safe` code only when each value of the memory is a
+    // value of the type.
+    if (item.kind == Node.Kind.uninitialized
+            && !isArithmeticOnly(*reading.elaboration, type))
+        reading.findings.isSafe = false;
     const place = value.isNew
         ? value.place
         : reading.reserveVariable(reading.factsOf(type));
     if (item.kind == Node.Kind.uninitialized)
         // D refuses a read of it at compile time.
-        guardUnknown(reading, node);
+        stopNext(reading, node, StoppedOperation.uninitializedVariable);
     else
         reading.store(value, place);
+    // dmd makes a new one each time that a run comes here. The storage is the
+    // same, so an address that is still there shows it.
+    bool isObject() {
+        const kind = reading.elaboration.kindOf(type);
+        return kind.isAggregate || kind == TypeTable.Kind.staticArray;
+    }
+    if (!reading.loop.isNull && isObject)
+        reading.guardAddresses(
+            place,
+            reading.factsOf(type).size,
+            node.value,
+            StoppedOperation.variableOfLoop,
+        );
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
@@ -542,6 +575,21 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const local = reading.elaboration.addLocal(declared);
     reading.elaboration
         .bind(reading.source, item.memberSlot, Meaning(local));
+}
+
+
+// Whether `type` is a number, or an array of static size of numbers.
+private bool isArithmeticOnly(ref TypeTable types, in Type type)
+    @safe nothrow pure
+{
+    import snakebite.frontends.rules.typeconversions: isArithmetic;
+
+    // Not `auto`, which is `const` here: the loop goes to the elements.
+    Type element = type;
+    while (types.kindOf(element) == TypeTable.Kind.staticArray)
+        element = types.nextOf(element);
+    return element.isBasic && element.basic.isArithmetic
+        && element.basic != BasicType.bool_;
 }
 
 
@@ -763,6 +811,8 @@ private Flow loopWithTest(Reading)(
     in NodeIndex increment,
     in NodeIndex body_,
 ) {
+    import snakebite.frontends.rules.checking: stopAtTemplate;
+
     Loop loop;
     const start = reading.numInstructions;
     const beforeCondition = reading.mark;
@@ -784,6 +834,7 @@ private Flow loopWithTest(Reading)(
     void readIncrement() {
         const beforeIncrement = reading.mark;
         discarded(reading, increment);
+        stopAtTemplate(reading, increment);
         if (reading.canThrowSince(beforeIncrement))
             flow.addThrow;
     }
@@ -925,12 +976,36 @@ private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
         if (Reading.hasCode)
             checkType(*reading.elaboration, reading.source, node, type);
+        stopIfReturnShared(reading, value, operand);
         returnValue(reading, node, value);
         return;
     }
     if (reading.returnsPlace)
         return returnValue(reading, node, anyOperand(reading, operand));
-    returnValue(reading, node, converted(reading, operand, returned.get));
+    const value = converted(reading, operand, returned.get);
+    if (reading.isInvalid)
+        return;
+    stopIfReturnShared(reading, value, operand);
+    returnValue(reading, node, value);
+}
+
+
+// Stops a run that comes to the `return` of `value`, the one of the expression
+// at `node`, if it is an array that something else can use after the call: see
+// `stopIfShared`. Nothing uses a variable of the function then.
+private void stopIfReturnShared(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.arrays: stopIfShared;
+
+    const isOwn = value.isVariable
+        && reading.node(node).kind == Node.Kind.slot;
+    const isArray =
+        reading.elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
+    if (isArray && !isOwn)
+        stopIfShared(reading, value, node);
 }
 
 
@@ -946,12 +1021,7 @@ private Value asReturned(Reading)(
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
     import snakebite.frontends.syntax.representation: isOfFunctions;
 
-    static bool isNumber(in Type type) {
-        return type.isBasic && type.basic.isOfFunctions
-            && type.basic != BasicType.void_;
-    }
-
-    const isKept = isNumber(value.type) && isNumber(returned)
+    const isKept = value.type.isNumber && returned.isNumber
         && conversionOf(*reading.elaboration, value.type, returned)
             != Match.none;
     // D can give the function the type of the later value: the code before this

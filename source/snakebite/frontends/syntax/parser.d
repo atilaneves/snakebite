@@ -4,6 +4,7 @@ module snakebite.frontends.syntax.parser;
 private:
 
 
+import snakebite.frontends.syntax.functions: bitField;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
@@ -16,6 +17,7 @@ import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
+import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: Nullable;
 
 
@@ -586,6 +588,8 @@ package(snakebite.frontends) struct Parser {
                 return startsVariable
                     ? variablesIn(place)
                     : expressionStatement;
+            // A literal, which can have a `}` before the end of the statement.
+            case function_, delegate_: return expressionStatement;
             // No statement starts with these.
             case else_, in_: return fail;
             default:
@@ -770,11 +774,12 @@ package(snakebite.frontends) struct Parser {
     private void variableAfterType(in NodeIndex variable, in bool needsValue) {
         import snakebite.frontends.syntax.templates: declaredSlot;
 
-        const number = identifier;
+        const isNamed = token != Token.Kind.colon;
+        const number = isNamed ? identifier : IdentifierNumber.init;
         if (token == Token.Kind.parenOpen)
             missing("a function in a function");
         if (token == Token.Kind.colon)
-            missing("a bit field");
+            missing(bitField);
         const hasInitializer = accept(Token.Kind.assign);
         const isUninitialized = hasInitializer && accept(Keyword.void_);
         if (needsValue && (!hasInitializer || isUninitialized))
@@ -1159,6 +1164,16 @@ package(snakebite.frontends) struct Parser {
         fail;
     }
 
+    // Whether the nodes from `first` on are a type that starts with a keyword
+    // and has a `*` or a `[]`. For D a `(` after it is a syntax error.
+    private bool isPointerOrArray(in NodeIndex first) const {
+        if (_syntax.node(first).kind != Node.Kind.basicType)
+            return false;
+        const kind = _nodes.kindOfLate(first);
+        return kind == Node.Kind.pointer || kind == Node.Kind.index
+            || kind == Node.Kind.slice;
+    }
+
     // The nodes from `first` on are an expression, not a type.
     private void noteExpression(in NodeIndex first) {
         if (first == _possibleType._first)
@@ -1234,15 +1249,24 @@ package(snakebite.frontends) struct Parser {
         const cast_ = open(Node.Kind.cast_);
         advance;
         expect(Token.Kind.parenOpen);
-        if (token == Token.Kind.parenClose
-                || (qualifierOf(token) != Qualifiers.none
-                    && peek == Token.Kind.parenClose))
+        if (hasOnlyQualifiers)
             missing("a cast that only changes the qualifiers");
         wholeType;
         expect(Token.Kind.parenClose);
         nested!unary;
         _nodes.close(cast_);
         noteExpression(cast_);
+    }
+
+    // Whether there are only qualifiers before the next `)`, or nothing.
+    private bool hasOnlyQualifiers() {
+        // `auto`: the loop moves it.
+        auto lexer = lexerAfterToken;
+        // Not `auto`, which is `const` here: as `lexer`.
+        Token next = token;
+        while (qualifierOf(next) != Qualifiers.none)
+            next = lexer.next;
+        return next == Token.Kind.parenClose;
     }
 
     private void prefix(in Node.Kind kind, in Operator operator) {
@@ -1275,6 +1299,8 @@ package(snakebite.frontends) struct Parser {
                     postfixStep(first, Operator.subtract);
                     break;
                 case parenOpen:
+                    if (!isInParentheses && isPointerOrArray(first))
+                        return fail;
                     const call =
                         _nodes.startLate(first, Node.ofKind(Node.Kind.call));
                     arguments;
@@ -1309,7 +1335,7 @@ package(snakebite.frontends) struct Parser {
                 default:
                     if (token == Keyword.function_
                             || token == Keyword.delegate_)
-                        missing("the type of a function");
+                        missing(functionTypeMessage);
                     return;
             }
             isInParentheses = false;
@@ -1390,10 +1416,13 @@ package(snakebite.frontends) struct Parser {
             case identifier:
                 if (token.isKeyword)
                     return keywordExpression;
-                if (startsLiteral(this))
-                    return functionLiteral(this);
                 const number = token.identifier;
                 advance;
+                // `a => b`: only here is the next token known at no cost.
+                if (token == Token.Kind.arrow) {
+                    moveTo(position);
+                    return functionLiteral(this);
+                }
                 addName(this, number, position);
                 return;
 
@@ -1605,6 +1634,7 @@ package(snakebite.frontends) struct Parser {
                     missingAtToken("an expression");
                 const isQualified = qualifierOf(token) != Qualifiers.none;
                 const isBare = hasBareQualifier(this);
+                const isTrait = isQualified && isQualifiedTrait;
                 const isBasic = !basicTypeOf(token).isNull;
                 const first = _nodes.next;
                 basicPart(this);
@@ -1618,10 +1648,27 @@ package(snakebite.frontends) struct Parser {
                 // `const(T).init` or `const(T)(a)`.
                 const isPart = token == Token.Kind.dot
                     || token == Token.Kind.parenOpen;
-                if (isQualified && !isPart)
+                if (isQualified && !isPart) {
+                    // D takes a trait there for a function that it calls.
+                    if (isTrait)
+                        return fail;
                     noteType(first);
+                }
                 return;
         }
+    }
+
+    // Whether the type that starts with the token is a `__traits` with only
+    // qualifiers before it.
+    private bool isQualifiedTrait() {
+        // `auto`: the loop moves it.
+        auto lexer = lexerAfterToken;
+        // Not `auto`, which is `const` here: as `lexer`.
+        Token next = token;
+        while (qualifierOf(next) != Qualifiers.none
+                || next == Token.Kind.parenOpen)
+            next = lexer.next;
+        return next == Keyword.__traits_;
     }
 }
 

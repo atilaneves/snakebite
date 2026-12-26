@@ -209,7 +209,7 @@ package(snakebite.frontends) struct Node {
         staticIf,        // `StaticIfParts`
         // The slot is that of the element; the index, if there is one, has
         // the next slot.
-        staticForeach,   // `StaticForeachParts`; `memberSlot`
+        staticForeach,   // `ForeachParts`; `memberSlot`
         staticAssert,    // condition
         // `mixin(argument...);`: the statements or the declarations that the
         // text has. The slot is that of the instance with their names.
@@ -346,13 +346,22 @@ package(snakebite.frontends) struct Node {
     }
 
     // An `index` or a `slice` whose end is not known yet. `isInExpression` says
-    // whether D reads it as an expression and never as a type.
-    package static Node ofBrackets(in Kind kind, in bool isInExpression)
-        @safe @nogc nothrow pure
+    // whether D reads it as an expression and never as a type, and
+    // `isValueAsked` whether D reads what is in the brackets so.
+    package static Node ofBrackets(
+        in Kind kind,
+        in bool isInExpression,
+        in bool isValueAsked,
+    ) @safe @nogc nothrow pure
     in (kind == Kind.index || kind == Kind.slice)
     {
-        return Node(kind, isInExpression, /*operand*/ 0);
+        const small = (isInExpression ? inExpressionBit : 0)
+            | (isValueAsked ? valueAskedBit : 0);
+        return Node(kind, small, /*operand*/ 0);
     }
+
+    private enum inExpressionBit = 1;
+    private enum valueAskedBit = 2;
 
     // A leaf that its kind says all of, or a parent whose end is not known yet
     // (`endAt`).
@@ -439,7 +448,15 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     in (kind == Kind.index || kind == Kind.slice)
     {
-        return _small != 0;
+        return (_small & inExpressionBit) != 0;
+    }
+
+    // See `ofBrackets`.
+    package(snakebite.frontends) bool isValueAsked() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.index || kind == Kind.slice)
+    {
+        return (_small & valueAskedBit) != 0;
     }
 
     // The operator of an `is()` is after the type in the text.
@@ -906,7 +923,7 @@ package(snakebite.frontends) struct StaticIfParts {
 
 
 // The end is that of a range of numbers.
-package(snakebite.frontends) struct StaticForeachParts {
+package(snakebite.frontends) struct ForeachParts {
     package(snakebite.frontends) NodeIndex form;
     package(snakebite.frontends) NodeIndex sequence;
     package(snakebite.frontends) NodeIndex end; // can be absent
@@ -1053,6 +1070,19 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isNogc;
     // Whether the type of the function is the one of its result: `@property`.
     package(snakebite.frontends) bool isProperty;
+    // The result can have the address of the object of a member function.
+    package(snakebite.frontends) bool isReturn;
+    // Whether the text has a `static`, or a `scope` or a `return` at a
+    // parameter. Only the test for two equal functions needs to know of them.
+    package(snakebite.frontends) bool hasMore;
+
+    // Whether the function has the same promises as one with `other`.
+    package(snakebite.frontends) bool isSamePromise(
+        in FunctionAttributes other,
+    ) const @safe @nogc nothrow pure {
+        return safety == other.safety && isPure == other.isPure
+            && isNothrow == other.isNothrow && isNogc == other.isNogc;
+    }
 
     // Whether the body has to keep something.
     package(snakebite.frontends) bool hasPromise() const
@@ -1106,9 +1136,6 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) TemplateIndex outer;
     // The next template with the same name in the same scope, or none.
     package(snakebite.frontends) TemplateIndex nextOverload;
-    // Whether it is one of several templates with the same name in the same
-    // scope.
-    package(snakebite.frontends) bool isOverloaded;
     // The node of the first parameter. The others follow it up to
     // `parametersEnd`, and then what is below.
     package(snakebite.frontends) NodeIndex parameters;
@@ -1594,7 +1621,6 @@ package(snakebite.frontends) struct Representation {
         in TemplateIndex next,
     ) @safe @nogc nothrow pure {
         _templates[index].nextOverload = next;
-        _templates[index].isOverloaded = _templates[next].isOverloaded = true;
     }
 
     // Makes `index` the overload after the last template before it that has its
@@ -1983,6 +2009,14 @@ package(snakebite.frontends) struct Representation {
         in char[] construct,
     ) const @safe {
         source.notImplemented(position, construct);
+    }
+
+    // Stops the compile at the error `message` in the program at `node`.
+    package(snakebite.frontends) noreturn refuse(
+        in NodeIndex node,
+        in char[] message,
+    ) const @safe {
+        source.refuse(positionOf(node), message);
     }
 }
 

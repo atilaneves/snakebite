@@ -21,6 +21,9 @@ package struct Parameters {
     // The slot of the name that an `is()` declares before its pattern, or
     // none. dmd reads that name as a first parameter, which is a type.
     package MemberSlot name;
+    // Whether an `is()` declares them. dmd then compares each specialisation
+    // part by part, and no parameter depends on another one.
+    package bool areOfTest;
 
     // The node of the parameter with `slot`, or none.
     private NodeIndex at(in MemberSlot slot) const @safe @nogc nothrow pure {
@@ -96,8 +99,8 @@ package struct Parameters {
 }
 
 
-// How well `type` matches the specialisation at `node` of a parameter of a
-// template. The parameters in it get their meaning. dmd reads a specialisation
+// How well `type` matches the specialisation at `node` of a parameter. The
+// parameters in it get their meaning. dmd reads a specialisation of a template
 // with no parameter in it as a type, and compares any other one part by part.
 package Match specialised(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -105,7 +108,7 @@ package Match specialised(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
-    return parameters.areIn(node)
+    return parameters.areOfTest || parameters.areIn(node)
         ? deduced(elaboration, parameters, node, type)
         : ofType(elaboration, parameters.scope_, node, Qualifiers.none, type);
 }
@@ -336,11 +339,8 @@ private Match deduced(Lookup)(
             if (parameters.areIn(node))
                 break;
             return ofType(elaboration, scope_, node, outer, type);
-        case instance:
-            return parameters.areIn(node)
-                ? ofParts(elaboration, parameters, node, outer, type)
-                : ofType(elaboration, scope_, node, outer, type);
-        case pointer, Node.Kind.slice, index, vector:
+        // dmd never reads an instance in a pattern as a type.
+        case instance, pointer, Node.Kind.slice, index, vector:
             return ofParts(elaboration, parameters, node, outer, type);
         case parameter, integer, boolean, absent, break_, continue_, plainName,
                 null_, otherLiteral, string_, dollar, obsoleteType, typeKeyword,
@@ -416,6 +416,8 @@ private Match withType(Lookup)(
     in Type wanted,
     in Type type,
 ) {
+    import snakebite.failure.report: internalFailure;
+
     if (type == wanted)
         return Match.exact;
     const kind = elaboration.kindOf(type);
@@ -427,19 +429,31 @@ private Match withType(Lookup)(
                 return Match.exact;
             break;
         case enum_: {
-            if (wantedKind == enum_)
-                return type.unqualified == wanted.unqualified
-                    ? Match.exact
-                    : Match.none;
-            // The values of the enum are what can match.
             const base = elaboration.valuesOf(type);
+            if (wantedKind == enum_) {
+                if (type.unqualified != wanted.unqualified)
+                    return Match.none;
+                final switch (elaboration.kindOf(base)) {
+                    // As for two basic types.
+                    case basic, struct_, union_, functionLiteral, placeholder:
+                        return Match.exact;
+                    // dmd compares the elements of the values, which are the
+                    // same, when there is an `inout`.
+                    case pointer, dynamicArray, staticArray, associativeArray:
+                        if (elaboration.hasInout(wanted))
+                            return Match.exact;
+                        break;
+                    case enum_:
+                        internalFailure("the values of an enum are of an enum");
+                }
+                break;
+            }
+            // The values of the enum are what can match.
             const isAlike = elaboration.kindOf(base) == wantedKind
                 && (!base.isBasic || base.basic == wanted.basic);
             if (!isAlike)
                 break;
-            return withType(elaboration, wanted, base) == Match.none
-                ? Match.none
-                : Match.converts;
+            return ofValues(withType(elaboration, wanted, base));
         }
         case staticArray: {
             const next = elaboration.nextOf(type);
@@ -478,6 +492,12 @@ private Match withType(Lookup)(
 }
 
 
+// How well an enum matches when its values match as `match` says.
+private Match ofValues(in Match match) @safe @nogc nothrow pure {
+    return match == Match.exact ? Match.converts : match;
+}
+
+
 // Matches `type` with the pattern at `node`, which is `a*`, `a[]`, `a[b]`,
 // `a!b` or `__vector(a)`.
 private Match ofParts(Lookup)(
@@ -490,27 +510,28 @@ private Match ofParts(Lookup)(
     const scope_ = parameters.scope_;
     checkArgument(elaboration, scope_, node, type);
     const kind = elaboration.kindOf(type);
+    const patternKind = scope_.node(node).kind;
     if (kind == TypeTable.Kind.enum_) {
+        if (patternKind == Node.Kind.instance)
+            return Match.none;
         const base = elaboration.valuesOf(type);
         const match = ofParts(elaboration, parameters, node, outer, base);
         // An array of an enum converts to a slice only as a value.
         if (elaboration.kindOf(base) == TypeTable.Kind.staticArray
-                && scope_.node(node).kind == Node.Kind.slice
-                && match != Match.none)
+                && patternKind == Node.Kind.slice && match != Match.none)
             scope_.notImplemented(
                 node,
                 "an enum of a static array as a slice in `is()`",
             );
-        return match == Match.none ? Match.none : Match.converts;
+        return ofValues(match);
     }
     // It converts to each type.
     if (type.isAny(BasicType.noreturn_))
         return Match.converts;
 
     const isNull = type.isAny(BasicType.null_);
-    const patternKind = scope_.node(node).kind;
     if (patternKind == Node.Kind.instance)
-        return ofInstance(elaboration, parameters, node, outer, type);
+        return ofInstance(elaboration, parameters, node, type);
     // No type that this frontend has is a vector.
     if (patternKind == Node.Kind.vector)
         return Match.none;
@@ -540,12 +561,12 @@ private Match ofParts(Lookup)(
 
 
 // Matches `type` with the pattern `a!b` at `node`: it can be the struct or the
-// union that an instance of `a` stands for.
+// union that an instance of `a` stands for. dmd compares the two instances,
+// and those have no qualifiers.
 private Match ofInstance(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
     in NodeIndex node,
-    in Qualifiers outer,
     in Type type,
 ) {
     import snakebite.frontends.rules.typetable: isAggregate;
@@ -558,14 +579,15 @@ private Match ofInstance(Lookup)(
     const scope_ = parameters.scope_;
     const result = elaboration.instance(index).result;
     if (result == Meaning.inProgress)
-        scope_.notImplemented(node, "a pattern for this type of an instance");
-    if (result != Meaning(type.unqualified)
-            || !matchesInstance(elaboration, parameters, node, index))
-        return Match.none;
-    return outer == type.qualifiers
+        scope_.notImplemented(node, typeInProgress);
+    return result == Meaning(type.unqualified)
+            && matchesInstance(elaboration, parameters, node, index)
         ? Match.exact
-        : withQualifiers(outer, type, scope_, node);
+        : Match.none;
 }
+
+
+package enum typeInProgress = "a pattern for this type of an instance";
 
 
 // Whether the instance `index` matches the pattern `a!b` at `node`.
@@ -626,8 +648,8 @@ private void holdArguments(Lookup)(
     const scope_ = elaboration.scopeOf(index);
     const numGiven = cast(uint) elaboration.givenTo(index).length;
     uint i;
-    foreach (node; scope_.parametersOf(
-            elaboration.instance(index).template_)) {
+    const template_ = elaboration.instance(index).template_;
+    foreach (node; scope_.parametersOf(template_)) {
         const use = scope_.node(node).parameterUse;
         const isGiven =
             i < numGiven && use.kind != ParameterUse.Kind.value;
@@ -657,7 +679,6 @@ private bool haveDefaults(Lookup)(
     import std.range: dropExactly;
 
     const index = elaboration.instance(scope_.instance).template_;
-    const template_ = scope_.template_(index);
     foreach (node; scope_.parametersOf(index).dropExactly(first)) {
         const kind = scope_.node(node).parameterUse.kind;
         if (kind == ParameterUse.Kind.sequence)
@@ -713,7 +734,7 @@ private bool isOfTemplate(Lookup)(
     }
     const parameter = parameters.at(scope_.node(node).slotUse.slot);
     if (!parameters.has(scope_.node(node)) || parameter.isNone
-            || elaboration.templateOf(index).isOverloaded)
+            || !elaboration.hasOneTemplate(elaboration.symbolOf(symbol)))
         scope_.notImplemented(node, "a parameter that is a template");
     const match = argumentMatch(
         elaboration,
@@ -722,20 +743,6 @@ private bool isOfTemplate(Lookup)(
         Argument(symbol),
     );
     return !match.isNull && match.get != Match.none;
-}
-
-
-// How well an instance with the qualifiers of `type` matches a pattern with the
-// qualifiers `outer`.
-private Match withQualifiers(
-    in Qualifiers outer,
-    in Type type,
-    in Scope scope_,
-    in NodeIndex node,
-) @safe {
-    if (outer != Qualifiers.const_ || type.qualifiers != Qualifiers.none)
-        scope_.notImplemented(node, "a pattern with these qualifiers");
-    return Match.qualifies;
 }
 
 
@@ -763,14 +770,11 @@ private bool matchesArgument(Lookup)(
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const scope_ = parameters.scope_;
-    if (!parameters.areIn(node))
-        return isArgument(
-            elaboration,
-            scope_,
-            node,
-            argument,
-            meaningOf(elaboration, scope_, node),
-        );
+    if (!parameters.areIn(node)) {
+        const wanted = meaningOf(elaboration, scope_, node);
+        if (!argument.isType || !wanted.isType)
+            return isArgument(scope_, node, argument, wanted);
+    }
     if (argument.isType)
         return deduced(elaboration, parameters, node, argument.type)
             != Match.none;
@@ -779,7 +783,7 @@ private bool matchesArgument(Lookup)(
         ? parameters.at(item.slotUse.slot)
         : NodeIndex.init;
     if (parameter.isNone)
-        scope_.notImplemented(node, "this argument of an instance in a pattern");
+        scope_.notImplemented(node, otherArgument);
     const match = argumentMatch(
         elaboration,
         parameters,
@@ -787,31 +791,34 @@ private bool matchesArgument(Lookup)(
         Argument(argument),
     );
     if (match.isNull)
-        scope_.notImplemented(node, "a parameter with no valid type");
+        scope_.notImplemented(node, invalidParameterType);
     return match.get != Match.none;
 }
 
 
+private enum invalidParameterType = "a parameter with no valid type";
+
+
 // Whether the argument `argument` is `wanted`, which the pattern at `node`
-// means.
-private bool isArgument(Lookup)(
-    ref Elaboration!Lookup elaboration,
+// means. They are not both types.
+private bool isArgument(
     in Scope scope_,
     in NodeIndex node,
     in Meaning argument,
     in Meaning wanted,
-) {
+) @safe {
     if (argument == wanted)
         return true;
     // A value can also convert to the type of the argument.
     const areValues = argument.isValue && wanted.isValue;
     if (areValues || !wanted.isValid || wanted.isSequence)
-        scope_.notImplemented(node, "this argument of an instance in a pattern");
-    if (!argument.isType || !wanted.isType)
-        return false;
-    return ofType(elaboration, scope_, node, Qualifiers.none, argument.type)
-        != Match.none;
+        scope_.notImplemented(node, otherArgument);
+    return false;
 }
+
+
+// What the stop at an argument of an instance says.
+private enum otherArgument = "this argument of an instance in a pattern";
 
 
 // Matches the elements of `type`, or what it points to, with the first child
@@ -828,20 +835,90 @@ private Match ofNext(Lookup)(
     const scope_ = parameters.scope_;
     const child = scope_.firstChild(node);
     const next = elaboration.nextOf(type);
-    const isWhole =
-        outer != Qualifiers.none && isMerged(scope_, child, outer);
-    return isWhole
-        ? ofType(elaboration, scope_, child, outer, next)
-        : deduced(elaboration, parameters, child, outer, next);
+    if (outer == Qualifiers.none)
+        return deduced(elaboration, parameters, child, outer, next);
+    if (isMerged(scope_, child, outer))
+        return ofType(elaboration, scope_, child, outer, next);
+    const inner = withoutQualifiers(scope_, child);
+    const item = scope_.node(inner.node);
+    if (!parameters.has(item))
+        return deduced(elaboration, parameters, child, outer, next);
+
+    const slot = item.slotUse.slot;
+    const wasOpen = elaboration.meaningIn(scope_, slot) == Meaning.open;
+    const match = deduced(elaboration, parameters, child, outer, next);
+    const found = elaboration.meaningIn(scope_, slot);
+    if (match == Match.none || !found.isType)
+        return match;
+    const all = combined(outer, inner.qualifiers);
+    if (isMadeTwice(elaboration, found.type, all)) {
+        elaboration.noteTwice(found.type);
+        if (!wasOpen)
+            checkOnce(elaboration, scope_, child, found.type);
+    }
+    return match;
+}
+
+
+// Whether dmd can have `type` two times, when a parameter that is inside a
+// type with the qualifiers `outer` stands for it: its parser makes it again
+// when it puts qualifiers on a part that has them already. The types of the
+// strings of D are known before each program.
+private bool isMadeTwice(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in Qualifiers outer,
+) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            return false;
+        case pointer, dynamicArray, staticArray, associativeArray:
+            break;
+    }
+    if (isString(elaboration, type))
+        return false;
+    const next = elaboration.nextOf(type).qualifiers;
+    return combined(outer, next) == next;
+}
+
+
+private bool isString(Lookup)(ref Elaboration!Lookup elaboration, in Type type)
+{
+    import snakebite.frontends.rules.types: isCharacter;
+
+    if (elaboration.kindOf(type) != TypeTable.Kind.dynamicArray)
+        return false;
+    const element = elaboration.nextOf(type);
+    return element.isBasic && element.basic.isCharacter
+        && element.qualifiers == Qualifiers.immutable_;
+}
+
+
+// Stops when dmd can have two types that are both `type`, which a parameter
+// gets from two places. It then says that they are not the same, or that they
+// are, and that depends on what else is in the program.
+package void checkOnce(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    if (elaboration.isNotedTwice(type))
+        scope_.notImplemented(
+            node,
+            "a parameter that gets one type from two places",
+        );
 }
 
 
 // Whether the parser of dmd reads the pattern `a[b]` at `node` as an
-// associative array: `b` can be a type. It can also be a value.
+// associative array: `b` can be a type, and is not in parentheses. It can also
+// be a value.
 private bool isTable(in Scope scope_, in NodeIndex node)
     @safe @nogc nothrow pure
 {
-    return scope_.node(scope_.parts!IndexParts(node).index).canBeType;
+    return !scope_.node(node).isValueAsked
+        && scope_.node(scope_.parts!IndexParts(node).index).canBeType;
 }
 
 
@@ -891,10 +968,7 @@ private Match ofStaticArray(Lookup)(
     const index = scope_.parts!IndexParts(node).index;
     if (!isTable(scope_, node)) {
         if (parameters.areIn(index))
-            scope_.notImplemented(
-                index,
-                "a length that is computed from a parameter",
-            );
+            scope_.notImplemented(index, computedLength);
         // dmd does not compare this length: `int[1]` matches `T[3]`.
         return ofNext(elaboration, parameters, node, outer, type);
     }
@@ -902,6 +976,9 @@ private Match ofStaticArray(Lookup)(
         ? ofNext(elaboration, parameters, node, outer, type)
         : Match.none;
 }
+
+
+private enum computedLength = "a length that is computed from a parameter";
 
 
 // Whether the name or the member at `node` is the length `length`. A
@@ -928,14 +1005,11 @@ private bool isLength(Lookup)(
             Argument(ofSize(elaboration, length)),
         );
         if (match.isNull)
-            scope_.notImplemented(node, "a parameter with no valid type");
+            scope_.notImplemented(node, invalidParameterType);
         return match.get != Match.none;
     }
     if (parameters.areIn(node))
-        scope_.notImplemented(
-            node,
-            "a length that is computed from a parameter",
-        );
+        scope_.notImplemented(node, computedLength);
     const meaning = oneMeaningOf(elaboration, scope_, node);
     if (!meaning.isValid)
         scope_.notImplemented(node, "an index that is not valid");
@@ -963,22 +1037,23 @@ private Match ofParameter(Lookup)(
     if (kind != ParameterUse.Kind.type)
         return Match.none;
 
-    // `auto`: a static array changes the qualifiers that stay.
-    auto own = without(outer, type.qualifiers);
+    const own = without(outer, type.qualifiers);
     if (own._match == Match.none)
         return own._match;
-    // dmd does not take `shared` from the elements of a static array.
-    if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
-        own._rest = combined(
-            own._rest,
-            cast(Qualifiers) (type.qualifiers & Qualifiers.shared_),
-        );
+    // The elements stay `shared` for dmd 2.113 and not for 2.114.
+    const losesShared = (type.qualifiers & Qualifiers.shared_)
+        && !(own._rest & Qualifiers.shared_);
+    if (losesShared
+            && elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+        scope_.notImplemented(node, "a static array that loses `shared`");
     const found = elaboration.qualified(type.unqualified, own._rest);
     const known = elaboration.meaningIn(scope_, slot);
     if (known == Meaning.open) {
         elaboration.bind(scope_, slot, Meaning(found));
         return own._match;
     }
+    if (known == Meaning(found))
+        checkOnce(elaboration, scope_, node, found);
     return known == Meaning(found) || isArrayOf(elaboration, known, found)
         ? Match.exact
         : Match.none;

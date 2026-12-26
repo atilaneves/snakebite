@@ -176,13 +176,17 @@ private size_t valuesEqual(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const type = operands.left.type;
-    const isEmptyStruct = elaboration.kindOf(type).isAggregate
+    const isStruct = elaboration.kindOf(type).isAggregate;
+    const isEmptyStruct = isStruct
         && demandFields(*elaboration, type).numFields == 0;
     const plan = EqualityPlan.ofValues(
         reading.factsOf(type).size,
         isEmptyStruct,
         isTrivial,
     );
+    // dmd compares the two words of a slice with an instruction.
+    if (isStruct && plan.kind != EqualityPlan.Kind.equal)
+        reading.addHidden;
     return equalAs(reading, plan, operands);
 }
 
@@ -234,6 +238,7 @@ private size_t partsEqual(Reading)(
     const plan = kind == TypeTable.Kind.dynamicArray
         ? EqualityPlan.ofSlices(reading.factsOf(element).size)
         : EqualityPlan.ofArrays(size, size);
+    reading.addHidden;
     return equalAs(reading, plan, operands);
 }
 
@@ -264,7 +269,7 @@ private bool isMemory(Lookup)(
 
 // Whether dmd compares two values of the aggregate `type` field by field, and
 // not as bytes.
-private bool needsParts(Lookup)(
+package bool needsParts(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {

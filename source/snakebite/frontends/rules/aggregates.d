@@ -6,19 +6,13 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.layouts: Layout;
-import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.members: Members, membersOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, NodeIndex, Number;
+import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     AggregateParts, BasicType, FieldParts, Node, TypeKeyword;
-
-
-// The place of a field in `Elaboration.fields`. The fields of an aggregate
-// follow each other there.
-package alias FieldIndex = Number!"field";
 
 
 // A field of a struct or of a union.
@@ -168,8 +162,8 @@ package Aggregate.State readFields(Lookup)(
     }
 
     const first = elaboration.nextField;
-    // Not `auto`, which is `const` here: it goes from each member to the next.
-    uint each = held.first;
+    // `auto`: it goes from each member to the next.
+    auto each = held.first;
     foreach (member; members.nodes) {
         const fieldType = elaboration.heldFrom(each)[0].type;
         const parts = scope_.parts!FieldParts(member);

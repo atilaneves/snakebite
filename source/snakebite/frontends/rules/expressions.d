@@ -6,15 +6,17 @@ private:
 
 import snakebite.frontends.rules.arrays: elementsAssignment, literalOf;
 import snakebite.frontends.rules.assignments:
-    compoundAssignment, Kept, step, usedAssignment;
+    assignment, compoundAssignment, Kept, step, usedAssignment;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
-import snakebite.frontends.rules.operators: binaryValue, unaryValue;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.layouts: valueOfOtherType;
+import snakebite.frontends.rules.operators:
+    binaryValue, operatorOnOther, typedOnly, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
-import snakebite.frontends.rules.touches: noteAddress;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: doubted, Value;
@@ -28,6 +30,7 @@ import snakebite.frontends.syntax.representation:
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import std.conv: text;
 
     const wanted = reading.takeWanted;
@@ -45,18 +48,15 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
-        case assign: {
-            if (item.operator != Operator.none)
-                return compoundAssignment(reading, node);
-            const target = reading.node(reading.firstChild(node));
-            return target.kind == slice
-                ? elementsAssignment(reading, node)
-                : usedAssignment(reading, node);
+        case assign:
+            return assigned(reading, node, Kept.newValue);
+        case conditional, andAnd, orOr: {
+            const value = item.kind == conditional
+                ? conditionalValue(reading, node)
+                : logical(reading, node);
+            stopAtTemplateIn(reading, node);
+            return value;
         }
-        case conditional:
-            return conditionalValue(reading, node);
-        case andAnd, orOr:
-            return logical(reading, node);
         case binary:
             return binaryValue(reading, node);
         case unary:
@@ -101,6 +101,23 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Writes the assignment at `node` and gives the value that `kept` says.
+package Value assigned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    if (reading.node(node).operator != Operator.none)
+        return compoundAssignment(reading, node, kept);
+    const target = reading.node(reading.firstChild(node));
+    if (target.kind == Node.Kind.slice)
+        return elementsAssignment(reading, node);
+    return kept == Kept.none
+        ? assignment(reading, node, kept)
+        : usedAssignment(reading, node);
+}
+
+
 // The value of the expression at `node`, which only its meaning at compile time
 // gives.
 private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
@@ -131,7 +148,7 @@ package void checkRunnable(Reading)(
 ) {
     if (Reading.hasCode && !value.type.isAny(BasicType.null_)
             && !reading.elaboration.isOfFunctions(value.type))
-        reading.notImplemented(node, "a value of this type in a function");
+        reading.notImplemented(node, valueOfOtherType);
 }
 
 
@@ -142,7 +159,7 @@ package void checkConstant(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
-    if (Reading.hasCode && value.isText && !isStatic(reading, value.type))
+    if (Reading.hasCode && value.isText && !staysInPlace(reading, value.type))
         reading.notImplemented(node, "an array constant that a program uses");
 }
 
@@ -150,7 +167,7 @@ package void checkConstant(Reading)(
 // Whether a constant of `type` can stay in one place while the program runs. D
 // makes a new array each time for one whose elements are no characters or can
 // change.
-private bool isStatic(Reading)(ref Reading reading, in Type type) {
+private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
     import snakebite.frontends.rules.strings: isCharacter;
     import std.algorithm.searching: all;
 
@@ -161,26 +178,16 @@ private bool isStatic(Reading)(ref Reading reading, in Type type) {
                 placeholder:
             return true;
         case dynamicArray: {
-            enum constant = Qualifiers.const_ | Qualifiers.immutable_;
             const next = elaboration.nextOf(type);
-            return next.isCharacter && (next.qualifiers & constant) != 0;
+            return next.isCharacter && next.isFixed;
         }
         case staticArray:
-            return isStatic(reading, elaboration.nextOf(type));
+            return staysInPlace(reading, elaboration.nextOf(type));
         case struct_, union_:
             return elaboration.aggregateOf(type).indices.all!(index =>
-                isStatic(reading, elaboration.field(index).type)
+                staysInPlace(reading, elaboration.field(index).type)
             );
     }
-}
-
-
-// It is not known here whether D permits the operation at `node`, whose code
-// comes next, while the program compiles.
-package void guardUnknown(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.backends.bytecode.guarded: Guard;
-
-    reading.guardNext(Guard.Kind.unknown, node.value);
 }
 
 
@@ -214,10 +221,7 @@ package Value valueOperand(Reading)(ref Reading reading, in NodeIndex node) {
 package Value operand(Reading)(ref Reading reading, in NodeIndex node) {
     const value = anyOperand(reading, node);
     if (!reading.isInvalid && !value.isInteger)
-        reading.notImplemented(
-            node,
-            "an operator on a value that is not an integer",
-        );
+        reading.notImplemented(node, operatorOnOther);
     return value;
 }
 
@@ -246,9 +250,18 @@ package Value converted(Reading)(
         if (!literal.isNull)
             return literal.get;
     }
-    const value =
-        reading.readFolded(node, () => valueOperand(reading, node));
-    return implicitlyConverted(reading, value, type, node);
+    return implicitlyConverted(
+        reading,
+        foldedOperand(reading, node),
+        type,
+        node,
+    );
+}
+
+
+// Reads the expression at `node` as D does when it converts the value.
+package Value foldedOperand(Reading)(ref Reading reading, in NodeIndex node) {
+    return reading.readFolded(node, () => valueOperand(reading, node));
 }
 
 
@@ -267,19 +280,18 @@ package Value implicitlyConverted(Reading)(
         return Value.init;
     if (value.type == type)
         return value;
-    const isInteger = type.isBasic && type.basic.isOfFunctions
-        && !type.isAny(BasicType.void_);
+    const isInteger = type.isNumber;
     // D knows the value of a constant of an enum, as of any other constant.
-    const values = reading.elaboration.valuesOf(value.type);
-    const isMember = isInteger && value.isConstant && values != value.type
-        && values.isBasic && values.basic.isOfFunctions;
-    if (isMember)
-        return implicitlyConverted(
-            reading,
-            Value.ofConstant(value.constant, values.basic),
-            type,
-            node,
-        );
+    if (isInteger && value.isConstant && !value.type.isBasic) {
+        const values = reading.elaboration.valuesOf(value.type);
+        if (values.isNumber)
+            return implicitlyConverted(
+                reading,
+                Value.ofConstant(value.constant, values.basic),
+                type,
+                node,
+            );
+    }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
     final switch (implicitConversion(value, type.basic))
@@ -337,7 +349,7 @@ private Value otherConverted(Reading)(
                     == withNoQualifiers(*elaboration, type))
             || (from == TypeTable.Kind.staticArray && !value.hasAddress)));
         if (isUnknown && !value.type.isAny(BasicType.void_))
-            reading.notImplemented(node, "this conversion of a value");
+            reading.notImplemented(node, otherConversion);
         return reading.invalid;
     }
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
@@ -348,17 +360,19 @@ private Value otherConverted(Reading)(
             && to == TypeTable.Kind.dynamicArray) {
         if (elaboration.nextOf(type).isAny(BasicType.void_))
             reading.notImplemented(node, "a conversion to `void[]`");
-        noteAddress(reading, value);
         return sliceOfArray(reading, value, node).reinterpreted(type);
     }
     static if (!Reading.hasCode)
         if (!value.isConstant)
-            return Value.ofPlace(reading.temporary(type), type);
+            return typedOnly(reading, type);
     if (from != to || (to == TypeTable.Kind.dynamicArray
             && elaboration.nextOf(type).isAny(BasicType.void_)))
-        reading.notImplemented(node, "this conversion of a value");
+        reading.notImplemented(node, otherConversion);
     return value.reinterpreted(type);
 }
+
+
+private enum otherConversion = "this conversion of a value";
 
 
 // The value `value` as one of `type`, which is not `void`.
@@ -424,6 +438,7 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 
 
 private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.checking: stopAtTemplate;
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
@@ -434,6 +449,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return reading.invalid;
     if (type.get.isAny(BasicType.void_)) {
         discarded(reading, parts.operand);
+        stopAtTemplate(reading, parts.operand);
         return Value.init;
     }
     const value = valueOperand(reading, parts.operand);
@@ -451,15 +467,18 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             .kindOf(type.get) == TypeTable.Kind.pointer) {
         // It says that the memory has values of another type.
         reading.findings.isSafe = false;
-        guardUnknown(reading, node);
+        stopNext(reading, node, StoppedOperation.pointerCast);
         return value.reinterpreted(type.get);
     }
     const isInteger = type.get.isBasic && type.get.basic.isOfFunctions;
     if (!value.isInteger || !isInteger)
-        reading.notImplemented(node, "a cast that is not one of integers");
+        reading.notImplemented(node, castOfOther);
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, type.get.basic);
     result.type = type.get;
     result.addressable = value.addressable.doubted;
     return result;
 }
+
+
+package enum castOfOther = "a cast that is not one of integers";

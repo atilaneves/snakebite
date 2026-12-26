@@ -53,7 +53,7 @@ package Value callValue(Reading)(
         // The function in the template can take the rest of the arguments of
         // the template from the call.
         if (!callee.isValid)
-            reading.notImplemented(node, "a call of this template");
+            reading.notImplemented(node, callOfTemplate);
     }
     if (callee.isType && elaboration.kindOf(callee.type).isAggregate)
         return structLiteral(reading, node, calleeNode, callee.type, wanted);
@@ -61,6 +61,9 @@ package Value callValue(Reading)(
         return Value.init;
     return callOf(reading, node, callee, firstExplicit, firstCalled);
 }
+
+
+private enum callOfTemplate = "a call of this template";
 
 
 // Whether `callee` is a function or a template of one. True for what is no
@@ -171,8 +174,7 @@ private void keepBefore(Reading)(
     in uint index,
     in NodeIndex later,
 ) {
-    import snakebite.frontends.rules.order:
-        heldBefore, heldForCall, placedBefore;
+    import snakebite.frontends.rules.order: heldBefore, placedBefore;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -186,7 +188,7 @@ private void keepBefore(Reading)(
     final switch (taken) with (Taken) {
         case value:
             elaboration.callArguments[index].value =
-                heldForCall(reading, argument.value, later);
+                heldBefore(reading, argument.value, later);
             break;
         case place:
             elaboration.callArguments[index].value =
@@ -388,7 +390,7 @@ private Value callOf(Reading)(
     if (!callee.isSymbol)
         return reading.invalid;
     if (!isFunctionTemplate(*elaboration, callee))
-        reading.notImplemented(node, "a call of this template");
+        reading.notImplemented(node, callOfTemplate);
     const called = calledMeaning(
         *elaboration,
         reading.source,
@@ -551,10 +553,8 @@ private size_t writeCall(Reading)(
     static if (!Reading.hasCode)
         return 0;
     else {
-        import snakebite.backends.bytecode.guarded: Guard;
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
-        import snakebite.frontends.rules.layouts: canHoldAddress;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
 
@@ -567,8 +567,6 @@ private size_t writeCall(Reading)(
         const returnsPlace = function_.returnsPlace && !isVoid;
         const facts = returnsPlace ? TypeFacts.pointer : valueFacts;
         const window = reading.windowOf(function_.frame, facts);
-        const givesAddress = returnsPlace
-            || (!isVoid && canHoldAddress(*elaboration, type));
         // `auto`: the loop sets them.
         auto arguments = elaboration.arguments(function_.numParameters);
         foreach (i, parameter; elaboration.parametersOf(function_)) {
@@ -577,57 +575,29 @@ private size_t writeCall(Reading)(
             const operand = inWindow(window, parameter.offset);
             const width = reading.factsOf(parameter).size;
             if (parameter.isRef)
-                reading.storeAddress(value.place, operand);
+                reading.storeAddress(value, operand);
             else
                 reading.store(reading.settledForWindow(value), operand);
-            noteArgument(reading, value, parameter, givesAddress);
             arguments[i] = Arg(operand, parameter.offset, width);
         }
         // `auto`: the code that is written keeps it.
         auto site = CallSite.guest(function_.code, arguments, facts.size);
-        reading.guardNext(Guard.Kind.call, index.value);
         if (!returnsPlace) {
             if (isVoid)
-                reading.callInWindow(site, window, discardResult);
+                reading.callInWindow(
+                    site,
+                    window,
+                    discardResult,
+                    index.value,
+                );
             else
-                reading.callInWindow(site, window);
+                reading.callInWindow(site, window, index.value);
             return 0;
         }
         const address = reading.reserveTemporary(facts);
-        reading.callInWindow(site, window, address);
+        reading.callInWindow(site, window, address, index.value);
         return CodeWriter.placeBehind(address);
     }
-}
-
-
-// Notes what a call can change through `value`, which `parameter` gets.
-// `givesAddress` says that the result of the call can refer to an argument.
-private void noteArgument(Reading)(
-    ref Reading reading,
-    in Value value,
-    in DeclaredFunction.Parameter parameter,
-    in bool givesAddress,
-) {
-    import snakebite.frontends.rules.layouts: canHoldAddress, innermost;
-    import snakebite.frontends.rules.touches:
-        canChangeThrough, noteAddress, noteChange, noteChangeBehind,
-        noteReadByCall;
-    import snakebite.frontends.syntax.representation: Qualifiers;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const inner = innermost(elaboration.types, parameter.type);
-    if (parameter.isRef || canHoldAddress(*elaboration, inner))
-        noteReadByCall(reading);
-    if (canChangeThrough(reading, parameter.type))
-        noteChangeBehind(reading);
-    if (!parameter.isRef)
-        return;
-    if (givesAddress)
-        noteAddress(reading, value);
-    enum constant = Qualifiers.const_ | Qualifiers.immutable_;
-    if ((parameter.type.qualifiers & constant) == 0)
-        noteChange(reading, value);
 }
 
 
@@ -729,6 +699,7 @@ private Value passed(Reading)(
     in Type type,
     in bool isRef,
 ) {
+    import snakebite.frontends.rules.arrays: stopIfShared;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.typetable: TypeTable;
 
@@ -742,6 +713,8 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
+        if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
+            stopIfShared(reading, value, argument.node);
         return implicitlyConverted(reading, value, type, argument.node);
     }
     const match =
@@ -754,7 +727,10 @@ private Value passed(Reading)(
     if (!argument.value.hasAddress || match.get == Match.none)
         return reading.invalid;
     // A variable with a constant cannot change, so a copy of it is as good.
-    return Value.ofPlace(reading.placeOf(argument.value), type);
+    // `auto`: it is the same variable.
+    auto place = Value.ofPlace(reading.placeOf(argument.value), type);
+    place.isVariable = argument.value.isVariable;
+    return place;
 }
 
 

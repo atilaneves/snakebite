@@ -9,7 +9,8 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
-import snakebite.frontends.syntax.representation: Node, StaticForeachParts;
+import snakebite.frontends.syntax.representation:
+    ForeachParts, ForeachUse, Node;
 
 
 // Goes over what the loop at `node` goes over. For each element it gives the
@@ -26,7 +27,7 @@ package bool eachElement(Lookup, Visit)(
         itemInExpression, meaningOf, ofSize;
     import snakebite.frontends.rules.evaluation: withValue;
 
-    const parts = scope_.parts!StaticForeachParts(node);
+    const parts = scope_.parts!ForeachParts(node);
     const form = scope_.node(parts.form);
     const use = form.foreachUse;
     const isRange = !scope_.isAbsent(parts.end);
@@ -42,7 +43,6 @@ package bool eachElement(Lookup, Visit)(
 
     const slot = scope_.node(node).memberSlot;
     const indexSlot = MemberSlot(slot.value + 1);
-    const firstOfBody = slot.value + 1 + use.hasIndex;
     bool visitElement(in Meaning element, in size_t index) {
         elaboration.bind(scope_, slot, element);
         if (use.hasIndex)
@@ -68,11 +68,21 @@ package bool eachElement(Lookup, Visit)(
         const index = use.isReverse ? length - 1 - step : step;
         const element = isOfSequence
             ? itemInExpression(elaboration, sequence, index)
-            : elementOf(elaboration, sequence, index);
+            : elementOf(elaboration, scope_, sequence, index);
         if (!visitElement(element, index))
             return false;
     }
     return true;
+}
+
+
+// The first slot of the body of the loop at `node`, which has the form `use`.
+// The slots of its variables are before it.
+package uint firstSlotOfBody(in Node node, in ForeachUse use)
+    @safe @nogc nothrow pure
+{
+    const numVariables = use.hasIndex ? 2 : 1;
+    return node.memberSlot.value + numVariables;
 }
 
 
@@ -87,7 +97,7 @@ private size_t lengthOf(Lookup)(
     in NodeIndex node,
     in Meaning array,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.images: numElementsOf;
     import snakebite.frontends.rules.meanings: textOfBits;
     import snakebite.frontends.rules.typetable: TypeTable;
 
@@ -101,8 +111,7 @@ private size_t lengthOf(Lookup)(
             const next = elaboration.nextOf(value.type);
             return text.isNone
                 ? 0
-                : elaboration.textAt(text).length
-                    / factsOf(elaboration, next).size;
+                : numElementsOf(elaboration, scope_, text, next);
         }
     }
     scope_.notImplemented(
@@ -114,6 +123,7 @@ private size_t lengthOf(Lookup)(
 
 private Meaning elementOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in Meaning array,
     in size_t index,
 ) {
@@ -122,8 +132,8 @@ private Meaning elementOf(Lookup)(
 
     const value = elaboration.valueOf(array);
     const type = elaboration.nextOf(value.type);
-    const start = index * factsOf(elaboration, type).size;
-    return elaboration.ofValue(partOf(elaboration, value, type, start));
+    const start = index * factsOf(elaboration, scope_, type).size;
+    return elaboration.ofValue(partOf(elaboration, scope_, value, type, start));
 }
 
 
@@ -142,7 +152,7 @@ private bool eachNumber(Lookup, Visit)(
     import snakebite.frontends.rules.typetable: Type;
     import snakebite.frontends.syntax.representation: BasicType;
 
-    const parts = scope_.parts!StaticForeachParts(node);
+    const parts = scope_.parts!ForeachParts(node);
     const last = oneMeaningOf(elaboration, scope_, parts.end);
     if (!last.isValid)
         return false;
@@ -172,6 +182,14 @@ private bool eachNumber(Lookup, Visit)(
         ? from >= to
         : cast(long) from >= cast(long) to;
     const length = isEmpty ? 0 : to - from;
+    // dmd makes an array of all the numbers first. If it can do so depends on
+    // the memory of the machine.
+    enum maxNumbers = 1 << 24;
+    if (length > maxNumbers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over so many numbers",
+        );
     foreach (step; 0 .. length) {
         const bits = form.isReverse ? to - 1 - step : from + step;
         const value = TypedValue(Type(type), bits.normalised(type));
@@ -186,14 +204,7 @@ private bool isInteger(Lookup)(
     ref const Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
-    import snakebite.frontends.syntax.representation:
-        BasicType, isOfFunctions;
-
-    if (!meaning.isValue)
-        return false;
-    const type = elaboration.valueOf(meaning).type;
-    return type.isBasic && type.basic.isOfFunctions
-        && type.basic != BasicType.void_;
+    return meaning.isValue && elaboration.valueOf(meaning).type.isNumber;
 }
 
 

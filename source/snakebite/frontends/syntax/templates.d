@@ -493,7 +493,9 @@ private ParameterUse parameter(alias slotOf)(
 
     const identifier = parser.identifier;
     use.slot = slotOf(parser, identifier);
-    if (parser.accept(Token.Kind.ellipsis))
+    // Only a parameter with a name alone can be a sequence.
+    if (use.kind == ParameterUse.Kind.type
+            && parser.accept(Token.Kind.ellipsis))
         use.kind = ParameterUse.Kind.sequence;
     if (use.kind != ParameterUse.Kind.sequence
             && parser.accept(Token.Kind.colon))
