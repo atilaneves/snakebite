@@ -8,7 +8,7 @@ import snakebite.frontends.rules.entities: AssignedSlice;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Addressable, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -369,13 +369,15 @@ private void copyElements(Reading)(
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.writer: CodeWriter;
         import snakebite.frontends.rules.entities: failBounds;
+        import snakebite.frontends.rules.layouts: innermost;
         import snakebite.language.call.druntimehook: DruntimeHook;
 
-        const size =
-            reading.factsOf(reading.elaboration.nextOf(target.type)).size;
+        const element = reading.elaboration.nextOf(target.type);
+        const size = reading.factsOf(element).size;
         const to = reading.placeOf(target);
         const from = reading.placeOf(source);
         const conforms = reading.temporary(target.type);
+        const start = reading.position;
         reading.copyConformingElements(to, from, size, conforms, () {
             CodeWriter.PendingJumps valid;
             const isWhenValid = true;
@@ -387,6 +389,11 @@ private void copyElements(Reading)(
             failBounds(reading, DruntimeHook.rangeError, noPlaces, node);
             reading.resolveHere(valid);
         });
+        // dmd copies structs one by one while it compiles, in the order that
+        // reads each one before it changes.
+        const inner = innermost(reading.elaboration.types, element);
+        if (reading.elaboration.kindOf(inner).isAggregate)
+            reading.guardMove(start, to, from, size);
     }
 }
 

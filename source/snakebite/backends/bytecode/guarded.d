@@ -39,6 +39,9 @@ package(snakebite) struct Guard {
         // The instruction is the first one of an `is`, which dmd answers by
         // the contents of slices while it compiles.
         identical,
+        // The instruction is the first one of a copy between the elements of two
+        // slices, which can have common memory while the program compiles.
+        moved,
         // dmd refuses the instruction while it compiles.
         refused,
     }
@@ -60,8 +63,8 @@ package(snakebite) struct Guard {
     package uint numBytes;
     // What the host knows the type of the operands of an `is` by.
     package uint type;
-    // The storage operand of what the assignment changes, or that of the
-    // variable.
+    // The storage operand of what the assignment or the copy changes, or that
+    // of the variable.
     package size_t target;
     package Operand value;
 }
@@ -367,7 +370,7 @@ package(snakebite) struct GuardedFunction {
                     case stop, refused:
                         check.guardEnd = number;
                         break;
-                    case compound, skipped, identical:
+                    case compound, skipped, identical, moved:
                         // A run stops before it does any of these.
                         if (check.guardEnd == 0)
                             check.guardEnd = number;
@@ -488,7 +491,7 @@ package(snakebite) struct GuardedFunction {
                     break;
                 case refused:
                     return Outcome.refused;
-                case compiling, compound, skipped, identical:
+                case compiling, compound, skipped, identical, moved:
                     break;
             }
         }
@@ -895,6 +898,33 @@ package(snakebite) struct GuardedFunction {
         return pc + guard.numInstructions;
     }
 
+    // Does the copy at `pc`, which has the guard `guard`, when the slices have
+    // common memory. Returns the instruction after it, `pc` when they have none,
+    // or null when D refuses it.
+    private const(Instruction)* moved(
+        in Guard guard,
+        const(Instruction)* pc,
+        Activation* active,
+        ubyte* frame,
+    ) {
+        import core.stdc.string: memmove;
+
+        const source = guard.value.bits;
+        if (isRefusedAt(guard.target, active, frame)
+                || isRefusedAt(source, active, frame))
+            return null;
+        // `auto`: it gets the elements.
+        auto to = *cast(ubyte[]*) operandStorage(frame, guard.target);
+        const from = *cast(const(ubyte)[]*) operandStorage(frame, source);
+        const numBytes = to.length * guard.numBytes;
+        const isApart = to.ptr >= from.ptr + numBytes
+            || from.ptr >= to.ptr + numBytes;
+        if (to.length != from.length || isApart)
+            return pc;
+        memmove(to.ptr, from.ptr, numBytes);
+        return pc + guard.numInstructions;
+    }
+
     private bool isRefusedAt(
         in size_t operand,
         Activation* active,
@@ -975,6 +1005,13 @@ private const(Instruction)* checkThenRun(
             return next is null
                 ? function_.refuse(active, state)
                 : next.handler(next, active, state, frame, r0, fp0);
+        }
+        if (guard.kind == Guard.Kind.moved) {
+            const next = function_.moved(*guard, pc, active, frame);
+            if (next is null)
+                return function_.refuse(active, state);
+            if (next !is pc)
+                return next.handler(next, active, state, frame, r0, fp0);
         }
         if (guard.kind == Guard.Kind.skipped) {
             const next = pc + guard.numInstructions;

@@ -315,6 +315,27 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
+    // Gives the code since `start` a guard: it copies the elements, which have
+    // `elementSize` bytes, of the slice at `source` to those of the one at
+    // `target`. dmd permits common memory.
+    package(snakebite) void guardMove(
+        in Position start,
+        in size_t target,
+        in size_t source,
+        in size_t elementSize,
+    ) {
+        const first = start._numInstructions;
+        Guard guard = {
+            kind: Guard.Kind.moved,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            numBytes: cast(uint) elementSize,
+            target: target,
+            value: Guard.Operand(/*isConstant*/ false, source),
+        };
+        _guards ~= guard;
+    }
+
     // Gives the next instruction a guard: the function cannot run while the
     // program compiles if it takes an address in the variable at `place`,
     // which has `size` bytes. The others are fields of `Guard`.
