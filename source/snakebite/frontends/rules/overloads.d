@@ -13,6 +13,7 @@ import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, Symbol, TypedValue;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: EnumTarget;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -35,6 +36,7 @@ package struct Called {
     package bool hasAddress;
     // Null when the value is not known, or when it has no effect.
     package Nullable!TypedValue constant;
+    package EnumTarget enum_;
 }
 
 
@@ -60,7 +62,12 @@ package struct Arguments {
         const held = elaboration
             .heldFrom(first)[numArguments + 1 + hasReceiver + index];
         if (!held.isValue)
-            return Called(held.runtimeType, held.hasAddress);
+            return Called(
+                elaboration.runtimeTypeOf(held),
+                held.isRuntime && held.hasAddress,
+                Nullable!TypedValue.init,
+                elaboration.enumTargetOf(held),
+            );
         const constant = elaboration.valueOf(held);
         return Called(
             constant.type,

@@ -883,6 +883,9 @@ package struct Local {
     package size_t place;
     // Whether the frame has its address instead.
     package bool isRef;
+    // Whether it is the variable of a `foreach` over numbers, which dmd takes
+    // for one that it made.
+    package bool isTemporary;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;

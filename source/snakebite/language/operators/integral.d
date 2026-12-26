@@ -107,3 +107,21 @@ package(snakebite) CastKind integralCast(
         ? CastKind.widenUnsigned
         : CastKind.widenSigned;
 }
+
+
+// Whether a compound assignment to an integer reads its target, and finds the
+// place of it, before its right operand. `targetSize` and `operationSize` are
+// the sizes of the type of the target and of the type that dmd promotes both
+// operands to. dmd then makes `a = cast(T) (a op b)` of `a op= b`, with one
+// evaluation of the place of `a`, and so it does for each promotion to eight
+// bytes. For a promotion to four bytes it does so only for a division: no other
+// operator needs the high bits of the target, and then dmd has no promotion
+// (`fixconvop` in `cgelem.d`).
+package(snakebite) bool readsPromotedIntegerFirst(
+    in bool isDivision,
+    in size_t targetSize,
+    in size_t operationSize,
+) @safe @nogc nothrow pure {
+    return targetSize < operationSize
+        && (isDivision || operationSize > int.sizeof);
+}

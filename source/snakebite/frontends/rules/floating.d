@@ -53,8 +53,11 @@ package Value floatingCast(Reading)(
     in BasicType type,
 ) {
     import snakebite.frontends.rules.value: Truth;
-    import snakebite.language.operators.floating: numberCast;
+    import snakebite.language.operators.floating: keepsExcess, numberCast;
 
+    if (type != BasicType.bool_
+            && keepsExcess(/*isRemainder*/ false, type.factsOf))
+        checkStackValue(reading, value);
     if (value.rounded.isKnown && !value.isConstant && losesArm(value, type))
         reading.notImplemented(
             reading.roundedChoice,
@@ -82,13 +85,60 @@ package Value floatingCast(Reading)(
     const from = value.basic.factsOf;
     const to = type.factsOf;
     const source = reading.settled(value).place;
+    // It has a branch for a number above `long.max`.
+    if (value.basic == BasicType.ulong_)
+        reading.addStackStore;
     reading.convertNumber(numberCast(from, to), unplaced, source, to, from);
     // `auto`: it gets what the rules know of the arms.
     auto result = reading.lastResult(Type(type));
     result.rounded = value.rounded;
-    if (type.isFloating)
+    if (type.isFloating) {
         result.conversions = conversionsOfOperand(value);
+        result.hasExcess = hasExcessAs(value, type);
+    }
     return result;
+}
+
+
+// Stops at `value`, which native code puts on the x87 stack, when no rule gives
+// what it is there. dmd does not round some values: see `keepsExcess`. And its
+// code can use a variable from a register that has the value of before an
+// assignment, in the rest of the function, when the operand of a conversion to
+// that stack has the assignment.
+private void checkStackValue(Reading)(ref Reading reading, in Value value) {
+    if (value.isConstant || value.basic == BasicType.real_)
+        return;
+    if (value.hasExcess)
+        reading.notImplemented(
+            reading.unrounded,
+            "a `float` or a `double` with more bits than its type",
+        );
+    if (reading.hasAssignment)
+        reading.notImplemented(
+            reading.unrounded,
+            "a conversion to `real` after an assignment in one statement",
+        );
+}
+
+
+// Whether native code can have more bits of `value`, a number, after a cast to
+// the floating point type `type` than that has.
+package bool hasExcessAs(in Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return !value.isConstant && type != BasicType.real_
+        && (value.hasExcess || isNarrower(type, value.basic));
+}
+
+
+// Whether the floating point type `type` does not have each value of `from`.
+private bool isNarrower(in BasicType type, in BasicType from)
+    @safe @nogc nothrow pure
+{
+    const size = type.factsOf.size;
+    const fromSize = from.factsOf.size;
+    // An integer needs a type with twice its bytes.
+    return from.isFloating ? size < fromSize : size < 2 * fromSize;
 }
 
 
@@ -107,6 +157,7 @@ private Conversions conversionsOfOperand(in Value value)
         inner.asWritten,
         inner.folded,
         value.isConstant ? Value.init.conversions.folded : inner.folded,
+        inner.enum_,
     );
 }
 
@@ -126,17 +177,22 @@ private bool losesArm(in Value value, in BasicType type)
 }
 
 
-// What the constant arms of the `?:` at `node` lose when code stores them.
+// What the constant arms of the `?:` at `node`, a value of `type`, lose when code
+// stores them.
 package Value.Rounded roundedArms(Reading)(
     ref Reading reading,
     in Value first,
     in Value second,
+    in BasicType type,
     in NodeIndex node,
 ) {
     import std.algorithm.comparison: max;
 
     Value.Rounded result;
     void add(in Value arm) {
+        // See `Value.isOfCast`. dmd also casts an arm to the type of the `?:`.
+        if (!type.isFloating && (arm.basic != type || arm.isOfCast))
+            return;
         const rounded = arm.isConstant
             ? roundedConstant(*reading.elaboration, arm)
             : arm.rounded;
@@ -261,6 +317,7 @@ package Value floatingArithmetic(Reading)(
     import snakebite.backends.bytecode.writer: floatingHandler;
     import snakebite.frontends.rules.operators:
         arithmeticOf, writeCombination;
+    import snakebite.language.operators.floating: keepsExcess;
 
     const type = operands.type;
     if (operands.areConstant) {
@@ -274,6 +331,10 @@ package Value floatingArithmetic(Reading)(
         return floatingConstant(*elaboration, value, Type(type));
     }
     if (operator == Operator.modulo) {
+        if (keepsExcess(/*isRemainder*/ true, type.factsOf)) {
+            checkStackValue(reading, operands.left);
+            checkStackValue(reading, operands.right);
+        }
         // The instruction has no form with a destination of its own.
         const left = reading.owned(operands.left).place;
         const right = reading.placeOf(operands.right);
@@ -283,9 +344,12 @@ package Value floatingArithmetic(Reading)(
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = floatingHandler(arithmeticOf(operator));
     writeCombination(reading, handler, operands, wanted);
-    return wanted.isNull
+    // `auto`: the rules say what is left of the bits.
+    auto result = wanted.isNull
         ? reading.lastResult(Type(type))
         : Value.ofPlace(wanted.get, type);
+    result.hasExcess = type != BasicType.real_;
+    return result;
 }
 
 
@@ -424,26 +488,31 @@ package Value floatingUnary(Reading)(
     }
     const place = reading.owned(operand).place;
     reading.negateFloating(place, operand.basic.factsOf.size);
-    return Value.ofPlace(place, operand.type);
+    // `auto`: it keeps the bits of the operand.
+    auto result = Value.ofPlace(place, operand.type);
+    result.hasExcess = operand.hasExcess;
+    return result;
 }
 
 
 // The value of a compound assignment to the number `target`, whose operation
 // has a floating point type. `before` has the value of `target` from before the
-// code of `step` ran.
+// code of `step` ran. `isStored` says whether that code has an operation of
+// `Reading.addStackStore`.
 package Value floatingAssignment(Reading)(
     ref Reading reading,
     in Operator operator,
     in Value target,
     in Value before,
     in Value step,
+    in bool isStored,
 ) {
     import snakebite.frontends.rules.assignments: destinationOf;
     import snakebite.frontends.rules.expressions: castTo;
     import snakebite.frontends.rules.operators: isArithmeticOperator;
     import snakebite.frontends.rules.types: commonType;
     import snakebite.language.operators.floating:
-        operationSizeFor, readsPromotedFirst;
+        losesLowestBit, operationSizeFor, readsPromotedFirst;
 
     if (!operator.isArithmeticOperator)
         return reading.invalid;
@@ -457,27 +526,99 @@ package Value floatingAssignment(Reading)(
         : operationType;
     const isReadFirst =
         readsPromotedFirst(crossesKind, targetSize, operationSize);
+    const old = isReadFirst ? before : target;
+    const isDouble = losesLowestBit(isUlong, operationSize);
+    // Native code has it as a `double` on the x87 stack, or stores it.
+    const number = !isDouble
+        ? old
+        : isStored
+            ? castTo(reading, old, BasicType.double_)
+            : withoutLowestBit(reading, old);
+    // `auto`: it is no value that an expression gives.
+    auto left = reading.settled(number);
+    left.hasExcess = false;
     const operands = Operands(
-        reading.settled(castTo(reading, isReadFirst ? before : target, type)),
+        reading.settled(castTo(reading, left, type)),
         // The step first gets the type of the operation, and then the one that
         // the code uses.
         reading.settled(castTo(
             reading,
-            castTo(reading, step, operationType),
+            asStep(reading, step, operationType, type),
             type,
         )),
     );
     const isInPlace = type == target.basic;
-    const result = floatingArithmetic(
+    // `auto`: native code rounds it before the cast to the type of the target.
+    auto result = floatingArithmetic(
         reading,
         operator,
         operands,
         isInPlace ? destinationOf(target) : unplaced,
     );
-    const isStored = isInPlace && operator != Operator.modulo;
-    if (!isStored)
+    result.hasExcess = false;
+    const isWritten = isInPlace && operator != Operator.modulo;
+    if (!isWritten)
         reading.store(castTo(reading, result, target.basic), target.place);
     return target;
+}
+
+
+// `step`, the right side of a compound assignment, as one of `type`, the type of
+// the operation. A constant is rounded to it when code computes with one of
+// `other`.
+private Value asStep(Reading)(
+    ref Reading reading,
+    in Value step,
+    in BasicType type,
+    in BasicType other,
+) {
+    import snakebite.frontends.rules.expressions: castTo;
+
+    const converted = castTo(reading, step, type);
+    if (!converted.isConstant || type == other)
+        return converted;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const value = realOf(*elaboration, converted);
+    return floatingConstant(
+        *elaboration,
+        type.withFloating!(zero => real(cast(typeof(zero)) value)),
+        Type(type),
+    );
+}
+
+
+// The `ulong` `number`, or for one above `long.max` two times its half, where a
+// half that is not whole becomes odd.
+private Value withoutLowestBit(Reading)(
+    ref Reading reading,
+    in Value number,
+) {
+    import snakebite.backends.bytecode.vm: CompareKind, Comparison;
+    import snakebite.frontends.rules.operators: resultOf;
+
+    const one = Value.ofConstant(1, BasicType.ulong_);
+    const result = reading.owned(number);
+    CodeWriter.PendingJumps small;
+    reading.addPending(small, reading.branchOnComparison(
+        Comparison.lessOrEqual,
+        CompareKind.unsigned,
+        /*jumpWhen*/ true,
+        result.place,
+        reading.constantOf(Value.ofConstant(long.max, BasicType.ulong_)),
+        ulong.sizeof,
+    ));
+    Value apply(in Operator operator, in Value left, in Value right) {
+        return reading.settled(
+            resultOf(reading, operator, Operands(left, right)),
+        );
+    }
+    const half = apply(Operator.unsignedShiftRight, result, one);
+    const last = apply(Operator.bitAnd, result, one);
+    const odd = apply(Operator.bitOr, half, last);
+    reading.store(apply(Operator.shiftLeft, odd, one), result.place);
+    reading.resolveHere(small);
+    return result;
 }
 
 

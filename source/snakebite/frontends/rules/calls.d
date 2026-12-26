@@ -17,7 +17,8 @@ import snakebite.frontends.rules.overloads: Called, HasReceiver;
 import snakebite.frontends.rules.reading: Effects, Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Access, joined, Owner, Value;
+import snakebite.frontends.rules.value:
+    Access, EnumTarget, joined, Owner, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -895,6 +896,7 @@ private Value invoked(Reading)(
         reading.addPureCall(node);
     else
         reading.addEffect;
+    reading.addStackStore;
     // dmd takes a call of a function in its own body as one that cannot throw.
     if (function_.findings.nothrow_ != Finding.kept
             && index != reading.function_)
@@ -948,6 +950,7 @@ private Value invokedThrough(Reading)(
     if (reading.isInvalid)
         return Value.init;
     reading.addEffect;
+    reading.addStackStore;
     if (function_.findings.nothrow_ != Finding.kept)
         reading.addThrow;
     const type = function_.returnType;
@@ -1512,6 +1515,8 @@ package Nullable!Match matchOfCalled(Lookup)(
     import snakebite.frontends.rules.value: Targets;
     import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
+    if (!argument.enum_.isNone && !isRef)
+        return matchOfEnum(elaboration, argument, to);
     const match = matchOf(elaboration, argument.type, to, isRef);
     const isSameType = !match.isNull && match.get >= Match.qualifies;
     if (isRef || isSameType || !to.isBasic)
@@ -1534,6 +1539,35 @@ package Nullable!Match matchOfCalled(Lookup)(
             && implicitConversion(number, to.basic)
                 == Targets.Answer.permitted;
     return (isPossible ? Match.converts : Match.none).nullable;
+}
+
+
+// As above, for an argument that D converts to an enum although it has another
+// type.
+private Nullable!Match matchOfEnum(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    Called argument,
+    in Type to,
+) {
+    import snakebite.frontends.rules.typeconversions: conversionOf;
+
+    const target = argument.enum_;
+    argument.enum_ = EnumTarget.init;
+    if (target.isFolded)
+        argument.type = target.type;
+    const isEnum = !target.isFolded
+        && elaboration.kindOf(to) == TypeTable.Kind.enum_
+        && conversionOf(elaboration, target.type, to) != Match.none;
+    if (!isEnum)
+        return matchOfCalled(elaboration, argument, to, /*isRef*/ false);
+    final switch (target.match) with (EnumTarget.Match) {
+        case converts:
+            return Match.converts.nullable;
+        case exact:
+            return conversionOf(elaboration, target.type, to).nullable;
+        case none, undecided, folded:
+            return Nullable!Match.init;
+    }
 }
 
 
@@ -1580,6 +1614,7 @@ private Value callOfLiteral(Reading)(
     const called = result.get;
     reading.findings.addCall(called.findings);
     reading.addPureCall(node);
+    reading.addStackStore;
     if (called.findings.nothrow_ != Finding.kept)
         reading.addThrow;
     if (called.type.isAny(BasicType.void_))

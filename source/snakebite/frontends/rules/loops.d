@@ -206,7 +206,12 @@ private Flow overNumbers(Reading)(
         reading.addVariable(/*canCaseSkip*/ true);
         if (isRef && type == counter.value.type)
             // The variable is the counter.
-            declareAt(reading, parts.variable, type, counter.value.place);
+            declareLocal(reading, parts.variable, Local(
+                type,
+                counter.value.place,
+                /*isRef*/ false,
+                /*isTemporary*/ true,
+            ));
         else if (isRef)
             reading.notImplemented(
                 parts.variable,
@@ -219,6 +224,7 @@ private Flow overNumbers(Reading)(
                 type,
                 counter.value,
                 range,
+                /*isTemporary*/ true,
             );
     });
 }
@@ -251,24 +257,14 @@ private Type typeOfNumbers(Reading)(
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
-    import snakebite.frontends.rules.operators: BoolOperands, unified;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const typeNode = reading.parts!ParameterParts(parts.variable).type;
     const qualifiers = qualifiersOfInferred(reading.source, typeNode);
     if (!qualifiers.isNull) {
-        if (first.type != end.type) {
-            const both = unified(
-                reading,
-                Operands(first, end),
-                BoolOperands.promoted,
-            );
-            const common = Type(both.left.basic);
-            first = both.left.reinterpreted(common);
-            end = both.right.reinterpreted(common);
-        }
-        return elaboration.qualified(first.type, qualifiers.get);
+        const type = commonNumbers(reading, first, end, parts.subject);
+        return elaboration.qualified(type, qualifiers.get);
     }
     const type = typeAt(*elaboration, reading.source, typeNode);
     if (type.isNull || !type.get.basicOfValues.isIntegerOrVoid
@@ -286,6 +282,44 @@ private Type typeOfNumbers(Reading)(
     else
         end = implicitlyConverted(reading, end, type.get, parts.end);
     return type.get;
+}
+
+
+// The common type of `first` and `end`, the bounds of a range with a variable
+// that has no type in the text. `node` is the one of `first`. dmd gives the
+// counter the type of the end, and `first` gets that type too.
+private Type commonNumbers(Reading)(
+    ref Reading reading,
+    ref Value first,
+    ref Value end,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.conversions: isKeptBeside;
+    import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
+    import snakebite.frontends.rules.operators: BoolOperands, unified;
+    import snakebite.frontends.rules.typetable: withMerged;
+
+    if (first.type == end.type)
+        return first.type;
+    if (!end.type.isBasic && isKeptBeside(end.type, first.type)) {
+        const isOneEnum = first.type.unqualified == end.type.unqualified;
+        const type = isOneEnum
+            ? first.type.withMerged(end.type.qualifiers)
+            : end.type.plain;
+        const counted = end.type.unqualified;
+        const start = isOneEnum || isKeptBeside(first.type, end.type)
+            ? first
+            : castTo(reading, first, end.basic);
+        first = implicitlyConverted(reading, start, counted, node);
+        end = end.reinterpreted(counted);
+        return type;
+    }
+    const both =
+        unified(reading, Operands(first, end), BoolOperands.promoted);
+    const common = Type(both.left.basic);
+    first = both.left.reinterpreted(common);
+    end = both.right.reinterpreted(common);
+    return common;
 }
 
 
@@ -317,13 +351,15 @@ private bool isPastLast(Reading)(
 
 
 // Declares the variable at `node` with the value of the counter as one of
-// `type`. `range` is what is known of that value, or null.
+// `type`. `range` is what is known of that value, or null. `isTemporary` is as
+// in `Local`.
 private void declareNumber(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Type type,
     in Value counter,
     in Nullable!Range range,
+    in bool isTemporary,
 ) {
     import snakebite.frontends.rules.expressions: castTo;
 
@@ -334,7 +370,7 @@ private void declareNumber(Reading)(
     const place = reading.reserveVariable(reading.factsOf(type));
     reading.store(value, place);
     // `auto`: it gets its range.
-    auto local = Local(type, place, /*isRef*/ false);
+    auto local = Local(type, place, /*isRef*/ false, isTemporary);
     // dmd uses the range only of a variable that cannot change.
     if (type.qualifiers & fixed)
         local.range = range;
@@ -604,5 +640,6 @@ private void declareIndex(Reading)(
         isKnown
             ? rangeOfIndex(reading, subject).nullable
             : Nullable!Range.init,
+        /*isTemporary*/ false,
     );
 }

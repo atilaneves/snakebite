@@ -97,7 +97,7 @@ package Value elementsAssignment(Reading)(
     assignElements(reading, target, parts.value, node);
     if (reading.isInvalid)
         return Value.init;
-    reading.addEffect;
+    reading.addAssignment;
     // `auto`: it gets what D knows of the assignment.
     auto result = target.slice.reinterpreted(target.slice.type);
     result.assignment = Assignment.itself;

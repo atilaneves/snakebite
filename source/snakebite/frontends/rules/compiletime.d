@@ -467,8 +467,8 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.locals[meaning.local].type);
         case variable:
             return Meaning(elaboration.variableAt(meaning.variable).type);
-        case runtime:
-            return Meaning(meaning.runtimeType);
+        case runtime, runtimeOfEnum:
+            return Meaning(elaboration.runtimeTypeOf(meaning));
         case field: {
             // `S.a` has the type of the field.
             if (scope_.node(child).kind == Node.Kind.dot)

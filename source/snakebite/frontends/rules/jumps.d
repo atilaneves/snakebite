@@ -31,11 +31,21 @@ package struct Target {
 // The last variables that a statement can use. Each variable of a function has
 // a number, from 1 on.
 package struct Visible {
-    // None is 0. So is a variable that is not in the frame, which D permits a
-    // `goto` to skip.
+    @safe @nogc nothrow pure:
+
+    // None is 0.
     package uint last;
+    // Whether the last one is not in the frame. dmd looks at the last variable
+    // of a label only, and permits a `goto` to skip one that is not in the
+    // frame.
+    package bool isLastOutside;
     // The last one that no case of a `switch` can skip.
     package uint lastForCase;
+
+    // The last variable that no `goto` can skip, for a label here.
+    private uint lastForLabel() const {
+        return isLastOutside ? 0 : last;
+    }
 }
 
 
@@ -229,7 +239,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
             return Flow.init;
         }
     const place = reading.targetHere;
-    const visible = reading.visible.last;
+    const visible = reading.visible.lastForLabel;
     const own = elaboration.labels.length;
     elaboration.labels.put(Label(
         name: name,

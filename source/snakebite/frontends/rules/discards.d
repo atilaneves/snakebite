@@ -12,7 +12,7 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.expressions: castTo, expression;
 import snakebite.frontends.rules.statements: qualifiersOfInferred;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
-import snakebite.frontends.rules.value: Truth, truthOf, Value;
+import snakebite.frontends.rules.value: Truth, truthOf, Unused, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, CastParts, ConditionalParts, isIntegerOrVoid, Node,
@@ -27,6 +27,9 @@ package enum Use {
     call,
     // It is permitted.
     accepted,
+    // It is permitted, also after a cast to another type: see
+    // `Unused.ofComma`.
+    acceptedInCast,
     // It does nothing, which is an error.
     useless,
 }
@@ -59,6 +62,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case assign, prefixStep:
+            reading.unusedAssignment = node;
             return dropped(Use.effect);
         case call, name, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
@@ -151,6 +155,13 @@ private Discarded discardedValue(Reading)(
     // A part of a value and a literal have none, whatever the code for them
     // does.
     const isPart = value.isShared && !value.isOfCall;
+    if (value.unused != Unused.refused)
+        return Discarded(
+            unused,
+            value.unused == Unused.ofComma
+                ? Use.acceptedInCast
+                : Use.accepted,
+        );
     if (isPart || value.isLiteral)
         return Discarded(unused, Use.useless);
     if (reading.isPureCall(node))
@@ -178,8 +189,9 @@ private Discarded discardedCast(Reading)(
         return operand;
     const value = operand.value.isConstant
         ? castTo(reading, operand.value, type)
-        : Value.unused(type);
-    return Discarded(value, Use.useless);
+        : Value.unusedOf(type);
+    const isAccepted = operand.use == Use.acceptedInCast;
+    return Discarded(value, isAccepted ? operand.use : Use.useless);
 }
 
 
@@ -248,7 +260,7 @@ private Discarded discardedLogical(Reading)(
     reading.resolveHere(end);
     const value = condition.isConstant
         ? Value.ofConstant(condition.truth == Truth.alwaysTrue, BasicType.bool_)
-        : Value.unused(BasicType.bool_).withTruth(condition.truth);
+        : Value.unusedOf(BasicType.bool_).withTruth(condition.truth);
     return Discarded(value, use);
 }
 
@@ -318,7 +330,7 @@ private Discarded discardedConditional(Reading)(
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {
         // `auto`: it gets what D knows of the arms.
-        auto value = Value.unused(type);
+        auto value = Value.unusedOf(type);
         value.assignment = assignmentOf(firstArm.value, secondArm.value, type);
         return Discarded(value, use);
     }

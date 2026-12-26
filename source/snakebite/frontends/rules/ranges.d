@@ -17,8 +17,8 @@ import snakebite.frontends.syntax.representation:
 package struct Range {
     // The two bounds. The signs are together, so that a range is small: the
     // rules copy one for each operand.
-    private ulong _leastLow;
-    private ulong _greatestLow;
+    private align(uint.alignof) ulong _leastLow;
+    private align(uint.alignof) ulong _greatestLow;
     private bool _isLeastNegative;
     private bool _isGreatestNegative;
     // Whether these are the bounds that dmd finds. If not, no conversion can

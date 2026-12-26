@@ -5,7 +5,6 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.conditions: ChosenEnum;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
 import snakebite.frontends.rules.jumps: Visible;
@@ -21,6 +20,20 @@ import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
+
+
+// A use `S(a, b).f` of a field of a literal. dmd takes the field for its value
+// in the text when that is a constant.
+package struct FieldOfLiteral {
+    // The literal.
+    package NodeIndex literal;
+    package IdentifierNumber name;
+    // Whether the rules have read the literal, and `value` is known.
+    package bool isRead;
+    // The value of the field in the text, or null when the text has none or the
+    // value is no constant.
+    package Nullable!Value value;
+}
 
 
 // The fields of `this` that a constructor gave a first value up to a place. It
@@ -187,9 +200,17 @@ package struct Reading(Lookup, Writer) {
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
+    // The last such use.
+    package FieldOfLiteral fieldOfLiteral;
+    // The last `a.b` that is the operand of `&`.
+    package NodeIndex addressedMember;
+    // The last assignment whose value nothing uses.
+    package NodeIndex unusedAssignment;
     // The last `?:` whose constant arms lose something when code stores them.
     package NodeIndex roundedChoice;
-    package ChosenEnum chosenEnum;
+    // The last operator or cast on floating point values, which can have a
+    // value that native code does not round, or else the statement.
+    package NodeIndex unrounded;
     // How many statements around the position have a part that the program can
     // skip.
     package uint numBranches;
@@ -212,6 +233,13 @@ package struct Reading(Lookup, Writer) {
     private size_t _numChecks;
     // How many addresses of thread-local variables the code takes.
     private size_t _numThreadAddresses;
+    // How many assignments the code got, and how many before the statement that
+    // is being read.
+    private size_t _numAssignments;
+    private size_t _numAssignmentsBefore;
+    // How many operations the code has that take each number from the x87 stack
+    // in native code: see `addStackStore`.
+    private size_t _numStackStores;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
@@ -324,8 +352,15 @@ package struct Reading(Lookup, Writer) {
     // permits a case of a `switch` after it.
     package void addVariable(in bool canCaseSkip) @safe @nogc nothrow pure {
         visible.last = ++_numVariables;
+        visible.isLastOutside = false;
         if (!canCaseSkip)
             visible.lastForCase = _numVariables;
+    }
+
+    // The function gets a variable or a constant that is not in its frame.
+    package void addOutsideVariable() @safe @nogc nothrow pure {
+        visible.last = ++_numVariables;
+        visible.isLastOutside = true;
     }
 
     // Takes back what the function has of loops and labels.
@@ -442,6 +477,7 @@ package struct Reading(Lookup, Writer) {
         private uint _numLives;
         private size_t _numChecks;
         private size_t _numThreadAddresses;
+        private size_t _numStackStores;
     }
 
     package Mark mark() {
@@ -453,7 +489,13 @@ package struct Reading(Lookup, Writer) {
             numLives,
             _numChecks,
             _numThreadAddresses,
+            _numStackStores,
         );
+    }
+
+    // Whether nothing uses the value of the assignment at `node`.
+    package bool isUnused(in NodeIndex node) const @safe @nogc nothrow pure {
+        return unusedAssignment == node;
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
@@ -465,6 +507,14 @@ package struct Reading(Lookup, Writer) {
         dropLives(mark._numLives);
         _numChecks = mark._numChecks;
         _numThreadAddresses = mark._numThreadAddresses;
+        _numStackStores = mark._numStackStores;
+    }
+
+    // Whether the code since `mark` has an operation of `addStackStore`.
+    package bool hasStackStoreSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return _numStackStores != mark._numStackStores;
     }
 
     // The code since `mark`.
@@ -539,6 +589,29 @@ package struct Reading(Lookup, Writer) {
     // The code gets the address of a thread-local variable.
     package void addThreadAddress() @safe @nogc nothrow pure {
         ++_numThreadAddresses;
+    }
+
+    // The code gets a call or a branch in an expression. dmd stores what is on
+    // the x87 stack before it, with the size of the type.
+    package void addStackStore() @safe @nogc nothrow pure {
+        ++_numStackStores;
+    }
+
+    // The code gets an assignment.
+    package void addAssignment() @safe @nogc nothrow pure {
+        addEffect;
+        ++_numAssignments;
+    }
+
+    // The statement at `node` starts.
+    package void startStatement(in NodeIndex node) @safe @nogc nothrow pure {
+        _numAssignmentsBefore = _numAssignments;
+        unrounded = node;
+    }
+
+    // Whether the statement has an assignment up to now.
+    package bool hasAssignment() const @safe @nogc nothrow pure {
+        return _numAssignments != _numAssignmentsBefore;
     }
 
     // The code gets an operation with a side effect.

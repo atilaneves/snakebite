@@ -5,9 +5,10 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.reading: FieldsSet, Wanted;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: joined, Owner, Value;
+import snakebite.frontends.rules.value: joined, Origin, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: NamedArgumentParts, Node;
 
@@ -24,7 +25,7 @@ package Value structLiteral(Reading)(
     in Wanted wanted,
 ) {
     import snakebite.frontends.rules.aggregates:
-        canBeAbsent, demandFields, hasDefault;
+        canBeAbsent, demandFields, hasDefault, memberOf;
     import snakebite.frontends.rules.contexts:
         giveContext, giveContexts, hasContext;
     import snakebite.frontends.rules.expressions: checkRunnable;
@@ -42,6 +43,12 @@ package Value structLiteral(Reading)(
     const numArguments = arguments.save.walkLength;
     if (numArguments > aggregate.numFields)
         return reading.invalid;
+    // `auto`: it gets the value of the field.
+    auto use = reading.fieldOfLiteral;
+    const isUsed = use.literal == node;
+    const usedField = isUsed
+        ? memberOf(*elaboration, type, use.name, reading.source, node)
+        : Meaning.unset;
     checkRunnable(reading, Value.ofInitial(type), node);
     if (numArguments == 0 && !hasDefault(*elaboration, type))
         return reading.invalid;
@@ -67,7 +74,7 @@ package Value structLiteral(Reading)(
     }
     // `auto`: it gets the owner of what the fields refer to.
     auto result = Value.ofNew(place, type);
-    result.isLiteral = true;
+    result.origin = Origin.structLiteral;
     if (isNamed) {
         storeNamed(reading, type, arguments, result);
         return reading.isInvalid ? Value.init : result;
@@ -78,10 +85,17 @@ package Value structLiteral(Reading)(
     // Not `auto`, which is `const` here: it goes from each field to the next.
     uint index = aggregate.first.value;
     foreach (argument; arguments) {
-        const points = storeField(reading, type, index++, argument, place);
+        const field = FieldIndex(index++);
+        const value = storeField(reading, type, field, argument, place);
         if (reading.isInvalid)
             return Value.init;
-        result.points = result.points.joined(points);
+        result.points = result.points.joined(value.points);
+        if (value.isConstant && usedField == Meaning(field))
+            use.value = value;
+    }
+    if (isUsed) {
+        use.isRead = true;
+        reading.fieldOfLiteral = use;
     }
     return result;
 }
@@ -97,7 +111,6 @@ private void storeNamed(Reading)(
     ref Value result,
 ) {
     import snakebite.frontends.rules.aggregates: canBeAbsent, memberOf;
-    import snakebite.frontends.rules.meanings: FieldIndex;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -139,11 +152,11 @@ private void storeNamed(Reading)(
             reading.invalid;
             return;
         }
-        const field = cast(uint) (aggregate.first.value + i);
-        const points = storeField(reading, type, field, value, result.place);
+        const field = FieldIndex(cast(uint) (aggregate.first.value + i));
+        const stored = storeField(reading, type, field, value, result.place);
         if (reading.isInvalid)
             return;
-        result.points = result.points.joined(points);
+        result.points = result.points.joined(stored.points);
     }
 }
 
@@ -166,26 +179,25 @@ private bool isFilled(Reading)(
 
 
 // Writes the value at `argument` to the field `index` of the value of `type`
-// at `place`. The result is the owner of what it refers to.
-private Owner storeField(Reading)(
+// at `place`. The result is the value.
+private Value storeField(Reading)(
     ref Reading reading,
     in Type type,
-    in uint index,
+    in FieldIndex index,
     in NodeIndex argument,
     in size_t place,
 ) {
     import snakebite.frontends.rules.lifetimes: constructPart;
-    import snakebite.frontends.rules.meanings: FieldIndex;
     import snakebite.frontends.rules.expressions: converted;
 
-    const field = reading.elaboration.field(FieldIndex(index));
+    const field = reading.elaboration.field(index);
     const target = CodeWriter.placeAfter(place, cast(size_t) field.offset);
     const fieldType =
         reading.elaboration.qualified(field.type, type.qualifiers);
     reading.wanted = Wanted(Wanted.Taker.part, target);
     const value = converted(reading, argument, fieldType);
     if (reading.isInvalid)
-        return Owner.other;
+        return Value.init;
     constructPart(reading, value, target, argument);
-    return value.points;
+    return value;
 }

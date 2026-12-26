@@ -219,6 +219,37 @@ private Meaning memberIn(Lookup)(
 }
 
 
+// Whether the expression at `node` is the name of the static member `member` of
+// the subject of a `with`, which is a value.
+package bool isOfSubject(Reading)(
+    ref Reading reading,
+    in Meaning member,
+    in NodeIndex node,
+) {
+    static import snakebite.frontends.rules.aggregates;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    if (!reading.elaboration.isInWith)
+        return false;
+    const kind = reading.node(node).kind;
+    if (kind != Node.Kind.slot && kind != Node.Kind.name)
+        return false;
+    const name = reading.source.identifierOf(reading.node(node).name);
+    return !subjectFor(
+        reading,
+        node,
+        (in Type type) => reading.elaboration.kindOf(type).isAggregate
+            && snakebite.frontends.rules.aggregates.memberOf(
+                *reading.elaboration,
+                type,
+                name,
+                reading.source,
+                node,
+            ) == member,
+    ).isNull;
+}
+
+
 // The subject of the innermost `with` that gives the name at `node` its
 // meaning, or null. The name is one of a member of a struct, and `isOwner` says
 // whether a type is that struct.

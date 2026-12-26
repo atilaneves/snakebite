@@ -207,7 +207,7 @@ private Value resultOfAll(Reading)(
     const operator = reading.node(node).operator;
     const value = operands.areIntegers
         ? resultOf(reading, operator, operands)
-        : floatingResult(reading, operator, operands);
+        : floatingResult(reading, node, operands);
     return value.withQualifiersOf(operator, operands);
 }
 
@@ -245,7 +245,9 @@ private Value withQualifiersOf(
     const right = operands.right.type;
     if (operator.isComparison || value.basic != operands.left.basic)
         return value;
-    if (operator.isShift || right == left)
+    // D converts no operand of `&`, `|` or `^` on two values of `bool`.
+    const areBool = operator.isBitwise && value.basic == BasicType.bool_;
+    if (operator.isShift || right == left || areBool)
         value.type = left;
     else if (left.unqualified == right.unqualified && !left.isBasic)
         value.type = left.withMerged(right.qualifiers);
@@ -257,7 +259,7 @@ private Value withQualifiersOf(
 
 
 // Writes the code of `operator` on `operands`, which are not converted yet.
-private Value resultOf(Reading)(
+package Value resultOf(Reading)(
     ref Reading reading,
     in Operator operator,
     in Operands operands,
@@ -272,11 +274,7 @@ private Value resultOf(Reading)(
                 unified(reading, operands, BoolOperands.promoted),
             );
         case Family.bitwise:
-            return .bitwise(
-                reading,
-                operator,
-                unified(reading, operands, BoolOperands.kept),
-            );
+            return .bitwise(reading, operator, operands);
         case Family.shift:
             return .shift(reading, operator, operands);
         case Family.comparison:
@@ -297,9 +295,11 @@ private Value resultOf(Reading)(
 // As `resultOf`, for numbers of which one is a floating point one.
 private Value floatingResult(Reading)(
     ref Reading reading,
-    in Operator operator,
+    in NodeIndex node,
     in Operands operands,
 ) {
+    const operator = reading.node(node).operator;
+    reading.unrounded = node;
     if (!operator.isArithmeticOperator && !operator.isComparison)
         return reading.invalid;
     const numbers = unifiedNumbers(reading, operands);
@@ -408,20 +408,39 @@ private Value arithmetic(Reading)(
 }
 
 
+// As above, for `&`, `|` and `^` on `written`, which are not converted yet.
 private Value bitwise(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    in Operands written,
 ) {
+    import snakebite.frontends.rules.conversions:
+        enumTargetOfBoth, enumTargetOfOperand, isKeptBeside;
+    import snakebite.frontends.rules.value: EnumTarget;
+
+    const operands = unified(reading, written, BoolOperands.kept);
     // `auto`: it gets the conversions.
     auto result = arithmetic(reading, operator, operands);
     // D converts the result to each type that it converts both operands to.
-    if (!result.isConstant) {
-        // dmd folds both operands before it looks at them.
-        const targets = conversionsOf(operands.left).folded
-            & conversionsOf(operands.right).folded;
-        result.conversions = Conversions(targets, targets, targets);
+    if (result.isConstant || reading.isInvalid)
+        return result;
+    // D converts no operand when both are of the type `bool`.
+    const areBool = result.basic == BasicType.bool_;
+    EnumTarget enumOf(in Value own, in Value other) {
+        const isKept = areBool || isKeptBeside(own.type, other.type);
+        // dmd folds both operands before it looks at them, and a constant that
+        // it has converted is then of no enum.
+        return own.isConstant && !isKept
+            ? EnumTarget.init
+            : enumTargetOfOperand(own, result.basic, isKept);
     }
+    const targets = conversionsOf(operands.left).folded
+        & conversionsOf(operands.right).folded;
+    const enum_ = enumTargetOfBoth(
+        enumOf(written.left, written.right),
+        enumOf(written.right, written.left),
+    );
+    result.conversions = Conversions(targets, targets, targets, enum_);
     return result;
 }
 
@@ -709,7 +728,6 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 
 
 package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.conditions: takeChosenEnum;
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
@@ -719,8 +737,6 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     if (operand.isFloating)
         return floatingUnary(reading, operator, operand);
     const type = operand.basic.promoted;
-    if (operator == Operator.plus)
-        takeChosenEnum(reading, node, reading.firstChild(node));
     // D puts the operand in the place of `+a`, after it converts it.
     if (operator == Operator.plus && operand.basic == type
             && !operand.isConstant)
@@ -733,6 +749,9 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
         // `auto`: it gets the type.
         auto constant = folded(operator, value);
         constant.type = resultType;
+        // `+a` is `a` after its conversion.
+        if (operator == Operator.plus)
+            constant.conversions.enum_ = value.conversions.enum_;
         return constant;
     }
     if (operator == Operator.plus) {

@@ -9,7 +9,7 @@ import snakebite.frontends.rules.assignments:
     assignment, compoundAssignment, Kept, step;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
-    conditionalValue, logical, negation, takeChosenEnum;
+    conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
@@ -18,7 +18,8 @@ import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Addressable, doubted, Value;
+import snakebite.frontends.rules.value:
+    Addressable, doubted, EnumTarget, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, CastParts, isFloating, isIntegerOrVoid, isNumberOrVoid, Node,
@@ -284,7 +285,7 @@ private Value otherConverted(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.strings: convertedText;
-    import snakebite.frontends.rules.value: Targets;
+    import snakebite.frontends.rules.value: Conversions, Targets;
     import snakebite.frontends.rules.typeconversions:
         conversionOf, Match, withNoQualifiers;
 
@@ -295,6 +296,15 @@ private Value otherConverted(Reading)(
     }
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    if (value.isInteger && value.type.isBasic
+            && convertsToEnum(reading, value, type, node)) {
+        // `auto`: it gets the type.
+        auto member = castTo(reading, value, type.basicOfValues);
+        member.type = type;
+        member.conversions = Conversions.init;
+        member.dropAddress;
+        return member;
+    }
     const from = elaboration.kindOf(value.type);
     const to = elaboration.kindOf(type);
     const match = conversionOf(*elaboration, value.type, type);
@@ -329,7 +339,7 @@ private Value otherConverted(Reading)(
         // operands of an expression, and a slice with a known length can become
         // a static array. D converts each arm of a `?:` that has string
         // literals.
-        const isUnknown = (to == TypeTable.Kind.enum_
+        const isUnknown = (to == TypeTable.Kind.enum_ && !value.isInteger
                 && canHaveEnum(reading.node(node)))
             || to == TypeTable.Kind.staticArray
             || (from == TypeTable.Kind.dynamicArray
@@ -345,11 +355,8 @@ private Value otherConverted(Reading)(
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
         reading.notImplemented(node, "a conversion to this type");
     if (value.isNumber && type.basicOfValues.isFloating) {
-        // The type of a cast is enough.
-        const isWritten =
-            !value.isChoice && value.conversions != Value.init.conversions;
         const isRefused = value.isInteger && (value.isConstant
-            ? !isWritten && !isLossless(value, type.basicOfValues)
+            ? !value.isOfCast && !isLossless(value, type.basicOfValues)
             : value.rounded.isInexactIn(type.basicOfValues));
         if (isRefused && value.rounded.isCast)
             reading.notImplemented(node, "the arms of a `?:` after a cast");
@@ -373,6 +380,36 @@ private Value otherConverted(Reading)(
             && elaboration.nextOf(type).isAny(BasicType.void_)))
         reading.notImplemented(node, "this conversion of a value");
     return value.reinterpreted(type);
+}
+
+
+// Whether D converts `value`, the integer of the expression at `node`, to the
+// enum `type` because of what the expression is made of.
+private bool convertsToEnum(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    const target = value.conversions.enum_;
+    if (target.isNone || reading.elaboration.kindOf(type)
+            != TypeTable.Kind.enum_)
+        return false;
+    if (conversionOf(*reading.elaboration, target.type, type) == Match.none)
+        return false;
+    final switch (target.match) with (EnumTarget.Match) {
+        case none, undecided:
+            reading.notImplemented(node, "this conversion of a value");
+        case converts, exact:
+            // dmd folds a constant in some places before it converts it.
+            if (value.isConstant)
+                reading.notImplemented(node, "this conversion of a value");
+            return true;
+        case folded:
+            return true;
+    }
 }
 
 
@@ -422,9 +459,7 @@ package Value castTo(Reading)(
     if (!value.isUsable)
         return value;
     if (value.basic == type)
-        return value.type.isBasic
-            ? value
-            : value.reinterpreted(value.type.plain);
+        return value.type.isBasic ? value : withoutType(value);
     if (value.basic.isFloating || type.isFloating)
         return floatingCast(reading, value, type);
     if (value.isConstant) {
@@ -462,6 +497,19 @@ package Value castTo(Reading)(
     const source = reading.settled(value).place;
     reading.convert(kind, unplaced, source, to.size, from.size);
     return ofCast(reading.lastResult(type, range));
+}
+
+
+// `value`, which is of an enum, as one of the type that the values of the enum
+// have.
+private Value withoutType(in Value value) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.conversions: enumTargetAfterCast;
+
+    // `auto`: it gets the enum.
+    auto result = value.reinterpreted(value.type.plain);
+    if (!value.basic.isFloating)
+        result.conversions.enum_ = enumTargetAfterCast(value, value.basic);
+    return result;
 }
 
 
@@ -507,8 +555,6 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (!qualifiers.isNull)
         type = reading.elaboration
             .qualified(value.type.unqualified, qualifiers.get).nullable;
-    if (value.type == type.get)
-        takeChosenEnum(reading, node, parts.operand);
     // It is the same variable, if it is one: see `castExpIsLvalue` of dmd.
     if (value.type.unqualified == type.get.unqualified) {
         const converts = conversionOf(
@@ -536,6 +582,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     const basic = type.get.basicOfValues;
     if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, "a cast that is not one of numbers");
+    if (value.isFloating || basic.isFloating)
+        reading.unrounded = node;
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);
     result.type = type.get;

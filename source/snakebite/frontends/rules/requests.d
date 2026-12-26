@@ -127,9 +127,19 @@ package Meaning calledMeaning(Lookup)(
                 argument.node,
                 "the choice of a function for a cast of an integer",
             );
-        elaboration.hold(isNumber
-            ? elaboration.ofValue(TypedValue(value.type, value.constant))
-            : Meaning.ofRuntime(value.type, value.hasAddress));
+        const enum_ = value.conversions.enum_;
+        const isOfEnum = !enum_.isNone
+            && (enum_.isFolded || value.type.isBasic);
+        if (isNumber)
+            elaboration.hold(
+                elaboration.ofValue(TypedValue(value.type, value.constant)),
+            );
+        else if (isOfEnum && value.isInteger)
+            elaboration.hold(
+                elaboration.ofRuntime(value.type, enum_),
+            );
+        else
+            elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
     }
     const Arguments arguments = {
         first: first,
