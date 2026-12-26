@@ -13,6 +13,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     AggregateParts, BasicType, FieldParts, Node, TypeKeyword;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 
 
 // A field of a struct or of a union.
@@ -53,8 +54,20 @@ package struct Aggregate {
         endless,
     }
 
+    // What the rules know of the values that the declaration gives the fields.
+    package enum Initials : ubyte {
+        unread,
+        inProgress,
+        valid,
+        invalid,
+    }
+
     package State state;
     package LayoutState layoutState;
+    package Initials initials;
+    // The most sizes that dmd can be reading for each other when it reads this
+    // aggregate: see `countSize`.
+    package uint numSizes;
     // Whether the rules for functions have a value of each field.
     package bool isOfFunctions;
     package bool canHoldAddress;
@@ -127,11 +140,37 @@ package Aggregate.State readFields(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.syntax.representation: BasicType;
-
     if (elaboration.aggregateOf(type).state != Aggregate.State.unread)
         return elaboration.aggregateOf(type).state;
+    return readWithSizes!readTypes(elaboration, type);
+}
+
+
+// Gives the result of `read`, which reads a part of the aggregate `type`, and
+// records the sizes that it asks for.
+private auto readWithSizes(alias read, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.algorithm.comparison: max;
+
+    const outer = elaboration.numSizes;
+    elaboration.numSizes = 0;
+    const result = read(elaboration, type);
+    // `auto`: it gets the number.
+    auto aggregate = &elaboration.aggregateOf(type);
+    aggregate.numSizes = max(aggregate.numSizes, elaboration.numSizes);
+    elaboration.numSizes = max(outer, elaboration.numSizes);
+    return result;
+}
+
+
+private Aggregate.State readTypes(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.syntax.representation: BasicType;
 
     // `auto`: a loop goes over the nodes.
     auto members = membersOf!AggregateParts(elaboration, type);
@@ -243,14 +282,56 @@ package bool isValidAggregate(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.layouts: measure;
+    import snakebite.frontends.rules.nesting: nestingAfterBlock;
 
     if (readFields(elaboration, type) == Aggregate.State.invalid
             || !hasValidFields(elaboration, type))
         return false;
-    foreach (index; demandFields(elaboration, type).indices)
+    // If nothing asked for the size, dmd reads the values of the fields after
+    // the declarations of the instance that has the aggregate.
+    const outer = elaboration.nesting
+        .setUntilEnd(nestingAfterBlock(elaboration.nesting));
+    return hasValidInitials(elaboration, type)
+        && measure(elaboration, type) != Aggregate.LayoutState.endless;
+}
+
+
+// Whether the values that the declaration of the aggregate `type`, whose
+// fields are known, gives them are valid. True while the rules are reading
+// them.
+package bool hasValidInitials(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    if (elaboration.aggregateOf(type).initials == Aggregate.Initials.unread) {
+        elaboration.aggregateOf(type).initials = Aggregate.Initials.inProgress;
+        const areValid = readWithSizes!readInitials(elaboration, type);
+        elaboration.aggregateOf(type).initials = areValid
+            ? Aggregate.Initials.valid
+            : Aggregate.Initials.invalid;
+    }
+    return elaboration.aggregateOf(type).initials
+        != Aggregate.Initials.invalid;
+}
+
+
+private bool readInitials(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.nesting: countSizesIn;
+
+    const outerIsReading = elaboration.isReadingInitials.setUntilEnd(true);
+    // What asks for the aggregate changes nothing in them.
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
+    const outerSequence =
+        elaboration.indexedSequence.setUntilEnd(Meaning.unset);
+    foreach (index; elaboration.aggregateOf(type).indices) {
+        countSizesIn(elaboration, elaboration.field(index).type);
         if (!initialOf(elaboration, type, index).isValid)
             return false;
-    return measure(elaboration, type) != Aggregate.LayoutState.endless;
+    }
+    return true;
 }
 
 

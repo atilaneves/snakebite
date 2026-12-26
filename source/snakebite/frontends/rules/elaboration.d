@@ -188,6 +188,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // How many functions that are no templates the rules are reading, each of
     // them for the one before it.
     package uint numFunctionsRead;
+    // The most sizes that dmd can be reading for each other in the aggregate
+    // whose declaration the rules are reading: see `countSize`.
+    package uint numSizes;
+    // Whether the rules are reading the values that the declaration of an
+    // aggregate gives its fields.
+    package bool isReadingInitials;
     // The address of the stack where the compile started.
     private size_t _stackStart;
 

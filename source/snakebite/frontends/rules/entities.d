@@ -419,6 +419,7 @@ private Entity offsetOf(Reading)(
     in NamedMember named,
 ) {
     import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.nesting: countSizesIn;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -442,6 +443,7 @@ private Entity offsetOf(Reading)(
         reading.notImplemented(node, "`.offsetof` of what is not a field");
     // The offset is that of a field in the layout.
     layoutOf(*elaboration, reading.source, node, holder);
+    countSizesIn(*elaboration, holder);
     return Entity(Value.ofConstant(
         elaboration.field(field).offset,
         BasicType.ulong_,

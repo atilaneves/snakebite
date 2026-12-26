@@ -1,6 +1,7 @@
 // How dmd counts the instances that it is reading, each of them for the one
 // before it. It refuses a program with more than `maxNested` of them. It has
-// three counts, and this module has the same three.
+// three counts, and this module has the same three. dmd has the same limit for
+// functions and for sizes that need each other.
 module snakebite.frontends.rules.nesting;
 
 
@@ -10,6 +11,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.typetable: isAggregate, Type;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: Template;
 import snakebite.frontends.syntax.restored: Restored, setUntilEnd;
@@ -213,6 +215,60 @@ package Restored!uint countedFunction(Lookup)(
 }
 
 
+// Something asks at `node` for the size, the alignment or the initial value of
+// `type`. dmd then reads the values that the fields of an aggregate start with,
+// and these can ask for the size of another one. It refuses more than
+// `maxNested` of these questions in each other (`noMember`), but it does not
+// ask again for a size that it knows. That depends on the order in which it
+// reads the program, so the compile stops when there can be so many.
+package void countSize(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import std.algorithm.comparison: max;
+
+    if (!elaboration.kindOf(type).isAggregate)
+        return countSizesIn(elaboration, type);
+    const outer = elaboration.numSizes;
+    countSizesIn(elaboration, type);
+    const num = elaboration.aggregateOf(type).numSizes + 1;
+    if (num > maxNested)
+        scope_.notImplemented(node, tooManySizes);
+    elaboration.numSizes = max(outer, num);
+}
+
+
+private enum tooManySizes = "so many sizes that need each other";
+
+
+// Something needs the layout of `type`. When it is an aggregate or a static
+// array of one, dmd then reads the values that its fields start with.
+package void countSizesIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates:
+        Aggregate, hasValidInitials, readFields;
+    import snakebite.frontends.rules.layouts: innermost;
+    import std.algorithm.comparison: max;
+
+    const inner = innermost(elaboration.types, type);
+    const isKnown = elaboration.kindOf(inner).isAggregate
+        && readFields(elaboration, inner) == Aggregate.State.known;
+    if (!isKnown)
+        return;
+    // Only the count matters here: the check of the declaration of `inner`
+    // refuses a value that is not valid.
+    hasValidInitials(elaboration, inner);
+    elaboration.numSizes = max(
+        elaboration.numSizes,
+        elaboration.aggregateOf(inner).numSizes,
+    );
+}
+
+
 // Whether `instance` is a function that is no template.
 private bool isPlain(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -263,6 +319,9 @@ private noreturn refuse(Lookup)(
 ) {
     import std.conv: text;
 
+    // dmd can read these values later, when it knows some of the instances.
+    if (elaboration.isReadingInitials)
+        scope_.notImplemented(node, tooManySizes);
     const name = elaboration.templateOf(instance).name;
     const identifier = elaboration.scopeOf(instance).identifierOf(name);
     scope_.refuse(
