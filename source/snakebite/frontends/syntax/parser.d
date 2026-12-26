@@ -655,20 +655,29 @@ package(snakebite.frontends) struct Parser {
 
     // Goes to the end of the statement at the position, which nothing reads.
     package void skipStatement() {
+        // The `do` loops that still need their `while`.
+        size_t numOpenLoops;
         while (token != Token.Kind.end) {
-            const isEnd = token == Token.Kind.semicolon;
+            // `auto`: a block is an end too.
+            auto isEnd = token == Token.Kind.semicolon;
             if (token == Token.Kind.parenOpen
                     || token == Token.Kind.bracketOpen) {
                 skipGroup;
                 continue;
             } else if (token == Token.Kind.braceOpen) {
                 skipBlock;
-                break;
+                isEnd = true;
             } else if (token == Token.Kind.braceClose)
                 return fail;
-            advance;
-            if (isEnd)
+            else {
+                numOpenLoops += token == Keyword.do_;
+                advance;
+            }
+            if (!isEnd)
+                continue;
+            if (numOpenLoops == 0 || token != Keyword.while_)
                 break;
+            --numOpenLoops;
         }
         // Then the end that was found is not the one of the statement.
         if (token == Keyword.else_ || token == Keyword.catch_

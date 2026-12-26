@@ -13,7 +13,7 @@ import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: isDeclaredByName, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    ParameterUse, TemplateParameterParts;
+    ParameterUse, Template, TemplateParameterParts;
 import std.typecons: nullable, Nullable;
 
 
@@ -207,6 +207,20 @@ private Match boundTo(Lookup)(
 }
 
 
+// Whether what the symbol `meaning` starts with is a function that is no
+// template.
+private bool isPlainFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    const symbol = elaboration.symbolOf(meaning);
+    const template_ =
+        elaboration.scopeOf(symbol.module_).template_(symbol.template_);
+    return template_.isFunction
+        && template_.form != Template.Form.functionTemplate;
+}
+
+
 private Nullable!Match valueMatch(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -216,6 +230,12 @@ private Nullable!Match valueMatch(Lookup)(
     import snakebite.frontends.rules.checking: convertedMeaning;
     import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
 
+    // D calls it, if it needs no argument.
+    const isCallable = argument.meaning.isFunction
+        || (argument.meaning.isSymbol
+            && isPlainFunction(elaboration, argument.meaning));
+    if (isCallable)
+        scope_.notImplemented(node, "a function as the argument for a value");
     if (!argument.meaning.isValue)
         return Match.none.nullable;
     const parts = scope_.parts!TemplateParameterParts(node);

@@ -430,6 +430,7 @@ private MixedText mixedAt(Lookup)(
     const around = scope_.instance.isNone
         ? TemplateIndex.init
         : elaboration.instance(scope_.instance).template_;
+    const start = scope_.end;
     // The parser can move the storage of the texts of the literals.
     const read = elaboration.readMixed(
         scope_,
@@ -439,6 +440,11 @@ private MixedText mixedAt(Lookup)(
             ? scope_.stringOf(scope_.node(scope_.firstChild(node)))
             : elaboration.textAt(text),
     );
+    // As for the text of the module, something in a branch that nothing takes
+    // can be an error.
+    foreach (added; start.nodesTo(scope_.end))
+        if (scope_.node(added).kind == Node.Kind.missing)
+            elaboration.stopAt(scope_, added);
     elaboration.addMixedText(place, read);
     return read;
 }
@@ -730,14 +736,39 @@ private struct Found(Lookup) {
 
     // What the name means when `instance` gives it `meaning` and another mixin
     // of the same scope has it too.
+    //
+    // Two names of one type or of one symbol are no conflict for D. Two
+    // constants are, also when they are equal.
     private Meaning ofBoth(in InstanceIndex instance, in Meaning meaning) {
+        const isSame = meaning == _meaning;
+        if (isSame && !meaning.isValue)
+            return meaning;
         const mixin_ = _elaboration.mixinOf(instance);
         if (_meaning.isSymbol && meaning.isSymbol)
             _elaboration.scopeOf(mixin_.module_).notImplemented(
                 mixin_.node,
                 "a function that two mixins declare",
             );
+        const areConstants = isConstant(instance) && isConstant(_instance);
+        if (isSame && !areConstants)
+            _elaboration.scopeOf(mixin_.module_).notImplemented(
+                mixin_.node,
+                "a value that two mixins give one name",
+            );
         return Meaning.invalid;
+    }
+
+    // Whether `instance` itself declares the name as a constant.
+    private bool isConstant(in InstanceIndex instance) {
+        import snakebite.frontends.rules.declarations: memberAt;
+
+        const scope_ = _elaboration.scopeOf(instance);
+        foreach (name; _elaboration.namesWith(scope_, _identifier)) {
+            const node = memberAt(*_elaboration, scope_, name.slot);
+            if (!node.isNone)
+                return scope_.node(node).kind == Node.Kind.enumConstant;
+        }
+        return false;
     }
 }
 
