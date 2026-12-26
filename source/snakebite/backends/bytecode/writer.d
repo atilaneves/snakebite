@@ -1318,6 +1318,7 @@ package(snakebite) struct CodeWriter {
         private size_t _numCallSites;
         private size_t _lastTarget;
         private size_t _returnSlot;
+        private size_t _numGuards;
     }
 
     package(snakebite) Mark mark() @safe @nogc nothrow pure {
@@ -1327,6 +1328,7 @@ package(snakebite) struct CodeWriter {
             code.callSites.data.length,
             _lastTarget,
             _returnSlot,
+            _guards.length,
         );
     }
 
@@ -1346,12 +1348,8 @@ package(snakebite) struct CodeWriter {
         _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);
         code.relocs = code.relocs[0 .. mark.position._numRelocs];
-        // `auto`: the loop makes it shorter.
-        auto guards = _guards.data;
-        while (guards.length != 0
-                && guards[$ - 1].instruction >= mark.position._numInstructions)
-            guards = guards[0 .. $ - 1];
-        _guards.truncate(guards.length);
+        // One from before the mark can be for the next instruction.
+        _guards.truncate(mark._numGuards);
     }
 
     // What a complete function holds in addition to its code.

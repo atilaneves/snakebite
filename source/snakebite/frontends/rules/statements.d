@@ -483,10 +483,11 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         reading.store(value, place);
     // dmd makes a new one each time that a run comes here. The storage is the
     // same, so an address that is still there shows it.
-    const kind = reading.elaboration.kindOf(type);
-    const isInLoop = !reading.loop.isNull
-        && (kind.isAggregate || kind == TypeTable.Kind.staticArray);
-    if (isInLoop)
+    bool isObject() {
+        const kind = reading.elaboration.kindOf(type);
+        return kind.isAggregate || kind == TypeTable.Kind.staticArray;
+    }
+    if (!reading.loop.isNull && isObject)
         reading.guardAddresses(
             place,
             reading.factsOf(type).size,

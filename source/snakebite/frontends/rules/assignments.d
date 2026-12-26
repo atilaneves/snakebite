@@ -197,8 +197,9 @@ package Value assignment(Reading)(
     );
     if (reading.isInvalid)
         return Value.init;
-    const isArray = reading.elaboration.kindOf(timed.target.type)
-        == TypeTable.Kind.staticArray;
+    const isArray = !timed.target.type.isBasic
+        && reading.elaboration.kindOf(timed.target.type)
+            == TypeTable.Kind.staticArray;
     if (isArray)
         stopIfReplaced(reading, parts.target);
     reading.store(value, timed.target.place);

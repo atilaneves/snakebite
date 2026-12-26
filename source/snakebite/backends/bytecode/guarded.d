@@ -344,8 +344,13 @@ package(snakebite) struct GuardedFunction {
                         if (hasAddressIn(guards[0], index))
                             check.guardEnd = number;
                         break;
-                    case stop, compound, skipped:
+                    case stop:
                         check.guardEnd = number;
+                        break;
+                    case compound, skipped:
+                        // A run stops before it does any of these.
+                        if (check.guardEnd == 0)
+                            check.guardEnd = number;
                         break;
                 }
                 guards = guards[1 .. $];

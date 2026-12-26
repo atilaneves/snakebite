@@ -111,7 +111,10 @@ package void stopIfSeen(Reading)(
     import snakebite.frontends.rules.meanings: Meaning;
 
     static if (Reading.hasCode) {
-        if (!canAssign(reading, changing))
+        // Nothing changes where a variable is.
+        const isFixed = part == ReadPart.place
+            && reading.node(read).kind == Node.Kind.slot;
+        if (isFixed || !canAssign(reading, changing))
             return;
         // Only the address of a variable lets the other expression change it
         // in a different way than by its name.
@@ -259,11 +262,12 @@ private bool eachRead(Reading, Visitor)(
                 basicType:
             return false;
         case slot, dot: {
-            const root = rootOf(reading, node);
-            if (!root.isNull) {
-                if (isValue)
+            if (isValue) {
+                const root = rootOf(reading, node);
+                if (!root.isNull) {
                     visit(root.get);
-                return false;
+                    return false;
+                }
             }
             if (reading.node(node).kind == slot)
                 return isValue;
