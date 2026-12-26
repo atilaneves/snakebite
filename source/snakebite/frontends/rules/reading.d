@@ -663,6 +663,13 @@ package struct Reading(Lookup, Writer) {
         ++_numHidden;
     }
 
+    // The code of the expression at `node` can show how two addresses compare.
+    // `isOfText` says whether the types permit that they are of texts.
+    package void addComparison(in NodeIndex node, in bool isOfText) {
+        static if (hasCode)
+            elaboration.addComparison(source, node, isOfText);
+    }
+
     // The code gets the address of a thread-local variable.
     package void addThreadAddress() @safe @nogc nothrow pure {
         ++_numThreadAddresses;

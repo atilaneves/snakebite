@@ -114,6 +114,11 @@ private struct Compilation {
     private Column!(Address, ModuleIndex) _fileNames;
     // The texts of the string literals that the functions use, or null.
     private Column!(Address, TextIndex) _texts;
+    // As `_texts`, for the ones that code has as pointers.
+    private Column!(Address, TextIndex) _pointedTexts;
+    private uint _numPointedTexts;
+    // Whether the code has one of them at more than one place.
+    private bool _isTextRepeated;
 
     // The start data of each root module.
     private ModuleStart[] _starts;
@@ -143,11 +148,25 @@ private struct Compilation {
 
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
-        if (checkModules(elaboration, modules.roots) == Validity.invalid)
+        const isInvalid =
+            checkModules(elaboration, modules.roots) == Validity.invalid
+            || elaboration.hasEndlessTemplate;
+        if (isInvalid)
             return Validity.invalid;
-        return elaboration.hasEndlessTemplate
-            ? Validity.invalid
-            : addStartData(elaboration);
+        if (canForgetText)
+            elaboration.stopAtComparison(
+                "a comparison of addresses in a program with so many strings",
+            );
+        return addStartData(elaboration);
+    }
+
+    // Whether equal texts that code has as pointers can have two addresses. dmd
+    // remembers the last 16 of them (`el_convstring` in `elem.d`), in the order
+    // in which it makes the code of the functions.
+    private bool canForgetText() const @safe @nogc nothrow pure {
+        enum numRemembered = 16;
+
+        return _isTextRepeated && _numPointedTexts > numRemembered;
     }
 
     // What the rules ask: see `Elaboration`.
@@ -365,6 +384,20 @@ private struct Compilation {
         in char[] text,
     ) {
         return keptText(_texts, index, text);
+    }
+
+    // As `textAddress`, for a text that code has as a pointer.
+    package(snakebite.frontends) Address pointedTextAddress(
+        in TextIndex index,
+        in char[] text,
+    ) {
+        const isKnown = index.value < _pointedTexts.length
+            && _pointedTexts[index] != Address.init;
+        if (isKnown)
+            _isTextRepeated = true;
+        else
+            ++_numPointedTexts;
+        return keptText(_pointedTexts, index, text);
     }
 
     // The address of the copy of `text` that `addresses` has, or gets, at
