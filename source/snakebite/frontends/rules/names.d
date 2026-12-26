@@ -151,9 +151,52 @@ package Meaning moduleMeaningAt(Lookup)(
 }
 
 
-// Searches the module, then what it imports, then the module `object`, and then
-// the package around the module.
+// As `moduleMeaning`, for the `a` of `.a` at `node`: the name of the module
+// itself, and of a package around it, is not visible there.
+package Meaning globalMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const name = scope_.node(node).name;
+    const meaning = moduleMeaning(elaboration, scope_, name, node);
+    if (!meaning.isModule)
+        return meaning;
+    const position = scope_.positionOf(node);
+    const inModule = foundInModule(elaboration, scope_, name, position);
+    return inModule == Meaning.unset ? Meaning.invalid : inModule;
+}
+
+
+// Searches the module and what it imports, and then the package around the
+// module.
 private Meaning found(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+    in uint position,
+) {
+    const inModule = foundInModule(elaboration, scope_, name, position);
+    if (inModule != Meaning.unset)
+        return inModule;
+    const outermost = elaboration.scopeOf(scope_.module_);
+    const identifier = scope_.identifierOf(name);
+    // The own name of a module is visible in it.
+    const ownPath = elaboration.pathOf(scope_.module_);
+    if (elaboration.isIn(ownPath, elaboration.pathOf(identifier)))
+        return moduleAs(elaboration, outermost, elaboration.pathOf(identifier));
+    if (elaboration.isReserved(identifier))
+        scope_.notImplementedAt(
+            position,
+            "a name that the compiler can declare",
+        );
+    return Meaning.invalid;
+}
+
+
+// Searches the module, then what it imports, and then the module `object`.
+// `Meaning.unset` when none of them has the name.
+private Meaning foundInModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NameIndex name,
@@ -169,20 +212,8 @@ private Meaning found(Lookup)(
     const identifier = scope_.identifierOf(name);
     if (isNamedByImport(elaboration, outermost, identifier, OnlyPublic.no))
         return moduleAs(elaboration, outermost, elaboration.pathOf(identifier));
-    const imported =
-        importedMeaning(elaboration, outermost, identifier, OnlyPublic.no);
-    if (imported.meaning != Meaning.unset)
-        return imported.meaning;
-    // The own name of a module is visible in it.
-    const ownPath = elaboration.pathOf(scope_.module_);
-    if (elaboration.isIn(ownPath, elaboration.pathOf(identifier)))
-        return moduleAs(elaboration, outermost, elaboration.pathOf(identifier));
-    if (elaboration.isReserved(identifier))
-        scope_.notImplementedAt(
-            position,
-            "a name that the compiler can declare",
-        );
-    return Meaning.invalid;
+    return importedMeaning(elaboration, outermost, identifier, OnlyPublic.no)
+        .meaning;
 }
 
 

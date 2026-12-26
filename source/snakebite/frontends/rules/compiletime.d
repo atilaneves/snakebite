@@ -50,7 +50,8 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
-    import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
+    import snakebite.frontends.rules.names:
+        globalMeaning, moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import snakebite.frontends.rules.withs: memberOfWith;
@@ -65,11 +66,8 @@ private Meaning anyMeaningOf(Lookup)(
             return slotMeaning(elaboration, scope_, node);
         case name:
             return moduleMeaning(elaboration, scope_, item.name, node);
-        case moduleScope: {
-            const nameNode = scope_.firstChild(node);
-            const name = scope_.node(nameNode).name;
-            return moduleMeaning(elaboration, scope_, name, nameNode);
-        }
+        case moduleScope:
+            return globalMeaning(elaboration, scope_, scope_.firstChild(node));
         case instance:
             return instanceMeaning(elaboration, scope_, node);
         case is_:
