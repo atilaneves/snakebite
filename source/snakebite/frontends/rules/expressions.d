@@ -9,7 +9,7 @@ import snakebite.frontends.rules.assignments:
     assignment, compoundAssignment, Kept, step;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
-    conditionalValue, logical, negation;
+    conditionalValue, logical, negation, takeChosenEnum;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
@@ -507,6 +507,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (!qualifiers.isNull)
         type = reading.elaboration
             .qualified(value.type.unqualified, qualifiers.get).nullable;
+    if (value.type == type.get)
+        takeChosenEnum(reading, node, parts.operand);
     // It is the same variable, if it is one: see `castExpIsLvalue` of dmd.
     if (value.type.unqualified == type.get.unqualified) {
         const converts = conversionOf(
