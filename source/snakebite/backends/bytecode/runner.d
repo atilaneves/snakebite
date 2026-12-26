@@ -180,6 +180,7 @@ public struct Runner {
 
     // The frame stack that `call` uses on this thread.
     package auto frames() {
+        // `auto`: the caller changes the stack of its state.
         auto active = _vms.enter;
         return active.state.frames;
     }

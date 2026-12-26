@@ -240,4 +240,4 @@ package(snakebite) struct CompoundRule {
 }
 
 
-private enum numBitsPerByte = 8;
+package(snakebite) enum numBitsPerByte = 8;

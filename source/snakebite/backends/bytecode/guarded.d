@@ -13,9 +13,11 @@ import snakebite.backends.bytecode.positions;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
-import snakebite.language.operators.integral: CompoundRule;
+import snakebite.language.operators.integral:
+    CompoundRule, numBitsPerByte;
 import snakebite.native.value: loadSigned, loadUnsigned, storeIntegral;
 import snakebite.stack.frames: FrameStack;
+import std.algorithm.comparison: max;
 import std.algorithm.iteration: filter;
 import std.algorithm.searching: find;
 import std.array: array;
@@ -49,8 +51,8 @@ package(snakebite) struct Guard {
         // The instruction is the first one of an `is`, which dmd answers by
         // the contents of slices while it compiles.
         identical,
-        // The instruction is the first one of a copy between the elements of two
-        // slices, which can have common memory while the program compiles.
+        // The instruction is the first one of a copy between the elements of
+        // two slices, which can have common memory while the program compiles.
         moved,
         // As above, but only when the slice at `target` is empty.
         skippedIfEmpty,
@@ -68,8 +70,8 @@ package(snakebite) struct Guard {
         reference,
     }
 
-    // The right operand of a compound assignment or of an `is`, or the source of
-    // a copy.
+    // The right operand of a compound assignment or of an `is`, or the source
+    // of a copy.
     package(snakebite) struct Operand {
         // Whether `bits` is the value itself and not its storage operand.
         package(snakebite) bool isConstant;
@@ -135,6 +137,24 @@ package(snakebite) struct GuardedHost {
     // The running activations of each run, the outermost run first.
     private Stack!(Activation*) _active;
     private Positions _positions;
+
+    // The positions, when the call of `frame` runs and each later one has ended.
+    private ref Positions positionsIn(const(ubyte)* frame) return {
+        _positions.endAfter(frame);
+        return _positions;
+    }
+
+    // Makes `run` the innermost run, and returns the one that was.
+    private Run* exchangeRun(Run* run) {
+        // `auto`: it becomes the innermost run again.
+        auto outer = _run;
+        _run = run;
+        return outer;
+    }
+
+    private ref Run run() return {
+        return *_run;
+    }
 }
 
 
@@ -190,7 +210,7 @@ package(snakebite) struct Run {
 
     ~this() {
         _host._active.truncate(_firstActive);
-        _host._positions.endAfter(_start);
+        _host.positionsIn(_start);
         _frames.releaseTo(_start);
     }
 
@@ -201,9 +221,8 @@ package(snakebite) struct Run {
         scope void[] result,
     ) {
         // `auto`: it becomes the innermost run again.
-        auto outer = _host._run;
-        _host._run = &this;
-        scope(exit) _host._run = outer;
+        auto outer = _host.exchangeRun(&this);
+        scope(exit) _host.exchangeRun(outer);
         _runner.call(function_.compiled, result.ptr, /*args*/ null);
         _frames.raiseTo(_fresh);
         return !_isRefused;
@@ -235,6 +254,34 @@ package(snakebite) struct Run {
 
     private Activation*[] active() return {
         return _host._active.items[_firstActive .. $];
+    }
+
+    private size_t numActive() {
+        return active.length;
+    }
+
+    private void enter(Activation* activation) {
+        _host._active.put(activation);
+    }
+
+    // Whether no storage that has to stay is at `address` or after it.
+    private bool isUnusedFrom(const(ubyte)* address) const {
+        return address >= _fresh;
+    }
+
+    // The first address from `address` on where no storage is that has to stay.
+    private const(ubyte)* unusedAfter(const(ubyte)* address) const {
+        const fresh = cast(const(ubyte)*) _fresh;
+        return max(fresh, address);
+    }
+
+    // The storage up to `end` has to stay.
+    private void keepTo(const(ubyte)* end) {
+        _fresh = cast(ubyte*) alignedUp(end, FrameStack.topAlignment);
+    }
+
+    private void refuse() {
+        _isRefused = true;
     }
 
     // Makes `current` the last one of the running activations. The ones after
@@ -633,8 +680,8 @@ package(snakebite) struct GuardedFunction {
         }
     }
 
-    // The number of the variable at `offset` in the frame. It gets one if it has
-    // none.
+    // The number of the variable at `offset` in the frame. It gets one if it
+    // has none.
     private uint numberAt(in size_t offset) {
         foreach (variable; _named)
             if (variable.offset == offset)
@@ -786,10 +833,7 @@ package(snakebite) struct GuardedFunction {
 
     pragma(inline, false)
     private const(ubyte)* addressOfVariable(in size_t handle, ubyte* frame) {
-        // `auto`: it gets the end of the calls that have ended.
-        auto positions = &_host._positions;
-        positions.endAfter(frame);
-        return positions.addressOf(handle);
+        return _host.positionsIn(frame).addressOf(handle);
     }
 
     // Where the storage operand `operand` is, or null when D refuses to use it.
@@ -819,7 +863,7 @@ package(snakebite) struct GuardedFunction {
                 address = handleOf(check.variable);
                 break;
             case reference:
-                address = _host._positions
+                address = _host.positionsIn(frame)
                     .referenceTo(check.variable, wordInSlot);
                 break;
             case pointee:
@@ -852,9 +896,7 @@ package(snakebite) struct GuardedFunction {
         const value = check.isResultInFrame
             ? storageOf(check, Field.source, pc, frame)
             : cast(const(ubyte)*) active.returnPlace;
-        // `auto`: it gets the end of the calls that have ended.
-        auto positions = &_host._positions;
-        positions.endAfter(frame);
+        const positions = &_host.positionsIn(frame);
         Outcome outcome;
         void visit(const(void)* pointer, in bool isElement) {
             const isLeaving =
@@ -868,15 +910,13 @@ package(snakebite) struct GuardedFunction {
                     ~ "element of a slice at compile time");
             outcome = Outcome.refused;
         }
-        _host.eachPointer(_key, *_host._run, value, &visit);
+        _host.eachPointer(_key, _host.run, value, &visit);
         return outcome;
     }
 
     // Gives the parameters of a new call of this function, of `frame`, their
-    // positions.
-    private void enterParameters(ubyte* frame) {
-        // `auto`: the parameters change it.
-        auto positions = &_host._positions;
+    // positions in `positions`.
+    private void enterParameters(ref Positions positions, ubyte* frame) {
         foreach (parameter; _parameters) {
             // `auto`: it can get another variable.
             auto argument = cast(size_t*) (frame + parameter.offset);
@@ -910,13 +950,12 @@ package(snakebite) struct GuardedFunction {
         ubyte* frame,
     ) {
         import core.stdc.string: memcpy;
-        import std.algorithm.comparison: max;
 
         // dmd refuses a call when this many are in each other.
         enum maxDepth = 1000;
 
         // `auto`: it gets the activation.
-        auto run = _host._run;
+        auto run = &_host.run();
         run.returnTo(active);
         const site = &_function.callSites[pc.source];
         const base = *cast(ubyte**) (frame + site.windowSlot);
@@ -929,20 +968,20 @@ package(snakebite) struct GuardedFunction {
                 return null;
             _callees[pc.source] = callee;
         }
-        if (run.active.length > maxDepth)
+        if (run.numActive > maxDepth)
             return null;
 
         const facts = &callee._function.windowFacts;
         const written = base + site.windowDisp;
         const stays = callee._hasAddresses || _givesAddresses;
         // The next arguments go to the window, so what stays cannot be there.
-        const canUseWindow = !stays && written >= run._fresh
+        const canUseWindow = !stays && run.isUnusedFrom(written)
             && callee._function.activationAlignment <= site.windowAlignment;
         const scratchSize = site.windowDisp - site.windowScratch;
         const place = canUseWindow
             ? written
             : alignedUp(
-                max(run._fresh, windowsEnd) + scratchSize,
+                run.unusedAfter(windowsEnd) + scratchSize,
                 facts.alignment,
             );
         // The VM changes it.
@@ -963,13 +1002,16 @@ package(snakebite) struct GuardedFunction {
             );
         }
         if (stays)
-            run._fresh =
-                cast(ubyte*) alignedUp(end, FrameStack.topAlignment);
-        _host._active.put(activation);
+            run.keepTo(end);
+        run.enter(activation);
         // The new frame can have the address of one that ended.
-        _host._positions.endAfter(frame);
+        // `auto`: the parameters change it.
+        auto positions = &_host.positionsIn(frame);
         if (callee._parameters.length != 0)
-            callee.enterParameters(cast(ubyte*) place + facts.frameOffset);
+            callee.enterParameters(
+                *positions,
+                cast(ubyte*) place + facts.frameOffset,
+            );
         return enterActivation(
             pc,
             active,
@@ -991,14 +1033,12 @@ package(snakebite) struct GuardedFunction {
         DispatchState* state,
         const(ubyte)* windowsEnd,
     ) {
-        import std.algorithm.comparison: max;
-
         // The compiler can start another run now, which gets its storage after
         // that of this one.
         state.current = active;
         const mark = state.frames.mark;
-        const fresh = cast(const(ubyte)*) _host._run._fresh;
-        state.frames.raiseTo(cast(ubyte*) max(fresh, windowsEnd));
+        state.frames
+            .raiseTo(cast(ubyte*) _host.run.unusedAfter(windowsEnd));
         // `auto`: it runs.
         auto callee = _host.functionFor(site.calleeNumber);
         state.frames.release(mark);
@@ -1054,17 +1094,16 @@ package(snakebite) struct GuardedFunction {
             case skipped:
                 return pc + guard.numInstructions;
             case declared:
-                _host._positions.endAfter(frame);
-                _host._positions.enter(numberAt(guard.target), frame);
+                _host.positionsIn(frame).enter(numberAt(guard.target), frame);
                 return pc;
             case initialised:
-                _host._positions.setValue(numberAt(guard.target));
+                _host.positionsIn(frame).setValue(numberAt(guard.target));
                 return pc;
             case reference: {
                 // The call ends, so nothing else reads the parameter.
                 // `auto`: it gets the variable.
                 auto word = cast(size_t*) (frame + guard.target);
-                *word = _host._positions
+                *word = _host.positionsIn(frame)
                     .referenceTo(numberAt(guard.target), *word);
                 return pc;
             }
@@ -1121,8 +1160,8 @@ package(snakebite) struct GuardedFunction {
     }
 
     // Does the copy at `pc`, which has the guard `guard`, when the slices have
-    // common memory. Returns the instruction after it, `pc` when they have none,
-    // or null when D refuses it.
+    // common memory. Returns the instruction after it, `pc` when they have
+    // none, or null when D refuses it.
     private const(Instruction)* moved(
         in Guard guard,
         const(Instruction)* pc,
@@ -1160,13 +1199,10 @@ package(snakebite) struct GuardedFunction {
         Activation* active,
         DispatchState* state,
     ) {
-        _host._run._isRefused = true;
+        _host.run.refuse;
         return endDispatch(active, state);
     }
 }
-
-
-private enum numBitsPerByte = 8;
 
 
 private const(ubyte)* alignedUp(

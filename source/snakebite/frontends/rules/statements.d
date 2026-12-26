@@ -7,10 +7,9 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
-import snakebite.frontends.rules.expressions:
-    converted, expression;
-import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.elaboration: Local, Scope;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.reading: Loop;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
@@ -956,7 +955,6 @@ private Value asReturned(Reading)(
 ) {
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
-    import snakebite.frontends.syntax.representation: isOfFunctions;
 
     const isKept = value.type.isNumber && returned.isNumber
         && conversionOf(*reading.elaboration, value.type, returned)

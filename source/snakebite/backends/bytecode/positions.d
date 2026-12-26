@@ -61,8 +61,8 @@ package struct Positions {
     private Saved[] _saved;
     private size_t _numSaved;
 
-    // Gives a new variable of `function_` a number. The parameters are fields of
-    // `Variable`.
+    // Gives a new variable of `function_` a number. The parameters are fields
+    // of `Variable`.
     package uint add(
         const(void)* function_,
         in bool isReference,

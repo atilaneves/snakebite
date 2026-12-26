@@ -47,7 +47,7 @@ package(snakebite) Validity compile(
 private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.ffi.plan: PlanCache;
-    import snakebite.backends.bytecode.guarded: 
+    import snakebite.backends.bytecode.guarded:
         Guard, GuardedFunction, GuardedHost, Run;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
