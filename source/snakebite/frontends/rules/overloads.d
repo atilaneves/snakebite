@@ -117,6 +117,8 @@ package InstanceIndex choose(Lookup)(
     bool isAmbiguous;
     // A template that can match, or none.
     TemplateIndex possible;
+    // A template that matches as `Match.refused`, or none.
+    TemplateIndex refused;
     // Whether the first function that is no template is a `@property`.
     Nullable!bool isProperty;
     const isCall = !arguments.numCalled.isNull;
@@ -171,6 +173,10 @@ package InstanceIndex choose(Lookup)(
                 module_.positionOf(module_.template_(template_).parameters),
                 "a call of a function that shares its name with this template",
             );
+        if (match.get == Match.refused) {
+            refused = template_;
+            continue;
+        }
         if (match.get == Match.possible) {
             if (possible.isNone || isPlain(module_, template_))
                 possible = template_;
@@ -251,6 +257,11 @@ package InstanceIndex choose(Lookup)(
         module_.notImplementedAt(
             module_.positionOf(module_.template_(possible).calledWith),
             "the choice of a function that depends on a conversion",
+        );
+    if (!refused.isNone && !best.isNone)
+        module_.notImplementedAt(
+            module_.positionOf(module_.template_(refused).calledWith),
+            "a choice of a function that dmd can refuse after it",
         );
     return isAmbiguous ? InstanceIndex.init : best;
 }
@@ -597,9 +608,7 @@ private Nullable!Match matchedCall(Lookup)(
                 type.get,
                 isRef,
             );
-            // dmd chooses a template when the argument converts to the type of
-            // a `ref` parameter, and only then finds that the address does not.
-            const isChosenByValue = isRef && !match.isNull
+            const isRefused = isRef && !match.isNull
                 && match.get == Match.none
                 && template_.form == Template.Form.functionTemplate
                 && matchOfCalled(
@@ -608,12 +617,13 @@ private Nullable!Match matchedCall(Lookup)(
                     type.get,
                     /*isRef*/ false,
                 ).get(Match.possible) != Match.none;
-            if (isChosenByValue || (match.isNull && isRef))
+            if (match.isNull && isRef)
                 scope_.notImplemented(
                     node,
                     "the choice of a function that depends on a conversion",
                 );
-            const known = match.get(Match.possible);
+            const known =
+                isRefused ? Match.refused : match.get(Match.possible);
             if (known == Match.none)
                 return match;
             result = min(result, known);
