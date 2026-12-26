@@ -180,7 +180,7 @@ package Meaning constantMeaning(Lookup)(
 
 // Whether the text of the module that was read has an `is()` or a
 // `__traits()`, which can hide an error.
-private bool hasTest(in Scope scope_) @safe {
+package bool hasTest(in Scope scope_) @safe {
     import std.algorithm.searching: any;
 
     return scope_.nodeIndices.any!((index) {
