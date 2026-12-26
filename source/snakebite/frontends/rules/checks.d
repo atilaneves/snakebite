@@ -184,6 +184,7 @@ private bool isValidNow(Lookup)(
     import snakebite.frontends.rules.declarations: hasValidParameters;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.names: checkMissingName, moduleMeaningAt;
+    import snakebite.frontends.rules.variables: isValidVariable;
     import std.conv: text;
 
     // Nothing reads the name of an import until a use of it.
@@ -210,19 +211,24 @@ private bool isValidNow(Lookup)(
             return hasValidMembers(elaboration, meaning.type);
         case aggregate:
             return isValidAggregate(elaboration, meaning.type);
+        case staticVariable:
+            return isValidVariable(elaboration, meaning.variable);
         case alias_, enumConstant, importedName:
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_,
-                dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, namedArgument, with_, missing,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, return_, comma, assign, conditional, andAnd, orOr, binary,
-                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, functionLiteral, foreachForm,
+                variableRecord, namedArgument, with_, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, foreachReverse, return_, comma, assign,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                functionType, parameterType, typeof_, vector, is_, traits,
+                enumMember, successor, field, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

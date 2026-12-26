@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.frontends.syntax.numbers: Number;
-import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+import snakebite.frontends.syntax.representation:
+    BasicType, FunctionTypeUse, Passing, Qualifiers;
 
 
 // The place of a type, without its qualifiers, in the `TypeTable`. The basic
@@ -21,19 +22,31 @@ package struct Type {
     private enum uint numQualifierBits = 4;
     private enum uint qualifierMask = (1 << numQualifierBits) - 1;
 
-    // The `TypeIndex`, and then the qualifiers.
+    // `Meaning` has room for a type of so many bits only.
+    private enum uint numIndexBits = 18;
+    private enum uint indexMask = (1 << numIndexBits) - 1;
+    private enum uint basicShift = numQualifierBits + numIndexBits;
+    static assert(BasicType.max <= uint.max >> basicShift);
+
+    // From the last bits on: the qualifiers, the `TypeIndex`, and the basic
+    // type of the values, which the rules for integers read with no table.
     private uint _bits;
 
     package this(in BasicType basic, in Qualifiers qualifiers = Qualifiers.none)
         @safe @nogc nothrow pure
     {
-        this(TypeIndex(basic), qualifiers);
+        this(TypeIndex(basic), basic, qualifiers);
     }
 
-    private this(in TypeIndex index, in Qualifiers qualifiers)
-        @safe @nogc nothrow pure
+    // `basicOfValues` is as the function of that name.
+    private this(
+        in TypeIndex index,
+        in BasicType basicOfValues,
+        in Qualifiers qualifiers,
+    ) @safe @nogc nothrow pure
     {
-        _bits = index.value << numQualifierBits | qualifiers;
+        _bits = basicOfValues << basicShift
+            | index.value << numQualifierBits | qualifiers;
     }
 
     // The type as a number, which `ofNumber` makes a type again.
@@ -47,8 +60,9 @@ package struct Type {
         return type;
     }
 
+    pragma(inline, true)
     private TypeIndex index() const @safe @nogc nothrow pure {
-        return TypeIndex(_bits >> numQualifierBits);
+        return TypeIndex(_bits >> numQualifierBits & indexMask);
     }
 
     package Qualifiers qualifiers() const @safe @nogc nothrow pure {
@@ -58,7 +72,15 @@ package struct Type {
     // The type without its own qualifiers. What it is made of keeps those
     // that it has.
     package Type unqualified() const @safe @nogc nothrow pure {
-        return Type(index, Qualifiers.none);
+        return withQualifiers(Qualifiers.none);
+    }
+
+    // The type with `qualifiers` in the place of its own. What it is made of
+    // keeps those that it has.
+    package Type withQualifiers(in Qualifiers qualifiers) const
+        @safe @nogc nothrow pure
+    {
+        return ofNumber(_bits & ~qualifierMask | qualifiers);
     }
 
     // Whether this is `type` with any qualifiers.
@@ -76,7 +98,18 @@ package struct Type {
     package BasicType basic() const @safe @nogc nothrow pure
     in (isBasic)
     {
-        return cast(BasicType) index.value;
+        return basicOfValues;
+    }
+
+    // The basic type of the values, also of those of an enum, or `null_` for a
+    // type that has none.
+    package BasicType basicOfValues() const @safe @nogc nothrow pure {
+        return cast(BasicType) (_bits >> basicShift);
+    }
+
+    // As `basicOfValues`, as a type with the same qualifiers.
+    package Type plain() const @safe @nogc nothrow pure {
+        return Type(basicOfValues, qualifiers);
     }
 }
 
@@ -87,6 +120,22 @@ package Qualifiers combined(in Qualifiers outer, in Qualifiers inner)
 {
     const all = cast(Qualifiers) (outer | inner);
     return all & Qualifiers.immutable_ ? Qualifiers.immutable_ : all;
+}
+
+
+// The enum `type` with the qualifiers that D gives the common type of it and of
+// the same enum with `qualifiers`.
+package Type withMerged(in Type type, in Qualifiers qualifiers)
+    @safe @nogc nothrow pure
+{
+    const all = type.qualifiers | qualifiers;
+    if (all == type.qualifiers && all == qualifiers)
+        return type;
+    enum fixed = Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
+    const merged = all & fixed
+        ? all & Qualifiers.shared_ | Qualifiers.const_
+        : all;
+    return type.withQualifiers(cast(Qualifiers) merged);
 }
 
 
@@ -125,21 +174,34 @@ package(snakebite.frontends) struct TypeTable {
         // is a type.
         functionLiteral,
 
+        function_,
+        // A parameter of a function type. The type of a function has the first
+        // one, and each one has the next one.
+        parameter,
+
         // It stands for the types that a parameter of a template can be.
         placeholder,
     }
 
     private static struct Entry {
         private Kind _kind;
-        // The type of the elements, of what a pointer points to, or of the
-        // values of an enum.
+        // The type of the elements, of what a pointer points to, of the values
+        // of an enum, of what a function returns, or of a parameter.
         private Type _next;
-        // Of an associative array.
+        // Of an associative array. For a function it is the first parameter,
+        // and for a parameter the next one, or `void`.
         private Type _key;
         // Of a type that a source declares.
         private DeclaredIndex _declaration;
-        // Of a static array. For a placeholder it is the number of it.
+        // Of a static array. For a placeholder it is the number of it, for a
+        // function a `FunctionTypeUse`, and for a parameter a `Passing`.
         private ulong _length;
+    }
+
+    // One parameter of a function type.
+    package static struct ParameterType {
+        package Type type;
+        package Passing passing;
     }
 
     @disable this(this);
@@ -161,6 +223,8 @@ package(snakebite.frontends) struct TypeTable {
             _entries.put(Entry(Kind.basic));
     }
 
+    // The rules ask it for each operand.
+    pragma(inline, true)
     package(snakebite.frontends) Kind kindOf(in Type type) const @nogc {
         return type.isBasic ? Kind.basic : _entries[type.index]._kind;
     }
@@ -177,9 +241,14 @@ package(snakebite.frontends) struct TypeTable {
 
     // `type`, or the type of its values when it is an enum. The values of an
     // enum can be of another enum, and this goes on to a type that is none.
+    pragma(inline, true)
     package Type valuesOf(in Type type) {
-        // Not `auto`, which is `const` here: the loop changes it.
-        Type values = type;
+        return kindOf(type) == Kind.enum_ ? valuesOfEnum(type) : type;
+    }
+
+    private Type valuesOfEnum(in Type type) {
+        // `auto`: the loop changes it.
+        auto values = nextOf(type);
         while (kindOf(values) == Kind.enum_)
             values = nextOf(values);
         return qualified(values, type.qualifiers);
@@ -212,10 +281,13 @@ package(snakebite.frontends) struct TypeTable {
         auto entry = _entries[type.index];
         final switch (entry._kind) with (Kind) {
             case basic, enum_, struct_, union_, functionLiteral, placeholder:
-                return Type(type.index, all);
+                return type.withQualifiers(all);
+            // A pointer to a function can be `const`, and its function not.
+            case function_, parameter:
+                return type;
             case pointer, dynamicArray, associativeArray:
                 entry._next = qualified(entry._next, all);
-                return Type(intern(entry), all);
+                return typeOf(entry, all);
             case staticArray:
                 return staticArrayOf(
                     qualified(nextOf(type), all),
@@ -226,12 +298,12 @@ package(snakebite.frontends) struct TypeTable {
 
     package Type pointerTo(in Type next) {
         const entry = Entry(_kind: Kind.pointer, _next: next);
-        return Type(intern(entry), Qualifiers.none);
+        return typeOf(entry, Qualifiers.none);
     }
 
     package Type arrayOf(in Type next) {
         const entry = Entry(_kind: Kind.dynamicArray, _next: next);
-        return Type(intern(entry), Qualifiers.none);
+        return typeOf(entry, Qualifiers.none);
     }
 
     // The qualifiers of the elements are those of the array.
@@ -241,7 +313,7 @@ package(snakebite.frontends) struct TypeTable {
             _next: next.unqualified,
             _length: length,
         );
-        return Type(intern(entry), next.qualifiers);
+        return typeOf(entry, next.qualifiers);
     }
 
     package Type associativeArrayOf(in Type value, in Type key) {
@@ -250,14 +322,15 @@ package(snakebite.frontends) struct TypeTable {
             _next: value,
             _key: storedKeyOf(key),
         );
-        return Type(intern(entry), Qualifiers.none);
+        return typeOf(entry, Qualifiers.none);
     }
 
     // The type of the keys that an associative array has when the source says
     // `key`: what is in a key does not change.
     private Type storedKeyOf(in Type key) {
         final switch (kindOf(key)) with (Kind) {
-            case basic, struct_, union_, functionLiteral, placeholder:
+            case basic, struct_, union_, functionLiteral, function_, parameter,
+                    placeholder:
                 return key;
             case enum_: {
                 // dmd looks through the enum, and puts `const` on what it
@@ -274,7 +347,7 @@ package(snakebite.frontends) struct TypeTable {
                 const kept = kindOf(key) == staticArray
                     ? constant.qualifiers & Qualifiers.shared_
                     : Qualifiers.none;
-                return Type(constant.index, cast(Qualifiers) kept);
+                return constant.withQualifiers(cast(Qualifiers) kept);
             }
         }
     }
@@ -293,17 +366,85 @@ package(snakebite.frontends) struct TypeTable {
             _next: base,
             _declaration: declaration,
         );
-        return Type(intern(entry), Qualifiers.none);
+        // `base` says nothing of a type that is no enum.
+        const basic = kind == Kind.enum_ ? base.basicOfValues : BasicType.null_;
+        return Type(intern(entry), basic, Qualifiers.none);
     }
 
     private static bool isDeclared(in Kind kind) @nogc {
         return kind >= Kind.enum_ && kind <= Kind.functionLiteral;
     }
 
+    package Type functionOf(
+        in Type result,
+        in ParameterType[] parameters,
+        in FunctionTypeUse use,
+    ) {
+        // `auto`: it gets the parameters, the last one first.
+        auto first = Type.init;
+        foreach_reverse (ref parameter; parameters) {
+            const entry = Entry(
+                _kind: Kind.parameter,
+                _next: parameter.type,
+                _key: first,
+                _length: parameter.passing,
+            );
+            first = typeOf(entry, Qualifiers.none);
+        }
+        const entry = Entry(
+            _kind: Kind.function_,
+            _next: result,
+            _key: first,
+            _length: use.packed,
+        );
+        return typeOf(entry, Qualifiers.none);
+    }
+
+    package FunctionTypeUse useOf(in Type function_) const @nogc
+    in (kindOf(function_) == Kind.function_)
+    {
+        return FunctionTypeUse
+            .unpacked(cast(uint) _entries[function_.index]._length);
+    }
+
+    // The parameters of a function type, as a range.
+    package auto parameterTypes(in Type function_) const return @nogc
+    in (kindOf(function_) == Kind.function_)
+    {
+        static struct Parameters {
+            private const(TypeTable)* _types;
+            private Type _parameter;
+
+            public bool empty() const @safe @nogc nothrow pure {
+                return _parameter == Type.init;
+            }
+
+            public ParameterType front() const @safe @nogc nothrow pure {
+                const entry = _types._entries[_parameter.index];
+                return ParameterType(
+                    entry._next,
+                    cast(Passing) entry._length,
+                );
+            }
+
+            public void popFront() @safe @nogc nothrow pure {
+                _parameter = _types._entries[_parameter.index]._key;
+            }
+        }
+
+        return Parameters(&this, _entries[function_.index]._key);
+    }
+
+    // Whether `type` is a pointer to a function.
+    package bool isFunctionPointer(in Type type) {
+        return kindOf(type) == Kind.pointer
+            && kindOf(nextOf(type)) == Kind.function_;
+    }
+
     // Two placeholders are the same type when their numbers are equal.
     package Type placeholder(in uint number) {
         const entry = Entry(_kind: Kind.placeholder, _length: number);
-        return Type(intern(entry), Qualifiers.none);
+        return typeOf(entry, Qualifiers.none);
     }
 
     // Whether `inout` is in the type, or in what it is made of with `[]` or
@@ -312,7 +453,8 @@ package(snakebite.frontends) struct TypeTable {
         if (type.qualifiers & Qualifiers.inout_)
             return true;
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, functionLiteral, placeholder:
+            case basic, enum_, struct_, union_, functionLiteral, function_,
+                    parameter, placeholder:
                 return false;
             case pointer, dynamicArray, staticArray, associativeArray:
                 return hasInout(nextOf(type));
@@ -330,8 +472,9 @@ package(snakebite.frontends) struct TypeTable {
             )
             : type.qualifiers;
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, functionLiteral, placeholder:
-                return Type(type.index, own);
+            case basic, enum_, struct_, union_, functionLiteral, function_,
+                    parameter, placeholder:
+                return type.withQualifiers(own);
             case pointer:
                 return qualified(
                     pointerTo(withoutInout(nextOf(type), actual)),
@@ -365,8 +508,9 @@ package(snakebite.frontends) struct TypeTable {
             return type;
         const own = cast(Qualifiers) (type.qualifiers & ~removed);
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, functionLiteral, placeholder:
-                return Type(type.index, own);
+            case basic, enum_, struct_, union_, functionLiteral, function_,
+                    parameter, placeholder:
+                return type.withQualifiers(own);
             case pointer:
                 const next = without(nextOf(type), removed);
                 return qualified(pointerTo(next), own);
@@ -381,8 +525,14 @@ package(snakebite.frontends) struct TypeTable {
         }
     }
 
+    // The type that is `entry`, which is no enum.
+    private Type typeOf(in Entry entry, in Qualifiers qualifiers) {
+        return Type(intern(entry), BasicType.null_, qualifiers);
+    }
+
     // The place of `entry`, which the table gets when it is new.
     private TypeIndex intern(in Entry entry) {
+        import snakebite.failure.report: internalFailure;
         import snakebite.frontends.rules.hashindex: hashOf;
 
         const hash = hashOf(entry);
@@ -393,6 +543,8 @@ package(snakebite.frontends) struct TypeTable {
         if (!known.isNone)
             return known;
         const index = _entries.put(entry);
+        if (index.value > Type.indexMask)
+            internalFailure("the program has too many types");
         _index.add(hash, index);
         return index;
     }

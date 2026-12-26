@@ -142,6 +142,8 @@ private void suffixes(
     in NodeIndex first,
     bool hasMembers,
 ) @safe {
+    import snakebite.frontends.syntax.functions: functionSuffix;
+
     while (true) {
         with (Token.Kind) switch (parser.token.kind) {
             case star:
@@ -163,10 +165,13 @@ private void suffixes(
                 instanceSuffix(parser, first);
                 break;
             default:
-                if (parser.token == Keyword.function_
-                        || parser.token == Keyword.delegate_)
-                    parser.missing("the type of a function");
-                return;
+                if (parser.token == Keyword.delegate_)
+                    parser.missing("the type of a delegate");
+                if (parser.token != Keyword.function_)
+                    return;
+                parser.functionSuffix(first);
+                hasMembers = false;
+                break;
         }
     }
 }
@@ -228,6 +233,8 @@ package void pointerSuffix(ref Parser parser, in NodeIndex first) @safe {
 // literal.
 package void aliased(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: startsLiteral;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+    import std.typecons: nullable;
 
     if (parser.token == Keyword.__traits_ || startsLiteral(parser))
         return parser.wholeAssignment;
@@ -235,6 +242,8 @@ package void aliased(ref Parser parser) @safe {
         parser.missing("an attribute of an `alias`");
     if (parser.peek == Token.Kind.arrow)
         parser.missing("a function literal with a parameter with no type");
+    const outerOfType =
+        parser.typeAttributes.setUntilEnd(parser.outerAttributes.nullable);
     parser.wholeType;
     if (parser.token == Token.Kind.parenOpen)
         parser.missing("the type of a function");

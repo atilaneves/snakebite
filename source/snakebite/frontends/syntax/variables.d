@@ -1,0 +1,98 @@
+module snakebite.frontends.syntax.variables;
+
+
+private:
+
+
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.parser: Parser;
+import snakebite.frontends.syntax.representation:
+    FunctionAttributes, Node, Qualifiers, VariableRecord;
+import snakebite.frontends.syntax.token: Token;
+import std.typecons: Nullable;
+
+
+// Reads the variables of one declaration that are not in the frame of a
+// function, as `int a, b = 2;`: those of a module, and with `static` those of a
+// struct or a function. The position is at the first name. The declaration
+// starts at the byte `start` with `attributes`, and has its type at the byte
+// `typeStart`, or none. The nodes from `first` on, which are of it, go.
+package void variables(
+    ref Parser parser,
+    in NodeIndex first,
+    in FunctionAttributes attributes,
+    in uint start,
+    in Nullable!uint typeStart = Nullable!uint.init,
+) @safe {
+    parser.takeBack(first);
+    const isShared = (attributes.qualifiers & Qualifiers.shared_) != 0;
+    if (attributes.isRef || (isShared && attributes.isGshared))
+        return parser.fail;
+    const isOther = attributes.isScope || attributes.isReturn
+        || attributes.isDisabled
+        || (attributes.isAuto && !typeStart.isNull);
+    if (isOther)
+        parser.missing("this attribute of a variable");
+    // The attributes around a function are not for what is in it.
+    const outer = parser.isInTemplate && parser.templatePosition.isFunction
+        ? FunctionAttributes.init
+        : parser.outerAttributes;
+    const all = attributes.within(outer);
+    do
+        variable(parser, all, start, typeStart);
+    while (!parser.isInvalid && parser.accept(Token.Kind.comma));
+    parser.expect(Token.Kind.semicolon);
+}
+
+
+// One name with its value. `attributes` are all those of the variables.
+private void variable(
+    ref Parser parser,
+    in FunctionAttributes attributes,
+    in uint start,
+    in Nullable!uint typeStart,
+) @safe {
+    import snakebite.frontends.syntax.templates: declaredSlot;
+
+    const variable =
+        parser.add(Node.ofKind(Node.Kind.staticVariable), start);
+    const isQualified = attributes.qualifiers != Qualifiers.none;
+    const outer = isQualified
+        ? parser.open(Node.ofQualified(attributes.qualifiers))
+        : NodeIndex.init;
+    if (typeStart.isNull)
+        parser.absent;
+    else
+        parser.typeAt(typeStart.get);
+    if (isQualified)
+        parser.close(outer);
+
+    const position = parser.token.start;
+    const name = parser.plainName;
+    if (parser.isInvalid)
+        return;
+    const VariableRecord record = {
+        isGshared: attributes.isGshared,
+        isExtern: attributes.isExtern,
+        linkage: attributes.linkage,
+        symbolName: attributes.symbolName,
+    };
+    const recordNode =
+        parser.add(Node.ofRecord(parser.addVariable(record)), position);
+    const hasValue = parser.token == Token.Kind.assign;
+    const isUninitialized =
+        parser.variableInitializer(/*needsValue*/ typeStart.isNull);
+    // dmd: "extern symbols cannot have initializers".
+    if (record.isExtern && hasValue)
+        parser.fail;
+    if (parser.isInvalid)
+        return;
+    if (isUninitialized)
+        parser.setUninitialized(recordNode);
+    parser.close(variable);
+    if (!parser.isInTemplate)
+        return;
+    const slot = declaredSlot(parser, parser.identifierOf(name));
+    if (!parser.isInvalid)
+        parser.setMemberSlot(variable, slot);
+}

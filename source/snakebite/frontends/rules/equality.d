@@ -15,7 +15,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Operator;
+    BasicType, isFloating, Operator;
 import snakebite.language.operators.equality: EqualityPlan;
 
 
@@ -198,14 +198,18 @@ private bool isMemory(Lookup)(
 
     const inner = innermost(elaboration.types, type);
     final switch (elaboration.kindOf(inner)) with (TypeTable.Kind) {
-        case basic, pointer:
+        case basic:
+            return !inner.basic.isFloating;
+        case pointer:
             return true;
         case struct_, union_:
             return demandFields(elaboration, inner).indices.all!(
                 index => isMemory(elaboration, elaboration.field(index).type)
             );
-        case dynamicArray, staticArray, associativeArray, enum_,
-                functionLiteral, placeholder:
+        case enum_:
+            return isMemory(elaboration, elaboration.nextOf(inner));
+        case dynamicArray, staticArray, associativeArray, functionLiteral,
+                function_, parameter, placeholder:
             return false;
     }
 }
@@ -228,11 +232,27 @@ package bool needsParts(Lookup)(
             innermost(elaboration.types, elaboration.field(index).type);
         const kind = elaboration.kindOf(field);
         const isIn = kind == TypeTable.Kind.dynamicArray
+            || field.basicOfValues.isFloating
             || (kind.isAggregate && needsParts(elaboration, field));
         if (isIn)
             return true;
     }
     return false;
+}
+
+
+// Compares two fields with no parts. The result is as for `valuesEqual`.
+private size_t numbersEqual(Reading)(
+    ref Reading reading,
+    in Operands fields,
+    in bool isTrivial,
+) {
+    import snakebite.frontends.rules.floating: floatingComparison;
+
+    // `0.0` is equal to `-0.0`, and a NaN is not equal to itself.
+    return fields.left.isFloating
+        ? reading.placeOf(floatingComparison(reading, Operator.equal, fields))
+        : valuesEqual(reading, fields, isTrivial);
 }
 
 
@@ -265,7 +285,7 @@ private size_t fieldsEqual(Reading)(
         const isTrivial = true;
         const place = hasParts
             ? partsEqual(reading, node, each, isTrivial)
-            : valuesEqual(reading, each, isTrivial);
+            : numbersEqual(reading, each, isTrivial);
         reading.copyValue(result, place, bool.sizeof);
         const isEqual = true;
         reading.addPending(end, reading.branch(!isEqual, result, bool.sizeof));

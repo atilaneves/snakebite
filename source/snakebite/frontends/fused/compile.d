@@ -11,6 +11,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.language.call.druntimehook: DruntimeHook;
 import snakebite.native.address: Address;
+import snakebite.native.staticstore: Placed;
 import snakebite.native.value: TypeFacts;
 
 
@@ -50,8 +51,9 @@ private struct Compilation {
     import snakebite.ffi.plan: PlanCache;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
-    import snakebite.frontends.rules.elaboration: Elaboration;
+    import snakebite.frontends.rules.elaboration: Elaboration, Scope;
     import snakebite.frontends.rules.functions: DeclaredFunction;
+    import snakebite.frontends.rules.variables: DeclaredVariable;
     import snakebite.frontends.syntax.column: Column;
     import snakebite.frontends.syntax.numbers: ModuleIndex, TextIndex;
     import snakebite.memory.arrays: Arrays;
@@ -148,6 +150,48 @@ private struct Compilation {
         return _plans.store.planOfSymbol(signature, symbol, declaredBy);
     }
 
+    package(snakebite.frontends) auto planOf(NativeSignature signature) {
+        return _plans.store.plan(signature);
+    }
+
+    package(snakebite.frontends) Address addressOfSymbol(
+        in char[] symbol,
+        in char[] declaredBy,
+    ) {
+        import snakebite.native.address: Target;
+
+        // `auto`: the store changes the name.
+        auto name = _plans.store.names
+            .named(symbol.idup, startOfSymbol, declaredBy.idup);
+        return Address(Target.Kind.hostSymbol, name);
+    }
+
+    // Of a name in its symbol: each one is of the start.
+    private enum startOfSymbol = 0;
+
+    package(snakebite.frontends) Address addressOfGuest(
+        in Function* code,
+        NativeSignature signature,
+    ) {
+        import snakebite.native.address: Target;
+
+        _plans.store.callbacks.register(code, signature);
+        return Address(Target.Kind.functionWord, code);
+    }
+
+    package(snakebite.frontends) auto signatureOf(
+        ref Elaboration!Compilation elaboration,
+        in Scope scope_,
+        in DeclaredFunction function_,
+    ) {
+        import snakebite.frontends.rules.nativecalls: shapeOf;
+
+        _shapes.truncate(0);
+        foreach (parameter; elaboration.parametersOf(function_))
+            _shapes.put(shapeOf(elaboration, scope_, parameter));
+        return _program.signatureOf(_shapes.items);
+    }
+
     // Gives `function_` the code of `writer`.
     package(snakebite.frontends) void complete(
         ref Elaboration!Compilation elaboration,
@@ -156,28 +200,17 @@ private struct Compilation {
     ) {
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.types: factsOfBasic = factsOf;
-        import snakebite.frontends.rules.typetable: TypeTable;
         import snakebite.frontends.syntax.representation: BasicType;
 
         HostCallLayout layout;
         layout.name = nameOf(elaboration, function_);
         layout.parameters = _hostArguments.take(function_.numParameters);
-        _shapes.truncate(0);
         const scope_ = elaboration.scopeOf(function_.instance);
-        foreach (i, parameter; elaboration.parametersOf(function_)) {
-            const kind = elaboration.kindOf(parameter.type);
-            const facts = factsOf(elaboration, scope_, parameter);
-            layout.parameters[i] =
-                HostCallLayout.Argument.of(parameter.offset, facts);
-            // Nothing calls one from native code but `main`, which has none
-            // of the other types.
-            const isInRegister = parameter.isRef
-                || kind == TypeTable.Kind.basic
-                || kind == TypeTable.Kind.pointer;
-            const class_ =
-                isInRegister ? Shape.Class.integer : Shape.Class.other;
-            _shapes.put(Shape.of(facts, class_));
-        }
+        foreach (i, parameter; elaboration.parametersOf(function_))
+            layout.parameters[i] = HostCallLayout.Argument.of(
+                parameter.offset,
+                factsOf(elaboration, scope_, parameter),
+            );
         const type = function_.returnType;
         const returnFacts = function_.returnsPlace
             ? TypeFacts.pointer
@@ -187,7 +220,7 @@ private struct Compilation {
         writer.completeInto(
             function_.code,
             returnFacts,
-            _program.signatureOf(_shapes.items),
+            signatureOf(elaboration, scope_, function_),
             layout,
             *_runner,
             _functionArrays,
@@ -223,6 +256,62 @@ private struct Compilation {
         auto placed = _module.reserveConstant(facts);
         write(cast(ubyte[]) placed.bytes);
         return Address(Target.Kind.constantPool, placed.ptr, placed.where);
+    }
+
+    // Storage of the program for a variable with the layout `facts`. Its bytes
+    // are zero.
+    package(snakebite.frontends) auto staticData(in TypeFacts facts) {
+        return _module.reserveData(facts);
+    }
+
+    // What an instruction finds the storage of `variable` with: its address,
+    // or that of a `TlsDescriptor` for a thread-local one. `own` is the storage
+    // that the program has for it, or none when only another object has it.
+    package(snakebite.frontends) Address addressOfStorage(
+        ref Elaboration!Compilation elaboration,
+        in DeclaredVariable variable,
+        in Placed own,
+    ) {
+        import snakebite.frontends.rules.layouts: factsOf;
+        import snakebite.frontends.rules.mangling: symbolOf;
+        import snakebite.native.address: Target;
+        import snakebite.stack.tls: TlsDescriptor;
+
+        const symbol =
+            variable.hasSymbol ? symbolOf(elaboration, variable).idup : null;
+        const declaredBy = variable.hasSymbol
+            ? modules.spellingOf(variable.name).idup
+            : null;
+        if (variable.isThreadLocal) {
+            const facts = factsOf(
+                elaboration,
+                elaboration.scopeOf(variable),
+                variable.type,
+            );
+            // `auto`: it gets the descriptor.
+            auto placed = _module.reserveData(
+                TypeFacts(TlsDescriptor.sizeof, TlsDescriptor.alignof),
+            );
+            // The reserved bytes are untyped; this is their one view as the
+            // descriptor.
+            *cast(TlsDescriptor*) placed.ptr = TlsDescriptor(
+                own.ptr,
+                facts.size,
+                facts.alignment,
+                symbol,
+                declaredBy,
+            );
+            return Address(Target.Kind.staticData, placed.ptr, placed.where);
+        }
+        if (!variable.hasSymbol)
+            return Address(Target.Kind.staticData, own.ptr, own.where);
+        // `auto`: a new name goes into them.
+        auto names = &_plans.store.names;
+        // `auto`: the store changes the name.
+        auto name = own.ptr is null
+            ? names.named(symbol, startOfSymbol, declaredBy)
+            : names.namedWithOwn(symbol, startOfSymbol, declaredBy, own.ptr);
+        return Address(Target.Kind.hostSymbol, name);
     }
 
     // The name of the source file of `module_` as the program sees it.

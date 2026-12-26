@@ -6,11 +6,12 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
+import snakebite.frontends.rules.typeconversions: isArithmetic;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, Children;
+import snakebite.frontends.syntax.representation:
+    BasicType, Children, isFloating;
 import std.typecons: nullable, Nullable;
 
 
@@ -222,7 +223,11 @@ private Nullable!Type typeOfArgument(Lookup)(
             return meaning.runtimeType.nullable;
         case field:
             return Nullable!Type(elaboration.field(meaning.field).type);
-        case none, symbol, sequence, function_:
+        case variable:
+            return Nullable!Type(
+                elaboration.variableAt(meaning.variable).type,
+            );
+        case none, symbol, sequence, function_, runtimeOfEnum:
             return Nullable!Type.init;
     }
 }
@@ -370,7 +375,8 @@ private bool startsAsZero(Lookup)(
                 scope_.notImplemented(node, "the initial value of this enum");
             return elaboration.valueOf(first).bits == 0;
         }
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }
 }

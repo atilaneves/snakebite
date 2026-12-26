@@ -10,13 +10,14 @@ import snakebite.frontends.syntax.numbers:
     BlockIndex, IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FunctionAttributes, Node, ParameterStorage, PassedAs, Qualifiers,
-    Safety, Template, Visibility;
+    Block, FunctionAttributes, FunctionTypeUse, Node, ParameterStorage,
+    PassedAs, Passing, passingOf, Qualifiers, Safety, Template, Visibility;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.token: Keyword, Token;
-import std.typecons: Nullable;
+import std.typecons: nullable, Nullable;
 
 
 // What the text says of a function before its parameters.
@@ -49,27 +50,40 @@ package enum AttributesOf {
 }
 
 
-// Reads a function of a module, with its attributes, up to the end of its
-// body, which is only passed over. `node` is the node that the declaration is
-// to get, and it is the next one.
+// Reads a function, with its attributes, up to the end of its body, which is
+// only passed over, or the variables of one declaration.
 //
 // The text can instead be attributes with a `:` or a `{}` after them, for each
 // declaration that follows or is in it. Then nothing is added, and the token is
 // the `:` or the `{`: `outerAttributes` gets the attributes.
-package AttributesOf functionDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.types: hasBareQualifier;
+//
+// Of these, a template or a function has only the variables here.
+package AttributesOf functionOrVariables(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: startsType;
+    import snakebite.frontends.syntax.variables: variables;
 
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionHead head;
-    const last =
-        readAttributes(parser, head.attributes, head.seen, Place.before);
+    const last = readAttributesBefore(parser, head.attributes, head.seen);
     const hasAttributes = last != Attribute.none;
+    const outerOfType = parser.typeAttributes.setUntilEnd(
+        head.attributes.within(parser.outerAttributes).nullable,
+    );
+    const isGroup = parser.token == Token.Kind.colon
+        || parser.token == Token.Kind.braceOpen;
+    const canStart = parser.token.isName || startsType(parser.token);
+    if (parser.isInTemplate && (isGroup || !canStart)) {
+        missingInTemplate(parser, node);
+        return AttributesOf.oneDeclaration;
+    }
     if (hasAttributes && startsGroup(parser, node, head.attributes))
         return AttributesOf.manyDeclarations;
     if (hasAttributes && parser.token.isName
-            && parser.peek == Token.Kind.assign)
-        parser.notImplementedAt(position, "a variable of a module");
+            && parser.peek == Token.Kind.assign) {
+        variables(parser, node, head.attributes, position);
+        return AttributesOf.oneDeclaration;
+    }
     head.typeStart = parser.token.start;
     const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
@@ -77,11 +91,6 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
             parser.fail;
             return AttributesOf.oneDeclaration;
         }
-        // It qualifies the function and not its type, and only a member can
-        // have one. dmd refuses a template with it only when something
-        // uses it.
-        if (hasBareQualifier(parser))
-            parser.missing("a qualifier of a function");
         // The parameters are after the type, and it can use them.
         const type = parser.nextNode;
         parser.wholeType;
@@ -93,6 +102,7 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
     }
 
     head.nameNode = parser.nextNode;
+    const name = parser.token;
     parser.plainName;
     if (parser.isInvalid)
         return AttributesOf.oneDeclaration;
@@ -100,16 +110,65 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
         case parenOpen:
             break;
         case semicolon, assign, comma:
-            parser.notImplementedAt(position, "a variable of a module");
+            parser.backTo(name);
+            const typeStart = Nullable!uint(head.typeStart);
+            variables(parser, node, head.attributes, position, typeStart);
+            return AttributesOf.oneDeclaration;
         case colon:
             parser.missing("a bit field");
         default:
             parser.fail;
             return AttributesOf.oneDeclaration;
     }
+    if (parser.isInTemplate) {
+        missingInTemplate(parser, node);
+        return AttributesOf.oneDeclaration;
+    }
+    // Only a member can have one. dmd refuses a template with it only when
+    // something uses it.
+    if (head.attributes.qualifiers != Qualifiers.none)
+        parser.missing("a qualifier of a function");
     functionAfterName(parser, head);
     parser.close(node);
     return AttributesOf.oneDeclaration;
+}
+
+
+// The declaration whose nodes start at `node` is one that a template or a
+// function cannot have in this frontend.
+private void missingInTemplate(ref Parser parser, in NodeIndex node) @safe {
+    import snakebite.frontends.syntax.declarations: missingInstead;
+
+    missingInstead(
+        parser,
+        node,
+        "this declaration in a template or a function",
+    );
+}
+
+
+// The attributes and the qualifiers at the position. Returns whether there is
+// one.
+private Attribute readAttributesBefore(
+    ref Parser parser,
+    ref FunctionAttributes attributes,
+    ref SeenKeywords seen,
+) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    // Not `auto`, which is `const` here: the loop changes it.
+    Attribute last;
+    while (true) {
+        // `auto`: a qualifier changes it.
+        auto next = Attribute.storageClass;
+        if (hasBareQualifier(parser))
+            readQualifier(parser, attributes, seen);
+        else
+            next = readAttribute(parser, attributes, seen, Place.before);
+        if (next == Attribute.none)
+            return last;
+        last = next;
+    }
 }
 
 
@@ -126,7 +185,6 @@ package bool startsGroup(
         return false;
     parser.takeBack(node);
     if (attributes.isRef || attributes.isAuto
-            || attributes.qualifiers != Qualifiers.none
             || !attributes.symbolName.isNone)
         parser.missing("this attribute for more than one declaration");
     parser.outerAttributes = attributes.within(parser.outerAttributes);
@@ -173,6 +231,12 @@ package TemplateIndex functionAfterName(
     // Not `auto`, which is `const` here: it gets what the text says. The names
     // of the function go into it at the end.
     Template record = parser.template_(template_);
+    // The types in the type of a function get no more of its attributes.
+    const FunctionAttributes ofParts = {
+        linkage: head.attributes.within(parser.outerAttributes).linkage,
+    };
+    const outerOfType = parser.typeAttributes
+        .setUntilEnd(Nullable!FunctionAttributes(ofParts));
     record.nameNode = head.nameNode;
     record.attributes = head.attributes;
     if (isTemplate)
@@ -209,6 +273,8 @@ package TemplateIndex functionAfterName(
     // Not `auto`, which is `const` here: it gets the keywords after the name.
     SeenKeywords seen = head.seen;
     readAttributes(parser, record.attributes, seen, place);
+    if (parser.outerAttributes.qualifiers != Qualifiers.none)
+        parser.missing("a qualifier for more than one function");
     record.attributes = record.attributes.within(parser.outerAttributes);
     if (isTemplate)
         constraint(parser, record);
@@ -328,11 +394,13 @@ private void readQualifier(
     if (!canBeTogether(attributes.qualifiers, qualifier))
         return parser.fail;
     const both = cast(Qualifiers) (attributes.qualifiers | qualifier);
+    seen.add(parser);
+    if (seen.has(Keyword.const_) && seen.has(Keyword.immutable_))
+        parser.fail;
     // Nothing can change an `immutable` value, so it is also `const`.
     attributes.qualifiers = (both & Qualifiers.immutable_)
         ? Qualifiers.immutable_
         : both;
-    seen.add(parser);
     parser.advance;
 }
 
@@ -402,6 +470,10 @@ package struct SeenKeywords {
             return parser.fail;
         *isSeen = true;
     }
+
+    private bool has(in Keyword keyword) const @safe @nogc nothrow pure {
+        return _isSeen[keyword];
+    }
 }
 
 
@@ -467,6 +539,9 @@ private Attribute readAttribute(
             break;
         case static_:
             attributes.isStatic = true;
+            break;
+        case __gshared_:
+            attributes.isGshared = true;
             break;
         case scope_:
             attributes.isScope = true;
@@ -660,7 +735,8 @@ private NameIndex symbolName(ref Parser parser) @safe {
 
 private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
     with (Keyword) switch (token.keyword) {
-        case ref_, auto_, private_, public_, protected_, export_, static_:
+        case ref_, auto_, private_, public_, protected_, export_, static_,
+                __gshared_:
             return true;
         default:
             return false;
@@ -733,8 +809,7 @@ package FunctionAttributes attributesOfGroup(ref Parser parser) @safe {
             && parser.peek == Keyword.if_;
         // They have no effect on a function.
         const isIgnored = parser.token == Keyword.final_
-            || parser.token == Keyword.abstract_
-            || parser.token == Keyword.__gshared_;
+            || parser.token == Keyword.abstract_;
         if (isIgnored)
             parser.advance;
         else if (isCondition
@@ -832,43 +907,11 @@ private bool isOfUntyped(in Keyword keyword) @safe @nogc nothrow pure {
 // One parameter. Returns whether there is a `...` after it.
 private bool parameter(ref Parser parser) @safe {
     import snakebite.frontends.syntax.representation: TemplateName;
-    import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
 
     PassedAs passedAs;
     const parameter = parser.open(Node.Kind.parameter);
     ParameterStorage storage;
-    SeenKeywords seen;
-    // Those that are before a storage class: `const scope int* a`.
-    Qualifiers qualifiers;
-    while (readStorage(parser, passedAs, storage, seen)
-        || readQualifier(parser, qualifiers)) {}
-    if (!canQualify(parser, qualifiers, storage.isIn))
-        parser.fail;
-    // An `in` parameter is a `const` one.
-    if (storage.isIn)
-        qualifiers |= Qualifiers.const_;
-    // `(a) => a`: such a literal is a template.
-    const isUntyped = parser.token.isName && isInLiteral(parser)
-        && (parser.peek == Token.Kind.comma
-            || parser.peek == Token.Kind.parenClose);
-    if (isUntyped)
-        parser.missing("a function literal with a parameter with no type");
-
-    stopAtTwoQualifiers(parser);
-    if (parser.token.isKeyword || parser.token.isName) {
-        const isQualified = qualifiers != Qualifiers.none;
-        const outer = isQualified
-            ? parser.open(Node.ofQualified(qualifiers))
-            : NodeIndex.init;
-        parser.wholeType;
-        if (isQualified)
-            parser.close(outer);
-    } else if (parser.token == Token.Kind.foreignIdentifier
-            || parser.token == Token.Kind.ellipsis
-            || parser.token == Token.Kind.at_ || parser.token == Token.Kind.dot)
-        parser.missingAtToken("this parameter of a function");
-    else
-        parser.fail;
+    typeOfParameter(parser, passedAs, storage, isInLiteral(parser));
     const identifier = parser.token.isName
         ? parser.identifier
         : IdentifierNumber.init;
@@ -895,6 +938,135 @@ private bool parameter(ref Parser parser) @safe {
     node.passedAs(passedAs, slot);
     parser.setNode(parameter, node);
     return isTyped;
+}
+
+
+// What is before the name of a parameter. `canBeName` says whether a name alone
+// is the name of the parameter, and not its type.
+private void typeOfParameter(
+    ref Parser parser,
+    ref PassedAs passedAs,
+    ref ParameterStorage storage,
+    in bool canBeName,
+) @safe {
+    import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
+
+    SeenKeywords seen;
+    // Those that are before a storage class: `const scope int* a`.
+    Qualifiers qualifiers;
+    while (readStorage(parser, passedAs, storage, seen)
+        || readQualifier(parser, qualifiers)) {}
+    if (!canQualify(parser, qualifiers, storage.isIn))
+        parser.fail;
+    // An `in` parameter is a `const` one.
+    if (storage.isIn)
+        qualifiers |= Qualifiers.const_;
+    // `(a) => a`: such a literal is a template.
+    const isUntyped = parser.token.isName && canBeName
+        && (parser.peek == Token.Kind.comma
+            || parser.peek == Token.Kind.parenClose);
+    if (isUntyped)
+        parser.missing("a function literal with a parameter with no type");
+
+    stopAtTwoQualifiers(parser);
+    if (parser.token.isKeyword || parser.token.isName) {
+        const isQualified = qualifiers != Qualifiers.none;
+        const outer = isQualified
+            ? parser.open(Node.ofQualified(qualifiers))
+            : NodeIndex.init;
+        parser.wholeType;
+        if (isQualified)
+            parser.close(outer);
+    } else if (parser.token == Token.Kind.foreignIdentifier
+            || parser.token == Token.Kind.ellipsis
+            || parser.token == Token.Kind.at_ || parser.token == Token.Kind.dot)
+        parser.missingAtToken("this parameter of a function");
+    else
+        parser.fail;
+}
+
+
+// The `function (int, ref long) pure` after the type of the result, whose nodes
+// start at `first`. The type is a pointer to a function.
+package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
+    parser.advance;
+    const known = parser.typeAttributes;
+    // D gives them to a type of a function in this declaration too.
+    if (known.isNull && parser.outerAttributes != FunctionAttributes.init)
+        parser.missing("the type of a function in this declaration");
+    const outer = known.get(FunctionAttributes.init);
+    const FunctionAttributes ofParts = { linkage: outer.linkage };
+    parser.expect(Token.Kind.parenOpen);
+    {
+        const outerOfType = parser.typeAttributes
+            .setUntilEnd(Nullable!FunctionAttributes(ofParts));
+        while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
+            parameterOfType(parser);
+            if (parser.token != Token.Kind.parenClose)
+                parser.expect(Token.Kind.comma);
+        }
+        parser.expect(Token.Kind.parenClose);
+    }
+
+    FunctionAttributes own;
+    SeenKeywords seen;
+    readAttributes(parser, own, seen, Place.after);
+    const all = own.within(outer);
+    const isOther = all.isRef || all.isAuto || all.isProperty || all.isLive
+        || all.isScope || all.isReturn || all.isDisabled;
+    if (isOther || !hasKnownCall(all.linkage))
+        parser.missing("a type of a function with this attribute");
+    const use = FunctionTypeUse.of(
+        all.linkage,
+        all.safety,
+        all.isPure,
+        all.isNothrow,
+        all.isNogc,
+    );
+    parser.wrap(first, Node.ofFunctionType(use));
+    parser.wrap(first, Node.Kind.pointer);
+}
+
+
+private bool hasKnownCall(
+    in imported!"snakebite.ffi.argumentplan".Linkage linkage,
+) @safe @nogc nothrow pure {
+    import snakebite.ffi.argumentplan: Linkage;
+
+    final switch (linkage) with (Linkage) {
+        case default_, d, c, system:
+            return true;
+        case cpp, windows, objc:
+            return false;
+    }
+}
+
+
+// One parameter of a type of a function. Nothing can use its name.
+private void parameterOfType(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.ellipsis)
+        parser.missing("a type of a variadic function");
+    PassedAs passedAs;
+    ParameterStorage storage;
+    const parameter =
+        parser.open(Node.ofParameterType(Passing.byValue));
+    typeOfParameter(parser, passedAs, storage, /*canBeName*/ false);
+    if (passedAs.isAuto)
+        return parser.fail;
+    if (storage.isLazy || storage.isScope || storage.isReturn)
+        parser.missing("a type of a function with this parameter");
+    if (parser.token.isName)
+        parser.advance;
+    if (parser.token == Token.Kind.assign)
+        parser.missing("a default argument in the type of a function");
+    if (parser.token == Token.Kind.ellipsis)
+        parser.missing("a type of a variadic function");
+    if (parser.isInvalid)
+        return;
+    // The end comes after this.
+    const passing = passingOf(passedAs, storage);
+    parser.setNode(parameter, Node.ofParameterType(passing));
+    parser.close(parameter);
 }
 
 

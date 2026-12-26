@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castTo, converted, lastOperand;
+    anyOperand, castTo, converted, lastNumber, lastOperand;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -67,10 +67,10 @@ private Value targetOf(Reading)(
         case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
-                otherLiteral, string_, dollar, functionLiteral, missing,
-                addressOf, dereference, arrayLiteral, is_, traits, basicType,
-                obsoleteType, namedArgument, qualified, pointer, typeof_,
-                vector: {
+                floating_, string_, dollar, functionLiteral, missing, addressOf,
+                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
+                namedArgument, qualified, pointer, functionType, parameterType,
+                typeof_, vector: {
             reading.target = node;
             const target = anyOperand(reading, node);
             if (reading.isInvalid)
@@ -105,12 +105,15 @@ private Value targetOf(Reading)(
                 break;
             return target;
         }
-        case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, return_, plainName,
                 with_, typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -169,10 +172,11 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     const target = targetOf(reading, node);
-    if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
+    if (!reading.isInvalid && !target.isNumber
+            && !isPointer(reading, target))
         reading.notImplemented(
             node,
-            "an assignment with an operator to a value that is no integer",
+            "an assignment with an operator to a value that is no number",
         );
     // D permits one only through an atomic operation.
     if (target.type.qualifiers & Qualifiers.shared_)
@@ -195,13 +199,13 @@ private Value movedTarget(Reading)(
         return reading.invalid;
     const value = moved(reading, node, operator, target, index);
     reading.store(value, target.place);
-    reading.addEffect;
+    reading.addAssignment;
     return target;
 }
 
 
 // The place of a variable or of an element for an instruction that writes it.
-private CodeWriter.Destination destinationOf(in Value target)
+package CodeWriter.Destination destinationOf(in Value target)
     @safe @nogc nothrow pure
 {
     return placeAt(target.place);
@@ -231,7 +235,7 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
         construct(reading, value, target.place, node);
     else
         replace(reading, target, value, node);
-    reading.addEffect;
+    reading.addAssignment;
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
     Value result = target;
@@ -247,6 +251,15 @@ package struct TimedTarget {
     package Value target;
     // Its code, when it has to run after the one of the value.
     private Nullable!(CodeWriter.Part) _lateCode;
+
+    private bool isLate() const @safe @nogc nothrow pure {
+        return !_lateCode.isNull;
+    }
+
+    // Whether some code runs late, and not only the load of an address.
+    private bool hasLateCode() const @safe @nogc nothrow pure {
+        return isLate && _lateCode.get.first != _lateCode.get.end;
+    }
 
     // Gives `value`, the new value, whose code is there, for a store in the
     // target.
@@ -289,13 +302,17 @@ package Value compoundAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.floating: floatingAssignment;
+    import snakebite.frontends.rules.order:
+        canAssign, readsTargetFirst, withOwnPlace;
+
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
     // `auto`: it gets the target.
     auto timed = startTarget!numberTargetOf(reading, node);
     if (reading.isInvalid)
         return Value.init;
-    if (!timed.target.isInteger) {
+    if (!timed.target.isNumber) {
         const index = timed.finish(reading, lastOperand(reading, parts.value));
         return movedTarget(reading, node, timed.target, index);
     }
@@ -303,14 +320,50 @@ package Value compoundAssignment(Reading)(
     if (type.basic == BasicType.bool_ && !operator.isBitwise)
         return reading.invalid;
 
-    // The right operand comes first: its effects can change the target.
+    reading.unrounded = node;
+    const canChange = canAssign(reading, parts.value);
+    const beforeOperand = reading.mark;
     const operand = type.basic == BasicType.bool_
         ? reading.settled(converted(reading, parts.value, type))
-        : lastOperand(reading, parts.value);
-    const value = timed.finish(reading, operand);
+        : lastNumber(reading, parts.value);
     if (reading.isInvalid)
         return Value.init;
+    const isStored = reading.hasStackStoreSince(beforeOperand);
+    // `auto`: it can get a copy of the target.
+    auto before = timed.target;
+    const written = timed.target;
+    const isReadFirst = canChange
+        && readsTargetFirst(operator, type.basicOfValues, operand.basic);
+    const late = timed;
+    if (isReadFirst) {
+        // The code of the target is before the one of the operand here. What
+        // follows is the rest of it.
+        const operandCode = reading.codeSince(beforeOperand);
+        timed = TimedTarget(withOwnPlace(reading, written));
+        before = reading.owned(timed.target);
+        reading.exchange(operandCode.first, operandCode.end);
+    }
+    const value = timed.finish(reading, operand);
     const target = timed.target;
+    // dmd finds a place with no effect again for the value of the assignment.
+    if (isReadFirst && late.hasLateCode && !reading.isUnused(node))
+        reading.notImplemented(
+            node,
+            "the value of an assignment whose target can be another one after it",
+        );
+    const result = isReadFirst && late.isLate ? written : target;
+    if (target.isFloating || value.isFloating) {
+        floatingAssignment(
+            reading,
+            operator,
+            target,
+            before,
+            value,
+            isStored,
+        );
+        reading.addAssignment;
+        return reading.isInvalid ? Value.init : result;
+    }
 
     const operationType = commonType(target.basic, value.basic);
     // The operation can write the target only when it has the same size.
@@ -324,21 +377,21 @@ package Value compoundAssignment(Reading)(
         writeCompoundShift(
             reading,
             operator,
-            target,
+            before,
             value,
             operationType,
             destination,
         );
     } else {
         Operands operands;
-        operands.left = reading.settled(castTo(reading, target, operationType));
+        operands.left = reading.settled(castTo(reading, before, operationType));
         operands.right = reading.settled(castTo(reading, value, operationType));
         writeArithmetic(reading, operator, operands, destination);
     }
     if (!isSameSize)
         writeNarrowed(reading, operationType, target);
-    reading.addEffect;
-    return target;
+    reading.addAssignment;
+    return result;
 }
 
 
@@ -362,7 +415,7 @@ private void writeNarrowed(Reading)(
 }
 
 
-// Writes a shift of `target` by `count`, at the size of `type`.
+// Writes a shift of the value `target` by `count`, at the size of `type`.
 private void writeCompoundShift(Reading)(
     ref Reading reading,
     in Operator operator,
@@ -406,6 +459,9 @@ package Value step(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
+    import snakebite.frontends.rules.floating:
+        floatingAssignment, floatingConstant;
+
     const target = numberTargetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
@@ -413,9 +469,24 @@ package Value step(Reading)(
         return reading.invalid;
 
     const result = kept == Kept.oldValue ? reading.owned(target) : target;
-    if (!target.isInteger) {
+    if (!target.isNumber) {
         const step = Value.ofConstant(/*constant*/ 1, BasicType.long_);
         movedTarget(reading, node, target, step);
+        return result;
+    }
+    if (target.isFloating) {
+        const one =
+            floatingConstant(*reading.elaboration, /*value*/ 1, target.type);
+        const operator = reading.node(node).operator;
+        floatingAssignment(
+            reading,
+            operator,
+            target,
+            target,
+            one,
+            /*isStored*/ false,
+        );
+        reading.addAssignment;
         return result;
     }
     const one = Value.ofConstant(/*constant*/ 1, target.basic);
@@ -425,6 +496,6 @@ package Value step(Reading)(
         Operands(target, one),
         destinationOf(target),
     );
-    reading.addEffect;
+    reading.addAssignment;
     return result;
 }

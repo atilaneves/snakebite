@@ -13,9 +13,9 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
-    Template, TypeKeyword;
+    StaticVariableParts, Template, TypeKeyword;
 import snakebite.frontends.syntax.templates:
-    declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
+    addName, declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased;
 import std.typecons: Nullable;
@@ -31,9 +31,21 @@ package(snakebite.frontends) Validity parseDeclaration(
     parser.outerAttributes =
         attributesOf(parser, parser.declaration(index).group);
     parser.moveTo(start);
-    const node = parser.nextNode;
+    const first = parser.nextNode;
     moduleMember(parser);
-    parser.setNode(index, node);
+    if (parser.isInvalid)
+        return parser.validity;
+    // `int a, b;` is one text that gives a node to each of two declarations.
+    foreach (node; parser.nodesFrom(first)) {
+        // Not `auto`, which is `const` here: it goes over the declarations.
+        DeclarationIndex each = parser.declarationOf(nameAt(parser, node));
+        while (!each.isNone && parser.declaration(each).start != start)
+            each = parser.declaration(each).next;
+        // An attribute can be a name for the skimmer only.
+        if (each.isNone)
+            parser.missingAt(node);
+        parser.setNode(each, node);
+    }
     return parser.validity;
 }
 
@@ -108,18 +120,21 @@ package void moduleDeclaration(ref Parser parser) @safe {
     }
     if (parser.isInvalid)
         return;
-    const declaration = Declaration(
-        name: nameAt(parser, node),
-        start: start,
-        node: node,
-    );
-    parser.declare(declaration);
+    foreach (declared; parser.nodesFrom(node)) {
+        const declaration = Declaration(
+            name: nameAt(parser, declared),
+            start: start,
+            node: declared,
+        );
+        parser.declare(declaration);
+    }
 }
 
 
-// A declaration that gives a name to the module, as one node.
+// A declaration that gives a name to the module, as one node, or more for
+// `int a, b;`.
 private AttributesOf moduleMember(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.functions: functionDeclaration;
+    import snakebite.frontends.syntax.functions: functionOrVariables;
 
     const isKnown = knownDeclaration(parser);
     if (isKnown)
@@ -127,7 +142,7 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
     if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
             || parser.token == Keyword.mixin_)
         parser.missingAtToken("this declaration");
-    return functionDeclaration(parser);
+    return functionOrVariables(parser);
 }
 
 
@@ -135,10 +150,17 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
 private NameIndex nameAt(ref Parser parser, in NodeIndex node) @safe {
     if (parser.node(node).kind == Node.Kind.missing)
         parser.missingAt(node);
-    const nameNode = parser.node(node).kind == Node.Kind.enumConstant
-        ? parser.parts!EnumConstantParts(node).name
+    return parser.node(nameNodeOf(parser, node)).name;
+}
+
+
+private NodeIndex nameNodeOf(ref Parser parser, in NodeIndex node) @safe {
+    const kind = parser.node(node).kind;
+    if (kind == Node.Kind.enumConstant)
+        return parser.parts!EnumConstantParts(node).name;
+    return kind == Node.Kind.staticVariable
+        ? parser.parts!StaticVariableParts(node).name
         : parser.firstChild(node);
-    return parser.node(nameNode).name;
 }
 
 
@@ -175,8 +197,8 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 
 // One declaration of a template, of a function or of a struct.
 package void declaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: functionOrVariables;
     import snakebite.frontends.syntax.members: memberDeclaration;
-    import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     if (parser.isInMembers)
         return memberDeclaration(parser);
@@ -187,11 +209,7 @@ package void declaration(ref Parser parser) @safe {
     if (parser.accept(Token.Kind.semicolon) || commonDeclaration(parser))
         return;
 
-    parser.addMissing(
-        "this declaration in a template or a function",
-        parser.token.start,
-    );
-    parser.readWith!skipDeclaration;
+    functionOrVariables(parser);
 }
 
 
@@ -522,10 +540,10 @@ private void enumDeclaration(ref Parser parser) @safe {
 private void enumType(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
+    if (!parser.peek.isName)
+        return enumWithNoName(parser);
     const enum_ = parser.open(Node.Kind.enumType);
     parser.advance;
-    if (!parser.token.isName)
-        return missingInstead(parser, enum_, "an enum with no name");
     const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
         // A qualifier needs parentheses here.
@@ -542,6 +560,150 @@ private void enumType(ref Parser parser) @safe {
     parser.expect(Token.Kind.braceClose);
     setSlot(parser, enum_, name);
     parser.close(enum_);
+}
+
+
+// `enum { a, b }`: each member is a constant of its own.
+private void enumWithNoName(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: hasBareQualifier;
+
+    const first = parser.open(Node.Kind.enumConstant);
+    parser.advance;
+    const hasBase = parser.accept(Token.Kind.colon);
+    if (hasBase) {
+        // A qualifier needs parentheses here.
+        if (hasBareQualifier(parser))
+            return parser.fail;
+        // The first member has the nodes of the type.
+        parser.wholeType;
+    }
+    parser.expect(Token.Kind.braceOpen);
+    const isTyped = startsWithType(parser);
+    if (hasBase && isTyped)
+        parser.missing("a type of the first member of an enum with a type");
+    if (!hasBase)
+        typeOfMember(parser, isTyped);
+    // Not `auto`, which is `const` here: a member with no value follows from
+    // the one before it.
+    IdentifierNumber before = nameOfMember(parser);
+    const base = hasBase ? before : IdentifierNumber.init;
+    const position = parser.token.start;
+    const name = parser.plainName;
+    if (isTyped || parser.token == Token.Kind.assign)
+        valueOfMember(parser);
+    else if (hasBase)
+        parser.absent;
+    else
+        parser.addInteger(/*value*/ 0, position);
+    endOfMember(parser, first, name);
+    while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
+        before = laterMember(parser, before, base);
+    parser.expect(Token.Kind.braceClose);
+    if (parser.templatePosition.isFunction && usesLaterName(parser, first))
+        parser.missing("an enum member in the value of one before it");
+}
+
+
+// Reads a member of an enum with no name that is after the one with the name
+// `before`; returns its name. The first member, `base`, has the type of the
+// enum, if that has one.
+private IdentifierNumber laterMember(
+    ref Parser parser,
+    in IdentifierNumber before,
+    in IdentifierNumber base,
+) @safe {
+    const member = parser.open(Node.Kind.enumConstant);
+    const position = parser.token.start;
+    const isTyped = startsWithType(parser);
+    const hasValue = isTyped || parser.peek == Token.Kind.assign;
+    if (isTyped || !hasValue)
+        typeOfMember(parser, isTyped);
+    else
+        typeOfEnum(parser, base, position);
+    const identifier = nameOfMember(parser);
+    const name = parser.plainName;
+    if (hasValue)
+        valueOfMember(parser);
+    else {
+        const successor = parser.open(Node.Kind.successor);
+        addName(parser, before, position);
+        typeOfEnum(parser, base, position);
+        parser.close(successor);
+    }
+    endOfMember(parser, member, name);
+    return identifier;
+}
+
+
+// Whether the member of an enum at the position has a type of its own.
+private bool startsWithType(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.at_)
+        parser.missing("an attribute of an enum member");
+    const next = parser.peek;
+    return !parser.token.isName || (next != Token.Kind.assign
+        && next != Token.Kind.comma && next != Token.Kind.braceClose);
+}
+
+
+private void typeOfMember(ref Parser parser, in bool isTyped) @safe {
+    if (isTyped)
+        parser.wholeType;
+    else
+        parser.absent;
+}
+
+
+// Adds the type of the enum whose first member is `base`, if it has one.
+private void typeOfEnum(
+    ref Parser parser,
+    in IdentifierNumber base,
+    in uint position,
+) @safe {
+    if (base.isNone)
+        return parser.absent;
+    const type = parser.open(Node.Kind.typeof_);
+    addName(parser, base, position);
+    parser.close(type);
+}
+
+
+private IdentifierNumber nameOfMember(ref Parser parser) @safe {
+    return parser.token.isName
+        ? parser.token.identifier
+        : IdentifierNumber.init;
+}
+
+
+private void valueOfMember(ref Parser parser) @safe {
+    parser.expect(Token.Kind.assign);
+    parser.wholeAssignment;
+}
+
+
+private void endOfMember(
+    ref Parser parser,
+    in NodeIndex member,
+    in NameIndex name,
+) @safe {
+    if (parser.isInvalid)
+        return;
+    setSlot(parser, member, name);
+    parser.close(member);
+    if (parser.token != Token.Kind.braceClose)
+        parser.expect(Token.Kind.comma);
+}
+
+
+// Whether one of the nodes from `first` on is a use of a name that the
+// template of the position declares after it.
+private bool usesLaterName(ref Parser parser, in NodeIndex first) @safe {
+    foreach (i; first.value .. parser.nextNode.value) {
+        const node = parser.node(NodeIndex(i));
+        if (node.kind == Node.Kind.name
+                && !parser.ownSlotOf(parser.identifierOf(node.name)).isNone)
+            return true;
+    }
+    return false;
 }
 
 

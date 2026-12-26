@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.deduction: deduced, Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functiontypes: hasFunction;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -39,10 +40,15 @@ package Meaning isMeaning(Lookup)(
         return Meaning.ofBool(true);
     }
 
-    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
-        scope_.notImplemented(node, "a test of the type of a function");
     const isEqual = scope_.node(node).operator == Operator.equal;
     const pattern = scope_.node(parts.pattern);
+    const isOfPart = pattern.kind == Node.Kind.typeKeyword
+        ? pattern.typeKeyword.isPartOfFunction
+        : hasNames(scope_, node, parts);
+    const isUnknown =
+        elaboration.kindOf(type) == TypeTable.Kind.functionLiteral;
+    if (isUnknown || (isOfPart && hasFunction(elaboration, type)))
+        scope_.notImplemented(node, "a test of the type of a function");
     if (pattern.kind == Node.Kind.typeKeyword) {
         const keyword = pattern.typeKeyword;
         const isYes = isOfKind(elaboration, type, keyword);
@@ -344,10 +350,20 @@ private bool isOfKind(Lookup)(
             return (type.qualifiers & Qualifiers.shared_) != 0;
         case inout_:
             return (type.qualifiers & Qualifiers.inout_) != 0;
-        // This frontend stops at the type of a function, at the declaration
+        case function_:
+            return kind == TypeTable.Kind.function_;
+        // This frontend stops at the type of a delegate, at the declaration
         // of a class, and at a type that is a vector. A type is no module.
-        case function_, delegate_, return_, parameters, class_, interface_,
+        case delegate_, return_, parameters, class_, interface_,
                 super_, module_, package_, vector:
             return false;
     }
+}
+
+
+// Whether the test for `keyword` is one for a part of the type of a function.
+private bool isPartOfFunction(in TypeKeyword keyword)
+    @safe @nogc nothrow pure
+{
+    return keyword == TypeKeyword.return_ || keyword == TypeKeyword.parameters;
 }

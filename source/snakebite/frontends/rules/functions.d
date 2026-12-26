@@ -56,7 +56,7 @@ package struct Findings {
         safe = pure_ = nothrow_ = nogc = Finding.unknown;
     }
 
-    private bool isCertain() const @safe @nogc nothrow pure {
+    package bool isCertain() const @safe @nogc nothrow pure {
         import std.algorithm.searching: canFind;
         import std.range: only;
 
@@ -281,7 +281,7 @@ package Meaning functionMeaning(Lookup)(
 
 
 // What a caller knows of an attribute from the text of a function.
-private Finding declaredFinding(in bool isDeclared)
+package Finding declaredFinding(in bool isDeclared)
     @safe @nogc nothrow pure
 {
     return isDeclared ? Finding.kept : Finding.broken;
@@ -348,9 +348,10 @@ private bool holdsAddress(Lookup)(
             return false;
         case pointer, dynamicArray, associativeArray:
             return true;
-        case staticArray:
+        case staticArray, enum_:
             return holdsAddress(elaboration, scope_, elaboration.nextOf(type));
-        case enum_, struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             stopAtValue(elaboration, scope_);
     }
 }
@@ -688,6 +689,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.rules.lifetimes: begin, leave, StoredValue;
+    import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.native.value: TypeFacts;
 
@@ -713,7 +715,10 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         bindParameter(*elaboration, reading.source, parameter);
 
     const start = reading.source.template_(template_).calledWith;
-    scope(exit) reading.dropLives(reading.firstLive);
+    scope(exit) {
+        reading.dropLives(reading.firstLive);
+        reading.endFunction;
+    }
     // The first parameter ends first.
     foreach_reverse (parameter; elaboration.parametersOf(function_))
         if (!parameter.isRef)
@@ -730,6 +735,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
 
     // `auto`: the end of the parameters can throw.
     auto flow = statement(reading, reading.body_);
+    endJumps(reading);
     checkFieldsSet(reading, reading.source.template_(template_).calledWith);
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
@@ -773,6 +779,7 @@ private void beginOut(Reading)(
     in DeclaredFunction function_,
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.statements: initialOf;
     import std.range: lockstep;
 
     const template_ =
@@ -785,7 +792,7 @@ private void beginOut(Reading)(
         if (!reading.source.storageOf(node).isOut)
             continue;
         reading.store(
-            Value.ofInitial(parameter.type),
+            initialOf(reading, parameter.type),
             CodeWriter.placeBehind(parameter.offset),
         );
     }
@@ -847,6 +854,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     import snakebite.frontends.rules.calls: takesArgument;
     import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.nocode: NoCode;
+    import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
@@ -906,6 +914,8 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     }
 
     const flow = statement(reading, inner.bodyOf(template_));
+    endJumps(reading);
+    reading.endFunction;
     const isVoid = reading.findings.returnType.isNull;
     if (!isVoid && flow.assumed.falls
             && !reading.findings.returnType.get.isAny(BasicType.void_))

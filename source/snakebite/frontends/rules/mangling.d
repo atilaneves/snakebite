@@ -9,17 +9,18 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Safety,
-    Template;
+    BasicType, FunctionAttributes, isRef, ParameterStorage, Passing, Qualifiers,
+    Safety, Template;
 
 
 // The linker symbol of `function_`, as dmd makes it. The body of a function
 // whose attributes D infers was read. The text is there only until the rules
 // write another symbol.
-package const(char)[] symbolOf(Lookup)(
+package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredFunction function_,
 ) {
@@ -47,6 +48,29 @@ package const(char)[] symbolOf(Lookup)(
     writer.put("_D");
     writer.functionName(function_.instance);
     writer.functionType(function_, WithResult.yes);
+    return writer.text;
+}
+
+
+// The linker symbol of `variable`, as dmd makes it. The text is there only
+// until the rules write another symbol.
+package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+) {
+    const scope_ = elaboration.scopeOf(variable);
+    const record = variable.record;
+    if (!record.symbolName.isNone)
+        return elaboration.spellingOf(scope_.identifierOf(record.symbolName));
+    const name = variable.name;
+    if (variable.instance.isNone && hasPlainSymbol(record.linkage))
+        return elaboration.spellingOf(name);
+    // `auto`: it writes the symbol.
+    auto writer = start(elaboration);
+    writer.put("_D");
+    writer.around(variable.instance, scope_);
+    writer.identifier(name);
+    writer.type(variable.type, Qualifiers.none);
     return writer.text;
 }
 
@@ -311,12 +335,12 @@ private struct Mangler(Lookup) {
         in imported!"snakebite.frontends.rules.meanings".TypedValue value,
     ) {
         import snakebite.frontends.rules.meanings: textOfBits;
-        import snakebite.frontends.syntax.representation: isOfFunctions;
+        import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
         const plain = _elaboration.valuesOf(value.type);
         if (plain.isAny(BasicType.null_))
             return output.put('n');
-        if (plain.isBasic && plain.basic.isOfFunctions) {
+        if (plain.isBasic && plain.basic.isIntegerOrVoid) {
             const isNegative = cast(long) value.bits < 0;
             output.put(isNegative ? 'N' : 'i');
             return output.putNumber(isNegative ? -value.bits : value.bits);
@@ -499,12 +523,44 @@ private struct Mangler(Lookup) {
             case struct_, union_:
                 output.put('S');
                 return declaredName(type);
-            case functionLiteral, placeholder:
+            case function_:
+                return functionType(type);
+            case functionLiteral, parameter, placeholder:
                 _elaboration.scopeOfDeclared(type).notImplementedAt(
                     /*position*/ 0,
                     "the symbol of something with this type",
                 );
         }
+    }
+
+    // Writes the type of a function that a pointer points to.
+    private void functionType(in Type type) {
+        const use = _elaboration.useOf(type);
+        output.put(letterOf(use.linkage));
+        if (use.isPure)
+            output.put("Na");
+        if (use.isNothrow)
+            output.put("Nb");
+        if (use.isNogc)
+            output.put("Ni");
+        if (use.safety == Safety.trusted)
+            output.put("Ne");
+        else if (use.safety == Safety.safe)
+            output.put("Nf");
+        foreach (parameter; _elaboration.parameterTypes(type)) {
+            const isIn = parameter.passing == Passing.byIn;
+            const ParameterStorage storage = {
+                isIn: isIn,
+                isOut: parameter.passing == Passing.byOut,
+            };
+            storageOf(storage, parameter.passing.isRef);
+            this.type(
+                parameter.type,
+                isIn ? Qualifiers.const_ : Qualifiers.none,
+            );
+        }
+        output.put(endOf(Template.ExtraArguments.none));
+        this.type(_elaboration.nextOf(type), Qualifiers.none);
     }
 
     private void qualifiers(in Qualifiers qualifiers) {

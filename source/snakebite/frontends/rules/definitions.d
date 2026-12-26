@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.meanings: InstanceIndex;
+import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.representation: Template;
 import snakebite.language.definition: Definition, definitionOf;
 import std.typecons: Nullable;
@@ -72,14 +73,8 @@ private struct DeclaredInstance(Lookup) {
     }
 
     public Nullable!Definition definitionOfOuter() {
-        // Not `auto`, which is `const` here: it goes out.
-        InstanceIndex outer = _elaboration.instance(_instance).outer;
-        for (; !outer.isNone; outer = _elaboration.instance(outer).outer)
-            if (_elaboration.templateOf(outer).isFunction)
-                return Nullable!Definition(
-                    whereDefined(*_elaboration, outer),
-                );
-        return Nullable!Definition.init;
+        const outer = _elaboration.instance(_instance).outer;
+        return definitionAround(*_elaboration, outer);
     }
 
     public bool isLiteral() {
@@ -90,5 +85,58 @@ private struct DeclaredInstance(Lookup) {
     // object can have one that a backend does not execute.
     public bool isExecutedInstance() {
         return isInTemplate(*_elaboration, _instance);
+    }
+}
+
+
+// Where the innermost function that `instance` is, or is in, is defined. Null
+// when there is none.
+private Nullable!Definition definitionAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    InstanceIndex instance,
+) {
+    for (; !instance.isNone; instance = elaboration.instance(instance).outer)
+        if (elaboration.templateOf(instance).isFunction)
+            return Nullable!Definition(whereDefined(elaboration, instance));
+    return Nullable!Definition.init;
+}
+
+
+// Where `variable` is defined.
+package(snakebite.frontends) Definition whereDefined(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+) {
+    return definitionOf(VariableOf!Lookup(&elaboration, &variable));
+}
+
+
+// What `definitionOf` asks of a variable.
+private struct VariableOf(Lookup) {
+    private Elaboration!Lookup* _elaboration;
+    private const(DeclaredVariable)* _variable;
+
+    public bool isWithoutBody() const @safe @nogc nothrow pure {
+        return false;
+    }
+
+    public bool isExtern() const @safe @nogc nothrow pure {
+        return _variable.record.isExtern;
+    }
+
+    public bool isInRootModule() {
+        return _elaboration.isRoot(_variable.module_);
+    }
+
+    public Nullable!Definition definitionOfOuter() {
+        return definitionAround(*_elaboration, _variable.instance);
+    }
+
+    public bool isLiteral() const @safe @nogc nothrow pure {
+        return false;
+    }
+
+    public bool isExecutedInstance() {
+        return isInTemplate(*_elaboration, _variable.instance);
     }
 }

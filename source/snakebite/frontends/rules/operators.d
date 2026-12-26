@@ -7,12 +7,15 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, lastOperand;
+    anyOperand, castRange, castTo, lastNumber;
+import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
+    floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
     commonType, factsOf, normalised, promoted;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    isAggregate, Type, TypeTable, withMerged;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -196,11 +199,37 @@ private Value resultOfAll(Reading)(
 ) {
     if (reading.isInvalid)
         return Value.init;
-    if (!operands.areIntegers)
+    if (operands.left.type != operands.right.type
+            && !areComparable(reading, node, operands))
+        return reading.invalid;
+    if (!operands.areIntegers && !operands.areFloating)
         return resultOfOthers(reading, node, operands);
     const operator = reading.node(node).operator;
-    return resultOf(reading, operator, operands)
-        .withQualifiersOf(operator, operands);
+    const value = operands.areIntegers
+        ? resultOf(reading, operator, operands)
+        : floatingResult(reading, node, operands);
+    return value.withQualifiersOf(operator, operands);
+}
+
+
+// Whether the operator at `node` can compare `operands`: D refuses `==` for
+// values of two enums. The other operators are always right.
+private bool areComparable(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    const left = operands.left.type.unqualified;
+    const right = operands.right.type.unqualified;
+    if (left.isBasic || right.isBasic || left == right)
+        return true;
+    const operator = reading.node(node).operator;
+    if (operator != Operator.equal && operator != Operator.notEqual)
+        return true;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    return elaboration.kindOf(left) != TypeTable.Kind.enum_
+        || elaboration.kindOf(right) != TypeTable.Kind.enum_;
 }
 
 
@@ -208,23 +237,29 @@ private Value resultOfAll(Reading)(
 // it: a result has the qualifiers of its operands when both have one type and
 // D promotes neither.
 private Value withQualifiersOf(
-    in Value value,
+    Value value,
     in Operator operator,
     in Operands operands,
 ) @safe @nogc nothrow pure {
-    // Not `auto`, which is `const` here: it gets the type.
-    Value result = value;
     const left = operands.left.type;
+    const right = operands.right.type;
     if (operator.isComparison || value.basic != operands.left.basic)
-        return result;
-    if (operator.isShift || operands.right.type == left)
-        result.type = left;
-    return result;
+        return value;
+    // D converts no operand of `&`, `|` or `^` on two values of `bool`.
+    const areBool = operator.isBitwise && value.basic == BasicType.bool_;
+    if (operator.isShift || right == left || areBool)
+        value.type = left;
+    else if (left.unqualified == right.unqualified && !left.isBasic)
+        value.type = left.withMerged(right.qualifiers);
+    else if (left.plain == right.plain)
+        // The value of an enum and another type is no enum.
+        value.type = left.plain;
+    return value;
 }
 
 
 // Writes the code of `operator` on `operands`, which are not converted yet.
-private Value resultOf(Reading)(
+package Value resultOf(Reading)(
     ref Reading reading,
     in Operator operator,
     in Operands operands,
@@ -239,11 +274,7 @@ private Value resultOf(Reading)(
                 unified(reading, operands, BoolOperands.promoted),
             );
         case Family.bitwise:
-            return .bitwise(
-                reading,
-                operator,
-                unified(reading, operands, BoolOperands.kept),
-            );
+            return .bitwise(reading, operator, operands);
         case Family.shift:
             return .shift(reading, operator, operands);
         case Family.comparison:
@@ -261,8 +292,25 @@ private Value resultOf(Reading)(
 }
 
 
-// The value of the operator at `node` on `operands`, one of which is not an
-// integer.
+// As `resultOf`, for numbers of which one is a floating point one.
+private Value floatingResult(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    const operator = reading.node(node).operator;
+    reading.unrounded = node;
+    if (!operator.isArithmeticOperator && !operator.isComparison)
+        return reading.invalid;
+    const numbers = unifiedNumbers(reading, operands);
+    return operator.isComparison
+        ? floatingComparison(reading, operator, numbers)
+        : floatingArithmetic(reading, operator, numbers);
+}
+
+
+// The value of the operator at `node` on `operands`, one of which is not a
+// number.
 private Value resultOfOthers(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -273,6 +321,13 @@ private Value resultOfOthers(Reading)(
     import snakebite.frontends.rules.pointers: pointerArithmetic;
 
     const operator = reading.node(node).operator;
+    if (hasEnum(reading, operands)) {
+        const plain = Operands(
+            reading.withoutEnum(operands.left),
+            reading.withoutEnum(operands.right),
+        );
+        return resultOfOthers(reading, node, plain);
+    }
     final switch (operator.familyOf) with (Family) {
         case Family.arithmetic:
             return pointerArithmetic(reading, node, operands);
@@ -300,6 +355,16 @@ private Value resultOfOthers(Reading)(
             internalFailure("this operator does not have two operands");
             return Value.init;
     }
+}
+
+
+// Whether an operand is of an enum whose values are no integers.
+private bool hasEnum(Reading)(ref Reading reading, in Operands operands) {
+    bool isOfEnum(in Value value) {
+        return !value.isInteger && reading.elaboration.kindOf(value.type)
+            == TypeTable.Kind.enum_;
+    }
+    return isOfEnum(operands.left) || isOfEnum(operands.right);
 }
 
 
@@ -343,20 +408,39 @@ private Value arithmetic(Reading)(
 }
 
 
+// As above, for `&`, `|` and `^` on `written`, which are not converted yet.
 private Value bitwise(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    in Operands written,
 ) {
+    import snakebite.frontends.rules.conversions:
+        enumTargetOfBoth, enumTargetOfOperand, isKeptBeside;
+    import snakebite.frontends.rules.value: EnumTarget;
+
+    const operands = unified(reading, written, BoolOperands.kept);
     // `auto`: it gets the conversions.
     auto result = arithmetic(reading, operator, operands);
     // D converts the result to each type that it converts both operands to.
-    if (!result.isConstant) {
-        // dmd folds both operands before it looks at them.
-        const targets = conversionsOf(operands.left).folded
-            & conversionsOf(operands.right).folded;
-        result.conversions = Conversions(targets, targets, targets);
+    if (result.isConstant || reading.isInvalid)
+        return result;
+    // D converts no operand when both are of the type `bool`.
+    const areBool = result.basic == BasicType.bool_;
+    EnumTarget enumOf(in Value own, in Value other) {
+        const isKept = areBool || isKeptBeside(own.type, other.type);
+        // dmd folds both operands before it looks at them, and a constant that
+        // it has converted is then of no enum.
+        return own.isConstant && !isKept
+            ? EnumTarget.init
+            : enumTargetOfOperand(own, result.basic, isKept);
     }
+    const targets = conversionsOf(operands.left).folded
+        & conversionsOf(operands.right).folded;
+    const enum_ = enumTargetOfBoth(
+        enumOf(written.left, written.right),
+        enumOf(written.right, written.left),
+    );
+    result.conversions = Conversions(targets, targets, targets, enum_);
     return result;
 }
 
@@ -431,7 +515,7 @@ package void writeCombination(Reading, Handler)(
 }
 
 
-private imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
+package imported!"snakebite.backends.bytecode.writer".Arithmetic arithmeticOf(
     in Operator operator,
 ) @safe @nogc nothrow pure {
     import snakebite.backends.bytecode.writer: Arithmetic;
@@ -488,6 +572,13 @@ private Family familyOf(in Operator operator) @safe @nogc nothrow pure {
 // Whether the operator is `is` or `!is`.
 package bool isIdentity(in Operator operator) @safe @nogc nothrow pure {
     return operator == Operator.identical || operator == Operator.notIdentical;
+}
+
+
+package bool isArithmeticOperator(in Operator operator)
+    @safe @nogc nothrow pure
+{
+    return operator.familyOf == Family.arithmetic;
 }
 
 
@@ -640,9 +731,11 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
-    const operand = lastOperand(reading, reading.firstChild(node));
+    const operand = lastNumber(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
+    if (operand.isFloating)
+        return floatingUnary(reading, operator, operand);
     const type = operand.basic.promoted;
     // D puts the operand in the place of `+a`, after it converts it.
     if (operator == Operator.plus && operand.basic == type
@@ -656,6 +749,9 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
         // `auto`: it gets the type.
         auto constant = folded(operator, value);
         constant.type = resultType;
+        // `+a` is `a` after its conversion.
+        if (operator == Operator.plus)
+            constant.conversions.enum_ = value.conversions.enum_;
         return constant;
     }
     if (operator == Operator.plus) {

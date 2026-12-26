@@ -18,6 +18,7 @@ import std.typecons: Nullable;
 
 
 package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.jumps: endBlock;
     import snakebite.frontends.rules.lifetimes: endScope;
 
     // `auto`: the rules change it.
@@ -31,10 +32,15 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: the body changes it.
     auto flow = flowSince(reading, start);
     const inWith = elaboration.startWith(subject);
+    const visible = reading.visible;
+    // dmd makes a variable of the subject.
+    if (!subject.value.isNull)
+        reading.addVariable(/*canCaseSkip*/ false);
     flow.follow(statement(reading, parts.body_));
     const end = reading.mark;
     endScope(reading, firstLive, flow.possible.falls);
     flow.addEnd(reading, end);
+    endBlock(reading, visible);
     return flow;
 }
 
@@ -136,7 +142,7 @@ private Meaning memberOfSubject(Lookup)(
     auto index = elaboration.withs.length;
     while (index != 0) {
         const with_ = elaboration.withs[--index];
-        if (!isAround(elaboration, with_, scope_))
+        if (!isAround(elaboration, with_, scope_, node))
             continue;
         const isOwn = with_.instance == scope_.instance;
         const isSlot = scope_.node(node).kind == Node.Kind.slot;
@@ -149,6 +155,9 @@ private Meaning memberOfSubject(Lookup)(
         const member = memberIn(elaboration, with_, scope_, node);
         if (member == Meaning.unset)
             continue;
+        // The members of an enum hide the declarations around it.
+        if (!with_.enumValue.isNull)
+            return member;
         if (!isOwn)
             scope_.notImplemented(
                 node,
@@ -156,8 +165,9 @@ private Meaning memberOfSubject(Lookup)(
             );
         if (isOfFunction) {
             // D refuses a member that has the name of a variable.
-            if (elaboration.meaningOfUse(scope_, scope_.node(node).slotUse)
-                    .isLocal)
+            const around =
+                elaboration.meaningOfUse(scope_, scope_.node(node).slotUse);
+            if (around.isLocal || around.isVariable)
                 return Meaning.invalid;
             scope_.notImplemented(
                 node,
@@ -170,12 +180,19 @@ private Meaning memberOfSubject(Lookup)(
 }
 
 
-// Whether `scope_` is in the function that has `with_`.
+// Whether `node` in `scope_` is in the function that has `with_`, or in the
+// value of the member of the enum.
 private bool isAround(Lookup)(
     ref Elaboration!Lookup elaboration,
     in With with_,
     in Scope scope_,
+    in NodeIndex node,
 ) {
+    if (!with_.enumValue.isNull) {
+        const text = with_.enumValue.get;
+        return scope_.module_ == text.module_
+            && text.first.value <= node.value && node.value < text.end.value;
+    }
     // Not `auto`, which is `const` here: it goes out.
     InstanceIndex instance = scope_.instance;
     while (!instance.isNone && instance != with_.instance)
@@ -199,6 +216,37 @@ private Meaning memberIn(Lookup)(
             .memberOf(elaboration, with_.type, name)
         : snakebite.frontends.rules.aggregates
             .memberOf(elaboration, with_.type, name, scope_, node);
+}
+
+
+// Whether the expression at `node` is the name of the static member `member` of
+// the subject of a `with`, which is a value.
+package bool isOfSubject(Reading)(
+    ref Reading reading,
+    in Meaning member,
+    in NodeIndex node,
+) {
+    static import snakebite.frontends.rules.aggregates;
+    import snakebite.frontends.rules.typetable: isAggregate;
+
+    if (!reading.elaboration.isInWith)
+        return false;
+    const kind = reading.node(node).kind;
+    if (kind != Node.Kind.slot && kind != Node.Kind.name)
+        return false;
+    const name = reading.source.identifierOf(reading.node(node).name);
+    return !subjectFor(
+        reading,
+        node,
+        (in Type type) => reading.elaboration.kindOf(type).isAggregate
+            && snakebite.frontends.rules.aggregates.memberOf(
+                *reading.elaboration,
+                type,
+                name,
+                reading.source,
+                node,
+            ) == member,
+    ).isNull;
 }
 
 

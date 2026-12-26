@@ -6,8 +6,9 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.ffi.abi: ValueKind;
-import snakebite.ffi.callplan: CallPlan;
-import snakebite.frontends.rules.elaboration: CallArgument, Elaboration;
+import snakebite.ffi.argumentplan: Linkage;
+import snakebite.ffi.callplan: CallPlan, NativeSignature;
+import snakebite.frontends.rules.elaboration: CallArgument, Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.mangling: isConstructor;
 import snakebite.frontends.rules.meanings: FunctionIndex, InstanceIndex;
@@ -15,6 +16,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Template;
+import snakebite.native.address: Address;
 
 
 // The facts of a type that `snakebite.ffi.abi` asks for. A function can have a
@@ -32,7 +34,11 @@ private struct NativeType(Lookup) {
         final switch (_elaboration.kindOf(_type)) with (TypeTable.Kind) {
             case basic:
                 return kindOf(_type.basic);
-            case pointer, associativeArray:
+            case pointer:
+                return _elaboration.isFunctionPointer(_type)
+                    ? ValueKind.functionPointer
+                    : ValueKind.pointer;
+            case associativeArray:
                 return ValueKind.pointer;
             case dynamicArray:
                 return ValueKind.slice;
@@ -40,7 +46,13 @@ private struct NativeType(Lookup) {
                 return ValueKind.staticArray;
             case struct_, union_:
                 return ValueKind.aggregate;
-            case enum_, functionLiteral, placeholder:
+            case enum_:
+                return NativeType(
+                    _elaboration,
+                    _function,
+                    _elaboration.nextOf(_type),
+                ).kind;
+            case functionLiteral, function_, parameter, placeholder:
                 internalFailure("no function has a value of this type");
         }
     }
@@ -148,10 +160,12 @@ package Value promoted(Reading)(
     ref Reading reading,
     in CallArgument argument,
 ) {
-    import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
-    const value = reading.settled(argument.kept.get(argument.value));
+    const value = reading.withoutEnum(
+        reading.settled(argument.kept.get(argument.value)),
+    );
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
@@ -166,7 +180,8 @@ package Value promoted(Reading)(
         // D refuses them, also a string literal.
         case dynamicArray, staticArray:
             return reading.invalid;
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case associativeArray, enum_, functionLiteral, function_, parameter,
+                placeholder:
             stopAtPromoted(reading, argument);
     }
     final switch (value.basic) with (BasicType) {
@@ -195,8 +210,15 @@ package Value promoted(Reading)(
             );
         case void_:
             return reading.invalid;
-        case noreturn_, float_, double_, real_:
-            stopAtPromoted(reading, argument);
+        case float_:
+            return castTo(reading, value, double_);
+        case double_, real_:
+            return value;
+        case noreturn_:
+            reading.notImplemented(
+                argument.node,
+                "this argument of a variadic function",
+            );
     }
 }
 
@@ -325,30 +347,81 @@ private const(CallPlan)* newPlan(Lookup)(
     in DeclaredFunction function_,
     in GivenArguments given,
 ) {
-    import snakebite.ffi.abi: NativeArgument, NativeCallee, signatureOf;
-    import snakebite.ffi.argumentplan: Linkage;
     import snakebite.frontends.rules.mangling: symbolOf;
+
+    return elaboration.planOf(
+        nativeSignatureOf(elaboration, function_, given),
+        symbolOf(elaboration, function_),
+        nameOf(elaboration, function_),
+    );
+}
+
+
+private const(char)[] nameOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    const template_ = &elaboration.templateOf(function_.instance);
+    const scope_ = elaboration.scopeOf(function_.instance);
+    return elaboration.spellingOf(scope_.identifierOf(template_.name));
+}
+
+
+// How native code calls the declared function with the arguments `given`.
+private NativeSignature nativeSignatureOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+    in GivenArguments given,
+) {
+    const template_ = &elaboration.templateOf(function_.instance);
+    return nativeSignatureOf(
+        elaboration,
+        function_.instance,
+        function_,
+        given,
+        CallForm(
+            linkage: template_.attributes.linkage,
+            isVariadic: isUntypedVariadicOfC(*template_),
+            returnsAddress: function_.returnsPlace
+                || isConstructor(elaboration, function_),
+        ),
+    );
+}
+
+
+// What the convention of a call needs to know of a function besides its types.
+private struct CallForm {
+    private Linkage linkage;
+    // Whether it has a `...` with no type.
+    private bool isVariadic;
+    // Whether it gives the address of a value of its type.
+    private bool returnsAddress;
+}
+
+
+// As above, for a function that `form` describes. `user` is the function whose
+// code has the values.
+private NativeSignature nativeSignatureOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex user,
+    in DeclaredFunction function_,
+    in GivenArguments given,
+    in CallForm form,
+) {
+    import snakebite.ffi.abi: NativeArgument, NativeCallee, signatureOf;
     import std.algorithm.iteration: map;
     import std.range: iota;
 
     alias Native = NativeType!Lookup;
 
-    const template_ = &elaboration.templateOf(function_.instance);
-    const linkage = template_.attributes.linkage;
-    const isVariadic = isUntypedVariadicOfC(*template_);
     // `auto`: a question to a type can change the elaboration.
     auto callee = NativeCallee!Native(
-        linkage: linkage == Linkage.default_ ? Linkage.d : linkage,
+        linkage: form.linkage == Linkage.default_ ? Linkage.d : form.linkage,
         hasContext: function_.hasThis,
-        isVariadic: isVariadic,
-        isVariadicCall: isVariadic,
-        result: Native(
-            &elaboration,
-            function_.instance,
-            function_.returnType,
-        ),
-        returnsAddress: function_.returnsPlace
-            || isConstructor(elaboration, function_),
+        isVariadic: form.isVariadic,
+        isVariadicCall: form.isVariadic,
+        result: Native(&elaboration, user, function_.returnType),
+        returnsAddress: form.returnsAddress,
     );
     // `auto`: the signature goes over them.
     auto arguments = iota(
@@ -358,20 +431,84 @@ private const(CallPlan)* newPlan(Lookup)(
         if (i >= function_.numParameters)
             return NativeArgument!Native(Native(
                 &elaboration,
-                function_.instance,
+                user,
                 elaboration.callArguments[given.first + i].value.type,
             ));
         const parameter = elaboration.parametersOf(function_)[i];
         return NativeArgument!Native(
-            Native(&elaboration, function_.instance, parameter.type),
+            Native(&elaboration, user, parameter.type),
             isIndirect: parameter.isRef,
         );
     });
-    const scope_ = elaboration.scopeOf(function_.instance);
-    const name = scope_.identifierOf(template_.name);
-    return elaboration.planOf(
-        signatureOf(callee, arguments),
-        symbolOf(elaboration, function_),
-        elaboration.spellingOf(name),
+    return signatureOf(callee, arguments);
+}
+
+
+// How to call the native code that a pointer to a function of the type `type`
+// points to.
+package const(CallPlan)* planOfType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+) {
+    import snakebite.frontends.rules.functiontypes: functionOfType;
+
+    const index = functionOfType(elaboration, scope_, type);
+    const function_ = elaboration.functionAt(index);
+    if (function_.plan !is null)
+        return function_.plan;
+    // `auto`: `Elaboration` keeps it.
+    auto plan = elaboration.planOf(nativeSignatureOf(
+        elaboration,
+        scope_.instance,
+        function_,
+        GivenArguments(/*first*/ 0, function_.numParameters),
+        CallForm(linkage: elaboration.useOf(type).linkage),
+    ));
+    elaboration.functionAt(index).plan = plan;
+    return plan;
+}
+
+
+// The place that native code has for the argument of `parameter`.
+package(snakebite.frontends)
+imported!"snakebite.native.signature".Shape shapeOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in DeclaredFunction.Parameter parameter,
+) {
+    import snakebite.ffi.abi: registerClassOf;
+    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.native.signature: Shape;
+
+    const class_ = parameter.isRef
+        ? Shape.Class.integer
+        : NativeType!Lookup(&elaboration, scope_.instance, parameter.type)
+            .kind
+            .registerClassOf;
+    return Shape.of(factsOf(elaboration, scope_, parameter), class_);
+}
+
+
+// The address of the function `index`, as the value of a pointer to it.
+package Address addressOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.mangling: symbolOf;
+
+    const function_ = elaboration.functionAt(index);
+    if (function_.isCompiled)
+        return elaboration.addressOfSymbol(
+            symbolOf(elaboration, function_),
+            nameOf(elaboration, function_),
+        );
+    return elaboration.addressOfGuest(
+        function_.code,
+        nativeSignatureOf(
+            elaboration,
+            function_,
+            GivenArguments(/*first*/ 0, function_.numParameters),
+        ),
     );
 }

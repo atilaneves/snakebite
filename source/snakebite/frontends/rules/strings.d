@@ -134,8 +134,10 @@ private Value pointerTo(Reading)(
 ) {
     const place = reading.temporary(type);
     static if (Reading.hasCode)
-        reading
-            .loadFixedAddress(place, reading.elaboration.addressOfText(text));
+        reading.loadFixedAddress(
+            place,
+            reading.elaboration.addressOfText(text.text),
+        );
     return Value.ofPlace(place, type);
 }
 

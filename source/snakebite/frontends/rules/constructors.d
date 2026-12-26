@@ -70,12 +70,13 @@ package bool setsFirst(Reading)(ref Reading reading, in NodeIndex node) {
     }
     // The rules of dmd for a place that has more than one path to it.
     if (!isPlain && (reading.fieldsSet.hasSome(number)
-            || !reading.loop.isNull || reading.isConditional))
+            || reading.isInTarget || reading.isConditional))
         reading.notImplemented(
             node,
             "a field that some paths of a constructor set",
         );
-    const isCertain = reading.numBranches == 0 && !reading.isConditional;
+    const isCertain = reading.numBranches == 0 && !reading.hasLabel
+        && !reading.isConditional;
     reading.fieldsSet.add(number, isCertain);
     return true;
 }
@@ -152,7 +153,8 @@ package Meaning constructorOfThis(Reading)(
         && reading.isOfConstructor && isThis(reading, node);
     if (!isOfThis)
         return Meaning.unset;
-    if (reading.numBranches != 0 || reading.isConditional
+    if (reading.numBranches != 0 || reading.hasLabel
+            || reading.isConditional
             || !reading.fieldsSet.isEmpty)
         reading.notImplemented(
             node,

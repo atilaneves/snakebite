@@ -41,13 +41,31 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return iota(length).map!(index => Index(index));
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) ref inout(T) opIndex(in Index index) inout
         @safe @nogc nothrow pure
     {
+        import snakebite.failure.report: internalFailure;
+
         static if (is(Index == uint))
-            return items[index];
+            const place = index;
         else
-            return items[index.value];
+            const place = index.value;
+        // Behind the length there can be an item that was taken out, so this
+        // check is there in each build. D then needs no second one for the
+        // storage: the rules read an item for each node.
+        if (place >= _length)
+            internalFailure("a column has no such item");
+        return checked(_storage, place);
+    }
+
+    // The item of `storage` at `place`, which is less than the length.
+    pragma(inline, true)
+    private static ref inout(T) checked(
+        return inout(T)[] storage,
+        in size_t place,
+    ) @trusted @nogc nothrow pure {
+        return storage.ptr[place];
     }
 
     // Appends `item` and returns its index.

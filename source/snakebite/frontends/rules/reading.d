@@ -7,25 +7,32 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
+import snakebite.frontends.rules.jumps: Visible;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
-import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
 
 
-// The jumps that leave a loop, or go to its next iteration.
-package struct Loop {
-    package CodeWriter.PendingJumps breaks;
-    package CodeWriter.PendingJumps continues;
-    // The first variable in `Elaboration.lives` that is in the loop.
-    package uint firstLive;
+// A use `S(a, b).f` of a field of a literal. dmd takes the field for its value
+// in the text when that is a constant.
+package struct FieldOfLiteral {
+    // The literal.
+    package NodeIndex literal;
+    package IdentifierNumber name;
+    // Whether the rules have read the literal, and `value` is known.
+    package bool isRead;
+    // The value of the field in the text, or null when the text has none or the
+    // value is no constant.
+    package Nullable!Value value;
 }
 
 
@@ -165,8 +172,20 @@ package struct Reading(Lookup, Writer) {
     package NodeIndex target;
     // Where the value of the next expression goes. See `placeForNew`.
     package Wanted wanted;
-    // The innermost loop, when the statement is in one.
-    package Nullable!Loop loop;
+    // The first loop or `switch` of the function in `Elaboration.targets`, and
+    // as this for the labels, for the `goto`s and for the `switch` statements.
+    package uint firstTarget;
+    package uint firstLabel;
+    package uint firstGoto;
+    package uint firstSwitch;
+    // The label of the statement that comes next, or none.
+    package IdentifierNumber label;
+    package Visible visible;
+    // How many variables the function declared up to now.
+    private uint _numVariables;
+    // How many of `Elaboration.targets` are around the innermost part that no
+    // path reaches. Null when the position is in no such part.
+    private Nullable!uint _firstUnreached;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
     // The first parameter or variable of the function in `Elaboration.lives`.
@@ -181,9 +200,23 @@ package struct Reading(Lookup, Writer) {
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
+    // The last such use.
+    package FieldOfLiteral fieldOfLiteral;
+    // The last `a.b` that is the operand of `&`.
+    package NodeIndex addressedMember;
+    // The last assignment whose value nothing uses.
+    package NodeIndex unusedAssignment;
+    // The last `?:` whose constant arms lose something when code stores them.
+    package NodeIndex roundedChoice;
+    // The last operator or cast on floating point values, which can have a
+    // value that native code does not round, or else the statement.
+    package NodeIndex unrounded;
     // How many statements around the position have a part that the program can
     // skip.
     package uint numBranches;
+    // Whether the function has a label up to now: another path can come to each
+    // statement after it.
+    package bool hasLabel;
     // The fields that the constructor gave a value.
     package FieldsSet fieldsSet;
     // How many operations with a side effect the code has: an assignment or a
@@ -198,11 +231,22 @@ package struct Reading(Lookup, Writer) {
     private size_t _numThrowing;
     // How many checks the code has that call a hook when they fail.
     private size_t _numChecks;
+    // How many addresses of thread-local variables the code takes.
+    private size_t _numThreadAddresses;
+    // How many assignments the code got, and how many before the statement that
+    // is being read.
+    private size_t _numAssignments;
+    private size_t _numAssignmentsBefore;
+    // How many operations the code has that take each number from the x87 stack
+    // in native code: see `addStackStore`.
+    private size_t _numStackStores;
     // Whether the expression is a part that dmd does not fold the constants
     // of, such as the arm of `true ? a : b` that is not chosen.
     private bool _isUnfolded;
     // How many operations such parts have that dmd refuses when it folds them.
     private size_t _numUnfoldable;
+    // Whether the statement is in one that a constant condition skips.
+    private bool _isInSkipped;
 
     package this(
         Elaboration!Lookup* elaboration,
@@ -213,6 +257,10 @@ package struct Reading(Lookup, Writer) {
         this.source = source;
         this.writer = writer;
         firstLive = firstTemporary = numLives;
+        firstTarget = elaboration.targets.length;
+        firstLabel = elaboration.labels.length;
+        firstGoto = elaboration.gotos.length;
+        firstSwitch = elaboration.switches.length;
     }
 
     // The program can skip a part of the expression that is read until the
@@ -274,6 +322,53 @@ package struct Reading(Lookup, Writer) {
             if (live(i).state != Live.State.moved)
                 return true;
         return false;
+    }
+
+    // Whether the position is in a loop or in a `switch`.
+    package bool isInTarget() const @safe @nogc nothrow pure {
+        return _elaboration.targets.length != firstTarget;
+    }
+
+    // Whether the code at the position stays: `readUnreachable` takes back the
+    // other one.
+    package bool isWritten() const @safe @nogc nothrow pure {
+        return _firstUnreached.isNull;
+    }
+
+    // Whether a jump at the position to the end of the loop or the `switch`
+    // `target` stays.
+    package bool isReached(in uint target) const @safe @nogc nothrow pure {
+        return isWritten || target >= _firstUnreached.get;
+    }
+
+    // Takes the label, which is for one statement only.
+    package IdentifierNumber takeLabel() @safe @nogc nothrow pure {
+        const own = label;
+        label = IdentifierNumber.init;
+        return own;
+    }
+
+    // The function gets a variable in its frame. `canCaseSkip` says whether D
+    // permits a case of a `switch` after it.
+    package void addVariable(in bool canCaseSkip) @safe @nogc nothrow pure {
+        visible.last = ++_numVariables;
+        visible.isLastOutside = false;
+        if (!canCaseSkip)
+            visible.lastForCase = _numVariables;
+    }
+
+    // The function gets a variable or a constant that is not in its frame.
+    package void addOutsideVariable() @safe @nogc nothrow pure {
+        visible.last = ++_numVariables;
+        visible.isLastOutside = true;
+    }
+
+    // Takes back what the function has of loops and labels.
+    package void endFunction() {
+        _elaboration.targets.truncate(firstTarget);
+        _elaboration.labels.truncate(firstLabel);
+        _elaboration.gotos.truncate(firstGoto);
+        _elaboration.switches.truncate(firstSwitch);
     }
 
     package Elaboration!Lookup* elaboration() {
@@ -366,8 +461,7 @@ package struct Reading(Lookup, Writer) {
             if (!value.isInteger && !elaboration.isOfFunctions(value.type))
                 stopAtValue(*elaboration, source);
             return elaboration.constantOf(source, value);
-        }
-        else {
+        } else {
             import snakebite.native.address: Address;
 
             return Address.init;
@@ -382,6 +476,8 @@ package struct Reading(Lookup, Writer) {
         private size_t _numThrowing;
         private uint _numLives;
         private size_t _numChecks;
+        private size_t _numThreadAddresses;
+        private size_t _numStackStores;
     }
 
     package Mark mark() {
@@ -392,7 +488,14 @@ package struct Reading(Lookup, Writer) {
             _numThrowing,
             numLives,
             _numChecks,
+            _numThreadAddresses,
+            _numStackStores,
         );
+    }
+
+    // Whether nothing uses the value of the assignment at `node`.
+    package bool isUnused(in NodeIndex node) const @safe @nogc nothrow pure {
+        return unusedAssignment == node;
     }
 
     // Takes back the code since `mark`. Nothing before the mark refers to it.
@@ -403,6 +506,15 @@ package struct Reading(Lookup, Writer) {
         _numThrowing = mark._numThrowing;
         dropLives(mark._numLives);
         _numChecks = mark._numChecks;
+        _numThreadAddresses = mark._numThreadAddresses;
+        _numStackStores = mark._numStackStores;
+    }
+
+    // Whether the code since `mark` has an operation of `addStackStore`.
+    package bool hasStackStoreSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return _numStackStores != mark._numStackStores;
     }
 
     // The code since `mark`.
@@ -414,11 +526,15 @@ package struct Reading(Lookup, Writer) {
 
     // Whether the code since `mark` is an expression that `el_same` of dmd
     // evaluates one time, before its first use: it has an assignment, a call or
-    // a check of a range. dmd evaluates another expression at each use.
+    // a check of a range. dmd evaluates another expression at each use. The
+    // address of a thread-local variable counts as a call: it is one of
+    // `__tls_get_addr` in the position independent code that dmd makes for a
+    // program. A `__gshared` variable needs none.
     package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
         return _numEffects != mark._numEffects
             || _numPureCalls != mark._numPureCalls
-            || _numChecks != mark._numChecks;
+            || _numChecks != mark._numChecks
+            || _numThreadAddresses != mark._numThreadAddresses;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -470,6 +586,34 @@ package struct Reading(Lookup, Writer) {
         ++_numChecks;
     }
 
+    // The code gets the address of a thread-local variable.
+    package void addThreadAddress() @safe @nogc nothrow pure {
+        ++_numThreadAddresses;
+    }
+
+    // The code gets a call or a branch in an expression. dmd stores what is on
+    // the x87 stack before it, with the size of the type.
+    package void addStackStore() @safe @nogc nothrow pure {
+        ++_numStackStores;
+    }
+
+    // The code gets an assignment.
+    package void addAssignment() @safe @nogc nothrow pure {
+        addEffect;
+        ++_numAssignments;
+    }
+
+    // The statement at `node` starts.
+    package void startStatement(in NodeIndex node) @safe @nogc nothrow pure {
+        _numAssignmentsBefore = _numAssignments;
+        unrounded = node;
+    }
+
+    // Whether the statement has an assignment up to now.
+    package bool hasAssignment() const @safe @nogc nothrow pure {
+        return _numAssignments != _numAssignmentsBefore;
+    }
+
     // The code gets an operation with a side effect.
     package void addEffect() @safe @nogc nothrow pure {
         ++_numEffects;
@@ -488,11 +632,25 @@ package struct Reading(Lookup, Writer) {
     // its code is taken back.
     package void readUnreachable(Read)(scope Read read) {
         const start = mark;
-        // `auto`: it goes back into the reading.
-        auto outer = loop;
+        const outer = _firstUnreached;
+        // The jumps to a part that is around this one go away with the code.
+        _firstUnreached = _elaboration.targets.length;
         read();
         discardSince(start);
-        loop = outer;
+        _firstUnreached = outer;
+    }
+
+    // As `readUnreachable`, for statements that a constant condition skips. dmd
+    // does not ask where control goes in them.
+    package void readSkipped(Read)(scope Read read) {
+        const isOuterInSkipped = _isInSkipped;
+        _isInSkipped = true;
+        readUnreachable(read);
+        _isInSkipped = isOuterInSkipped;
+    }
+
+    package bool isInSkipped() const @safe @nogc nothrow pure {
+        return _isInSkipped;
     }
 
     // Reads a part of an expression that dmd drops when it folds the
@@ -603,16 +761,11 @@ package struct Reading(Lookup, Writer) {
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
         static if (hasCode) {
-            import snakebite.frontends.rules.initials: storeFieldTexts;
-
             const facts = factsOf(value.type);
             if (value.isText && isSlice(value.type))
                 storeText(value, place);
-            else if (value.isConstant) {
+            else if (value.isConstant)
                 writer.loadConstant(place, constantOf(value), facts.size);
-                if (!value.type.isBasic && !value.isText)
-                    storeFieldTexts(this, value.type, place);
-            }
             else if (value.isResult)
                 writer.placeResult(value.instruction, place, facts);
             else if (value.isUsable)
@@ -620,15 +773,24 @@ package struct Reading(Lookup, Writer) {
         }
     }
 
+    // `value` as one of the type that the values of its enum have, or `value`
+    // when it is not of an enum.
+    package Value withoutEnum(in Value value) {
+        const type = elaboration.valuesOf(value.type);
+        return type == value.type ? value : value.reinterpreted(type);
+    }
+
     private bool isSlice(in Type type) {
         import snakebite.frontends.rules.typetable: TypeTable;
 
-        return elaboration.kindOf(type) == TypeTable.Kind.dynamicArray;
+        return elaboration.kindOf(elaboration.valuesOf(type))
+            == TypeTable.Kind.dynamicArray;
     }
 
     // The number of characters of the string constant `value`.
     package size_t lengthOfText(in Value value) {
-        const size = factsOf(elaboration.nextOf(value.type)).size;
+        const slice = elaboration.valuesOf(value.type);
+        const size = factsOf(elaboration.nextOf(slice)).size;
         return elaboration.textAt(value.text).length / size;
     }
 
@@ -642,7 +804,7 @@ package struct Reading(Lookup, Writer) {
             );
             writer.loadFixedAddress(
                 CodeWriter.placeAfter(place, arrayPointerOffset),
-                elaboration.addressOfText(value),
+                elaboration.addressOfText(value.text),
             );
         }
     }

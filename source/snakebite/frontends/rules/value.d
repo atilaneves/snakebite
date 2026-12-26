@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
-import snakebite.frontends.syntax.representation: BasicType, isOfFunctions;
+import snakebite.frontends.syntax.representation:
+    BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
 
 
 private struct TypeSet {
@@ -20,7 +21,7 @@ private struct TypeSet {
     }
 
     private void add(in BasicType type) @safe @nogc nothrow pure
-    in (type.isOfFunctions)
+    in (type.isIntegerOrVoid)
     {
         _bits |= cast(ushort) (1U << type);
     }
@@ -106,6 +107,77 @@ package struct Conversions {
     package Targets operandFolded;
     // With all folded.
     package Targets folded;
+    package EnumTarget enum_;
+}
+
+
+// The enum that D converts an expression of another type to. D has no
+// conversion from an integer to an enum, but it looks for a value of the enum
+// in the expression: for an enum of `ubyte`, `cast(int) e` and `e & e` convert
+// to the type of `e`. A value of an enum has one too: that of the expression
+// after a cast to the type below the enum, which dmd makes with no cast.
+package struct EnumTarget {
+    @safe @nogc nothrow pure:
+
+    package enum Match : ubyte {
+        // There is no such enum.
+        none,
+        // It depends on what dmd has folded.
+        undecided,
+        // D converts the expression to the enum.
+        converts,
+        // All that D finds in the expression has the type of the enum.
+        exact,
+        // Folding takes the conversion to the other type away, so this is the
+        // type of the folded expression, as for `true ? e : 0`.
+        folded,
+    }
+
+    private enum uint numTypeBits = 29;
+    static assert(Match.max <= uint.max >> numTypeBits);
+
+    // The number of the type and, in the bits after it, the `Match`. A
+    // value has one of these, so it is small.
+    private uint _bits;
+
+    package this(in Type type, in Match match)
+    in (type.number < 1U << numTypeBits)
+    {
+        _bits = type.number | match << numTypeBits;
+    }
+
+    package Match match() const {
+        return cast(Match) (_bits >> numTypeBits);
+    }
+
+    package bool isNone() const {
+        return match == Match.none;
+    }
+
+    package bool isFolded() const {
+        return match == Match.folded;
+    }
+
+    package Type type() const
+    in (!isNone)
+    {
+        return Type.ofNumber(_bits & ((1U << numTypeBits) - 1));
+    }
+
+    package EnumTarget with_(in Match match) const {
+        return isNone ? this : EnumTarget(type, match);
+    }
+
+    // The target as a number, which `ofNumber` makes a target again.
+    package uint number() const {
+        return _bits;
+    }
+
+    package static EnumTarget ofNumber(in uint number) {
+        EnumTarget target;
+        target._bits = number;
+        return target;
+    }
 }
 
 
@@ -131,6 +203,32 @@ package enum Assignment : ubyte {
     // for the condition of a loop.
     inDroppedArm,
     itself,
+}
+
+
+// Where the storage of a value comes from.
+package enum Origin : ubyte {
+    other,
+    // It was made for this value alone, so that a variable can take it. This is
+    // the value of a literal with more than one part: D folds the constants of
+    // one.
+    new_,
+    // It is new and the one of a literal of a struct, with each field in the
+    // text: dmd takes a field of it for that text.
+    structLiteral,
+}
+
+
+// What D says of an expression with no effect when nothing uses it.
+package enum Unused : ubyte {
+    // It is an error.
+    refused,
+    // It is a variable that dmd made, as that of `foreach (i; 0 .. n)`, and D
+    // permits it.
+    ofTemporary,
+    // It is a static member of a value, for which dmd makes `value, member`. D
+    // permits it, also below a cast.
+    ofComma,
 }
 
 
@@ -216,13 +314,38 @@ package(snakebite.frontends) struct Value {
     // something else.
     package bool isShared;
     package Access access;
-    // Whether the storage was made for this value alone, so that a variable
-    // can take it. This is the value of a literal with more than one part: D
-    // folds the constants of one.
-    package bool isNew;
-    // Whether the value is new and the one of a literal of a struct, with each
-    // field in the text: dmd takes a field of it for that text.
-    package bool isLiteral;
+    package Origin origin;
+    package Unused unused;
+    // What the constant arms of a `?:` lose when code stores them as a number.
+    // It is here because a value with it still has only 64 bytes.
+    package static struct Rounded {
+        // The smallest floating point type that has the value of each arm.
+        package enum Needed : ubyte { float_, double_, real_ }
+
+        package Needed needed;
+        // Whether a `float` made of the `double` is not the nearest one.
+        package bool isTwiceRounded;
+        // Whether a cast to another integer type can have changed an arm.
+        package bool isCast;
+
+        package bool isKnown() const @safe @nogc nothrow pure {
+            return needed != Needed.float_ || isTwiceRounded;
+        }
+
+        // Whether `type`, a floating point one, does not have the value of an
+        // arm.
+        package bool isInexactIn(in BasicType type) const
+            @safe @nogc nothrow pure
+        {
+            if (type == BasicType.float_)
+                return needed > Needed.float_;
+            return type == BasicType.double_ && needed > Needed.double_;
+        }
+    }
+    package Rounded rounded;
+    // Whether native code can have more bits of this `float` or `double` than
+    // the type: see `snakebite.language.operators.floating.keepsExcess`.
+    package bool hasExcess;
     // The values that an integer can have, or the lengths that a slice can
     // have.
     package Range range;
@@ -236,6 +359,20 @@ package(snakebite.frontends) struct Value {
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
 
+    // Whether the value is a cast of a constant. dmd does not fold it before a
+    // conversion to a floating point type, and its type is enough there.
+    package bool isOfCast() const @safe @nogc nothrow pure {
+        return isConstant && !isChoice && conversions != Conversions.init;
+    }
+
+    package bool isNew() const {
+        return origin != Origin.other;
+    }
+
+    package bool isLiteral() const {
+        return origin == Origin.structLiteral;
+    }
+
     package bool hasAddress() const {
         return addressable == Addressable.yes;
     }
@@ -244,22 +381,36 @@ package(snakebite.frontends) struct Value {
         return addressable == Addressable.unknown;
     }
 
+    // The type of the expression after dmd folds it.
+    package Type foldedType() const {
+        return conversions.enum_.isFolded ? conversions.enum_.type : type;
+    }
+
     // The value is a new one: it is not where the one from before was.
     package void dropAddress() {
         if (hasAddress)
             addressable = Addressable.no;
     }
 
-    // The type without its qualifiers, for the rules of the operators. They
-    // have no value of the type of `null`, and it stands for each type that is
-    // not a basic one.
+    // The type without its qualifiers, for the rules of the operators: that of
+    // the values of an enum. They have no value of the type of `null`, and it
+    // stands for each type that is not a basic one.
     package BasicType basic() const {
-        return type.isBasic ? type.basic : BasicType.null_;
+        return type.basicOfValues;
     }
 
     // Whether the operators on integers take the value.
     package bool isInteger() const {
-        return isUsable && basic.isOfFunctions;
+        return isUsable && basic.isIntegerOrVoid;
+    }
+
+    package bool isFloating() const {
+        return isUsable && basic.isFloating;
+    }
+
+    // Whether the operators on numbers take the value.
+    package bool isNumber() const {
+        return isInteger || isFloating;
     }
 
     package static Value ofConstant(in ulong constant, in BasicType type) {
@@ -283,6 +434,15 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // The constant of the floating point type `type` with the bits `bits`: see
+    // `Meanings.bitsOf`.
+    package static Value ofFloating(in ulong bits, in Type type) {
+        // `auto`: it gets the bits.
+        auto value = ofInitial(type);
+        value._payload = bits;
+        return value;
+    }
+
     // The string constant of `type` with the text at `text`, or the initial
     // value of `type` for none. A static array has the text itself.
     package static Value ofText(in TextIndex text, in Type type) {
@@ -301,7 +461,8 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool isText() const {
-        return isConstant && !type.isBasic && _payload != 0;
+        return isConstant && !basic.isNumberOrVoid
+            && _payload != 0;
     }
 
     // The place of the text of a string constant.
@@ -332,7 +493,7 @@ package(snakebite.frontends) struct Value {
     package static Value ofNew(in size_t place, in Type type) {
         // `auto`: it gets the storage.
         auto value = ofPlace(place, type);
-        value.isNew = true;
+        value.origin = Origin.new_;
         return value;
     }
 
@@ -358,13 +519,14 @@ package(snakebite.frontends) struct Value {
     }
 
     private static Range rangeOf(in Type type) {
-        return type.isBasic && type.basic.isOfFunctions
-            ? Range.of(type.basic)
+        const basic = type.basicOfValues;
+        return basic.isIntegerOrVoid
+            ? Range.of(basic)
             : Range.of(BasicType.ulong_);
     }
 
     // A value of `type` that nothing uses and that is no constant.
-    package static Value unused(in BasicType type) {
+    package static Value unusedOf(in BasicType type) {
         Value value;
         value.type = Type(type);
         return value;
@@ -378,8 +540,7 @@ package(snakebite.frontends) struct Value {
         value._location = Location.stored;
         value.isShared = false;
         value.access = Access.direct;
-        value.isNew = false;
-        value.isLiteral = false;
+        value.origin = Origin.other;
         value.isOfCall = false;
         value.dropAddress;
         value.owner = Owner.other;
@@ -499,6 +660,12 @@ package(snakebite.frontends) struct Value {
     }
 
     package Truth truth() const {
-        return isConstant ? truthOf(constant != 0) : _truth;
+        import snakebite.frontends.rules.meanings: isZeroOfBits;
+
+        if (!isConstant)
+            return _truth;
+        return truthOf(
+            basic.isFloating ? !isZeroOfBits(constant) : constant != 0,
+        );
     }
 }

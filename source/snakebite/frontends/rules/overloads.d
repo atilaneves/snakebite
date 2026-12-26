@@ -9,8 +9,11 @@ import snakebite.frontends.rules.arguments: Argument, isDependent;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.instances: Instance;
-import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
+import snakebite.frontends.rules.meanings:
+    InstanceIndex, Meaning, Symbol, TypedValue;
 import snakebite.frontends.rules.typeconversions: Match;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: EnumTarget;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -24,6 +27,16 @@ import std.typecons: nullable, Nullable;
 package enum HasReceiver : bool {
     no,
     yes,
+}
+
+
+// An argument of a call, for the choice of the function.
+package struct Called {
+    package Type type;
+    package bool hasAddress;
+    // Null when the value is not known, or when it has no effect.
+    package Nullable!TypedValue constant;
+    package EnumTarget enum_;
 }
 
 
@@ -42,12 +55,25 @@ package struct Arguments {
     private ulong _any;
 
     // The argument `index` of the call.
-    private Meaning calledAt(Lookup)(
+    private Called calledAt(Lookup)(
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        return elaboration
+        const held = elaboration
             .heldFrom(first)[numArguments + 1 + hasReceiver + index];
+        if (!held.isValue)
+            return Called(
+                elaboration.runtimeTypeOf(held),
+                held.isRuntime && held.hasAddress,
+                Nullable!TypedValue.init,
+                elaboration.enumTargetOf(held),
+            );
+        const constant = elaboration.valueOf(held);
+        return Called(
+            constant.type,
+            /*hasAddress*/ false,
+            Nullable!TypedValue(constant),
+        );
     }
 
     private Meaning receiver(Lookup)(
@@ -317,7 +343,7 @@ private Nullable!Match matchedCall(Lookup)(
     in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: defaultMatch;
-    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.calls: matchOf, matchOfCalled;
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
     import snakebite.frontends.rules.constructors: isConstructor;
@@ -398,7 +424,7 @@ private Nullable!Match matchedCall(Lookup)(
                 elaboration,
                 parameters,
                 parts.type,
-                argument.runtimeType,
+                argument.type,
                 isRef,
             );
             if (match == Match.none && hasKnown)
@@ -460,9 +486,9 @@ private Nullable!Match matchedCall(Lookup)(
         // With one function, a conversion with no answer is an error of the
         // call and not of the choice.
         if (isGiven && hasOthers) {
-            const match = matchOf(
+            const match = matchOfCalled(
                 elaboration,
-                arguments.calledAt(elaboration, number).runtimeType,
+                arguments.calledAt(elaboration, number),
                 type.get,
                 isRef,
             );
@@ -732,22 +758,25 @@ private Meaning special(Lookup)(
     if (parameters.areIn(node))
         foreach (item; scope_.tree(node))
             final switch (item.kind) with (Node.Kind) {
-                case basicType, qualified, pointer, slice, index, slot, name,
-                        moduleScope, integer, absent:
+                case basicType, qualified, pointer, functionType, parameterType,
+                        slice, index, slot, name, moduleScope, integer, absent:
                     break;
-                case parameter, boolean, break_, continue_, plainName, null_,
-                        otherLiteral, string_, dollar, obsoleteType,
-                        typeKeyword, templateRecord, importedName,
-                        functionLiteral, foreachForm, missing, variable,
+                case parameter, boolean, break_, continue_, breakTo, continueTo,
+                        goto_, gotoDefault, plainName, null_, floating_,
+                        string_, dollar, obsoleteType, typeKeyword,
+                        templateRecord, importedName, functionLiteral,
+                        foreachForm, variableRecord, missing, variable,
                         uninitialized, compound, expression, if_, while_, do_,
-                        with_, for_, return_, comma, assign, conditional,
-                        andAnd, orOr, binary, unary, not, prefixStep,
-                        postfixStep, cast_, call, addressOf, dereference, dot,
-                        instance, arrayLiteral, typeof_, vector, is_, traits,
-                        alias_, namedArgument, enumConstant, enumType,
-                        enumMember, aggregate, field, template_,
-                        templateParameter, aliasAssign, staticIf, staticForeach,
-                        staticAssert, assert_:
+                        with_, for_, switch_, finalSwitch, case_, caseRange,
+                        default_, gotoCase, label, foreach_, foreachReverse,
+                        return_, comma, assign, conditional, andAnd, orOr,
+                        binary, unary, not, prefixStep, postfixStep, cast_,
+                        call, addressOf, dereference, dot, instance,
+                        arrayLiteral, typeof_, vector, is_, traits, alias_,
+                        namedArgument, enumConstant, enumType, enumMember,
+                        successor, aggregate, field, template_,
+                        templateParameter, aliasAssign, staticVariable,
+                        staticIf, staticForeach, staticAssert, assert_:
                     scope_.notImplemented(
                         node,
                         "the order of two templates with such a"

@@ -5,9 +5,13 @@ private:
 
 
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.value: Conversions, Targets, Value;
+import snakebite.frontends.rules.types: promoted;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value:
+    Conversions, EnumTarget, Targets, Value;
 import snakebite.frontends.syntax.representation:
-    BasicType, isOfFunctions;
+    BasicType, isIntegerOrVoid, Qualifiers;
+import std.algorithm.comparison: min;
 
 
 // Whether D converts `value` to `type` with no cast. `type` is not `void`.
@@ -28,6 +32,7 @@ package Conversions conversionsOf(in Value value) @safe @nogc nothrow pure {
     // Not `auto`, which is `const` here: it gets the targets of the value
     // itself.
     Conversions result = value.conversions;
+    result.enum_ = enumTargetOf(value);
     // The arms say what a `?:` converts to, and not its type or its range.
     if (value.isChoice)
         return result;
@@ -41,15 +46,146 @@ package Conversions conversionsOf(in Value value) @safe @nogc nothrow pure {
 }
 
 
+// `value` when its type is enough for a conversion, as after a cast to that
+// type.
+package Value asResult(in Value value) @safe @nogc nothrow pure {
+    const own = conversionsOf(value);
+    const type = targetsOfType(value.basic);
+    // `auto`: it gets the targets of the type.
+    auto result = value.reinterpreted(value.type);
+    result.conversions = Conversions(
+        type | own.asWritten,
+        type | own.operandFolded,
+        type | own.folded,
+        own.enum_,
+    );
+    result.isChoice = false;
+    result.rounded = Value.init.rounded;
+    return result;
+}
+
+
+// `value` after dmd folds its expression: a cast of a constant is then a
+// constant.
+package Value folded(in Value value) @safe @nogc nothrow pure {
+    // `auto`: it loses what the expression shows.
+    auto result = value.reinterpreted(value.foldedType);
+    if (value.isConstant)
+        result.isChoice = false;
+    result.conversions = value.isConstant
+        ? Conversions.init
+        : Conversions(
+            value.conversions.folded,
+            value.conversions.folded,
+            value.conversions.folded,
+            enumTargetOf(result),
+        );
+    return result;
+}
+
+
+// The enum that D converts `value` to: its own type is the first one.
+package EnumTarget enumTargetOf(in Value value) @safe @nogc nothrow pure {
+    return value.type.isEnumOfIntegers && !value.conversions.enum_.isFolded
+        ? EnumTarget(value.type, EnumTarget.Match.exact)
+        : value.conversions.enum_;
+}
+
+
+// Each type with integers that is not a basic one is an enum.
+private bool isEnumOfIntegers(in Type type) @safe @nogc nothrow pure {
+    return !type.isBasic && type.basicOfValues.isIntegerOrVoid;
+}
+
+
+// The enum that D converts `value` to after a cast to the integer type `type`.
+package EnumTarget enumTargetAfterCast(in Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    const own = value.type;
+    // dmd then changes the type of the expression and makes no cast.
+    if (own.isEnumOfIntegers && own.plain == Type(type))
+        return value.conversions.enum_;
+    const target = enumTargetOf(value);
+    if (target.isNone)
+        return target;
+    // dmd replaces a cast of a constant that is itself a cast, and then the
+    // enum is lost: that depends on what it has looked for before.
+    const isInner = value.isConstant && own.isBasic;
+    return target.with_(min(
+        target.match,
+        isInner ? EnumTarget.Match.undecided : EnumTarget.Match.converts,
+    ));
+}
+
+
+// As above, for the operand `value` of an operator that gives both operands the
+// type `type`. `isKept` says whether dmd leaves this one as it is.
+package EnumTarget enumTargetOfOperand(
+    in Value value,
+    in BasicType type,
+    in bool isKept,
+) @safe @nogc nothrow pure {
+    return isKept
+        ? enumTargetOf(value).withoutFolded
+        : enumTargetAfterCast(value, type).withoutFolded;
+}
+
+
+// Whether dmd leaves an operand of the type `own` as it is when the other one
+// has the type `other`: see `typeMerge` in `dcast.d`.
+package bool isKeptBeside(in Type own, in Type other)
+    @safe @nogc nothrow pure
+{
+    const basic = own.basicOfValues;
+    if (basic != basic.promoted)
+        return false;
+    if (own.isEnumOfIntegers && own.unqualified == other.unqualified)
+        return true;
+    const promotedOther = other.basicOfValues.promoted;
+    const qualifiers = promotedOther == other.basicOfValues
+        ? other.qualifiers
+        : Qualifiers.none;
+    return promotedOther == basic && own.qualifiers == qualifiers;
+}
+
+
+// The enum that D converts `?:` with an unknown condition, `&`, `|` or `^` to:
+// D converts both operands, whose targets are `left` and `right`.
+package EnumTarget enumTargetOfBoth(in EnumTarget left, in EnumTarget right)
+    @safe @nogc nothrow pure
+{
+    if (left.isNone || right.isNone)
+        return EnumTarget.init;
+    const both = min(left.match, right.match);
+    // One of the enums can have the other one as its base.
+    const isOne = left.type.unqualified == right.type.unqualified
+        && (left.type == right.type || both != EnumTarget.Match.exact);
+    return left.with_(isOne ? both : EnumTarget.Match.undecided);
+}
+
+
+// The same target for an expression that has `target` for a part of it.
+private EnumTarget withoutFolded(in EnumTarget target)
+    @safe @nogc nothrow pure
+{
+    return target.isFolded
+        ? target.with_(EnumTarget.Match.exact)
+        : target;
+}
+
+
 // What D converts `value` to after it casts it to another type. `result` is the
 // value after the cast.
 package Conversions conversionsAfterCast(in Value value, in Value result)
     @safe @nogc nothrow pure
 {
     const before = conversionsOf(value);
+    const enum_ = enumTargetAfterCast(value, result.basic);
     const type = targetsOfType(result.basic);
     if (!value.isChoice) {
         Conversions after;
+        after.enum_ = enum_;
         after.asWritten = type | before.asWritten;
         after.operandFolded = type | before.folded;
         // Only its value counts for a constant.
@@ -69,7 +205,7 @@ package Conversions conversionsAfterCast(in Value value, in Value result)
     // only the type gives is not certain.
     const targets = targetsOfConstant(result.basic, Range.of(result.basic))
         | targetsOfRange(result) | type.doubted | possible;
-    return Conversions(targets, targets, targets);
+    return Conversions(targets, targets, targets, enum_);
 }
 
 
@@ -86,7 +222,7 @@ private immutable targetsOfTypes = () {
 
     Targets[EnumMembers!BasicType.length] result;
     foreach (from; EnumMembers!BasicType)
-        if (from.isOfFunctions)
+        if (from.isIntegerOrVoid)
             result[from] = wideTargetsOf(from);
     return result;
 }();
@@ -186,7 +322,7 @@ private Targets targetsWhere(alias answerFor)() @safe @nogc nothrow pure {
 
     Targets result;
     foreach (type; EnumMembers!BasicType)
-        if (type != BasicType.void_ && type.isOfFunctions)
+        if (type != BasicType.void_ && type.isIntegerOrVoid)
             result.add(type, answerFor(type));
     return result;
 }

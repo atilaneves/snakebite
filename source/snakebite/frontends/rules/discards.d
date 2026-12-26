@@ -10,11 +10,12 @@ import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
 import snakebite.frontends.rules.expressions: castTo, expression;
+import snakebite.frontends.rules.statements: qualifiersOfInferred;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
-import snakebite.frontends.rules.value: Truth, truthOf, Value;
+import snakebite.frontends.rules.value: Truth, truthOf, Unused, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, ConditionalParts, isOfFunctions, Node,
+    BasicType, CastParts, ConditionalParts, isIntegerOrVoid, Node,
     OperandParts, Operator;
 
 
@@ -26,6 +27,9 @@ package enum Use {
     call,
     // It is permitted.
     accepted,
+    // It is permitted, also after a cast to another type: see
+    // `Unused.ofComma`.
+    acceptedInCast,
     // It does nothing, which is an error.
     useless,
 }
@@ -58,6 +62,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case assign, prefixStep:
+            reading.unusedAssignment = node;
             return dropped(Use.effect);
         case call, name, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
@@ -75,6 +80,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             return discardedConditional(reading, node);
         case cast_: {
             const parts = reading.parts!CastParts(node);
+            if (!qualifiersOfInferred(reading.source, parts.type).isNull)
+                reading.notImplemented(node, "a cast whose value is not used");
             const type =
                 typeAt(*reading.elaboration, reading.source, parts.type);
             if (type.isNull) {
@@ -85,12 +92,12 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             if (type.get.isAny(BasicType.void_))
                 return Discarded(Value.init, Use.accepted);
             if (!isIntegerOrVoid(operand.value)
-                    || !type.get.isBasic || !type.get.basic.isOfFunctions)
+                    || !type.get.basicOfValues.isIntegerOrVoid)
                 reading.notImplemented(
                     node,
                     "a cast that is not one of integers",
                 );
-            return discardedCast(reading, operand, type.get.basic);
+            return discardedCast(reading, operand, type.get.basicOfValues);
         }
         case unary: {
             if (item.operator != Operator.plus)
@@ -105,16 +112,19 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             return discardedCast(reading, operand, type);
         }
         case integer, boolean, binary, not:
-        case null_, otherLiteral, string_, dollar, functionLiteral, missing,
+        case null_, floating_, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
                 namedArgument, basicType, obsoleteType, qualified, pointer,
-                typeof_, vector:
+                functionType, parameterType, typeof_, vector:
             return dropped(Use.useless);
-        case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName, with_,
-                typeKeyword, templateRecord, importedName, foreachForm, alias_,
-                enumConstant, enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, return_, plainName,
+                with_, typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
                 staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
@@ -145,6 +155,13 @@ private Discarded discardedValue(Reading)(
     // A part of a value and a literal have none, whatever the code for them
     // does.
     const isPart = value.isShared && !value.isOfCall;
+    if (value.unused != Unused.refused)
+        return Discarded(
+            unused,
+            value.unused == Unused.ofComma
+                ? Use.acceptedInCast
+                : Use.accepted,
+        );
     if (isPart || value.isLiteral)
         return Discarded(unused, Use.useless);
     if (reading.isPureCall(node))
@@ -155,7 +172,7 @@ private Discarded discardedValue(Reading)(
 
 
 private bool isIntegerOrVoid(in Value value) @safe @nogc nothrow pure {
-    return value.type.isBasic && value.basic.isOfFunctions;
+    return value.basic.isIntegerOrVoid;
 }
 
 
@@ -172,8 +189,9 @@ private Discarded discardedCast(Reading)(
         return operand;
     const value = operand.value.isConstant
         ? castTo(reading, operand.value, type)
-        : Value.unused(type);
-    return Discarded(value, Use.useless);
+        : Value.unusedOf(type);
+    const isAccepted = operand.use == Use.acceptedInCast;
+    return Discarded(value, isAccepted ? operand.use : Use.useless);
 }
 
 
@@ -242,7 +260,7 @@ private Discarded discardedLogical(Reading)(
     reading.resolveHere(end);
     const value = condition.isConstant
         ? Value.ofConstant(condition.truth == Truth.alwaysTrue, BasicType.bool_)
-        : Value.unused(BasicType.bool_).withTruth(condition.truth);
+        : Value.unusedOf(BasicType.bool_).withTruth(condition.truth);
     return Discarded(value, use);
 }
 
@@ -312,7 +330,7 @@ private Discarded discardedConditional(Reading)(
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {
         // `auto`: it gets what D knows of the arms.
-        auto value = Value.unused(type);
+        auto value = Value.unusedOf(type);
         value.assignment = assignmentOf(firstArm.value, secondArm.value, type);
         return Discarded(value, use);
     }

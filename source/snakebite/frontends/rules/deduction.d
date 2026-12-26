@@ -278,7 +278,8 @@ private bool canLoseQualifiers(Lookup)(
         }
         case associativeArray:
             return false;
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(node, "a copy of this argument");
     }
 }
@@ -332,6 +333,11 @@ private Match deduced(Lookup)(
                 break;
             return ofType(elaboration, scope_, node, outer, type);
         }
+        case functionType, parameterType:
+            scope_.notImplemented(
+                node,
+                "a pattern with the type of a function",
+            );
         case basicType, name, moduleScope, typeof_:
             if (parameters.areIn(node))
                 break;
@@ -342,16 +348,19 @@ private Match deduced(Lookup)(
                 : ofType(elaboration, scope_, node, outer, type);
         case pointer, Node.Kind.slice, index, vector:
             return ofParts(elaboration, parameters, node, outer, type);
-        case parameter, integer, boolean, absent, break_, continue_, plainName,
-                null_, otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
+        case parameter, integer, boolean, absent, break_, continue_, breakTo,
+                continueTo, goto_, gotoDefault, plainName, null_, floating_,
+                string_, dollar, obsoleteType, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, variableRecord,
                 missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
-                call, addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                namedArgument, enumConstant, enumType, enumMember, aggregate,
-                field, template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, return_,
+                comma, assign, conditional, andAnd, with_, orOr, binary, unary,
+                not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, arrayLiteral, is_, traits, alias_, namedArgument,
+                enumConstant, enumType, enumMember, successor, aggregate, field,
+                template_, templateParameter, aliasAssign, staticVariable,
+                staticIf, staticForeach, staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -403,7 +412,7 @@ private void checkArgument(Lookup)(
             const next = elaboration.nextOf(type);
             return checkArgument(elaboration, scope_, node, next);
         case basic, pointer, dynamicArray, enum_, struct_, union_,
-                functionLiteral:
+                functionLiteral, function_, parameter:
             return;
     }
 }
@@ -470,7 +479,8 @@ private Match withType(Lookup)(
                     elaboration.nextOf(type),
                 );
             break;
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             break;
     }
     return conversionOf(elaboration, type, wanted);
@@ -695,18 +705,22 @@ private bool isTable(in Scope scope_, in NodeIndex node)
     const index = scope_.parts!IndexParts(node).index;
     final switch (scope_.node(index).kind) with (Node.Kind) {
         case name, slot, dot, moduleScope, instance, basicType, obsoleteType,
-                qualified, pointer, typeof_, slice, vector:
+                qualified, pointer, functionType, parameterType, typeof_, slice,
+                vector:
         case Node.Kind.index:
             return true;
-        case parameter, integer, boolean, absent, break_, continue_, plainName,
-                null_, otherLiteral, string_, dollar, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
-                call, addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                namedArgument, enumConstant, enumType, enumMember, aggregate,
-                field, template_, templateParameter, aliasAssign, staticIf,
+        case parameter, integer, boolean, absent, break_, continue_, breakTo,
+                continueTo, goto_, gotoDefault, plainName, null_, floating_,
+                string_, dollar, typeKeyword, templateRecord, importedName,
+                functionLiteral, foreachForm, variableRecord, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, foreachReverse, return_, comma, assign,
+                conditional, andAnd, with_, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
+                enumType, enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_:
             return false;
     }

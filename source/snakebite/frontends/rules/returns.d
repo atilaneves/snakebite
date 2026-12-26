@@ -8,6 +8,7 @@ module snakebite.frontends.rules.returns;
 private:
 
 
+import snakebite.frontends.rules.expressions: IsReturned;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     addEndOfResult, construct, endExpression, isCopied, isDestroyed, leave,
@@ -167,18 +168,21 @@ private void readReturns(Reading)(
         // Nothing of these is a statement with another one in it.
         case missing, absent, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
-                template_, aggregate, staticAssert, staticForeach, foreachForm:
+                template_, aggregate, staticAssert, staticForeach, foreachForm,
+                variableRecord, breakTo, continueTo, goto_, gotoDefault,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, foreachReverse, staticVariable:
         case Node.Kind.expression:
         // The condition of a statement.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                null_, otherLiteral, string_, dollar, functionLiteral,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector:
+                null_, floating_, string_, dollar, functionLiteral, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
+                pointer, functionType, parameterType, typeof_, vector:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
-                field, templateParameter, aliasAssign, namedArgument:
+                successor, field, templateParameter, aliasAssign, namedArgument:
             internalFailure(text(kind, " is not in a statement"));
     }
 }
@@ -224,7 +228,7 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         return returnValue(
             reading,
             node,
-            converted(reading, operand, returned.get),
+            converted(reading, operand, returned.get, IsReturned.yes),
         );
     const value = expression(reading, operand);
     if (reading.isInvalid)

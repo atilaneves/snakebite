@@ -8,6 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.layouts: Layout;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.properties: namesOfNoMember;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -539,7 +540,36 @@ package bool isValidAggregate(Lookup)(
             return false;
     return measure(elaboration, type) != Aggregate.LayoutState.endless
         && readDeclarations(elaboration, type) != Aggregate.State.invalid
+        && !hasForbiddenName(elaboration, type)
         && demandBodies(elaboration, type);
+}
+
+
+// Whether a member of the aggregate `type` that is no field has a name that D
+// permits for no member.
+private bool hasForbiddenName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.declarations: memberAt;
+
+    if (elaboration.aggregateOf(type).members.isNone)
+        return false;
+    const scope_ = elaboration.scopeOfMembers(type);
+    const template_ = elaboration.instance(scope_.instance).template_;
+    const numParameters = scope_.template_(template_).numParameters;
+    foreach (name; namesOfNoMember) {
+        const slot = scope_.slotOf(template_, name);
+        // A parameter of the template is no member.
+        if (slot.isNone || slot.value < numParameters)
+            continue;
+        // One in a `static if` has a meaning when the condition is true.
+        const isDeclared = !memberAt(elaboration, scope_, slot).isNone
+            || elaboration.meaningIn(scope_, slot) != Meaning.unset;
+        if (isDeclared)
+            return true;
+    }
+    return false;
 }
 
 
@@ -626,6 +656,7 @@ private bool hasValidFields(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.syntax.numbertable: NumberTable;
+    import std.algorithm.searching: canFind;
 
     const scope_ = elaboration.scopeOfMembers(type);
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
@@ -636,12 +667,8 @@ private bool hasValidFields(Lookup)(
         if (field.type.isAny(BasicType.void_)
                 || elaboration.hasInout(field.type))
             return false;
-        with (Identifiers.WellKnown) {
-            const isProperty =
-                name == sizeof_ || name == alignof_ || name == mangleof_;
-            if (isProperty)
-                return false;
-        }
+        if (namesOfNoMember[].canFind(name))
+            return false;
         // Such as `__ctor`.
         if (elaboration.isReserved(name))
             scope_.notImplemented(

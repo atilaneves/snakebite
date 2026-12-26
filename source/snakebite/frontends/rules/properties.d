@@ -68,7 +68,7 @@ package Meaning memberMeaning(Lookup)(
                 );
             return member;
         }
-        case function_, local, runtime:
+        case function_, local, runtime, runtimeOfEnum, variable:
             internalFailure("a value has no member at compile time");
             return Meaning.invalid;
     }
@@ -109,6 +109,21 @@ package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
 }
 
 
+// As `isOfType`, for a value that is a number.
+package bool isOfNumber(in IdentifierNumber name) @safe @nogc nothrow pure {
+    // The names of the source are not a closed set.
+    switch (name.value) with (WellKnown) {
+        case min_.value, max_.value, min_normal_.value, nan_.value,
+                infinity_.value, epsilon_.value, dig_.value, mant_dig_.value,
+                max_10_exp_.value, max_exp_.value, min_10_exp_.value,
+                min_exp_.value:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
 // Whether `a.b` at `node` is a member of an enum, and not a property.
 package bool isEnumMember(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -139,7 +154,7 @@ package Meaning ofType(Lookup)(
     import snakebite.frontends.rules.aggregates: demandFields, memberOf;
     static import snakebite.frontends.rules.enums;
     import snakebite.frontends.rules.layouts: layoutOf;
-    import snakebite.frontends.rules.typeconversions: isFloating;
+    import snakebite.frontends.syntax.representation: isFloating;
 
     const kind = elaboration.kindOf(type);
     if (kind == TypeTable.Kind.enum_) {
@@ -147,6 +162,12 @@ package Meaning ofType(Lookup)(
             .memberOf(elaboration, type, name);
         if (member != Meaning.unset)
             return member;
+        if (name == WellKnown.min_ || name == WellKnown.max_)
+            return snakebite.frontends.rules.enums.limitOf(
+                elaboration,
+                type,
+                /*isGreatest*/ name == WellKnown.max_,
+            );
     }
     if (kind.isAggregate) {
         const member = memberOf(elaboration, type, name, scope_, node);
@@ -177,6 +198,8 @@ package Meaning ofType(Lookup)(
                 ? ofSize(elaboration, elaboration.lengthOf(type))
                 : Meaning.invalid;
         case min_.value, max_.value: {
+            if (type.isBasic && type.basic.isFloating)
+                return floatingProperty(elaboration, type, name);
             const hasLimits = type.isBasic && type.basic >= BasicType.bool_
                 && type.basic <= BasicType.dchar_;
             if (!hasLimits)
@@ -190,8 +213,19 @@ package Meaning ofType(Lookup)(
                 dig_.value, mant_dig_.value, max_10_exp_.value,
                 max_exp_.value, min_10_exp_.value, min_exp_.value,
                 re_.value, im_.value:
+            // An enum has the ones of the type of its values.
+            if (kind == TypeTable.Kind.enum_)
+                return ofType(
+                    elaboration,
+                    scope_,
+                    node,
+                    elaboration.nextOf(type),
+                    name,
+                );
             if (type.isBasic && !type.basic.isFloating)
                 return Meaning.invalid;
+            if (type.isBasic && name != re_ && name != im_)
+                return floatingProperty(elaboration, type, name);
             break;
         case ptr_.value, dup_.value, idup_.value, keys_.value,
                 values_.value:
@@ -224,6 +258,48 @@ package Meaning ofType(Lookup)(
 }
 
 
+// The property `name` of the floating point type `type`.
+private Meaning floatingProperty(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.floating: withFloating;
+
+    return withFloating!((zero) {
+        import snakebite.frontends.rules.checking: ofValue;
+        import snakebite.frontends.rules.floating: floatingConstant;
+
+        alias T = typeof(zero);
+        Meaning floating(in real value) {
+            return ofValue(
+                elaboration,
+                floatingConstant(elaboration, value, type),
+            );
+        }
+        Meaning integer(in int value) {
+            return elaboration
+                .ofValue(TypedValue(Type(BasicType.int_), value));
+        }
+        switch (name.value) with (WellKnown) {
+            case max_.value: return floating(T.max);
+            case min_normal_.value: return floating(T.min_normal);
+            case nan_.value: return floating(T.nan);
+            case infinity_.value: return floating(T.infinity);
+            case epsilon_.value: return floating(T.epsilon);
+            case dig_.value: return integer(T.dig);
+            case mant_dig_.value: return integer(T.mant_dig);
+            case max_10_exp_.value: return integer(T.max_10_exp);
+            case max_exp_.value: return integer(T.max_exp);
+            case min_10_exp_.value: return integer(T.min_10_exp);
+            case min_exp_.value: return integer(T.min_exp);
+            // `min` is one of integers only.
+            default: return Meaning.invalid;
+        }
+    })(type.basic);
+}
+
+
 // Whether a value of `type` may have a member with the name `name`. D looks
 // for a member of a pointer in the value that it points to, but through one
 // pointer only.
@@ -237,7 +313,7 @@ private bool mayHaveMember(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case pointer:
             return false;
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             return true;
         case enum_: {
             const values = elaboration.valuesOf(type);
@@ -262,6 +338,15 @@ private bool isOfEachType(in IdentifierNumber name)
         || name == WellKnown.alignof_ || name == WellKnown.offsetof_
         || name == WellKnown.mangleof_ || name == WellKnown.stringof_;
 }
+
+
+// The properties that no member of a struct, a union or an enum can have the
+// name of.
+package immutable IdentifierNumber[3] namesOfNoMember = [
+    WellKnown.sizeof_,
+    WellKnown.alignof_,
+    WellKnown.mangleof_,
+];
 
 
 // The value `type.init`.

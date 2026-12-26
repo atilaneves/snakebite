@@ -4,7 +4,11 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
+import snakebite.backends.bytecode.vm: Function;
+import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.enums: EnumMember;
+import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
@@ -12,10 +16,12 @@ import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
     FieldIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning, Meanings,
-    Symbol;
+    Symbol, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.typetable: DeclaredIndex, Type;
+import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
+import snakebite.frontends.rules.typetable: DeclaredIndex, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
@@ -95,6 +101,9 @@ package(snakebite.frontends) struct Scope {
 //   `complete(elaboration, function_, writer)`: gives a function its code;
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
+//   `staticData(facts)`: storage for a variable, with its address;
+//   `addressOfStorage(variable, own)`: the address of the storage of a
+//     variable, for which the program has the storage `own` or none;
 //   `arguments(numArguments)`: storage for the arguments of a call;
 //   `planOf(hook)`: how to call a hook of druntime;
 //   `planOf(signature, symbol, declaredBy)`: how to call the compiled function
@@ -118,10 +127,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
+    // Those of each enum follow each other.
+    private Column!EnumMember _enumMembers;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
+    // See `knownFunctionOf`. The key is the number of the type.
+    private FunctionIndex[uint] _functionsOfTypes;
     // See `DeclaredFunction.firstParameter`.
     private Column!(DeclaredFunction.Parameter) _parameters;
+    private Column!(DeclaredVariable, VariableIndex) _variables;
     // The functions whose body D checks after what asked for them.
     private Column!FunctionIndex _queue;
     private uint _numDone;
@@ -131,9 +145,19 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // The parameters of the function types that the rules are reading, the
+    // innermost last.
+    package Column!(TypeTable.ParameterType) typeParameters;
     // What the functions that the rules are reading have to destroy, the
     // innermost last.
     package Column!Live lives;
+    // Of the functions that the rules are reading, the innermost last.
+    package Column!Target targets;
+    package Column!Label labels;
+    package Column!Goto gotos;
+    package Column!Switch switches;
+    package Column!Case cases;
+    package Column!CaseJump caseJumps;
     // The `with` statements that the rules are reading, the innermost last.
     package Column!With withs;
 
@@ -231,6 +255,30 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.planOf(signature, symbol, declaredBy);
     }
 
+    // How to call native code whose address only the program knows.
+    package auto planOf(NativeSignature signature) {
+        return _lookup.planOf(signature);
+    }
+
+    package auto addressOfSymbol(in char[] symbol, in char[] declaredBy) {
+        return _lookup.addressOfSymbol(symbol, declaredBy);
+    }
+
+    // The address of `code` as the program has it. `signature` is for a call
+    // from native code.
+    package auto addressOfGuest(
+        in Function* code,
+        NativeSignature signature,
+    ) {
+        return _lookup.addressOfGuest(code, signature);
+    }
+
+    // The parameters of `function_`, which the code of the function of `scope_`
+    // calls, as a call through a pointer compares them.
+    package auto signatureOf(in Scope scope_, in DeclaredFunction function_) {
+        return _lookup.signatureOf(this, scope_, function_);
+    }
+
     package auto fileNameAddress(in ModuleIndex module_) {
         return _lookup.fileNameAddress(module_);
     }
@@ -252,28 +300,55 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The address of the constant `value` in the function of `scope_`.
     package auto constantOf(in Scope scope_, in Value value) {
-        import snakebite.frontends.rules.initials:
-            writeInitial, writeText, writeWord;
+        import snakebite.frontends.rules.initials: writeConstant;
         import snakebite.frontends.rules.layouts: factsOf;
 
         return _lookup.constant(
             factsOf(this, scope_, value.type),
-            (scope ubyte[] bytes) {
-                if (value.isInteger)
-                    writeWord(value.constant, bytes);
-                else if (value.isText)
-                    writeText(textAt(value.text), bytes);
-                else
-                    writeInitial(this, scope_, value.type, bytes);
-            },
+            (scope ubyte[] bytes) =>
+                writeConstant(this, scope_, value, bytes),
         );
     }
 
-    // The address of the text of the string constant `value`.
+    // The address of the text at `text`.
     package auto addressOfText(
-        in Value value,
+        in imported!"snakebite.frontends.syntax.numbers".TextIndex text,
     ) {
-        return _lookup.textAddress(value.text, textAt(value.text));
+        return _lookup.textAddress(text, textAt(text));
+    }
+
+    // Variables that are not in the frame of a function: see
+    // `DeclaredVariable`.
+
+    package VariableIndex addVariable(DeclaredVariable variable)
+        @safe nothrow pure
+    {
+        return _variables.put(variable);
+    }
+
+    package(snakebite.frontends) ref DeclaredVariable variableAt(
+        in VariableIndex index,
+    ) return @safe @nogc nothrow pure {
+        return _variables[index];
+    }
+
+    package auto variableIndices() const @safe @nogc nothrow pure {
+        return _variables.indices;
+    }
+
+    package auto staticData(
+        in imported!"snakebite.native.value".TypeFacts facts,
+    ) {
+        return _lookup.staticData(facts);
+    }
+
+    // What an instruction finds the storage of the variable at `index` with,
+    // for which the program has the storage `own` or none.
+    package auto addressOfStorage(
+        in VariableIndex index,
+        in imported!"snakebite.native.staticstore".Placed own,
+    ) {
+        return _lookup.addressOfStorage(this, _variables[index], own);
     }
 
     // Functions: see `DeclaredFunction`.
@@ -281,6 +356,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package FunctionIndex addFunction(DeclaredFunction function_) {
         function_.code = _lookup.newFunction;
         return _functions.put(function_);
+    }
+
+    // The function that `functionOfType` made for the function type `type`, or
+    // none.
+    package FunctionIndex knownFunctionOf(in Type type) const
+        @safe nothrow pure
+    {
+        const known = type.number in _functionsOfTypes;
+        return known is null ? FunctionIndex.init : *known;
+    }
+
+    package void setFunctionOf(in Type type, in FunctionIndex index)
+        @safe nothrow pure
+    {
+        _functionsOfTypes[type.number] = index;
     }
 
     package(snakebite.frontends) ref DeclaredFunction functionAt(
@@ -332,6 +422,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
+    }
+
+    // Where the names in the declaration of `variable` mean what they mean.
+    package(snakebite.frontends) Scope scopeOf(in DeclaredVariable variable) {
+        const syntax = _lookup.syntaxOf(variable.module_);
+        return Scope(syntax, variable.module_, variable.instance);
     }
 
     package(snakebite.frontends) ref const(Instance) instance(
@@ -525,6 +621,33 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         @safe @nogc nothrow pure
     {
         _fields[index].offset = offset;
+    }
+
+    // Adds `members`, a range, to the enum at `index`.
+    package void addEnumMembers(Members)(
+        in DeclaredIndex index,
+        scope Members members,
+    ) {
+        _declaredTypes[index].firstEnumMember = _enumMembers.next;
+        foreach (member; members)
+            _enumMembers.put(member);
+        _declaredTypes[index].endOfEnumMembers = _enumMembers.next;
+    }
+
+    package uint numEnumMembersOf(in Type enum_) const
+        @safe @nogc nothrow pure
+    {
+        const declared = &declaredType(enum_);
+        return declared.endOfEnumMembers - declared.firstEnumMember;
+    }
+
+    // An append can move them.
+    package inout(EnumMember)[] enumMembersOf(in Type enum_) inout return
+        @safe @nogc nothrow pure
+    {
+        const declared = &declaredType(enum_);
+        return _enumMembers
+            .items[declared.firstEnumMember .. declared.endOfEnumMembers];
     }
 
     // As `startLocals`, for the arguments of a call.
@@ -747,6 +870,9 @@ package struct DeclaredType {
     package NodeIndex node;
     // Of a struct or a union.
     package Aggregate aggregate;
+    // Of an enum.
+    package uint firstEnumMember;
+    package uint endOfEnumMembers;
 }
 
 
@@ -757,6 +883,9 @@ package struct Local {
     package size_t place;
     // Whether the frame has its address instead.
     package bool isRef;
+    // Whether it is the variable of a `foreach` over numbers, which dmd takes
+    // for one that it made.
+    package bool isTemporary;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
@@ -766,15 +895,24 @@ package struct Local {
 }
 
 
-// A `with` statement whose body the rules are reading.
+// A `with` statement whose body the rules are reading, or the value of a member
+// of an enum: a name in it can be one of a member too.
 package struct With {
-    // The function that has it.
+    // The function that has the statement, or the scope of the enum.
     package InstanceIndex instance;
     // The first slot that a declaration in the body can have.
     package MemberSlot firstSlot;
     package Type type;
     // The subject, or null when it is a type.
     package Nullable!Value value;
+    // Where the value of the member of the enum is, or null for a statement.
+    package Nullable!Text enumValue;
+
+    package static struct Text {
+        package ModuleIndex module_;
+        package NodeIndex first;
+        package NodeIndex end;
+    }
 }
 
 

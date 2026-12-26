@@ -181,6 +181,12 @@ package Value asCondition(Reading)(
 
     if (reading.isInvalid || value.isInteger)
         return value;
+    if (value.isFloating) {
+        // `auto`: it gets what D knows of the expression.
+        auto truth = castTo(reading, value, BasicType.bool_);
+        truth.assignment = value.assignment;
+        return truth;
+    }
     if (isPointerOrNull(reading, value))
         return value.asWord;
     const kind = reading.elaboration.kindOf(value.type);

@@ -60,7 +60,7 @@ private string unqualifiedName(Lookup)(
         case staticArray:
             return text(ofNext, "[", elaboration.lengthOf(type), "]");
         case associativeArray, enum_, struct_, union_, functionLiteral,
-                placeholder:
+                function_, parameter, placeholder:
             scope_.notImplemented(node, "the name of this type");
     }
 }
