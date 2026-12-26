@@ -389,9 +389,10 @@ package void begin(Reading)(ref Reading reading, in StoredValue value) {
 
 
 // D checks the destructor of `value`, the variable that is the result of the
-// function, and gives the function its attributes, but the caller destroys it. dmd counts what the
-// destructor throws when control leaves the scope of the variable. The rules
-// know that at a `return`; another exit makes the answer uncertain.
+// function, and gives the function its attributes, but the caller destroys the
+// value. dmd counts what the destructor throws when control leaves the scope of
+// the variable. The rules know that at a `return`; another exit makes the
+// answer uncertain.
 package void addEndOfResult(Reading)(
     ref Reading reading,
     in StoredValue value,
