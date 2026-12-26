@@ -310,7 +310,7 @@ private Nullable!ulong givenValue(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: checkCallable, meaningOf;
+    import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.elaboration: With;
 
     const inside = With(
@@ -319,12 +319,10 @@ private Nullable!ulong givenValue(Lookup)(
         enumValue: With.Text(scope_.module_, node, scope_.after(node)).nullable,
     );
     const inBody = elaboration.startWith(inside);
-    const meaning = meaningOf(elaboration, scope_, node);
-    checkCallable(scope_, meaning, node);
     const value = convertedMeaning(
         elaboration,
         scope_,
-        meaning,
+        meaningOf(elaboration, scope_, node),
         elaboration.nextOf(enum_),
         node,
     );

@@ -726,7 +726,6 @@ package Nullable!ulong sizeOf(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
 
-    checkCallable(scope_, meaning, node);
     const type = Type(BasicType.ulong_);
     const size = convertedMeaning(elaboration, scope_, meaning, type, node);
     return size.isValue
