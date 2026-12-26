@@ -66,6 +66,8 @@ package size_t placeForNew(Reading)(
             if (!isConstructed)
                 return wanted.place;
             break;
+        case allocated:
+            return wanted.place;
         case returnedVariable:
             if (isReturnedInMemory(reading, type))
                 return reading.returnPlace;
@@ -168,18 +170,19 @@ private void readReturns(Reading)(
         // Nothing of these is a statement with another one in it.
         case missing, absent, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
-                template_, aggregate, staticAssert, staticForeach, foreachForm,
-                variableRecord, breakTo, continueTo, goto_, gotoDefault,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, staticVariable:
+                localImport, template_, aggregate, staticAssert, staticForeach,
+                foreachForm, variableRecord, breakTo, continueTo, goto_,
+                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, staticVariable:
         case Node.Kind.expression:
         // The condition of a statement.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
                 null_, floating_, string_, dollar, functionLiteral, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
-                pointer, functionType, parameterType, typeof_, vector:
+                arrayLiteral, is_, traits, typeid_, fileName, lineNumber, new_,
+                basicType, obsoleteType, qualified, pointer, functionType,
+                parameterType, typeof_, vector:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
                 successor, field, templateParameter, aliasAssign, namedArgument:

@@ -75,6 +75,13 @@ private Operands sameTypes(Reading)(
             && left.type.isAny(BasicType.null_))
         return Operands(Value.ofInitial(right.type), right);
 
+    if (isIdentity && leftKind == TypeTable.Kind.class_
+            && right.type.isAny(BasicType.null_))
+        return Operands(left, Value.ofInitial(left.type));
+    if (isIdentity && rightKind == TypeTable.Kind.class_
+            && left.type.isAny(BasicType.null_))
+        return Operands(Value.ofInitial(right.type), right);
+
     // An array can be compared with a slice.
     const isMixed = (leftKind == TypeTable.Kind.staticArray
             && rightKind == TypeTable.Kind.dynamicArray)
@@ -91,7 +98,8 @@ private Operands sameTypes(Reading)(
     const isSame = withNoQualifiers(*elaboration, left.type)
         == withNoQualifiers(*elaboration, right.type);
     const isKnown = leftKind == TypeTable.Kind.dynamicArray
-        || leftKind == TypeTable.Kind.staticArray || leftKind.isAggregate;
+        || leftKind == TypeTable.Kind.staticArray || leftKind.isAggregate
+        || (isIdentity && leftKind == TypeTable.Kind.class_);
     if (!isSame || !isKnown)
         reading.notImplemented(node, "a comparison of these two types");
     return operands;
@@ -104,12 +112,12 @@ private Operands sliced(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
-    import snakebite.frontends.rules.arrays: innerSlice;
+    import snakebite.frontends.rules.entities: sliceOfArray;
 
     Value slice(in Value value) {
         const isArray = reading.elaboration.kindOf(value.type)
             == TypeTable.Kind.staticArray;
-        return isArray ? innerSlice(reading, value, node) : value;
+        return isArray ? sliceOfArray(reading, value, node) : value;
     }
     return Operands(slice(operands.left), slice(operands.right));
 }
@@ -181,7 +189,7 @@ private size_t partsEqual(Reading)(
         reading.notImplemented(node, "a comparison of these elements");
     const size = reading.factsOf(type).size;
     const plan = kind == TypeTable.Kind.dynamicArray
-        ? EqualityPlan.ofSlices(reading.factsOf(element).size)
+        ? EqualityPlan.ofSlices(reading.strideOf(element))
         : EqualityPlan.ofArrays(size, size);
     return equalAs(reading, plan, operands);
 }
@@ -208,8 +216,8 @@ private bool isMemory(Lookup)(
             );
         case enum_:
             return isMemory(elaboration, elaboration.nextOf(inner));
-        case dynamicArray, staticArray, associativeArray, functionLiteral,
-                function_, parameter, placeholder:
+        case dynamicArray, staticArray, associativeArray, class_,
+                functionLiteral, function_, parameter, placeholder:
             return false;
     }
 }

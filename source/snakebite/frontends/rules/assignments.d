@@ -8,6 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
     anyOperand, castTo, converted, lastNumber, lastOperand;
+import snakebite.frontends.rules.lengths:
+    isLengthOfArray, lengthAssignment, lengthCompound, lengthStep;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -26,7 +28,7 @@ import std.typecons: nullable, Nullable;
 // The variable or the element that an assignment to the expression at `node`
 // changes, or no value when D refuses the assignment. `isFirst` says that it
 // gives a field its first value.
-private Value targetOf(Reading)(
+package Value targetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in bool isFirst = false,
@@ -68,9 +70,10 @@ private Value targetOf(Reading)(
             break;
         case name, slot, dot, moduleScope, index, slice, instance, call, null_,
                 floating_, string_, dollar, functionLiteral, missing, addressOf,
-                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
-                namedArgument, qualified, pointer, functionType, parameterType,
-                typeof_, vector: {
+                dereference, arrayLiteral, is_, traits, typeid_, fileName,
+                lineNumber, new_, basicType, obsoleteType, namedArgument,
+                qualified, pointer, functionType, parameterType, typeof_,
+                vector: {
             reading.target = node;
             const target = anyOperand(reading, node);
             if (reading.isInvalid)
@@ -109,11 +112,11 @@ private Value targetOf(Reading)(
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
-                with_, typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, alias_, enumConstant, enumType, enumMember,
-                successor, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+                with_, typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -224,6 +227,8 @@ package Value assignment(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.lifetimes: construct, replace;
 
     const parts = reading.parts!AssignParts(node);
+    if (isLengthOfArray(reading, parts.target))
+        return lengthAssignment(reading, node);
     const isFirst = setsFirst(reading, parts.target);
     // `auto`: it gets the target. The place of a field of `this` never changes.
     auto timed = isFirst
@@ -305,6 +310,8 @@ package Value compoundAssignment(Reading)(
 
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
+    if (isLengthOfArray(reading, parts.target))
+        return lengthCompound(reading, node);
     // `auto`: it gets the target.
     auto timed = startTarget!numberTargetOf(reading, node);
     if (reading.isInvalid)
@@ -448,6 +455,8 @@ package Value step(Reading)(
     import snakebite.frontends.rules.floating:
         floatingAssignment, floatingConstant;
 
+    if (isLengthOfArray(reading, reading.firstChild(node)))
+        return lengthStep(reading, node, kept);
     const target = numberTargetOf(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;

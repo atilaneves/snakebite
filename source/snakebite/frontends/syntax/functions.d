@@ -836,6 +836,11 @@ private void readPragma(ref Parser parser, ref FunctionAttributes attributes)
                 attributes.symbolName = name;
             break;
         }
+        case LDC_intrinsic_.value:
+            if (!parser.isImported)
+                parser.missing("this `pragma`");
+            attributes.isIntrinsic = true;
+            goto case mangle_.value;
         // How to compile the function, which has no effect on the result.
         case inline_.value:
             readInline(parser);
@@ -1158,9 +1163,11 @@ private bool parameter(ref Parser parser) @safe {
         : IdentifierNumber.init;
     if (parser.token == Token.Kind.foreignIdentifier)
         parser.missingAtToken("this parameter of a function");
-    if (parser.accept(Token.Kind.assign))
+    if (parser.accept(Token.Kind.assign)) {
+        const default_ = parser.nextNode;
         parser.typeOrAssignment;
-    else
+        parser.stopAtPartOfPlace(default_);
+    } else
         parser.absent;
     parser.close(parameter);
     const isTyped = parser.accept(Token.Kind.ellipsis);

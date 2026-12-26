@@ -79,7 +79,8 @@ private Nullable!Named namedAt(Lookup)(
         return Nullable!Named.init;
     // Another expression that has a value can name something.
     final switch (item.kind) with (Node.Kind) {
-        case integer, boolean, null_, is_, traits:
+        case integer, boolean, null_, is_, traits, typeid_, fileName,
+                lineNumber, new_:
             return Named.nothing.nullable;
         case name:
             return namedInModule(elaboration, scope_, node);
@@ -92,17 +93,17 @@ private Nullable!Named namedAt(Lookup)(
         case basicType, parameter, absent, break_, continue_, breakTo,
                 continueTo, goto_, gotoDefault, plainName, floating_, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, variableRecord, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, return_, comma, assign,
-                conditional, andAnd, with_, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                dot, index, slice, arrayLiteral, namedArgument, qualified,
-                pointer, functionType, parameterType, typeof_, vector, alias_,
-                enumConstant, enumType, enumMember, successor, aggregate, field,
-                template_, templateParameter, aliasAssign, staticVariable,
-                staticIf, staticForeach, staticAssert, assert_:
+                localImport, functionLiteral, foreachForm, variableRecord,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, return_,
+                comma, assign, conditional, andAnd, with_, orOr, binary, unary,
+                not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, dot, index, slice, arrayLiteral, namedArgument,
+                qualified, pointer, functionType, parameterType, typeof_,
+                vector, alias_, enumConstant, enumType, enumMember, successor,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
             return Nullable!Named.init;
     }
 }

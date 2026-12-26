@@ -50,7 +50,8 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
-    import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
+    import snakebite.frontends.rules.names:
+        moduleMeaning, outerMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import snakebite.frontends.rules.withs: memberOfWith;
@@ -64,7 +65,7 @@ private Meaning anyMeaningOf(Lookup)(
         case slot:
             return slotMeaning(elaboration, scope_, node);
         case name:
-            return moduleMeaning(elaboration, scope_, item.name, node);
+            return outerMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
             const nameNode = scope_.firstChild(node);
             const name = scope_.node(nameNode).name;
@@ -77,8 +78,10 @@ private Meaning anyMeaningOf(Lookup)(
         case traits:
             return traitsMeaning(elaboration, scope_, node);
         case dot, index, slice, call, assign, prefixStep, postfixStep,
-                addressOf, dereference:
+                addressOf, dereference, typeid_, new_:
             return readMeaning(elaboration, scope_, node);
+        case fileName, lineNumber:
+            return placeMeaning(elaboration, scope_, item.kind, node);
 
         case obsoleteType:
             return Meaning.invalid;
@@ -153,6 +156,8 @@ private Meaning anyMeaningOf(Lookup)(
         case namedArgument:
             scope_.notImplemented(node, "a named argument");
         case arrayLiteral:
+            if (elaboration.isInTypeof)
+                return readMeaning(elaboration, scope_, node);
             scope_.notImplemented(node, "an array literal at compile time");
         case comma:
             scope_.notImplemented(node, "a `,` at compile time");
@@ -161,15 +166,36 @@ private Meaning anyMeaningOf(Lookup)(
 
         case parameter, parameterType, plainName, absent, break_, continue_,
                 breakTo, continueTo, goto_, gotoDefault, typeKeyword,
-                templateRecord, importedName, foreachForm, variableRecord,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, with_, return_,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticVariable,
-                staticIf, staticForeach, staticAssert, assert_:
+                templateRecord, importedName, localImport, foreachForm,
+                variableRecord, variable, uninitialized, compound, expression,
+                if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, with_,
+                return_, alias_, enumConstant, enumType, enumMember, aggregate,
+                field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_:
             internalFailure("this node is not a type or an expression");
     }
+}
+
+
+// What `__FILE__` or `__LINE__`, which `kind` is the node of, means in the
+// place of the node at `node`.
+package Meaning placeMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Node.Kind kind,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.meanings: bitsOf;
+    import snakebite.frontends.rules.strings: stringTypeOf;
+
+    if (kind == Node.Kind.lineNumber) {
+        const line = elaboration.lineOf(scope_, node);
+        return elaboration.ofValue(TypedValue(Type(BasicType.int_), line));
+    }
+    const type = stringTypeOf(elaboration, BasicType.char_);
+    const text = elaboration.ofText(elaboration.fileNameOf(scope_));
+    return elaboration.ofValue(TypedValue(type, bitsOf(text)));
 }
 
 
@@ -294,7 +320,8 @@ private bool isOfAggregates(Lookup)(
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
             return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, functionLiteral, function_, parameter, placeholder:
+        case basic, pointer, class_, functionLiteral, function_, parameter,
+                placeholder:
             return false;
     }
 }
@@ -624,7 +651,7 @@ private bool isMeasured(Lookup)(
             return !elaboration.isBeingRead(element);
         case enum_:
             return isMeasured(elaboration, elaboration.nextOf(element));
-        case pointer, dynamicArray, staticArray, associativeArray:
+        case pointer, dynamicArray, staticArray, associativeArray, class_:
             return true;
         case functionLiteral, function_, parameter, placeholder:
             return false;
@@ -761,7 +788,8 @@ private bool canBeDereferenced(Lookup)(
             // A field is no operator.
             demandFields(elaboration, type);
             return false;
-        case pointer, functionLiteral, function_, parameter, placeholder:
+        case pointer, class_, functionLiteral, function_, parameter,
+                placeholder:
             return true;
     }
 }

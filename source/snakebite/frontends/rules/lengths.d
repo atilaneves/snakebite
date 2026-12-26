@@ -1,0 +1,174 @@
+module snakebite.frontends.rules.lengths;
+
+
+private:
+
+
+import snakebite.frontends.rules.assignments: canChange, Kept;
+import snakebite.frontends.rules.entities: lengthOf;
+import snakebite.frontends.rules.functions: Finding;
+import snakebite.frontends.rules.order: heldBefore, isArrayPart, placedBefore;
+import snakebite.frontends.rules.reading: unplaced;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: Assignment, Value;
+import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    AssignParts, BasicType, DotParts, Node, Operator;
+
+
+// Whether the expression at `node` is `a.length`, where `a` is a dynamic array
+// that is a variable or a field of one. A change of it changes the array. The
+// rules for assignments stop at the length of another array.
+package bool isLengthOfArray(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    if (reading.node(node).kind != Node.Kind.dot)
+        return false;
+    const parts = reading.parts!DotParts(node);
+    return reading.source.identifierAt(parts.name)
+            == Identifiers.WellKnown.length_
+        && isArrayPart(reading, parts.base);
+}
+
+
+// `a.length = b` at `node`.
+package Value lengthAssignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.expressions: converted;
+
+    const parts = reading.parts!AssignParts(node);
+    const array = arrayOf(reading, parts.target, parts.value);
+    if (reading.isInvalid)
+        return Value.init;
+    const length = converted(reading, parts.value, Type(BasicType.ulong_));
+    return resized(reading, node, array, length);
+}
+
+
+// `a.length += b` at `node`, or with another operator.
+package Value lengthCompound(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.expressions: lastNumber;
+    import snakebite.frontends.rules.operators: isShift;
+
+    const parts = reading.parts!AssignParts(node);
+    const operator = reading.node(node).operator;
+    const array = arrayOf(reading, parts.target, parts.value);
+    if (reading.isInvalid)
+        return Value.init;
+    const old = heldBefore(reading, lengthOf(reading, array), parts.value);
+    const operand = lastNumber(reading, parts.value);
+    if (reading.isInvalid)
+        return Value.init;
+    if (operator.isShift || operand.isFloating)
+        reading.notImplemented(node, "this operator on the length of an array");
+    return resized(
+        reading,
+        node,
+        array,
+        combined(reading, operator, old, operand),
+    );
+}
+
+
+// `++` or `--` at `node` on `a.length`.
+package Value lengthStep(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    const target = reading.firstChild(node);
+    const array = arrayOf(reading, target, node);
+    if (reading.isInvalid)
+        return Value.init;
+    const before = lengthOf(reading, array);
+    const old = kept == Kept.oldValue ? reading.owned(before) : before;
+    const one = Value.ofConstant(/*constant*/ 1, BasicType.ulong_);
+    const result = resized(
+        reading,
+        node,
+        array,
+        combined(reading, reading.node(node).operator, old, one),
+    );
+    if (kept == Kept.newValue)
+        return result;
+    reading.drop(result);
+    return old;
+}
+
+
+// The array whose length the expression at `target` is, for a change after the
+// code of the expression at `later`.
+private Value arrayOf(Reading)(
+    ref Reading reading,
+    in NodeIndex target,
+    in NodeIndex later,
+) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    const node = reading.parts!DotParts(target).base;
+    const array = anyOperand(reading, node);
+    if (reading.isInvalid)
+        return Value.init;
+    if (!array.hasAddress || !canChange(reading, array.type, node))
+        return reading.invalid;
+    return placedBefore(reading, array, later);
+}
+
+
+private Value combined(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Value length,
+    in Value operand,
+) {
+    import snakebite.frontends.rules.expressions: castTo;
+    import snakebite.frontends.rules.operators: Operands, writeArithmetic;
+
+    const right = reading.settled(castTo(reading, operand, BasicType.ulong_));
+    writeArithmetic(
+        reading,
+        operator,
+        Operands(reading.settled(length), right),
+        unplaced,
+    );
+    return reading.settled(reading.lastResult(Type(BasicType.ulong_)));
+}
+
+
+// Gives `array` the length `length`: the value of the expression at `node`.
+private Value resized(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value array,
+    in Value length,
+) {
+    import snakebite.frontends.rules.calls: callOfObject;
+    import snakebite.language.call.druntimehook: ObjectMember;
+    import snakebite.native.value: arrayLengthOffset;
+
+    if (reading.isInvalid)
+        return Value.init;
+    reading.addEffect;
+    // Not `auto`, which is `const` here: it gets what D knows of the
+    // assignment.
+    Value result = length;
+    // dmd makes a slice of the array here, which allocates nothing.
+    if (length.isConstant && length.constant == 0)
+        reading.loadWord(array.place + arrayLengthOffset, length.constant);
+    else {
+        reading.findings.nogc = Finding.broken;
+        const Value[2] arguments = [array, reading.settled(length)];
+        result = callOfObject(
+            reading,
+            node,
+            ObjectMember._d_arraysetlengthT,
+            arguments,
+        );
+    }
+    result.assignment = Assignment.itself;
+    return reading.isInvalid ? Value.init : result;
+}

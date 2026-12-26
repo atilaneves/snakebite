@@ -1,0 +1,288 @@
+module snakebite.frontends.rules.news;
+
+
+private:
+
+
+import snakebite.frontends.rules.functions: Finding;
+import snakebite.frontends.rules.reading: Wanted;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, Children, IndexParts, Node;
+import snakebite.language.call.druntimehook: ObjectMember;
+
+
+// `new T`, `new T(a)` or `new T[a]` at `node`.
+package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const typeNode = reading.firstChild(node);
+    if (reading.node(typeNode).kind == Node.Kind.index) {
+        // D reads `new int[2](3)` as a call of the array.
+        if (!reading.source.childrenAfter(node, typeNode).empty)
+            return reading.invalid;
+        const parts = reading.parts!IndexParts(typeNode);
+        if (isType(reading, parts.index))
+            reading.notImplemented(node, "a new associative array");
+        const element = typeAt(*elaboration, reading.source, parts.base);
+        return element.isNull
+            ? reading.invalid
+            : newArray(reading, node, element.get, parts.index);
+    }
+    const type = typeAt(*elaboration, reading.source, typeNode);
+    if (type.isNull)
+        return reading.invalid;
+    // `auto`: a loop goes over it.
+    auto arguments = reading.source.childrenAfter(node, typeNode);
+    foreach (argument; arguments.save)
+        if (reading.node(argument).kind == Node.Kind.namedArgument)
+            reading.notImplemented(node, "a `new` with a named argument");
+    final switch (elaboration.kindOf(type.get)) with (TypeTable.Kind) {
+        case basic:
+            // These have no values.
+            if (type.get.isAny(BasicType.void_))
+                return reading.invalid;
+            if (type.get.isAny(BasicType.noreturn_))
+                reading.notImplemented(node, "a new `noreturn`");
+            return newScalar(reading, node, type.get, arguments);
+        case pointer, enum_:
+            return newScalar(reading, node, type.get, arguments);
+        case struct_, union_:
+            return newStruct(reading, node, typeNode, type.get);
+        case dynamicArray:
+            return newArrayWith(reading, node, type.get, arguments);
+        case class_:
+            reading.notImplemented(node, "a new object of a class");
+        case associativeArray:
+            reading.notImplemented(node, "a new associative array");
+        case staticArray, function_:
+            return reading.invalid;
+        case functionLiteral, parameter, placeholder:
+            reading.notImplemented(node, "a `new` of this type");
+    }
+}
+
+
+// Whether the expression at `node` is a type and no value.
+private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    final switch (reading.node(node).kind) with (Node.Kind) {
+        case basicType, obsoleteType, qualified, pointer, functionType,
+                parameterType, typeof_, vector:
+            return true;
+        case name, slot, moduleScope, dot, instance, index, slice, traits:
+            return meaningOf(*reading.elaboration, reading.source, node).isType;
+        case integer, boolean, null_, floating_, string_, dollar,
+                functionLiteral, binary, unary, conditional, cast_, andAnd,
+                orOr, not, assign, prefixStep, postfixStep, comma, call,
+                addressOf, dereference, arrayLiteral, is_, typeid_, fileName,
+                lineNumber, new_, missing, namedArgument:
+        // None of these is an expression.
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, with_, return_, plainName,
+                typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, breakTo, continueTo, goto_,
+                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, foreachReverse, staticVariable,
+                alias_, enumConstant, enumType, enumMember, successor,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
+        case Node.Kind.expression:
+            return false;
+    }
+}
+
+
+// `new T[](a)`, where `type` is `T[]`.
+private Value newArrayWith(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    Children lengths,
+) {
+    import std.range: walkLength;
+
+    if (lengths.empty)
+        return reading.invalid;
+    const element = reading.elaboration.nextOf(type);
+    if (lengths.save.walkLength == 1)
+        return newArray(reading, node, element, lengths.front);
+    if (reading.elaboration.kindOf(element) != TypeTable.Kind.dynamicArray)
+        return reading.invalid;
+    reading.notImplemented(node, "a new array of arrays with their lengths");
+}
+
+
+// An array with elements of the type `element`, and with the length that the
+// expression at `lengthNode` is.
+private Value newArray(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type element,
+    in NodeIndex lengthNode,
+) {
+    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.expressions: checkRunnable, converted;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const type = elaboration.arrayOf(element);
+    checkRunnable(reading, Value.ofInitial(type), node);
+    if (!hasDefault(*elaboration, element))
+        return reading.invalid;
+    const length = converted(reading, lengthNode, Type(BasicType.ulong_));
+    if (reading.isInvalid)
+        return Value.init;
+    // dmd refuses a negative one.
+    if (length.isConstant && cast(long) length.constant < 0)
+        return reading.invalid;
+    if (element.unqualified == Type(BasicType.void_))
+        reading.notImplemented(node, "a new array of `void`");
+    reading.findings.nogc = Finding.broken;
+    reading.addEffect;
+    const place = reading.temporary(type);
+    static if (Reading.hasCode) {
+        import snakebite.backends.bytecode.vm: Arg;
+        import snakebite.frontends.rules.traits: startsAsZero;
+        import snakebite.frontends.rules.typeids: typeInfoOf;
+        import snakebite.language.call.druntimehook: newArrayHook;
+        import snakebite.native.value: TypeFacts;
+
+        // The array has the type of the hook, which D gives elements with no
+        // qualifier.
+        const plain = element.unqualified;
+        const isZero =
+            startsAsZero(*elaboration, reading.source, node, plain);
+        const settled = reading.placeOf(reading.settled(length));
+        const info = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadFixedAddress(
+            info,
+            typeInfoOf(
+                *elaboration,
+                reading.source,
+                node,
+                elaboration.arrayOf(plain),
+            ),
+        );
+        // `auto`: it gets its items.
+        auto arguments = elaboration.arguments(/*numArguments*/ 2);
+        enum offset = 0;
+        arguments[0] = Arg(info, offset, size_t.sizeof);
+        arguments[1] = Arg(settled, offset, size_t.sizeof);
+        reading.callNative(
+            elaboration.planOf(newArrayHook(isZero)),
+            arguments,
+            (void[]).sizeof,
+            place,
+        );
+    }
+    return Value.ofPlace(place, type);
+}
+
+
+// `new T(a)`, where `T` is `type`: a number, a pointer, or an enum.
+private Value newScalar(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    Children arguments,
+) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.expressions: converted;
+    import std.range: walkLength;
+
+    if (arguments.save.walkLength > 1)
+        return reading.invalid;
+    if (!isScalar(reading, type))
+        reading.notImplemented(node, "a `new` of an enum of such values");
+    const pointer = allocated(reading, node, type);
+    if (reading.isInvalid || arguments.empty)
+        return pointer;
+    const value = converted(reading, arguments.front, type);
+    if (!reading.isInvalid)
+        reading.store(value, CodeWriter.placeBehind(pointer.place));
+    return pointer;
+}
+
+
+private bool isScalar(Reading)(ref Reading reading, in Type type) {
+    const values = reading.elaboration.valuesOf(type);
+    return values.isBasic
+        || reading.elaboration.kindOf(values) == TypeTable.Kind.pointer;
+}
+
+
+// `new S(a, b)` at `node`, where `S`, at `typeNode`, is the struct `type`.
+private Value newStruct(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex typeNode,
+    in Type type,
+) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.calls: aggregateValue;
+    import snakebite.frontends.rules.contexts: hasContext;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
+    if (hasContext(reading, type))
+        reading.notImplemented(
+            node,
+            "a `new` of a struct that uses variables of a function",
+        );
+    if (hasLifetime(reading, type))
+        reading.notImplemented(
+            node,
+            "a `new` of a struct with a destructor or a postblit",
+        );
+    const isEmpty = reading.source.childrenAfter(node, typeNode).empty;
+    if (isEmpty && !hasDefault(*reading.elaboration, type))
+        return reading.invalid;
+    const pointer = allocated(reading, node, type);
+    if (reading.isInvalid || isEmpty)
+        return pointer;
+    const place = CodeWriter.placeBehind(pointer.place);
+    const value = aggregateValue(
+        reading,
+        node,
+        typeNode,
+        type,
+        Wanted(Wanted.Taker.allocated, place),
+    );
+    if (!reading.isInvalid && !value.isAt(place))
+        reading.store(value, place);
+    return pointer;
+}
+
+
+// A pointer to new memory with the initial value of `type`.
+private Value allocated(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.calls: callOfObject;
+
+    // dmd makes one instance for a type with and without qualifiers.
+    const Type[1] types = [type.unqualified];
+    const Value[0] none;
+    const memory = callOfObject(
+        reading,
+        node,
+        ObjectMember._d_newitemT,
+        types,
+        none,
+    );
+    if (reading.isInvalid)
+        return Value.init;
+    reading.findings.nogc = Finding.broken;
+    reading.addEffect;
+    return reading
+        .settled(memory)
+        .reinterpreted(reading.elaboration.pointerTo(type));
+}

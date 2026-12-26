@@ -8158,7 +8158,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     ) {
         import snakebite.frontend.ast: isType, Loc;
         import snakebite.frontend.compiler: inFrontend;
-        import snakebite.language.call.druntimehook: DruntimeHook, planOf;
+        import snakebite.language.call.druntimehook:
+            DruntimeHook, newArrayHook, planOf;
         import snakebite.frontend.dmd.functions: moduleOf;
 
         if (callee.ident is null || callee.parent is null)
@@ -8184,8 +8185,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
         const hook = name == "_d_newarrayU"
             ? DruntimeHook.newArrayUninitialized
-            : inFrontend!"isZeroInit"(elementType, Loc.initial)
-            ? DruntimeHook.newArrayZeroed : DruntimeHook.newArrayInitialized;
+            : newArrayHook(
+                inFrontend!"isZeroInit"(elementType, Loc.initial),
+            );
         auto plan = planOf(_bytecode._staticWorld.plans, hook);
 
         const length = reserveTemp(pointerFacts);

@@ -98,8 +98,30 @@ package struct Aggregate {
 }
 
 
-// The type that the declaration of a struct or a union at `node` makes. The
-// members get an instance of their scope, if they have one.
+// Whether the class `base` is a base of the class `type`, or a base of one.
+package bool isBaseOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type base,
+    in Type type,
+) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+
+    const scope_ = elaboration.scopeOfDeclared(type);
+    const node = elaboration.declaredType(type).node;
+    foreach (each; scope_.children(scope_.parts!AggregateParts(node).members)) {
+        const own = typeAt(elaboration, scope_, each);
+        if (own.isNull || elaboration.kindOf(own.get) != TypeTable.Kind.class_)
+            scope_.notImplemented(each, "this base of a class");
+        if (own.get.unqualified == base.unqualified
+                || isBaseOf(elaboration, base, own.get))
+            return true;
+    }
+    return false;
+}
+
+
+// The type that the declaration at `node` of a struct, a union or a class
+// makes. The members get an instance of their scope, if they have one.
 package Meaning aggregateType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -108,7 +130,17 @@ package Meaning aggregateType(Lookup)(
     import snakebite.frontends.rules.instances: Instance;
 
     const parts = scope_.parts!AggregateParts(node);
-    const kind = scope_.node(parts.keyword).typeKeyword == TypeKeyword.union_
+    const keyword = scope_.node(parts.keyword).typeKeyword;
+    if (keyword == TypeKeyword.class_) {
+        // The rules did not read its members, which can have an error.
+        if (elaboration.isRoot(scope_.module_))
+            scope_.notImplemented(node, "this declaration");
+        return Meaning(elaboration.declared(
+            TypeTable.Kind.class_,
+            elaboration.addDeclaredType(scope_, node),
+        ));
+    }
+    const kind = keyword == TypeKeyword.union_
         ? TypeTable.Kind.union_
         : TypeTable.Kind.struct_;
     const declaration = elaboration.addDeclaredType(scope_, node);

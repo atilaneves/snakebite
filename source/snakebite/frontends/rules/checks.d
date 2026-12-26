@@ -433,7 +433,7 @@ private bool isValidNow(Lookup)(
             return isValidAggregate(elaboration, meaning.type);
         case staticVariable:
             return isValidVariable(elaboration, meaning.variable);
-        case alias_, enumConstant, importedName:
+        case alias_, enumConstant, importedName, localImport:
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
@@ -447,8 +447,9 @@ private bool isValidNow(Lookup)(
                 postfixStep, cast_, call, addressOf, dereference, moduleScope,
                 dot, instance, index, slice, arrayLiteral, qualified, pointer,
                 functionType, parameterType, typeof_, vector, is_, traits,
-                enumMember, successor, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                typeid_, fileName, lineNumber, new_, enumMember, successor,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

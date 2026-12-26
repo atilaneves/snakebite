@@ -50,7 +50,7 @@ package void writeInitial(Lookup)(
             return type.basic.isFloating
                 ? writeFloating(real.nan, type.basic, bytes)
                 : writeWord(type.initialBits, bytes);
-        case pointer, dynamicArray:
+        case pointer, dynamicArray, class_:
             return;
         case staticArray: {
             const element = elaboration.nextOf(type);

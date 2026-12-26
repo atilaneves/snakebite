@@ -851,21 +851,17 @@ package(snakebite) struct CodeWriter {
         call(CallSite.native(plan, arguments, returnWidth), destination);
     }
 
-    // As above, for a result that waits for its place.
-    package(snakebite) void callNative(
-        const(imported!"snakebite.ffi.callplan".CallPlan)* plan,
-        Arg[] arguments,
-        in size_t returnWidth,
-    ) {
-        callNative(plan, arguments, returnWidth, noPlace);
-        ++_numUnplaced;
-    }
-
     // Calls the callee of `site`, whose arguments are not in a call window. The
     // result goes to `destination`, as for `callNative`.
     package(snakebite) void call(CallSite site, in size_t destination) {
         code.callSites ~= site;
         emit(&opCall, destination, code.callSites.length - 1, unused);
+    }
+
+    // As above, for a result that waits for its place.
+    package(snakebite) void call(CallSite site) {
+        call(site, noPlace);
+        ++_numUnplaced;
     }
 
     // A jump to `target`, or to where `patchTarget` says later. Returns the
@@ -1274,6 +1270,10 @@ package(snakebite) struct CodeWriter {
     package(snakebite) struct Part {
         package(snakebite) Position first;
         package(snakebite) Position end;
+
+        package(snakebite) bool hasCode() const @safe @nogc nothrow pure {
+            return first != end;
+        }
 
         // Where the part is after `exchange` moved the code of `before`, which
         // was before it, to a place after it.

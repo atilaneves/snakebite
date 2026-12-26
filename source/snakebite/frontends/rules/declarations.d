@@ -38,17 +38,18 @@ package Meaning moduleDeclaration(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
-                typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, variableRecord, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
-                caseRange, default_, gotoCase, label, foreach_, foreachReverse,
-                return_, comma, assign, with_, conditional, andAnd, orOr,
-                binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, qualified, pointer, functionType,
-                parameterType, namedArgument, typeof_, vector, is_, traits,
-                enumMember, successor, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                typeKeyword, templateRecord, importedName, localImport,
+                functionLiteral, foreachForm, variableRecord, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, foreachReverse, return_, comma, assign, with_,
+                conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                postfixStep, cast_, call, addressOf, dereference, moduleScope,
+                dot, instance, index, slice, arrayLiteral, qualified, pointer,
+                functionType, parameterType, namedArgument, typeof_, vector,
+                is_, traits, typeid_, fileName, lineNumber, new_, enumMember,
+                successor, field, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -102,18 +103,18 @@ private Meaning declared(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
-                typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, variableRecord, namedArgument, with_, missing,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
+                typeKeyword, templateRecord, importedName, localImport,
+                functionLiteral, foreachForm, variableRecord, namedArgument,
+                with_, missing, variable, uninitialized, compound, expression,
+                if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, foreachReverse, return_,
+                comma, assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, functionType, parameterType, typeof_,
-                vector, is_, traits, enumMember, successor, field,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                vector, is_, traits, typeid_, fileName, lineNumber, new_,
+                enumMember, successor, field, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -237,7 +238,7 @@ package bool declareOne(Lookup)(
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, importedName:
+        case alias_, enumConstant, template_, importedName, localImport:
             return declareMember(elaboration, scope_, node, isConditional);
         case enumType:
             return declareMember(elaboration, scope_, node, isConditional)
@@ -295,8 +296,9 @@ package bool declareOne(Lookup)(
                 not, prefixStep, postfixStep, cast_, call, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, functionType, parameterType,
-                namedArgument, typeof_, vector, is_, traits, enumMember,
-                successor, templateParameter, assert_:
+                namedArgument, typeof_, vector, is_, traits, typeid_, fileName,
+                lineNumber, new_, enumMember, successor, templateParameter,
+                assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

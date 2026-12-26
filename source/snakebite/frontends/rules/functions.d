@@ -56,6 +56,13 @@ package struct Findings {
         safe = pure_ = nothrow_ = nogc = Finding.unknown;
     }
 
+    // Only rules that this frontend does not have can tell whether the body is
+    // `@safe`, if nothing else in it breaks that.
+    package void loseCertainSafety() @safe @nogc nothrow pure {
+        if (safe == Finding.kept)
+            safe = Finding.unknown;
+    }
+
     package bool isCertain() const @safe @nogc nothrow pure {
         import std.algorithm.searching: canFind;
         import std.range: only;
@@ -346,7 +353,7 @@ private bool holdsAddress(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return false;
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_:
             return true;
         case staticArray, enum_:
             return holdsAddress(elaboration, scope_, elaboration.nextOf(type));
@@ -730,6 +737,8 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     // does.
     const canEndThrow = reading.findings.nothrow_ != Finding.kept;
     beginOut(reading, function_);
+    if (elaboration.hasDip1000)
+        checkScope(reading, function_);
     reading.body_ = reading.source.bodyOf(template_);
     reading.isOfConstructor = isInConstructor(reading);
 
@@ -757,6 +766,46 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         flow.addThrow;
     settleNothrow(reading, flow);
     return !reading.isInvalid;
+}
+
+
+// Notes that the function has a `scope` parameter, for `-preview=dip1000`. With
+// that option D does not permit such a parameter in what the function returns,
+// also when the function is not `@safe`.
+private void checkScope(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+    import snakebite.frontends.syntax.representation: Template;
+    import std.range: lockstep;
+
+    const index = reading.elaboration.instance(function_.instance).template_;
+    const template_ = reading.source.template_(index);
+    if (template_.extraArguments == Template.ExtraArguments.typed
+            || template_.attributes.isScope)
+        reading.findings.loseCertainSafety;
+    // `this` has no node in the text.
+    const parameters =
+        reading.elaboration.parametersOf(function_)[function_.hasThis .. $];
+    foreach (parameter, node;
+            parameters.lockstep(reading.source.calledWith(index))) {
+        const storage = reading.source.storageOf(node);
+        const isScope = storage.isScope || storage.isIn;
+        if (!isScope || !hasPointers(*reading.elaboration, parameter.type))
+            continue;
+        reading.findings.loseCertainSafety;
+        const returned = reading.findings.returnType;
+        const canReturn = !storage.isReturn && (returned.isNull
+            || function_.returnsPlace
+            || hasPointers(*reading.elaboration, returned.get));
+        if (canReturn)
+            reading.notImplemented(
+                node,
+                "a `scope` parameter of a function that returns a reference,"
+                    ~ " with `-preview=dip1000`",
+            );
+    }
 }
 
 

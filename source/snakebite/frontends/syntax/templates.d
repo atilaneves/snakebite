@@ -214,6 +214,9 @@ private MemberSlot slotInFunction(
 
     // D refuses it only when it analyses the body. An instance can be without
     // the declaration before it, or it can be one that D permits to hide.
+    if (parser.isAlternative(around.get.slot)
+            && !parser.isInInnermostBlock(identifier))
+        return newSlot(parser, identifier, kind);
     const isAlternative = kind == TemplateName.Kind.conditional
         && around.get.kind == kind && parser.isInInnermostBlock(identifier);
     if (!isAlternative)
@@ -546,9 +549,14 @@ private void specialisation(ref Parser parser, in ParameterUse.Kind kind)
 private void defaultArgument(ref Parser parser, in ParameterUse.Kind kind)
     @safe
 {
-    if (kind == ParameterUse.Kind.value)
+    if (kind == ParameterUse.Kind.value) {
+        if (parser.token == Keyword.__FILE___
+                || parser.token == Keyword.__LINE___)
+            parser.missing("this default argument of a template");
+        const default_ = parser.nextNode;
         parser.wholeAssignment;
-    else
+        parser.stopAtPartOfPlace(default_);
+    } else
         specialisation(parser, kind);
 }
 

@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.members: IsStatic, members;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, GroupIndex, IdentifierNumber,
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
-import snakebite.frontends.syntax.parser: Parser, Validity;
+import snakebite.frontends.syntax.parser: FirstBranch, Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Condition, ConditionalNode, Declaration, EnumConstantParts, ForeachUse,
     FunctionAttributes, IsSyntaxKnown, Node, StaticVariableParts, Template, TemplateParts,
@@ -380,10 +380,40 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
 // As `knownDeclaration`, but it stops at one that a module can have and that
 // this frontend does not have.
 private bool namedDeclaration(ref Parser parser) @safe {
-    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_
-            || parser.token == Keyword.mixin_)
+    if (parser.token == Keyword.interface_ || parser.token == Keyword.mixin_)
         parser.missingAtToken("this declaration");
-    return knownDeclaration(parser);
+    if (parser.token != Keyword.class_)
+        return knownDeclaration(parser);
+    classDeclaration(parser);
+    return true;
+}
+
+
+// A class. This frontend reads only its name and its bases.
+private void classDeclaration(ref Parser parser) @safe {
+    const class_ = parser.open(Node.Kind.aggregate);
+    const keywordPosition = parser.token.start;
+    parser.advance;
+    const next = parser.peek;
+    if (!parser.token.isName
+            || (next != Token.Kind.braceOpen && next != Token.Kind.colon))
+        return missingInstead(parser, class_, "this form of a class");
+    const name = parser.plainName;
+    parser.add(Node.ofTypeKeyword(TypeKeyword.class_), keywordPosition);
+    parser.absent;
+    const bases = parser.open(Node.Kind.compound);
+    if (parser.accept(Token.Kind.colon))
+        do
+            parser.wholeType;
+        while (parser.accept(Token.Kind.comma));
+    parser.close(bases);
+    if (!parser.isInvalid) {
+        if (parser.token != Token.Kind.braceOpen)
+            return parser.fail;
+        parser.skipBlock;
+    }
+    setSlot(parser, class_, name);
+    parser.close(class_);
 }
 
 
@@ -477,11 +507,66 @@ package bool commonDeclaration(ref Parser parser) @safe {
         localImport(parser);
         return true;
     }
+    // A function has it as a statement.
+    if (parser.token == Keyword.version_ || parser.token == Keyword.debug_) {
+        versionOfScope(parser);
+        return true;
+    }
     if (parser.token.isName && parser.peek == Token.Kind.assign) {
         aliasAssign(parser);
         return true;
     }
     return knownDeclaration(parser);
+}
+
+
+// A condition on a `version` or a `debug` in a template or a struct, whose
+// declarations are those of the scope.
+private void versionOfScope(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.skimmer: skipDeclaration;
+
+    const isDebug = parser.token == Keyword.debug_;
+    parser.advance;
+    if (parser.token == Token.Kind.assign)
+        return parser.fail;
+    const isTaken = versionCondition(parser, isDebug);
+    void branch(in bool isInScope, in bool isBeforeElse) {
+        const isBlock = parser.token == Token.Kind.braceOpen;
+        if (parser.token == Token.Kind.colon
+                || parser.token == Token.Kind.semicolon)
+            parser.missing("this branch of a `version` or a `debug`");
+        if (!isInScope) {
+            // The file of a library has no error.
+            if (!parser.isImported)
+                parser.missing(
+                    "a `version` or a `debug` that a template or a struct " ~
+                        "does not have",
+                );
+            if (isBlock)
+                parser.skipBlock;
+            else {
+                parser.moveTo(parser.token.start);
+                parser.readWith!skipDeclaration;
+            }
+            return;
+        }
+        const isElseAwaited = parser.awaitElse(
+            !isBlock && (isBeforeElse || parser.isElseAwaited),
+        );
+        if (!isBlock)
+            return declaration(parser);
+        const attributes = parser.outerAttributes;
+        const arePrivate = parser.areMembersPrivate;
+        parser.advance;
+        declarationsUntilClose(parser);
+        parser.outerAttributes = attributes;
+        parser.areMembersPrivate = arePrivate;
+    }
+    branch(isTaken, /*isBeforeElse*/ true);
+    if (parser.accept(Keyword.else_)) {
+        branch(!isTaken, /*isBeforeElse*/ false);
+        parser.checkElse;
+    }
 }
 
 
@@ -515,12 +600,21 @@ private NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
+    const position = parser.templatePosition;
     {
         const isElseAwaited = parser.awaitElse(true);
         blockOrDeclaration(parser);
     }
     if (parser.accept(Keyword.else_)) {
+        const numBranches = parser.firstBranches.length;
+        if (position.isFunction) {
+            const endSlot = parser.templatePosition.numSlots;
+            parser.firstBranches.put(
+                FirstBranch(position.level, position.numSlots, endSlot),
+            );
+        }
         blockOrDeclaration(parser);
+        parser.firstBranches.truncate(numBranches);
         parser.checkElse;
     } else
         parser.absent;
@@ -611,8 +705,16 @@ private void localImport(ref Parser parser) @safe {
         parser.add(Node.ofImportedName(slot, index), bound.start);
     }
     foreach (i; firstImport.value .. parser.nextImport.value) {
-        const import_ = parser.import_(ImportIndex(i));
-        if (import_.isOpen || import_.isRenamed)
+        const index = ImportIndex(i);
+        const import_ = parser.import_(index);
+        const isInBlock =
+            parser.templatePosition.isFunction && !parser.isConditional;
+        if (import_.isOpen && isInBlock)
+            parser.add(
+                Node.ofLocalImport(parser.addLocalImport(index, position)),
+                position,
+            );
+        else if (import_.namesModule || import_.isRenamed)
             parser.addMissing(
                 missingImport(parser),
                 position,

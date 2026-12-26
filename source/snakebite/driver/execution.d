@@ -448,6 +448,15 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
         "-lowmem", "-O", "-unittest", "-v", "-vcolumns", "-verrors=0", "-w",
         "-wi",
     ];
+    // The options for rules of D that are on already or that this frontend
+    // stops at whatever the options are: it has no bit fields, no `throw`, no
+    // contracts, and no `alias this`.
+    enum withKnownRules = [
+        "-preview=bitfields", "-preview=dip1008", "-preview=dip25",
+        "-preview=dtorfields", "-preview=fixAliasThis",
+        "-preview=inclusiveincontracts", "-preview=intpromote",
+        "-preview=shortenedMethods", "-revert=dip1000",
+    ];
     enum versionOption = "-version=";
     enum debugOption = "-debug=";
 
@@ -481,7 +490,10 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
             input.debugIdentifiers ~= argument[debugOption.length .. $];
         else if (argument == "-debug")
             input.isDebug = true;
-        else if (!withNoEffect.canFind(argument))
+        else if (argument == "-preview=dip1000")
+            input.hasDip1000 = true;
+        else if (!withNoEffect.canFind(argument)
+                && !withKnownRules.canFind(argument))
             notImplemented(text("the compiler option `", argument, "`"));
     }
     return input;

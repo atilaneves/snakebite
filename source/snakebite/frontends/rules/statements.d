@@ -177,22 +177,26 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
-        case alias_, enumConstant, enumType, importedName, template_, aggregate,
-                staticVariable, staticAssert:
+        case alias_, enumConstant, enumType, importedName, template_,
+                aggregate, staticVariable, staticAssert:
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             // D permits a `goto` to skip the last one of these.
             if (kind == staticVariable || kind == enumConstant)
                 reading.visible.last = 0;
             return Flow.of(falling);
+        case localImport: {
+            // D reads the module also when nothing uses a name of it.
+            const local =
+                reading.source.localImport(reading.node(node).localImport);
+            reading.elaboration
+                .importedModule(reading.source.module_, local.import_);
+            return Flow.of(falling);
+        }
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
-            beginExpression(reading);
-            if (discarded(reading, reading.firstChild(node)).use == Use.useless)
-                reading.invalid;
-            endExpression(reading, reading.firstTemporary, node);
-            return flowSince(reading, start);
+            return expressionStatement(reading, node);
         case with_:
             return withStatement(reading, node);
         case if_:
@@ -237,9 +241,9 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, variableRecord,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,
-                parameterType, typeof_, vector, is_, traits, namedArgument,
-                enumMember, successor, field, templateParameter, aliasAssign,
-                staticForeach:
+                parameterType, typeof_, vector, is_, traits, typeid_, fileName,
+                lineNumber, new_, namedArgument, enumMember, successor, field,
+                templateParameter, aliasAssign, staticForeach:
             internalFailure(text(kind, " is not a statement"));
     }
 }
@@ -336,7 +340,8 @@ private bool hasCode(Reading)(ref Reading reading, in NodeIndex node) {
             .any!(child => hasCode(reading, child));
     with (Node.Kind)
         return kind != alias_ && kind != enumConstant && kind != enumType
-            && kind != importedName && kind != template_ && kind != aggregate
+            && kind != importedName && kind != localImport && kind != template_
+            && kind != aggregate
             && kind != staticVariable;
 }
 
@@ -410,6 +415,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "`{ a: b }` with no type");
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
+        checkQualified(reading, value, type, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (isBraced)
         value = bracedValue(reading, parts.initializer, type);
@@ -477,6 +483,30 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isResult)
         addEndOfResult(reading, variable);
     return flow;
+}
+
+
+// Stops when `value`, of the expression at `node`, does not convert to `type`,
+// its own type with more qualifiers, by its type alone: D then finds out if
+// something else refers to the same memory.
+private void checkQualified(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    if (reading.isInvalid || !value.isUsable)
+        return;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // Nothing else refers to the elements of a literal.
+    const isLiteral = reading.node(node).kind == Node.Kind.arrayLiteral;
+    const from = isLiteral ? elaboration.nextOf(value.type) : value.type;
+    const to = isLiteral ? elaboration.nextOf(type) : type;
+    if (conversionOf(*elaboration, from, to) == Match.none)
+        reading.notImplemented(node, "this conversion of a value");
 }
 
 
@@ -596,6 +626,28 @@ package Value initialOf(Reading)(ref Reading reading, in Type type) {
         : Value.ofInitial(type);
     value.type = type;
     return value;
+}
+
+
+private Flow expressionStatement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    const start = reading.mark;
+    const expression = reading.firstChild(node);
+    reading.leavingCall = expression;
+    beginExpression(reading);
+    const result = discarded(reading, expression);
+    if (result.use == Use.useless)
+        reading.invalid;
+    endExpression(reading, reading.firstTemporary, node);
+    if (!result.value.type.isAny(BasicType.noreturn_))
+        return flowSince(reading, start);
+    // `auto`: the call can throw.
+    auto flow = Flow.of(ending);
+    if (reading.canThrowSince(start))
+        flow.addThrow;
+    return flow;
 }
 
 

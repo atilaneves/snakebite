@@ -340,6 +340,8 @@ private bool isOfKind(Lookup)(
             return kind == TypeTable.Kind.struct_;
         case union_:
             return kind == TypeTable.Kind.union_;
+        case class_:
+            return kind == TypeTable.Kind.class_;
         case enum_:
             return kind == TypeTable.Kind.enum_;
         case const_:
@@ -353,8 +355,8 @@ private bool isOfKind(Lookup)(
         case function_:
             return kind == TypeTable.Kind.function_;
         // This frontend stops at the type of a delegate, at the declaration
-        // of a class, and at a type that is a vector. A type is no module.
-        case delegate_, return_, parameters, class_, interface_,
+        // of an interface, and at a type that is a vector. A type is no module.
+        case delegate_, return_, parameters, interface_,
                 super_, module_, package_, vector:
             return false;
     }

@@ -646,11 +646,10 @@ public struct RuntimeTypes {
             Ttag, Ttraits, Ttuple, Ttypeof, Tuns128, Tuns16, Tuns32, Tuns64,
             Tuns8, Tvector, Tvoid, Twchar;
         import snakebite.frontend.compiler: inFrontend;
-        import object: TypeInfo_Array, TypeInfo_AssociativeArray,
-            TypeInfo_Const, TypeInfo_Delegate, TypeInfo_Enum,
-            TypeInfo_Function, TypeInfo_Inout,
-            TypeInfo_Invariant, TypeInfo_Pointer, TypeInfo_Shared,
-            TypeInfo_StaticArray, TypeInfo_Tuple, TypeInfo_Vector;
+        import snakebite.language.statics.typedata: arrayInfo, functionInfo,
+            pointerInfo, staticArrayInfo;
+        import object: TypeInfo_AssociativeArray, TypeInfo_Delegate,
+            TypeInfo_Tuple, TypeInfo_Vector;
 
         auto classType = type.isTypeClass;
         auto structType = type.isTypeStruct;
@@ -676,10 +675,11 @@ public struct RuntimeTypes {
         else if (auto enumType = type.isTypeEnum)
             info = enumInfo(enumType.sym);
         else if (auto functionType = type.isTypeFunction) {
-            auto functionInfo = _data.newObject!TypeInfo_Function;
-            reference(&functionInfo.next, get(functionType.next));
-            _data.storeString(&functionInfo.deco, type.deco.toDString);
-            info = functionInfo;
+            info = functionInfo(
+                *_data,
+                get(functionType.next),
+                type.deco.toDString,
+            );
         }
         else if (auto delegateType = type.isTypeDelegate) {
             auto delegateInfo = _data.newObject!TypeInfo_Delegate;
@@ -688,15 +688,11 @@ public struct RuntimeTypes {
             info = delegateInfo;
         }
         else if (auto pointer = type.isTypePointer) {
-            auto pointerInfo = _data.newObject!TypeInfo_Pointer;
-            reference(&pointerInfo.m_next, get(pointer.next));
-            info = pointerInfo;
+            info = pointerInfo(*_data, get(pointer.next));
         }
         else if (auto staticArray = type.isTypeSArray) {
-            auto staticArrayInfo = _data.newObject!TypeInfo_StaticArray;
-            reference(&staticArrayInfo.value, get(staticArray.next));
-            staticArrayInfo.len = staticArray.dim.isIntegerExp.getInteger;
-            info = staticArrayInfo;
+            const length = staticArray.dim.isIntegerExp.getInteger;
+            info = staticArrayInfo(*_data, get(staticArray.next), length);
         }
         else if (auto associativeArray = type.isTypeAArray) {
             auto associativeArrayInfo =
@@ -725,9 +721,7 @@ public struct RuntimeTypes {
         }
 
         if (info is null && type.ty == Tarray) {
-            auto arrayInfo = _data.newObject!TypeInfo_Array;
-            reference(&arrayInfo.value, get(type.nextOf));
-            info = arrayInfo;
+            info = arrayInfo(*_data, get(type.nextOf));
         }
 
         if (info is null) {
@@ -806,19 +800,19 @@ public struct RuntimeTypes {
     }
 
     private Linked!TypeInfo qualified(Type type, Linked!TypeInfo base) {
+        import snakebite.language.statics.typedata: qualifiedInfo, Qualifier;
+
         if (type.mod == 0)
             return base;
-        TypeInfo_Const wrapper;
+        // Not `const`: each test decides it.
+        auto qualifier = Qualifier.const_;
         if (type.isShared)
-            wrapper = _data.newObject!TypeInfo_Shared;
+            qualifier = Qualifier.shared_;
         else if (type.isImmutable)
-            wrapper = _data.newObject!TypeInfo_Invariant;
+            qualifier = Qualifier.immutable_;
         else if (type.isWild)
-            wrapper = _data.newObject!TypeInfo_Inout;
-        else
-            wrapper = _data.newObject!TypeInfo_Const;
-        reference(&wrapper.base, base);
-        return Linked!TypeInfo.held(wrapper);
+            qualifier = Qualifier.inout_;
+        return Linked!TypeInfo.held(qualifiedInfo(*_data, qualifier, base));
     }
 
     // The name of the class information of `declaration`, or null when only
@@ -1052,10 +1046,17 @@ public struct RuntimeTypes {
         auto info = _data.newObject!TypeInfo_Struct(declaration);
         _building[declaration] = info;
         scope(exit) _building.remove(declaration);
-        _data.storeString(&info.mangledName, declaration.type.deco.toDString);
-        storeStructInit(info, declaration);
-        info.m_align = declaration.alignsize;
         import snakebite.frontend.compiler: inFrontend;
+        import snakebite.language.statics.typedata: describeStruct;
+        const hasPointerData = inFrontend!"hasPointers"(declaration.type);
+        describeStruct(
+            *_data,
+            info,
+            declaration.type.deco.toDString,
+            declaration.alignsize,
+            hasPointerData,
+        );
+        storeStructInit(info, declaration);
         inFrontend!"semanticTypeInfoMembers"(declaration);
         if (declaration.xhash !is null)
             method(&info.xtoHash, declaration.xhash);
@@ -1070,12 +1071,6 @@ public struct RuntimeTypes {
         if (declaration.postblit !is null
                 && !(declaration.postblit.storage_class & STC.disable))
             method(&info.xpostblit, declaration.postblit);
-        // The enum's default value is `hasPointers`, its first member, so a
-        // pointer-free struct must have the flags cleared explicitly.
-        const hasPointerData = inFrontend!"hasPointers"(declaration.type);
-        info.m_flags = hasPointerData
-            ? TypeInfo_Struct.StructFlags.hasPointers
-            : cast(TypeInfo_Struct.StructFlags) 0;
         _data.storeReference(&info.m_RTInfo, rtInfo(declaration));
         import snakebite.ffi.argumentplan: supported;
         static if (supported) {

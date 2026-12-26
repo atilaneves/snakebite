@@ -139,7 +139,7 @@ package struct NodeWriter {
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
         if (node.isAssignment || node.kind == Node.Kind.call
-                || node.kind == Node.Kind.dot)
+                || node.kind == Node.Kind.dot || node.kind == Node.Kind.new_)
             _lastAssignmentEnd = next;
         node.assigns = _lastAssignmentEnd.value > first.value;
     }

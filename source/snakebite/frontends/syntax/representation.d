@@ -12,7 +12,8 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     BlockIndex, ConditionIndex, DeclarationIndex, GroupIndex,
     IdentifierNumber, ImportIndex, LiteralIndex, MemberSlot, NameIndex,
-    NodeIndex, StorageBits, StringIndex, TemplateIndex, VariableRecordIndex;
+    NodeIndex, StorageBits, StringIndex, TemplateIndex, VariableRecordIndex,
+    LocalImportIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.reals: RealBits;
 import snakebite.frontends.syntax.source: Source;
@@ -162,6 +163,8 @@ package(snakebite.frontends) struct Node {
         typeKeyword,     // `typeKeyword`
         templateRecord,  // `template_`
         importedName,    // `memberSlot`, `importedDeclaration`
+        // `import a.b;` in a function.
+        localImport,     // `localImport`
         functionLiteral, // `template_`
         foreachForm,     // `foreachUse`
         variableRecord,  // `variableRecord`
@@ -227,6 +230,10 @@ package(snakebite.frontends) struct Node {
         is_,             // `IsParts`, templateParameter...; `operator`,
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
+        typeid_,         // type or expression
+        new_,            // type, argument...
+        fileName,        // `__FILE__`
+        lineNumber,      // `__LINE__`
 
         // Declarations. In a template or a function, `memberSlot` is that of
         // the name.
@@ -323,6 +330,12 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     {
         return Node(Kind.typeKeyword, keyword, /*operand*/ 0);
+    }
+
+    package static Node ofLocalImport(in LocalImportIndex index)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.localImport, /*small*/ 0, index.value);
     }
 
     package static Node ofRecord(in TemplateIndex template_)
@@ -455,8 +468,9 @@ package(snakebite.frontends) struct Node {
             case basicType, name, integer, boolean, absent, break_, continue_,
                     breakTo, continueTo, goto_, gotoDefault, slot, plainName,
                     null_, floating_, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, variableRecord, missing:
+                    typeKeyword, templateRecord, importedName, localImport,
+                    functionLiteral, foreachForm, variableRecord, missing,
+                    fileName, lineNumber:
                 return false;
             case parameter, variable, uninitialized, compound, expression, if_,
                     while_, with_, do_, for_, switch_, finalSwitch, case_,
@@ -466,10 +480,11 @@ package(snakebite.frontends) struct Node {
                     postfixStep, cast_, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
                     namedArgument, qualified, pointer, functionType,
-                    parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, successor, aggregate,
-                    field, staticVariable, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert:
+                    parameterType, typeof_, vector, is_, traits, typeid_, new_,
+                    alias_, enumConstant, enumType, enumMember, successor,
+                    aggregate, field, staticVariable, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert:
                 return true;
         }
     }
@@ -560,6 +575,13 @@ package(snakebite.frontends) struct Node {
         return DeclarationIndex(_operand);
     }
 
+    package(snakebite.frontends) LocalImportIndex localImport() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.localImport)
+    {
+        return LocalImportIndex(_operand);
+    }
+
     package(snakebite.frontends) ForeachUse foreachUse() const
         @safe @nogc nothrow pure
     in (kind == Kind.foreachForm)
@@ -599,18 +621,19 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                     plainName, null_, floating_, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, variableRecord, namedArgument, with_, missing,
-                    variable, uninitialized, compound, expression, if_, while_,
-                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                    gotoCase, label, foreach_, foreachReverse, return_, comma,
-                    assign, prefixStep, postfixStep, call, addressOf,
-                    dereference, moduleScope, dot, instance, index, slice,
-                    arrayLiteral, qualified, pointer, functionType,
-                    parameterType, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, successor, aggregate,
-                    field, staticVariable, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    typeKeyword, templateRecord, importedName, localImport,
+                    functionLiteral, foreachForm, variableRecord, namedArgument,
+                    with_, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, switch_, finalSwitch,
+                    case_, caseRange, default_, gotoCase, label, foreach_,
+                    foreachReverse, return_, comma, assign, prefixStep,
+                    postfixStep, call, addressOf, dereference, moduleScope, dot,
+                    instance, index, slice, arrayLiteral, qualified, pointer,
+                    functionType, parameterType, typeof_, vector, is_, traits,
+                    typeid_, fileName, lineNumber, new_, alias_, enumConstant,
+                    enumType, enumMember, successor, aggregate, field,
+                    staticVariable, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -643,18 +666,20 @@ package(snakebite.frontends) struct Node {
             case basicType, name, parameter, integer, absent, break_, continue_,
                     breakTo, continueTo, goto_, gotoDefault, slot, plainName,
                     null_, floating_, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, variableRecord, namedArgument, with_, missing,
-                    variable, uninitialized, compound, expression, if_, while_,
-                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                    gotoCase, label, foreach_, foreachReverse, return_, comma,
-                    assign, binary, unary, prefixStep, postfixStep, cast_, call,
-                    addressOf, dereference, moduleScope, dot, instance, index,
-                    slice, arrayLiteral, qualified, pointer, functionType,
-                    parameterType, typeof_, vector, traits, alias_,
-                    enumConstant, enumType, enumMember, successor, aggregate,
-                    field, staticVariable, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                    typeKeyword, templateRecord, importedName, localImport,
+                    functionLiteral, foreachForm, variableRecord, namedArgument,
+                    with_, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, switch_, finalSwitch,
+                    case_, caseRange, default_, gotoCase, label, foreach_,
+                    foreachReverse, return_, comma, assign, binary, unary,
+                    prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, index, slice,
+                    arrayLiteral, qualified, pointer, functionType,
+                    parameterType, typeof_, vector, traits, typeid_, fileName,
+                    lineNumber, new_, alias_, enumConstant, enumType,
+                    enumMember, successor, aggregate, field, staticVariable,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return ConditionForm.other;
         }
     }
@@ -706,8 +731,8 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     {
         final switch (kind) with (Kind) {
-            case alias_, enumConstant, template_, importedName, aggregate,
-                    field, staticVariable, enumType:
+            case alias_, enumConstant, template_, importedName, localImport,
+                    aggregate, field, staticVariable, enumType:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
@@ -721,9 +746,9 @@ package(snakebite.frontends) struct Node {
                     call, addressOf, dereference, moduleScope, dot, instance,
                     index, slice, arrayLiteral, qualified, pointer,
                     functionType, parameterType, typeof_, vector, is_, traits,
-                    enumMember, successor, namedArgument, with_,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_:
+                    typeid_, fileName, lineNumber, new_, enumMember, successor,
+                    namedArgument, with_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_:
                 return false;
         }
     }
@@ -982,7 +1007,8 @@ package(snakebite.frontends) struct NamedArgumentParts {
 
 // The keyword is a `typeKeyword`. The record is the one of the scope of the
 // members, a `Template` of the form `members`, whose body is `members`. It is
-// absent when the struct has only fields and does not use their names.
+// absent when the struct has only fields and does not use their names. A class
+// has no record, and its members are its bases.
 package(snakebite.frontends) struct AggregateParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex keyword;
@@ -1340,6 +1366,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
     // The name that the text gives the symbol of the function, or none.
     package(snakebite.frontends) NameIndex symbolName;
+    // Whether that name is the one of an operation of the compiler.
+    package(snakebite.frontends) bool isIntrinsic;
 
     // Whether the result can have the address of the object.
     package(snakebite.frontends) bool givesObject() const
@@ -1648,6 +1676,23 @@ package(snakebite.frontends) struct Import {
 }
 
 
+// An import in a function whose module gives its public names to the text after
+// it, up to the end of the block.
+package(snakebite.frontends) struct LocalImport {
+    package(snakebite.frontends) ImportIndex import_;
+    // The bytes from the import to the end of the block. The end is 0 until the
+    // parser is there.
+    private uint _start;
+    private uint _end;
+
+    package(snakebite.frontends) bool isVisibleAt(in uint position) const
+        @safe @nogc nothrow pure
+    {
+        return position >= _start && position < _end;
+    }
+}
+
+
 // The body of a function or the block of a template. The parser reads one when
 // something demands it.
 package(snakebite.frontends) struct Block {
@@ -1705,6 +1750,8 @@ package(snakebite.frontends) struct Representation {
     private NumberTable!(NodeIndex, StorageBits) _storages;
     private Column!(VariableRecord, VariableRecordIndex) _variables;
     private Column!(Import, ImportIndex) _imports;
+    // An inner one is after each one around it.
+    private Column!(LocalImport, LocalImportIndex) _localImports;
     // For the first part of the name of a module, the last import in the text
     // that gives it to the module: see `Import.namesModule`.
     private NumberTable!(IdentifierNumber, ImportIndex) _lastImportOf;
@@ -1984,6 +2031,46 @@ package(snakebite.frontends) struct Representation {
             || !importOf(identifier).isNone;
     }
 
+    // Adds an import of a function, whose text starts at the byte `start`.
+    package LocalImportIndex addLocalImport(
+        in ImportIndex import_,
+        in uint start,
+    ) @safe nothrow pure {
+        return _localImports.put(LocalImport(import_, start));
+    }
+
+    package(snakebite.frontends) LocalImport localImport(
+        in LocalImportIndex index,
+    ) const @safe @nogc nothrow pure {
+        return _localImports[index];
+    }
+
+    // The index that the next import of a function gets.
+    package LocalImportIndex nextLocalImport() const
+        @safe @nogc nothrow pure
+    {
+        return _localImports.next;
+    }
+
+    // The block of the imports from `first` on ends at the byte `end`. Those of
+    // a block in it have their end.
+    package void endLocalImports(in LocalImportIndex first, in uint end)
+        @safe @nogc nothrow pure
+    {
+        foreach (i; first.value .. _localImports.next.value) {
+            // `auto`: it gets its end.
+            auto item = &_localImports[LocalImportIndex(i)];
+            if (item._end == 0)
+                item._end = end;
+        }
+    }
+
+    package(snakebite.frontends) const(LocalImport)[] localImports() const
+        @safe @nogc nothrow pure
+    {
+        return _localImports.items;
+    }
+
     // The index that the next import gets.
     package ImportIndex nextImport() const @safe @nogc nothrow pure {
         return _imports.next;
@@ -2231,6 +2318,24 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         return _positions[index];
+    }
+
+    // Whether the text of the call at `index`, up to its arguments, is on one
+    // line.
+    package(snakebite.frontends) bool startsOnOneLine(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind, countUntil;
+        import std.utf: byCodeUnit;
+
+        const isCall = node(index).kind == Node.Kind.call;
+        const end = isCall ? after(firstChild(index)) : after(index);
+        const last = positionOf(NodeIndex(end.value - 1));
+        const rest = isCall
+            ? source.text[last .. $].byCodeUnit.countUntil('(')
+            : 0;
+        const text = source.text[positionOf(index) .. last + rest];
+        return !text.byCodeUnit.canFind('\n');
     }
 
     package BlockIndex addBlock(in Block block) @safe nothrow pure {

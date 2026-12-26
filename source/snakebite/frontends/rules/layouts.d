@@ -36,7 +36,7 @@ package Layout layoutOf(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return ofBasic(type.basic);
-        case pointer:
+        case pointer, class_:
             return Layout.of!(void*);
         case dynamicArray:
             return Layout.of!(void[]);
@@ -244,7 +244,7 @@ package bool canHoldAddress(Lookup)(
             return canHoldAddress(elaboration, elaboration.nextOf(type));
         case struct_, union_:
             return elaboration.aggregateOf(type).canHoldAddress;
-        case pointer, dynamicArray, associativeArray, staticArray,
+        case pointer, dynamicArray, associativeArray, staticArray, class_,
                 functionLiteral, function_, parameter, placeholder:
             return true;
     }
@@ -280,13 +280,14 @@ package bool isOfFunctions(Lookup)(
         case basic:
             return type.basic.isFloating || (type.basic.isIntegerOrVoid
                 && !type.isAny(BasicType.void_));
-        case pointer:
+        case pointer, class_:
             return true;
         case dynamicArray: {
             const next = elaboration.nextOf(type);
             // A struct can have a slice of its own type: what else it has
             // decides.
-            return isBeingMeasured(elaboration, next)
+            return next.isAny(BasicType.void_)
+                || isBeingMeasured(elaboration, next)
                 || isOfFunctions(elaboration, next);
         }
         case staticArray:
@@ -368,7 +369,7 @@ private imported!"snakebite.native.value".TypeFacts factsOfOther(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return type.basic.factsOf;
-        case pointer:
+        case pointer, class_:
             return TypeFacts.pointer;
         case dynamicArray: {
             const element =

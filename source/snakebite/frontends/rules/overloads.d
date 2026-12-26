@@ -335,7 +335,7 @@ private Nullable!Match matchedCall(Lookup)(
     in Arguments arguments,
     in HasOthers hasOthers,
 ) {
-    import snakebite.frontends.rules.arguments: defaultMatch;
+    import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
     import snakebite.frontends.rules.calls: matchOf, matchOfCalled;
     import snakebite.frontends.rules.deduction: deducedArgument;
     import snakebite.frontends.rules.elaboration: Local;
@@ -438,14 +438,23 @@ private Nullable!Match matchedCall(Lookup)(
         if (place++ < arguments.numArguments)
             continue;
         const slot = scope_.node(node).parameterUse.slot;
-        if (elaboration.meaningIn(scope_, slot) != Meaning.open) {
+        const known = elaboration.meaningIn(scope_, slot);
+        if (known != Meaning.open) {
             const special =
                 scope_.parts!TemplateParameterParts(node).specialisation;
-            if (!scope_.isAbsent(special))
-                scope_.notImplemented(
-                    special,
-                    "a specialised parameter that a call gives a type",
-                );
+            if (scope_.isAbsent(special))
+                continue;
+            // The type that the call gives has to match the specialisation,
+            // which can give a meaning to other parameters.
+            const match = argumentMatch(
+                elaboration,
+                parameters,
+                node,
+                Argument(known),
+            );
+            if (match.isNull || match.get == Match.none)
+                return match;
+            result = min(result, match.get);
             continue;
         }
         const default_ = scope_.parts!TemplateParameterParts(node).default_;
@@ -757,15 +766,16 @@ private Meaning special(Lookup)(
                 case parameter, boolean, break_, continue_, breakTo, continueTo,
                         goto_, gotoDefault, plainName, null_, floating_,
                         string_, dollar, obsoleteType, typeKeyword,
-                        templateRecord, importedName, functionLiteral,
-                        foreachForm, variableRecord, missing, variable,
-                        uninitialized, compound, expression, if_, while_, do_,
-                        with_, for_, switch_, finalSwitch, case_, caseRange,
-                        default_, gotoCase, label, foreach_, foreachReverse,
-                        return_, comma, assign, conditional, andAnd, orOr,
-                        binary, unary, not, prefixStep, postfixStep, cast_,
-                        call, addressOf, dereference, dot, instance,
-                        arrayLiteral, typeof_, vector, is_, traits, alias_,
+                        templateRecord, importedName, localImport,
+                        functionLiteral, foreachForm, variableRecord, missing,
+                        variable, uninitialized, compound, expression, if_,
+                        while_, do_, with_, for_, switch_, finalSwitch, case_,
+                        caseRange, default_, gotoCase, label, foreach_,
+                        foreachReverse, return_, comma, assign, conditional,
+                        andAnd, orOr, binary, unary, not, prefixStep,
+                        postfixStep, cast_, call, addressOf, dereference, dot,
+                        instance, arrayLiteral, typeof_, vector, is_, traits,
+                        typeid_, fileName, lineNumber, new_, alias_,
                         namedArgument, enumConstant, enumType, enumMember,
                         successor, aggregate, field, template_,
                         templateParameter, aliasAssign, staticVariable,

@@ -4,7 +4,9 @@ module snakebite.frontends.rules.expressions;
 private:
 
 
-import snakebite.frontends.rules.arrays: elementsAssignment, literalOf;
+import snakebite.frontends.rules.appends: appendAssignment;
+import snakebite.frontends.rules.arrayliterals: literalOf, literalValue;
+import snakebite.frontends.rules.arrays: elementsAssignment;
 import snakebite.frontends.rules.assignments:
     assignment, compoundAssignment, Kept, step;
 import snakebite.frontends.rules.calls: callValue;
@@ -13,9 +15,12 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.floating: floatingCast, isLossless;
+import snakebite.frontends.rules.news: newValue;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators: binaryValue, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
+import snakebite.frontends.rules.structinfos: initialSymbol, isInitialSymbol;
+import snakebite.frontends.rules.typeids: typeidValue;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, doubted, Value;
@@ -42,6 +47,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case boolean:
             return Value.ofConstant(item.truth, BasicType.bool_);
         case assign: {
+            if (item.operator == Operator.concatenate)
+                return appendAssignment(reading, node);
             if (item.operator != Operator.none)
                 return compoundAssignment(reading, node);
             const target = reading.node(reading.firstChild(node));
@@ -71,6 +78,16 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
 
+        case fileName, lineNumber:
+            return knownAt(reading, node);
+        case typeid_:
+            return typeidValue(reading, node);
+        case traits:
+            return isInitialSymbol(reading, node)
+                ? initialSymbol(reading, node)
+                : knownAt(reading, node);
+        case new_:
+            return newValue(reading, node);
         case dollar:
             return reading.dollar.isUsable
                 ? reading.dollar
@@ -78,20 +95,22 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
         case name, slot, dot, index, slice, moduleScope, instance, addressOf,
                 dereference:
             return valueOf(reading, entityOf(reading, node), node);
-        case null_, floating_, string_, functionLiteral, missing, arrayLiteral,
-                is_, traits, basicType, obsoleteType, qualified, namedArgument,
-                pointer, functionType, parameterType, typeof_, vector:
+        case arrayLiteral:
+            return literalValue(reading, node);
+        case null_, floating_, string_, functionLiteral, missing, is_,
+                basicType, obsoleteType, qualified, namedArgument, pointer,
+                functionType, parameterType, typeof_, vector:
             return knownAt(reading, node);
 
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
-                with_, typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, alias_, enumConstant, enumType, enumMember,
-                successor, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+                with_, typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -283,6 +302,7 @@ private Value otherConverted(Reading)(
     in Type type,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.pointers: sliceOfBytes;
     import snakebite.frontends.rules.strings: convertedText;
     import snakebite.frontends.rules.value: Targets;
     import snakebite.frontends.rules.typeconversions:
@@ -365,12 +385,16 @@ private Value otherConverted(Reading)(
         return Value.ofInitial(type);
     if (from == TypeTable.Kind.staticArray
             && to == TypeTable.Kind.dynamicArray) {
-        if (elaboration.nextOf(type).isAny(BasicType.void_))
-            reading.notImplemented(node, "a conversion to `void[]`");
-        return sliceOfArray(reading, value, node).reinterpreted(type);
+        const slice = sliceOfArray(reading, value, node);
+        reading.refersTo(slice.points);
+        return elaboration.nextOf(type).isAny(BasicType.void_)
+            ? sliceOfBytes(reading, slice, type, node)
+            : slice.reinterpreted(type);
     }
-    if (from != to || (to == TypeTable.Kind.dynamicArray
-            && elaboration.nextOf(type).isAny(BasicType.void_)))
+    if (from == to && to == TypeTable.Kind.dynamicArray
+            && elaboration.nextOf(type).isAny(BasicType.void_))
+        return sliceOfBytes(reading, value, type, node);
+    if (from != to)
         reading.notImplemented(node, "this conversion of a value");
     return value.reinterpreted(type);
 }
@@ -385,7 +409,7 @@ private bool canHaveEnum(in Node item) @safe pure {
 
     final switch (item.kind) with (Node.Kind) {
         case integer, boolean, slot, name, dot, call, index, string_, null_,
-                floating_:
+                floating_, fileName, lineNumber, typeid_, new_:
             return false;
         case binary:
             return item.operator.isBitwise;
@@ -399,11 +423,11 @@ private bool canHaveEnum(in Node item) @safe pure {
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, foreachReverse, return_, plainName,
-                with_, typeKeyword, templateRecord, importedName, foreachForm,
-                variableRecord, alias_, enumConstant, enumType, enumMember,
-                successor, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_:
+                with_, typeKeyword, templateRecord, importedName, localImport,
+                foreachForm, variableRecord, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

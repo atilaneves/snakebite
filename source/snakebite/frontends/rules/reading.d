@@ -14,7 +14,7 @@ import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -108,6 +108,8 @@ package struct Wanted {
         unknown,
         // A field or an element of a new value: `Wanted.place` has its place.
         part,
+        // New memory of the garbage collector, at `Wanted.place`.
+        allocated,
         // The variable that the function returns.
         returnedVariable,
         // The caller of the function.
@@ -159,6 +161,12 @@ package struct Reading(Lookup, Writer) {
     package NodeIndex target;
     // Where the value of the next expression goes. See `placeForNew`.
     package Wanted wanted;
+    // The call that is a whole statement, if any. The rules know only there
+    // that nothing comes after a call that does not return.
+    package NodeIndex leavingCall;
+    // Whether nothing refers to the elements of the next array literal after
+    // the expression that has it.
+    package bool isLiteralOnStack;
     // The first loop or `switch` of the function in `Elaboration.targets`, and
     // as this for the labels, for the `goto`s and for the `switch` statements.
     package uint firstTarget;
@@ -546,13 +554,12 @@ package struct Reading(Lookup, Writer) {
         ++_numEffects;
     }
 
-    // What the code does until the result goes does not count for the question
-    // whether the function can be `@safe`: an address that the rules take, and
-    // that does not leave the expression.
-    package auto keepSafety() @safe @nogc nothrow pure return {
-        import snakebite.frontends.syntax.restored: setUntilEnd;
-
-        return findings.safe.setUntilEnd(findings.safe);
+    // The code makes a reference to storage of `owner`. With
+    // `-preview=dip1000`, only rules for such references that this frontend
+    // does not have can tell whether the body stays `@safe`.
+    package void refersTo(in Owner owner) @safe @nogc nothrow pure {
+        if (_elaboration.hasDip1000 && owner != Owner.other)
+            findings.loseCertainSafety;
     }
 
     // Reads a part that no path of the program reaches. D checks such a part;
@@ -672,6 +679,12 @@ package struct Reading(Lookup, Writer) {
         return value;
     }
 
+    // How many bytes are from one element of the type `element` of a slice to
+    // the next one. The elements of a `void[]` are bytes.
+    package size_t strideOf(in Type element) {
+        return element.isAny(BasicType.void_) ? 1 : factsOf(element).size;
+    }
+
     // Storage for a value of `type` that only the code reads.
     package size_t temporary(in Type type) {
         static if (hasCode)
@@ -781,4 +794,22 @@ package struct Reading(Lookup, Writer) {
             ? owned(value).place
             : value.place;
     }
+}
+
+
+// Whether D converts `value`, of the expression at `node`, to `type` with no
+// cast.
+package bool canConvert(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: implicitlyConverted;
+
+    // `auto`: the rules change it.
+    auto trial = checkingOf(*reading.elaboration, reading.source);
+    implicitlyConverted(trial, value, type, node);
+    return !trial.isInvalid;
 }

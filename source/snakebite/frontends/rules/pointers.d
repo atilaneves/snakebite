@@ -15,6 +15,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Operator;
+import snakebite.native.value: arrayLengthOffset;
 
 
 package bool isPointer(Reading)(ref Reading reading, in Value value) {
@@ -136,6 +137,35 @@ private Value byteOffset(Reading)(
 }
 
 
+// The slice `value` of the expression at `node` as one of `type`, a `void[]`:
+// its length is a number of bytes.
+package Value sliceOfBytes(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: lengthOf;
+
+    const pointer = reading.elaboration
+        .pointerTo(reading.elaboration.nextOf(value.type));
+    const stride = strideOf(reading, node, pointer);
+    if (stride == 1 && !value.isConstant)
+        return value.reinterpreted(type);
+    if (value.isText)
+        reading.notImplemented(node, "a conversion of a string to `void[]`");
+    // `auto`: it is the same slice with another length.
+    auto result = reading.owned(value).reinterpreted(type);
+    result.range = Range.of(BasicType.ulong_);
+    const length = byteOffset(reading, lengthOf(reading, result), stride);
+    reading.store(
+        length,
+        CodeWriter.placeAfter(result.place, arrayLengthOffset),
+    );
+    return result;
+}
+
+
 private Value difference(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -187,9 +217,9 @@ package Value asCondition(Reading)(
         truth.assignment = value.assignment;
         return truth;
     }
-    if (isPointerOrNull(reading, value))
-        return value.asWord;
     const kind = reading.elaboration.kindOf(value.type);
+    if (isPointerOrNull(reading, value) || kind == TypeTable.Kind.class_)
+        return value.asWord;
     if (kind != TypeTable.Kind.dynamicArray)
         reading.notImplemented(node, "a condition of this type");
     if (value.isConstant)

@@ -454,7 +454,6 @@ private Value sliceOf(Reading)(
         ? array
         : hidden(reading, array);
     kept.addressable = Addressable.yes;
-    scope safety = reading.keepSafety;
     return sliceOfArray(reading, kept, node);
 }
 

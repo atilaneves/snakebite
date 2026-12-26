@@ -30,7 +30,8 @@ package void variables(
         return parser.fail;
     const isOther = attributes.isScope || attributes.isReturn
         || attributes.isDisabled
-        || attributes.isCrtConstructor || attributes.isCrtDestructor
+        || attributes.isIntrinsic || attributes.isCrtConstructor
+        || attributes.isCrtDestructor
         || (attributes.isAuto && !typeStart.isNull);
     if (isOther)
         parser.missing("this attribute of a variable");

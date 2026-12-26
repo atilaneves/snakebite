@@ -22,6 +22,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, isFloating, Node, Qualifiers, Safety;
+import snakebite.language.call.druntimehook: ObjectMember;
 import std.typecons: nullable, Nullable;
 
 
@@ -54,9 +55,7 @@ package Value callValue(Reading)(
     in NodeIndex node,
     in Wanted wanted,
 ) {
-    import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.literals: structLiteral;
     import snakebite.frontends.rules.typetable: isAggregate;
 
     const calleeNode = reading.firstChild(node);
@@ -81,31 +80,45 @@ package Value callValue(Reading)(
     const named = isInstance
         ? meaningOf(*elaboration, reading.source, calleeNode)
         : callee.meaning;
-    if (named.isType && elaboration.kindOf(named.type).isAggregate) {
-        const constructor = memberOf(
-            *elaboration,
-            named.type,
-            Identifiers.WellKnown.__ctor_,
-            reading.source,
-            node,
-        );
-        if (constructor != Meaning.unset)
-            return constructed(
-                reading,
-                node,
-                calleeNode,
-                named.type,
-                constructor,
-                wanted,
-            );
-        const literal =
-            structLiteral(reading, node, calleeNode, named.type, wanted);
-        addUnowned(reading, literal, node);
-        return literal;
-    }
+    if (named.isType && elaboration.kindOf(named.type).isAggregate)
+        return aggregateValue(reading, node, calleeNode, named.type, wanted);
     if (!readArguments(reading, node, calleeNode, firstCalled, callee))
         return Value.init;
     return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
+// The value that the arguments after `calleeNode` in the expression at `node`
+// make of the struct or the union `type`. `wanted` says where the value goes.
+package Value aggregateValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex calleeNode,
+    in Type type,
+    in Wanted wanted,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.literals: structLiteral;
+
+    const constructor = memberOf(
+        *reading.elaboration,
+        type,
+        Identifiers.WellKnown.__ctor_,
+        reading.source,
+        node,
+    );
+    if (constructor != Meaning.unset)
+        return constructed(
+            reading,
+            node,
+            calleeNode,
+            type,
+            constructor,
+            wanted,
+        );
+    const literal = structLiteral(reading, node, calleeNode, type, wanted);
+    addUnowned(reading, literal, node);
+    return literal;
 }
 
 
@@ -450,15 +463,15 @@ private Nullable!Value receiverFor(Reading)(
 }
 
 
-// The value of the template with arguments at `node` when it is a function
-// that is called with no parentheses on a value, as in `a.b!int`, or null.
+// The value of the template with arguments at `node`, a function that is called
+// with no parentheses. It is a member, or `isOneOfProperties` is true for it.
+// Null when it is a member that is not called on a value.
 package Nullable!Value calledInstance(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    const template_ = reading.firstChild(node);
-    if (reading.node(template_).kind != Node.Kind.dot)
-        return Nullable!Value.init;
+    const isMember =
+        reading.node(reading.firstChild(node)).kind == Node.Kind.dot;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
@@ -468,9 +481,25 @@ package Nullable!Value calledInstance(Reading)(
     const callee = calleeOf(reading, node);
     if (reading.isInvalid)
         return Value.init.nullable;
-    return elaboration.callArguments.length == firstCalled
-        ? Nullable!Value.init
-        : callOf(reading, node, callee, firstHeld, firstCalled).nullable;
+    if (isMember && elaboration.callArguments.length == firstCalled)
+        return Nullable!Value.init;
+    return callOf(reading, node, callee, firstHeld, firstCalled).nullable;
+}
+
+
+// Whether `template_` is more than one function, and the first one is a
+// `@property`: then a call decides which one a name with no parentheses means.
+package bool isOneOfProperties(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning template_,
+) {
+    if (!template_.isSymbol)
+        return false;
+    const set = elaboration.symbolOf(template_);
+    const first =
+        &elaboration.scopeOf(set.module_).template_(set.template_);
+    return first.isFunction && !set.isAlone && first.attributes.isProperty
+        && !first.nextOverload.isNone;
 }
 
 
@@ -512,6 +541,7 @@ private bool readArguments(Reading)(
     in uint firstCalled,
     in Callee callee,
 ) {
+    import snakebite.frontends.rules.arrayliterals: literalOfOne;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.lifetimes: isDestroyed;
     import snakebite.frontends.rules.order: canAssign;
@@ -541,9 +571,12 @@ private bool readArguments(Reading)(
             if (earlier.isShared && isAffected)
                 keepBefore(reading, callee, firstCalled, i, argument);
         }
+        const parameter =
+            parameterForLiteral(reading, callee, number, argument);
         // `auto`: the call can get a copy.
-        auto value =
-            reading.readFolded(argument, () => anyOperand(reading, argument));
+        auto value = parameter.isNull
+            ? reading.readFolded(argument, () => anyOperand(reading, argument))
+            : literalOfOne(reading, argument, [parameter.get]);
         if (reading.isInvalid)
             return false;
         // An array can become a slice of itself, which is no copy.
@@ -575,6 +608,45 @@ private bool readArguments(Reading)(
             );
     }
     return true;
+}
+
+
+// The type of the parameter `index` of `callee` when the argument at `node` is
+// an array literal, which D can convert to it element by element. Null for
+// another argument, and when `callee` can mean more than one function.
+private Nullable!Type parameterForLiteral(Reading)(
+    ref Reading reading,
+    in Callee callee,
+    in uint index,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.plainfunctions: isOneFunction;
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (reading.node(node).kind != Node.Kind.arrayLiteral
+            || !callee.meaning.isSymbol)
+        return Nullable!Type.init;
+    const set = elaboration.symbolOf(callee.meaning);
+    if (!isOneFunction(*elaboration, set))
+        return Nullable!Type.init;
+    const function_ = plainFunction(
+        *elaboration,
+        reading.source,
+        node,
+        set,
+        set.template_,
+    );
+    if (!function_.isFunction)
+        return Nullable!Type.init;
+    const parameters = elaboration
+        .parametersOf(elaboration.functionAt(function_.function_));
+    const isKnown = index < parameters.length && !parameters[index].isRef
+        && !elaboration.hasInout(parameters[index].type);
+    return isKnown
+        ? Nullable!Type(parameters[index].type)
+        : Nullable!Type.init;
 }
 
 
@@ -743,6 +815,44 @@ package Value callWithoutParentheses(Reading)(
 }
 
 
+// The value of a call of the template `member` of druntime, which the compiler
+// makes for the expression at `node`.
+package Value callOfObject(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ObjectMember member,
+    in Value[] arguments,
+) {
+    const Type[0] noTypes;
+    return callOfObject(reading, node, member, noTypes, arguments);
+}
+
+
+// As above, for the template with the arguments `types`.
+package Value callOfObject(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ObjectMember member,
+    in Type[] types,
+    in Value[] arguments,
+) {
+    import snakebite.frontends.rules.names: objectMeaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const callee = Callee(objectMeaning(*elaboration, member));
+    const firstCalled = elaboration.callArguments.length;
+    const truncated = elaboration.startCallArguments;
+    scope held = elaboration.startHolding;
+    const firstHeld = held.first;
+    foreach (type; types)
+        elaboration.hold(Meaning(type));
+    foreach (argument; arguments)
+        elaboration.addCallArgument(CallArgument(argument, node));
+    return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
 // Whether a function that `callee` can mean has more than `numArguments`
 // parameters, without `this`.
 private bool canTakeMore(Lookup)(
@@ -770,6 +880,30 @@ private bool canTakeMore(Lookup)(
 // `Elaboration.callArguments` has from `firstCalled` on, and with the
 // arguments for the template that are held from `firstHeld` on.
 private Value callOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Callee callee,
+    in uint firstHeld,
+    in uint firstCalled,
+) {
+    const value = validCall(reading, node, callee, firstHeld, firstCalled);
+    if (!reading.isInvalid)
+        return value;
+    // D gives the elements of a literal the type that the parameter needs, and
+    // the search for the function saw the type of the literal alone.
+    const called = reading.elaboration.callArguments.items[firstCalled .. $];
+    foreach (argument; called)
+        if (reading.node(argument.node).kind == Node.Kind.arrayLiteral)
+            reading.notImplemented(
+                argument.node,
+                "an array literal as an argument of such a call",
+            );
+    return value;
+}
+
+
+// As above, but the call can have an argument that D converts.
+private Value validCall(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Callee callee,
@@ -863,8 +997,11 @@ private Value invoked(Reading)(
         reading.notImplemented(node, "a call of this variadic function");
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
+    // One that druntime has.
+    const isLeaving = function_.isCompiled && reading.leavingCall == node
+        && function_.returnType.isAny(BasicType.noreturn_);
     static if (Reading.hasCode) {
-        if (!function_.notRunnable.isNone)
+        if (!function_.notRunnable.isNone && !isLeaving)
             elaboration.scopeOf(function_.instance).notImplemented(
                 function_.notRunnable,
                 "a call of a function with this parameter or result",
@@ -909,6 +1046,10 @@ private Value invoked(Reading)(
     auto result = resultOfCall(reading, index, type, given);
     if (type.isAny(BasicType.void_))
         return Value.init;
+    if (isLeaving) {
+        reading.drop(result);
+        return Value.unused(BasicType.noreturn_);
+    }
     if (function_.returnsPlace)
         return ofPlaceReturned(result.place, type, owners.ofAll);
     // Outside a `@safe` function, D lets a function return what a parameter
@@ -1257,6 +1398,8 @@ private CallArgument defaultArgument(Reading)(
     ref const(DeclaredFunction) function_,
     in uint index,
 ) {
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.compiletime: placeMeaning;
     import snakebite.frontends.rules.functions: defaultValue;
 
     // `auto`: the rules change it.
@@ -1266,6 +1409,14 @@ private CallArgument defaultArgument(Reading)(
     if (scope_.isAbsent(parameter.default_)) {
         reading.invalid;
         return CallArgument.init;
+    }
+    const kind = scope_.node(parameter.default_).kind;
+    if (kind == Node.Kind.lineNumber && !reading.source.startsOnOneLine(node))
+        reading.notImplemented(node, "the line of a call on two lines");
+    if (kind == Node.Kind.fileName || kind == Node.Kind.lineNumber) {
+        const meaning =
+            placeMeaning(*elaboration, reading.source, kind, node);
+        return CallArgument(valueOfTyped(elaboration.valueOf(meaning)), node);
     }
     const value = defaultValue(*elaboration, scope_, parameter);
     if (value.isNull) {
@@ -1384,7 +1535,7 @@ private bool hasNext(
     final switch (kind) with (TypeTable.Kind) {
         case pointer, dynamicArray, staticArray, associativeArray:
             return true;
-        case basic, enum_, struct_, union_, functionLiteral, function_,
+        case basic, enum_, struct_, union_, class_, functionLiteral, function_,
                 parameter, placeholder:
             return false;
     }
