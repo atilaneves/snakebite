@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.entities: AssignedSlice;
-import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.evaluation:
+    refuseNext, stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
@@ -198,6 +199,7 @@ private void assignElements(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(target.slice.type);
+    const targetNode = reading.parts!AssignParts(node).target;
     void copy(in Value source) {
         const isFill = false;
         const from = reading.settled(source);
@@ -207,6 +209,8 @@ private void assignElements(Reading)(
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
+        if (isWholeReference(reading, targetNode))
+            stopNext(reading, node, StoppedOperation.sharedArray);
         copyElements(reading, target.slice, from, node);
     }
 
@@ -232,7 +236,8 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
-        refuseWholeFill(reading, reading.parts!AssignParts(node).target);
+        if (isWholeReference(reading, targetNode))
+            refuseNext(reading);
         reading.fillElements(
             reading.placeOf(target.slice),
             reading.placeOf(loaded),
@@ -256,32 +261,33 @@ private void assignElements(Reading)(
 }
 
 
-// Makes a run refuse the code that follows, which gives each element of the
-// slice at `node` one value, if the slice is all of a `ref` variable with a
-// static array. dmd has a defect there: it reports an unknown error.
-private void refuseWholeFill(Reading)(
+// Whether the slice at `node`, the target of an assignment, is all of a `ref`
+// variable with a static array. While dmd compiles, it drops the `[]` there: a
+// copy makes the variable refer to the array on the right, and one value for
+// all the elements gives an unknown error.
+private bool isWholeReference(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.backends.bytecode.guarded: Guard;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.entities: hasBounds;
 
-    static if (Reading.hasCode) {
+    static if (!Reading.hasCode)
+        return false;
+    else {
         if (hasBounds(reading, node))
-            return;
+            return false;
         const base = reading.firstChild(node);
         if (reading.node(base).kind != Node.Kind.slot)
-            return;
+            return false;
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
         const meaning = meaningOf(*elaboration, reading.source, base);
         if (!meaning.isLocal)
-            return;
+            return false;
         const variable = elaboration.locals[meaning.local];
-        if (variable.isRef && elaboration.kindOf(variable.type)
-                == TypeTable.Kind.staticArray)
-            reading.guardNext(Guard.Kind.refused);
+        return variable.isRef && elaboration.kindOf(variable.type)
+            == TypeTable.Kind.staticArray;
     }
 }
 
