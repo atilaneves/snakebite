@@ -1349,27 +1349,9 @@ private Value slicedArray(Reading)(
     checkConstant(reading, array, node);
     if (reading.isAbsent(reading.parts!SliceParts(node).first))
         return wholeOf(reading, array, node);
-    stopIfBoundsSeen(reading, node);
     const operands =
         sliceOperands(reading, array, node, isSeen, start, /*repeated*/ null);
     return reading.isInvalid ? Value.init : part(reading, operands, node);
-}
-
-
-// Stops a run where the bounds of the slice at `node` can change the array or
-// each other: see `stopIfSeen`.
-private void stopIfBoundsSeen(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.order:
-        canAssign, ReadPart, stopIfSeen;
-
-    const parts = reading.parts!SliceParts(node);
-    // An array or a bound with an effect runs one time, before what follows.
-    if (!canAssign(reading, parts.base)) {
-        stopIfSeen(reading, parts.base, ReadPart.elements, parts.first);
-        stopIfSeen(reading, parts.base, ReadPart.elements, parts.end);
-    }
-    if (!canAssign(reading, parts.first))
-        stopIfSeen(reading, parts.first, ReadPart.value, parts.end);
 }
 
 
@@ -1585,6 +1567,7 @@ private SliceOperands sliceOperands(Reading)(
         canAssign, heldBefore, placedBefore;
     import std.range: only;
 
+    stopIfBoundsSeen(reading, node);
     const parts = reading.parts!SliceParts(node);
     const isSlice = isSliceValue(reading, array);
     const isAssigned = repeated !is null;
@@ -1633,6 +1616,21 @@ private SliceOperands sliceOperands(Reading)(
         operands.length = lengthOf(reading, elements);
     operands.slice = reading.settled(wholeOf(reading, elements, node));
     return operands;
+}
+
+
+// Stops a run where the bounds of the slice at `node` can change the array or
+// each other: see `stopIfSeen`.
+private void stopIfBoundsSeen(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.order:
+        canAssign, ReadPart, stopIfSeen;
+
+    const parts = reading.parts!SliceParts(node);
+    stopIfSeen(reading, parts.base, ReadPart.elements, parts.first);
+    stopIfSeen(reading, parts.base, ReadPart.elements, parts.end);
+    // A bound with an effect runs one time, and the code keeps its value.
+    if (!canAssign(reading, parts.first))
+        stopIfSeen(reading, parts.first, ReadPart.value, parts.end);
 }
 
 
