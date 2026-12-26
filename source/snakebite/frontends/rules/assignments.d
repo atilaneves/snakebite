@@ -401,18 +401,17 @@ private Nullable!CompoundRule differentRule(
                 concatenate:
             return Nullable!CompoundRule.init;
     }
-    enum numBitsPerByte = 8;
-    const greatestCount = type.factsOf.size * numBitsPerByte - 1;
     const isNegative = value.range.least < Bound.zero;
     // `auto`: a `Nullable` of a `const` value is a different type.
     auto rule = CompoundRule(
         kind,
         CompoundRule.Operand(target.basic.factsOf),
         CompoundRule.Operand(value.basic.factsOf),
+        CompoundRule.Operand(type.factsOf),
     );
     const canDiffer = rule.canDiffer(
         isNegative,
-        /*isCountSmall*/ !isNegative && value.range.isUpTo(greatestCount),
+        /*isCountSmall*/ !isNegative && value.range.isUpTo(rule.greatestCount),
     );
     return canDiffer ? rule.nullable : Nullable!CompoundRule.init;
 }
