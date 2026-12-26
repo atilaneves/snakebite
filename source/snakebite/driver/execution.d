@@ -455,7 +455,7 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
         "-preview=bitfields", "-preview=dip1008", "-preview=dip25",
         "-preview=dtorfields", "-preview=fixAliasThis",
         "-preview=inclusiveincontracts", "-preview=intpromote",
-        "-preview=shortenedMethods", "-revert=dip1000",
+        "-preview=shortenedMethods",
     ];
     enum versionOption = "-version=";
     enum debugOption = "-debug=";
@@ -492,6 +492,8 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
             input.isDebug = true;
         else if (argument == "-preview=dip1000")
             input.hasDip1000 = true;
+        else if (argument == "-revert=dip1000")
+            input.hasDip1000 = false;
         else if (!withNoEffect.canFind(argument)
                 && !withKnownRules.canFind(argument))
             notImplemented(text("the compiler option `", argument, "`"));
