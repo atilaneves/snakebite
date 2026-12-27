@@ -67,8 +67,15 @@ package Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
 }
 
 
+// Whether a type comes after `new`.
+package enum IsNew : bool {
+    no,
+    yes,
+}
+
+
 // A type, with each suffix. `Parser.wholeType` calls it.
-package void type(ref Parser parser) @safe {
+package void type(ref Parser parser, in IsNew isNew) @safe {
     import snakebite.frontends.syntax.mixins: mixedPart;
 
     const first = parser.nextNode;
@@ -76,7 +83,10 @@ package void type(ref Parser parser) @safe {
         const qualifier = qualifierOf(parser.token);
         const qualified = parser.open(Node.ofQualified(qualifier));
         parser.advance;
-        parser.wholeType;
+        if (isNew)
+            parser.typeOfNew;
+        else
+            parser.wholeType;
         return parser.close(qualified);
     }
 
@@ -94,7 +104,7 @@ package void type(ref Parser parser) @safe {
         parser.missingAtToken("a type");
     else
         parser.fail;
-    suffixes(parser, first, isName || isTypeof || isMixin);
+    suffixes(parser, first, isName || isTypeof || isMixin, isNew);
 }
 
 
@@ -177,6 +187,7 @@ private void suffixes(
     ref Parser parser,
     in NodeIndex first,
     bool hasMembers,
+    in IsNew isNew,
 ) @safe {
     import snakebite.frontends.syntax.functions: functionSuffix;
 
@@ -190,16 +201,22 @@ private void suffixes(
                 const kind =
                     bracketSuffix(parser, first, /*isInParentheses*/ false);
                 // It can be an item of a sequence, but `a[]` is an array.
-                hasMembers = hasMembers && kind == Node.Kind.index;
+                // After `new` it is always an array.
+                hasMembers =
+                    hasMembers && kind == Node.Kind.index && !isNew;
                 break;
             case dot:
+                // `new int[3].length` is a member of the new value.
+                if (!hasMembers && isNew)
+                    return;
                 if (!hasMembers)
                     return parser.fail;
                 dotSuffix(parser, first);
                 break;
             case bang:
-                // `new T !is a`.
-                if (isComparison(parser))
+                // `new int !is a` is a comparison, but `new A !is a` is an
+                // error: D takes the `!` as the start of the arguments of `A`.
+                if (isNew && !parser.isAfterBareName && startsNegation(parser))
                     return;
                 instanceSuffix(parser, first);
                 break;
@@ -386,9 +403,13 @@ package void instanceSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.endArguments;
     parser.wrap(first, Node.Kind.instance);
     // `a!b!c` is an error, but `a!b !is c` is not.
-    if (parser.token == Token.Kind.bang) {
-        const next = parser.peek;
-        if (next != Keyword.is_ && next != Keyword.in_)
-            parser.fail;
-    }
+    if (parser.token == Token.Kind.bang && !startsNegation(parser))
+        parser.fail;
+}
+
+
+// Whether the `!` at the position is the one of `!is` or `!in`.
+private bool startsNegation(ref Parser parser) @safe {
+    const next = parser.peek;
+    return next == Keyword.is_ || next == Keyword.in_;
 }

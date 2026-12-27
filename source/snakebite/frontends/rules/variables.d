@@ -274,17 +274,39 @@ private Meaning valueAt(Lookup)(
     import snakebite.frontends.rules.checking:
         checkingOf, convertedMeaning, ofValue;
 
+    // dmd permits it only for a value at compile time.
+    if (scope_.node(node).kind == Node.Kind.arrayLiteral
+            && elaboration.kindOf(type) == TypeTable.Kind.pointer)
+        scope_.notImplemented(node, "an array literal as a pointer");
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const value = valueFor(reading, node, type, IsInitial.yes);
-    if (reading.isInvalid)
-        return Meaning.invalid;
-    if (value.isConstant)
+    if (!reading.isInvalid && value.isConstant)
         return ofValue(elaboration, value);
+    // dmd runs the expression before it converts the value, so the type of the
+    // expression does not say what is valid.
+    if (reading.isInvalid && !needsRun(elaboration, scope_, node))
+        return Meaning.invalid;
     const result = valueOfRun(elaboration, scope_, node, type);
     return result.isValid
         ? convertedMeaning(elaboration, scope_, result, type, node)
         : Meaning.invalid;
+}
+
+
+// Whether the expression at `node` is valid and no constant.
+private bool needsRun(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    const value = anyOperand(reading, node);
+    return !reading.isInvalid && value.isUsable && !value.isConstant;
 }
 
 

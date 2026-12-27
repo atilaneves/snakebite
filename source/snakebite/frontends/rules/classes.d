@@ -604,11 +604,7 @@ private Covariance comparedTo(Lookup)(
     )) {
         if (ownParameter.type == baseParameter.type)
             continue;
-        const kind = elaboration.kindOf(ownParameter.type);
-        // Some conversions of such a parameter can replace the function too.
-        if (!ownParameter.type.isBasic
-                && kind == elaboration.kindOf(baseParameter.type)
-                && kind != TypeTable.Kind.enum_)
+        if (canBeCovariant(elaboration, ownParameter.type, baseParameter.type))
             ownScope.notImplemented(
                 node,
                 "an override with another type of a parameter",
@@ -660,6 +656,26 @@ private Covariance comparedTo(Lookup)(
     if (!isDerived)
         ownScope.notImplemented(node, "an override with another return type");
     return Covariance.covariant;
+}
+
+
+// Whether a function with a parameter of the type `own` can replace one that
+// has the other type `base` there.
+private bool canBeCovariant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type own,
+    in Type base,
+) {
+    const kind = elaboration.kindOf(own);
+    final switch (kind) with (TypeTable.Kind) {
+        case struct_, union_, class_, interface_:
+            return own.unqualified == base.unqualified;
+        case pointer, dynamicArray:
+            return kind == elaboration.kindOf(base);
+        case basic, enum_, staticArray, associativeArray, functionLiteral,
+                function_, parameter, placeholder:
+            return false;
+    }
 }
 
 

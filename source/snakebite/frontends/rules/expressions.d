@@ -4,22 +4,28 @@ module snakebite.frontends.rules.expressions;
 private:
 
 
-import snakebite.frontends.rules.arrays: elementsAssignment, literalOf;
+import snakebite.frontends.rules.appends: appendAssignment;
+import snakebite.frontends.rules.arrayliterals: literalOf, literalValue;
+import snakebite.frontends.rules.arrays: elementsAssignment;
 import snakebite.frontends.rules.assignments:
     assignment, compoundAssignment, Kept, step, usedAssignment;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
-import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
+import snakebite.frontends.rules.entities:
+    entityOf, sliceOfArray, slotValue, valueOf;
 import snakebite.frontends.rules.floating:
     canBeInteger, floatingCast, isLossless;
+import snakebite.frontends.rules.news: convertsAsNew, newValue;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.operators:
     binaryValue, operatorOnOther, typedOnly, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
+import snakebite.frontends.rules.structinfos: initialSymbol, isInitialSymbol;
+import snakebite.frontends.rules.typeids: typeidValue;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, EnumTarget, Value;
@@ -30,17 +36,13 @@ import snakebite.frontends.syntax.representation:
 import std.typecons: nullable, Nullable;
 
 
-package enum literalInExpression = "an array literal in an expression";
-
-
 // Reads the expression at `node` and writes its code. The result is where the
 // value is.
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import snakebite.frontends.rules.mixins: readPart;
-    import snakebite.frontends.rules.objects:
-        newValue, superValue, typeidValue;
+    import snakebite.frontends.rules.objects: superValue;
     import std.conv: text;
 
     const wanted = reading.takeWanted;
@@ -77,25 +79,33 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return explicitCast(reading, node);
         case call:
             return callValue(reading, node, wanted);
-        case new_:
-            return newValue(reading, node);
         case super_:
             return superValue(reading, node);
-        case typeid_:
-            return typeidValue(reading, node);
         case comma:
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
 
+        case fileName, lineNumber:
+            return knownAt(reading, node);
+        case typeid_:
+            return typeidValue(reading, node);
+        case traits:
+            return isInitialSymbol(reading, node)
+                ? initialSymbol(reading, node)
+                : valueOf(reading, entityOf(reading, node), node);
+        case new_:
+            return newValue(reading, node);
         case dollar:
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, lateName, slot, dot, index, slice, moduleScope, instance,
-                addressOf, dereference, traits:
+        case slot:
+            return slotValue(reading, node);
+        case name, lateName, dot, index, slice, moduleScope, instance,
+                addressOf, dereference:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
-            reading.notImplemented(node, literalInExpression);
+            return literalValue(reading, node);
         case null_, floating_, string_, functionLiteral, missing, is_,
                 basicType, obsoleteType, qualified, namedArgument, pointer,
                 functionType, parameterType, typeof_, vector:
@@ -123,7 +133,10 @@ package Value assigned(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
-    if (reading.node(node).operator != Operator.none)
+    const operator = reading.node(node).operator;
+    if (operator == Operator.concatenate)
+        return appendAssignment(reading, node);
+    if (operator != Operator.none)
         return compoundAssignment(reading, node, kept);
     const target = reading.node(reading.firstChild(node));
     if (target.kind == Node.Kind.slice)
@@ -387,6 +400,7 @@ private Value otherConverted(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.classes: isSameOrBase;
+    import snakebite.frontends.rules.pointers: sliceOfBytes;
     import snakebite.frontends.rules.strings: convertedText;
     import snakebite.frontends.rules.value: Conversions, Targets;
     import snakebite.frontends.rules.typeconversions:
@@ -441,31 +455,34 @@ private Value otherConverted(Reading)(
         if (reading.node(unmixed(reading, node)).kind == Node.Kind.conditional)
             reading.notImplemented(node, "the arms of a `?:` as an integer");
     }
-    if (match == Match.none) {
+    const written = match == Match.none ? unmixed(reading, node) : node;
+    const item = reading.node(written);
+    const isNew = item.kind == Node.Kind.new_;
+    if (match == Match.none
+            && !(isNew && convertsAsNew(reading, value.type, type, node))) {
         // A new value can become `immutable`, dmd looks for an enum in the
         // operands of an expression, and a slice with a known length can become
         // a static array. D converts each arm of a `?:` that has string
-        // literals. In a local variable, it makes a literal of a part of one
-        // before it converts it to a pointer.
+        // literals.
         // A variable that can change is none of these.
         const isVariable = value.hasAddress && !value.isConstant
             && value.type.qualifiers == Qualifiers.none;
-        const item = reading.node(unmixed(reading, node));
         const isChoice = from == TypeTable.Kind.dynamicArray
             && item.kind == Node.Kind.conditional;
-        const isPart =
-            to == TypeTable.Kind.pointer && item.kind == Node.Kind.slice;
         const canBeEnum = to == TypeTable.Kind.enum_ && !value.isInteger
             && canHaveEnum(item);
-        // An assignment to a static array takes each array.
         const isOfBase = from.isClassOrInterface && to.isClassOrInterface
             && isSameOrBase(*elaboration, type, value.type);
-        const isUnknown = to == TypeTable.Kind.staticArray || isChoice
-            || isPart || (!isVariable && (canBeEnum || isOfBase
+        const isUnclear = isChoice || canBeUnique(reading, value, type, written)
+            || isSliceOfLiteral(reading, value, type, written)
+            || (!isVariable && (canBeEnum || isOfBase
             || (from == to
                 && withNoQualifiers(*elaboration, value.type)
                     == withNoQualifiers(*elaboration, type))
             || (from == TypeTable.Kind.staticArray && !value.hasAddress)));
+        // An assignment to a static array takes each array.
+        const isUnknown =
+            to == TypeTable.Kind.staticArray || (!isNew && isUnclear);
         if (isUnknown && !value.type.isAny(BasicType.void_))
             reading.notImplemented(node, otherConversion);
         return reading.invalid;
@@ -490,21 +507,74 @@ private Value otherConverted(Reading)(
         return Value.ofInitial(type);
     if (from == TypeTable.Kind.staticArray
             && to == TypeTable.Kind.dynamicArray) {
-        if (elaboration.nextOf(type).isAny(BasicType.void_))
-            reading.notImplemented(node, "a conversion to `void[]`");
-        return sliceOfArray(reading, value, node).reinterpreted(type);
+        const slice = sliceOfArray(reading, value, node);
+        reading.refersTo(slice.points);
+        return elaboration.nextOf(type).isAny(BasicType.void_)
+            ? sliceOfBytes(reading, slice, type, node)
+            : slice.reinterpreted(type);
     }
     static if (!Reading.hasCode)
         if (!value.isConstant)
             return typedOnly(reading, type);
-    if (from != to || (to == TypeTable.Kind.dynamicArray
-            && elaboration.nextOf(type).isAny(BasicType.void_)))
+    if (from == to && to == TypeTable.Kind.dynamicArray
+            && elaboration.nextOf(type).isAny(BasicType.void_))
+        return sliceOfBytes(reading, value, type, node);
+    if (from != to)
         reading.notImplemented(node, otherConversion);
     return value.reinterpreted(type);
 }
 
 
 private enum otherConversion = "this conversion of a value";
+
+
+// Whether dmd can convert `value`, a pointer or a slice of the expression at
+// `node`, to `type`, which has other qualifiers: nothing else can refer to what
+// a pure call gives, and dmd looks into a cast.
+private bool canBeUnique(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isOfVariable;
+    import snakebite.frontends.rules.typeconversions:
+        conversionOf, Match, withNoQualifiers;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = elaboration.kindOf(value.type);
+    const isReference = kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray;
+    if (!isReference || value.isText || isOfVariable(reading, value, node))
+        return false;
+    return conversionOf(
+        *elaboration,
+        withNoQualifiers(*elaboration, value.type),
+        withNoQualifiers(*elaboration, type),
+    ) != Match.none;
+}
+
+
+// Whether the expression at `node` is a part of a string literal and `type` a
+// pointer to characters. dmd converts it in an assignment, and not where it
+// folds the slice first.
+private bool isSliceOfLiteral(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.strings: canBePartOfLiteral, isCharacter;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    return elaboration.kindOf(type) == TypeTable.Kind.pointer
+        && elaboration.nextOf(type).isCharacter
+        && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray
+        && elaboration.nextOf(value.type).isCharacter
+        && canBePartOfLiteral(reading, node);
+}
 
 
 // Whether D converts `value`, the integer of the expression at `node`, to the
@@ -546,7 +616,7 @@ private bool canHaveEnum(in Node item) @safe pure {
 
     final switch (item.kind) with (Node.Kind) {
         case integer, boolean, slot, name, lateName, dot, call, index, string_,
-                null_, floating_:
+                null_, floating_, fileName, lineNumber, typeid_, new_:
             return false;
         case binary:
             return item.operator.isBitwise;
@@ -555,7 +625,7 @@ private bool canHaveEnum(in Node item) @safe pure {
                 instance, slice, arrayLiteral, dollar, functionLiteral, missing,
                 is_, traits, namedArgument, basicType, obsoleteType, qualified,
                 pointer, functionType, parameterType, typeof_, vector, super_,
-                new_, typeid_, mixedPart:
+                mixedPart:
             return true;
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
@@ -697,7 +767,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         if (!converts)
             reading.findings.safe = Finding.broken;
         // Not `auto`, which is `const` here: it gets the type.
-        Value same = value;
+        Value same = value.withKeptType;
         if (value.isInteger)
             same.conversions.enum_ = enumTargetAfterCast(value, type.get);
         same.type = type.get;

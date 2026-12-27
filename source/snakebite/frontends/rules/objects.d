@@ -17,32 +17,22 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 import snakebite.language.call.druntimehook: DruntimeHook;
 
 
-// The value of `new C(a, b)` at `node`.
-package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
+// The value of the `new` at `node`, whose type, at `typeNode`, is the class
+// `type`.
+package Value newObject(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex typeNode,
+    in Type type,
+) {
     import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.calls: construct, typeOfConstructed;
     import snakebite.frontends.rules.classes: classWithConstructor, isAbstract;
-    import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.frontends.rules.constructors: HasArguments;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const typeNode = reading.firstChild(node);
-    const written = typeAt(*elaboration, reading.source, typeNode);
-    if (written.isNull)
-        return reading.invalid;
-    const type = written.get;
-    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case class_:
-            break;
-        case interface_:
-            return reading.invalid;
-        case basic, pointer, dynamicArray, staticArray, associativeArray, enum_,
-                struct_, union_, functionLiteral, function_, parameter,
-                placeholder:
-            reading.notImplemented(node, "a `new` of what is no class");
-    }
     demandDeclared(*elaboration, reading.source, node, type);
     if (isAbstract(*elaboration, type))
         return reading.invalid;
@@ -150,37 +140,6 @@ package Value superValue(Reading)(ref Reading reading, in NodeIndex node) {
             elaboration.qualified(base.get, own.qualifiers),
         );
 }
-
-
-// The value of the `typeid` at `node`.
-package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.entities: entityOf, valueOf;
-
-    const operand = reading.firstChild(node);
-    const entity = entityOf(reading, operand);
-    if (reading.isInvalid)
-        return Value.init;
-    const isType = !entity.isValue && entity.meaning.isType;
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    // A type with a qualifier has type information of its own.
-    const isClass = isType
-        && entity.meaning.type.qualifiers == Qualifiers.none
-        && elaboration.kindOf(entity.meaning.type) == TypeTable.Kind.class_;
-    if (isClass)
-        return infoOfClass(reading, entity.meaning.type, node);
-    if (isType)
-        reading.notImplemented(node, typeidOfOther);
-    const value = valueOf(reading, entity, operand);
-    if (reading.isInvalid)
-        return Value.init;
-    if (elaboration.kindOf(value.type) != TypeTable.Kind.class_)
-        reading.notImplemented(node, typeidOfOther);
-    return classOfObject(reading, value, node);
-}
-
-
-private enum typeidOfOther = "a `typeid` of what is no class";
 
 
 // The class information of the class `type`, which the expression at `node`

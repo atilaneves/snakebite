@@ -496,12 +496,13 @@ package bool commonDeclaration(ref Parser parser) @safe {
             return false;
         return true;
     }
-    if (parser.token == Keyword.version_ || parser.token == Keyword.debug_) {
-        conditionalOnVersion(parser);
-        return true;
-    }
     if (parser.token == Keyword.import_) {
         localImport(parser);
+        return true;
+    }
+    // A function has it as a statement.
+    if (parser.token == Keyword.version_ || parser.token == Keyword.debug_) {
+        versionOfScope(parser);
         return true;
     }
     if (isMessage(parser)) {
@@ -513,6 +514,59 @@ package bool commonDeclaration(ref Parser parser) @safe {
         return true;
     }
     return knownDeclaration(parser);
+}
+
+
+// A condition on a `version` or a `debug` in a template or in a type.
+private void versionOfScope(ref Parser parser) @safe {
+    const start = parser.token.start;
+    const isDebug = parser.token == Keyword.debug_;
+    // The file of a library has no error in the branch that the program does
+    // not have, but it can have something that this frontend does not know.
+    if (parser.isImported)
+        return takenBranch(parser, isDebug);
+    // As a `static if` whose condition is `true` or `false`.
+    const staticIf = parser.open(Node.Kind.staticIf);
+    parser.advance;
+    // D permits a definition only in a module.
+    if (parser.token == Token.Kind.assign)
+        return parser.fail;
+    parser.addBoolean(versionCondition(parser, isDebug), start);
+    conditional(parser, staticIf);
+}
+
+
+// Goes over a condition on a `version`, or on a `debug` when `isDebug`. The
+// declarations of the branch that the program has are those of the scope.
+private void takenBranch(ref Parser parser, in bool isDebug) @safe {
+    import snakebite.frontends.syntax.skimmer: skipDeclaration;
+
+    parser.advance;
+    const isTaken = versionCondition(parser, isDebug);
+    parser.branches((in isElse) {
+        const isBlock = parser.token == Token.Kind.braceOpen;
+        if (parser.token == Token.Kind.colon
+                || parser.token == Token.Kind.semicolon)
+            parser.missing("this branch of a `version` or a `debug`");
+        if (isTaken == isElse) {
+            if (isBlock)
+                parser.skipBlock;
+            else {
+                parser.moveTo(parser.token.start);
+                parser.readWith!skipDeclaration;
+            }
+            return;
+        }
+        if (!isBlock)
+            return declaration(parser);
+        const braces = parser.enterBraces;
+        const attributes = parser.outerAttributes;
+        const visibility = parser.memberVisibility;
+        parser.advance;
+        declarationsUntilClose(parser);
+        parser.outerAttributes = attributes;
+        parser.memberVisibility = visibility;
+    });
 }
 
 
@@ -563,28 +617,14 @@ private void staticIf(ref Parser parser) @safe {
 
 // The branches of the condition whose node, at `node`, is open.
 private void conditional(ref Parser parser, in NodeIndex node) @safe {
-    const hasElse = parser.branches((in isElse) {
+    const position = parser.templatePosition;
+    const hasElse = parser.branchesOfStaticIf(position, {
         const outer = parser.enterConditional;
         blockOrDeclaration(parser);
     });
     if (!hasElse)
         parser.absent;
     parser.close(node);
-}
-
-
-// A `version` or a `debug` in a template or in a type, as a `static if` whose
-// condition is `true` or `false`.
-private void conditionalOnVersion(ref Parser parser) @safe {
-    const start = parser.token.start;
-    const isDebug = parser.token == Keyword.debug_;
-    const node = parser.open(Node.Kind.staticIf);
-    parser.advance;
-    // D permits a definition only in a module.
-    if (parser.token == Token.Kind.assign)
-        return parser.fail;
-    parser.addBoolean(versionCondition(parser, isDebug), start);
-    conditional(parser, node);
 }
 
 
@@ -742,8 +782,14 @@ private void localImport(ref Parser parser) @safe {
     }
     foreach (i; firstImport.value .. parser.nextImport.value) {
         const import_ = parser.import_(ImportIndex(i));
-        if (import_.isOpen || import_.isRenamed)
-            parser.add(Node.ofFullImport(ImportIndex(i)), position);
+        if (!import_.isOpen && !import_.isRenamed)
+            continue;
+        parser.add(Node.ofFullImport(ImportIndex(i)), position);
+        const isInBlock = import_.isOpen && !parser.isConditional
+            && parser.templatePosition.isFunction
+            && !parser.syntax.source.isMixed(position);
+        if (isInBlock)
+            parser.syntax.addToFunction(ImportIndex(i));
     }
 }
 

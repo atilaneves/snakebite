@@ -389,7 +389,8 @@ package bool isOfFunctions(Lookup)(
             const next = elaboration.nextOf(type);
             // A struct can have a slice of its own type: what else it has
             // decides.
-            return isBeingMeasured(elaboration, next)
+            return next.isAny(BasicType.void_)
+                || isBeingMeasured(elaboration, next)
                 || isOfFunctions(elaboration, next);
         }
         case staticArray:

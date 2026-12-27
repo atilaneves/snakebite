@@ -256,11 +256,13 @@ package(snakebite.frontends) struct Node {
         is_,             // `IsParts`, templateParameter...; `operator`,
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
+        typeid_,         // type or expression
+        new_,            // type, argument...
+        fileName,        // `__FILE__`
+        lineNumber,      // `__LINE__`
         // `mixin(argument...)` in the place of an expression or a type.
         mixedPart,       // expression...; `hasMixedType`
         super_,          // the `slot` of `this`
-        new_,            // type, argument...
-        typeid_,         // type or expression
 
         // Declarations. In a template or a function, `memberSlot` is that of
         // the name.
@@ -560,7 +562,7 @@ package(snakebite.frontends) struct Node {
                     null_, floating_, string_, dollar, obsoleteType,
                     typeKeyword, templateRecord, importedName, functionLiteral,
                     foreachForm, variableRecord, missing, fullImport, message,
-                    lateName:
+                    lateName, fileName, lineNumber:
                 return false;
             case parameter, variable, uninitialized, compound, expression, if_,
                     while_, with_, do_, for_, switch_, finalSwitch, case_,
@@ -755,7 +757,7 @@ package(snakebite.frontends) struct Node {
                     typeid_, field, staticVariable, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, templateMixin:
+                    mixedPart, expansion, templateMixin, fileName, lineNumber:
                 return false;
         }
     }
@@ -789,7 +791,7 @@ package(snakebite.frontends) struct Node {
                     gotoDefault, variableRecord, switch_, finalSwitch, case_,
                     caseRange, default_, gotoCase, label, foreach_,
                     parameterType, successor, staticVariable, expansion,
-                    templateMixin:
+                    templateMixin, fileName, lineNumber:
                 return false;
         }
     }
@@ -838,7 +840,7 @@ package(snakebite.frontends) struct Node {
                     bases, super_, new_, typeid_, field, staticVariable,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, fullImport, message,
-                    lateName, expansion, templateMixin:
+                    lateName, expansion, templateMixin, fileName, lineNumber:
                 return ConditionForm.other;
         }
     }
@@ -900,8 +902,8 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     {
         final switch (kind) with (Kind) {
-            case alias_, enumConstant, template_, importedName, aggregate,
-                    field, staticVariable, enumType:
+            case alias_, enumConstant, template_, importedName,
+                    aggregate, field, staticVariable, enumType:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
@@ -918,7 +920,8 @@ package(snakebite.frontends) struct Node {
                     successor, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     fullImport, message, lateName, mixedPart, expansion,
-                    templateMixin, super_, new_, typeid_, bases:
+                    templateMixin, super_, new_, typeid_, bases, fileName,
+                    lineNumber:
                 return false;
         }
     }
@@ -1545,6 +1548,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
     // The name that the text gives the symbol of the function, or none.
     package(snakebite.frontends) NameIndex symbolName;
+    // Whether that name is the one of an operation of the compiler.
+    package(snakebite.frontends) bool isIntrinsic;
 
     // Whether the result can have the address of the object.
     package(snakebite.frontends) bool givesObject() const
@@ -1982,6 +1987,10 @@ package(snakebite.frontends) struct Import {
     // Whether it is in a template. dmd looks for the module only when an
     // instance needs it.
     package(snakebite.frontends) bool isLocal;
+    // The byte at the end of the block of a function that has it, or 0 when no
+    // function has it: the text from the import up to there can use the public
+    // names of the module.
+    package uint blockEnd;
     // The innermost condition around it, or none.
     package(snakebite.frontends) ConditionIndex condition;
     // The parts of the name of the module, in `Representation`.
@@ -1989,6 +1998,20 @@ package(snakebite.frontends) struct Import {
     package uint numParts;
     // The next import that names a module with the same first part, or none.
     package(snakebite.frontends) ImportIndex next;
+
+    // Whether it is in a block of a function, and not in a part of the block
+    // that an instance can be without.
+    package(snakebite.frontends) bool isInFunction() const
+        @safe @nogc nothrow pure
+    {
+        return blockEnd != 0;
+    }
+
+    package(snakebite.frontends) bool isVisibleAt(in uint position) const
+        @safe @nogc nothrow pure
+    {
+        return position >= start && position < blockEnd;
+    }
 }
 
 
@@ -2094,6 +2117,9 @@ package(snakebite.frontends) struct Representation {
     private NumberTable!(NodeIndex, StorageBits) _storages;
     private Column!(VariableRecord, VariableRecordIndex) _variables;
     private Column!(Import, ImportIndex) _imports;
+    // The open imports in the blocks of functions.
+    private Column!ImportIndex _functionImports;
+    // An inner one is after each one around it.
     // For the first part of the name of a module, the last import in the text
     // that gives it to the module: see `Import.namesModule`.
     private NumberTable!(IdentifierNumber, ImportIndex) _lastImportOf;
@@ -2462,6 +2488,28 @@ package(snakebite.frontends) struct Representation {
         return index;
     }
 
+    // Notes that a block of a function has the open import at `index`.
+    package void addToFunction(in ImportIndex index) @safe nothrow pure {
+        _functionImports.put(index);
+    }
+
+    // The block of the last imports, of which `numBefore` are not in it, ends
+    // at the byte `end`. Those of a block in it have their end.
+    package void endBlockOfImports(in size_t numBefore, in uint end)
+        @safe @nogc nothrow pure
+    {
+        foreach (index; _functionImports.items[numBefore .. $])
+            if (_imports[index].blockEnd == 0)
+                _imports[index].blockEnd = end;
+    }
+
+    // The open imports in the blocks of the functions of the module.
+    package(snakebite.frontends) const(ImportIndex)[] functionImports() const
+        @safe @nogc nothrow pure
+    {
+        return _functionImports.items;
+    }
+
     // An import that gives the module the name `identifier`, or none.
     // `Import.next` has the others.
     package(snakebite.frontends) ImportIndex importOf(
@@ -2816,6 +2864,24 @@ package(snakebite.frontends) struct Representation {
         @safe @nogc nothrow pure
     {
         return _positions[index];
+    }
+
+    // Whether the text of the call at `index`, up to its arguments, is on one
+    // line.
+    package(snakebite.frontends) bool startsOnOneLine(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind, countUntil;
+        import std.utf: byCodeUnit;
+
+        const isCall = node(index).kind == Node.Kind.call;
+        const end = isCall ? after(firstChild(index)) : after(index);
+        const last = positionOf(NodeIndex(end.value - 1));
+        const rest = isCall
+            ? source.text[last .. $].byCodeUnit.countUntil('(')
+            : 0;
+        const text = source.text[positionOf(index) .. last + rest];
+        return !text.byCodeUnit.canFind('\n');
     }
 
     package BlockIndex addBlock(in Block block) @safe nothrow pure {

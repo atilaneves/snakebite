@@ -67,6 +67,34 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
 }
 
 
+// The mangled `type`. The text is there only until the rules write a symbol.
+package const(char)[] mangledType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    // `auto`: it writes the type.
+    auto writer = start(elaboration);
+    writer.type(type, Qualifiers.none);
+    return writer.text;
+}
+
+
+// The linker symbol of the `TypeInfo` of `type`, as dmd makes it. The text is
+// there only until the rules write another symbol.
+package const(char)[] typeInfoSymbol(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const name = "TypeInfo_" ~ mangledType(elaboration, type);
+    // `auto`: it writes the symbol.
+    auto symbol = start(elaboration);
+    symbol.put("_D");
+    symbol.putCounted(name);
+    symbol.put("6__initZ");
+    return symbol.text;
+}
+
+
 // `a.mangleof` at `node`, where `meaning` is what `a` means: a type, a function
 // or a symbol. Null when that is not valid.
 package const(char)[] mangledMeaning(Lookup)(

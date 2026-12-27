@@ -210,12 +210,12 @@ private Operands sliced(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
-    import snakebite.frontends.rules.arrays: innerSlice;
+    import snakebite.frontends.rules.entities: sliceOfArray;
 
     Value slice(in Value value) {
         const isArray = reading.elaboration.kindOf(value.type)
             == TypeTable.Kind.staticArray;
-        return isArray ? innerSlice(reading, value, node) : value;
+        return isArray ? sliceOfArray(reading, value, node) : value;
     }
     return Operands(slice(operands.left), slice(operands.right));
 }
@@ -305,7 +305,7 @@ private size_t partsEqual(Reading)(
         reading.notImplemented(node, "a comparison of these elements");
     const size = reading.factsOf(type).size;
     const plan = kind == TypeTable.Kind.dynamicArray
-        ? EqualityPlan.ofSlices(reading.factsOf(element).size)
+        ? EqualityPlan.ofSlices(reading.strideOf(element))
         : EqualityPlan.ofArrays(size, size);
     reading.addHidden;
     return equalAs(reading, plan, operands);
@@ -333,8 +333,8 @@ private bool isMemory(Lookup)(
             );
         case enum_:
             return isMemory(elaboration, elaboration.nextOf(inner));
-        case dynamicArray, staticArray, associativeArray, class_,
-                interface_, functionLiteral, function_, parameter, placeholder:
+        case dynamicArray, staticArray, associativeArray, class_, interface_,
+                functionLiteral, function_, parameter, placeholder:
             return false;
     }
 }

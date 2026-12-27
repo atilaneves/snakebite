@@ -9,6 +9,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.analysisorder: AnalysisPlace;
+import snakebite.frontends.rules.arrayliterals: HeldNumber;
 import snakebite.frontends.rules.classes: ClassRecord;
 import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.importedmodules:
@@ -39,7 +40,7 @@ import snakebite.frontends.syntax.numbers:
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Condition, FunctionAttributes, Representation, SlotUse, Template;
-import snakebite.language.call.druntimehook: DruntimeHook;
+import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 import snakebite.native.address: Address;
 import std.bitmanip: bitfields;
 import std.typecons: Nullable;
@@ -214,6 +215,8 @@ package(snakebite.frontends) struct Scope {
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
 //   `staticData(facts)`: storage for a variable, with its address;
+//   `typeData`: what makes type information;
+//   `addressOfTypeInfo(symbol, start)`: the address of what it made;
 //   `addressOfStorage(variable, own)`: the address of the storage of a
 //     variable, for which the program has the storage `own` or none;
 //   `arguments(numArguments)`: storage for the arguments of a call;
@@ -247,6 +250,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
+    // Where the type information is of each type that the code refers to.
+    package imported!"snakebite.native.address".Address[Type] typeInfos;
     // Those of each enum follow each other.
     private Column!EnumMember _enumMembers;
     // The functions that something asked for.
@@ -271,6 +276,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // The numbers of the array literals that the rules are reading, the
+    // innermost last.
+    package Column!HeldNumber heldNumbers;
+    // What each of them means, or `Meaning.unset` when nothing asked yet.
+    package Meaning[ObjectMember.max + 1] objectMembers = Meaning.unset;
     // The parameters of the function types that the rules are reading, the
     // innermost last.
     package Column!(TypeTable.ParameterType) typeParameters;
@@ -341,6 +351,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // Whether the rules are reading the values that the declaration of an
     // aggregate gives its fields.
     package bool isReadingInitials;
+    // Whether the compile has the option `-preview=dip1000`.
+    package(snakebite.frontends) bool hasDip1000;
     // The address of the stack where the compile started.
     private size_t _stackStart;
     // An expression of `addComparison`.
@@ -664,6 +676,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in imported!"snakebite.native.value".TypeFacts facts,
     ) {
         return _lookup.staticData(facts);
+    }
+
+    package auto typeData() {
+        return _lookup.typeData;
+    }
+
+    package auto addressOfTypeInfo(in char[] symbol, in void* start) {
+        return _lookup.addressOfTypeInfo(symbol, start);
+    }
+
+    package string moduleNameOf(in ModuleIndex module_) {
+        return _lookup.moduleName(module_);
     }
 
     // What an instruction finds the storage of the variable at `index` with,

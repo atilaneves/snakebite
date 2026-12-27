@@ -233,6 +233,7 @@ private bool isCovariantPart(Lookup)(
     final switch (types.kindOf(from)) with (TypeTable.Kind) {
         case pointer, dynamicArray:
             return ofSlice(types, from, to) != Match.none;
+        // For a class, the place of a reference: dmd compares only the class.
         case struct_, union_, class_, interface_:
             return from.unqualified == to.unqualified
                 && canQualify(from.qualifiers, to.qualifiers);

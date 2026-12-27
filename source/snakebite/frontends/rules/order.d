@@ -53,7 +53,7 @@ import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, DotParts, isFloating, Node, OperandParts, Operator;
-import std.typecons: nullable, Nullable;
+import std.typecons: Flag, nullable, Nullable;
 
 
 // Whether dmd can run an operand that has no effect and can fail, a division,
@@ -291,12 +291,13 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
         // Nothing of these runs here.
         case basicType, qualified, pointer, functionType, parameterType,
                 typeof_, vector, is_, traits, functionLiteral, obsoleteType,
-                integer, boolean, null_, floating_, string_, dollar, super_:
+                integer, boolean, null_, floating_, string_, dollar, super_,
+                typeid_, fileName, lineNumber:
             return false;
         // The parts of another expression say it for the expression.
-        case slot, name, moduleScope, binary, unary, conditional, cast_,
-                andAnd, orOr, not, addressOf, dereference, index, slice, comma,
-                arrayLiteral, namedArgument, lateName, mixedPart, typeid_:
+        case slot, name, moduleScope, binary, unary, conditional, cast_, andAnd,
+                orOr, not, addressOf, dereference, index, slice, comma,
+                arrayLiteral, namedArgument, lateName, mixedPart:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
@@ -369,7 +370,8 @@ private bool canStop(Reading)(
         case slot, name, moduleScope, instance, index, slice, call, comma,
                 functionLiteral, missing, arrayLiteral, is_, traits,
                 obsoleteType, qualified, pointer, functionType, parameterType,
-                typeof_, vector, namedArgument, super_, new_, typeid_, lateName:
+                typeof_, vector, namedArgument, super_, new_, typeid_, lateName,
+                fileName, lineNumber:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
@@ -421,12 +423,27 @@ package bool hasDollar(Reading)(ref Reading reading, in NodeIndex written) {
 }
 
 
+// Whether the expression at `node` is a dynamic array that is a variable, or a
+// field, an element or the target of a pointer in one.
+package bool isStoredArray(Reading)(ref Reading reading, in NodeIndex node) {
+    const type = partType(reading, node, IsAlsoInMemory.yes);
+    return !type.isNull && reading.elaboration.kindOf(type.get)
+        == TypeTable.Kind.dynamicArray;
+}
+
+
+// Whether a part of a variable can also be an element of an array, or what a
+// pointer points to. The code for the place of such a part can have effects.
+private alias IsAlsoInMemory = Flag!"IsAlsoInMemory";
+
+
 // The type of the expression at `node` when it is a variable, or a field, the
 // length or the pointer of one. Null for each other expression: an `a.b` can
 // also be a call.
 private Nullable!Type partType(Reading)(
     ref Reading reading,
     in NodeIndex written,
+    in IsAlsoInMemory isAlsoInMemory = IsAlsoInMemory.no,
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.compiletime: meaningOf;
@@ -450,10 +467,26 @@ private Nullable!Type partType(Reading)(
             ? Nullable!Type(elaboration.locals[meaning.local].type)
             : Nullable!Type.init;
     }
+    if (isAlsoInMemory
+            && (kind == Node.Kind.index || kind == Node.Kind.dereference)) {
+        const child = reading.firstChild(node);
+        const container = partType(reading, child, isAlsoInMemory);
+        if (container.isNull)
+            return container;
+        final switch (elaboration.kindOf(container.get))
+                with (TypeTable.Kind) {
+            case pointer, dynamicArray, staticArray:
+                return elaboration.nextOf(container.get).nullable;
+            case basic, functionLiteral, function_, parameter, placeholder,
+                    associativeArray, enum_, struct_, union_, class_,
+                    interface_:
+                return Nullable!Type.init;
+        }
+    }
     if (kind != Node.Kind.dot)
         return Nullable!Type.init;
     const parts = reading.parts!DotParts(node);
-    const base = partType(reading, parts.base);
+    const base = partType(reading, parts.base, isAlsoInMemory);
     if (base.isNull)
         return Nullable!Type.init;
     // `a.b` also goes through a pointer `a`.

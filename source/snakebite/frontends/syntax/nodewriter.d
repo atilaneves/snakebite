@@ -115,6 +115,19 @@ package struct NodeWriter {
             && _lateParents[base]._node.kind == Node.Kind.slice;
     }
 
+    // Whether the nodes from `first` on, a type that is the last part of an
+    // expression, are `a[b]`, with or without qualifiers around it.
+    package bool isIndexedType(in NodeIndex first) const @nogc {
+        const offset = first.value - _expressionStart.value;
+        const isLate =
+            offset < _outermost.length && !_outermost[offset].isNone;
+        const kind = isLate
+            ? _lateParents[_outermost[offset]]._node.kind
+            : _syntax.node(first).kind;
+        return kind == Node.Kind.index || (kind == Node.Kind.qualified
+            && isIndexedType(_syntax.firstChild(first)));
+    }
+
     // Takes back the nodes from `first` on, which are complete, and the late
     // parents of them. They can be a part of an expression.
     package void takeBack(in NodeIndex first) @nogc {
@@ -148,8 +161,7 @@ package struct NodeWriter {
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
         if (node.isAssignment || node.kind == Node.Kind.call
-                || node.kind == Node.Kind.new_
-                || node.kind == Node.Kind.dot
+                || node.kind == Node.Kind.dot || node.kind == Node.Kind.new_
                 || node.kind == Node.Kind.traits
                 || node.kind == Node.Kind.mixedPart)
             _lastAssignmentEnd = next;

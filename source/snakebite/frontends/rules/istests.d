@@ -56,6 +56,9 @@ package Meaning isMeaning(Lookup)(
         const keyword = pattern.typeKeyword;
         if (!scope_.childrenAfter(node, parts.pattern).empty)
             scope_.notImplemented(node, "an `is()` with a keyword and a name");
+        if (keyword == TypeKeyword.super_
+                && elaboration.kindOf(type) == TypeTable.Kind.class_)
+            scope_.notImplemented(node, "a test of the base of a class");
         const isYes = isOfKind(elaboration, type, keyword);
         if (isYes && !scope_.isAbsent(parts.name)) {
             const named = namedMeaning(elaboration, type, keyword);

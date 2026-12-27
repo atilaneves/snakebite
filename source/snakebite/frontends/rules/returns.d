@@ -70,6 +70,8 @@ package size_t placeForNew(Reading)(
             if (!isConstructed)
                 return wanted.place;
             break;
+        case allocated:
+            return wanted.place;
         case returnedVariable:
             if (isReturnedInMemory(reading, type))
                 return reading.returnPlace;
@@ -218,7 +220,7 @@ private void readReturns(Reading)(
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
                 pointer, functionType, parameterType, typeof_, vector, super_,
-                new_, typeid_, lateName, mixedPart:
+                new_, typeid_, lateName, mixedPart, fileName, lineNumber:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
                 bases, successor, field, templateParameter, aliasAssign,

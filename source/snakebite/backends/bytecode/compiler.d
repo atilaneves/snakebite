@@ -5468,15 +5468,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     // itself runs with its result discarded, and `opLoadIndirect` reads
     // the updated pair straight out of `x`'s own storage instead.
     override void visitUnloweredCatDcharAssign(CatDcharAssignExp expression) {
-        import snakebite.frontend.ast: Tchar, Twchar;
+        import snakebite.language.call.druntimehook: dcharAppendHook;
         import snakebite.native.value: arrayValueSize;
 
-        auto elementType = expression.e1.type.nextOf;
-        assert(elementType !is null);
-        const elementBase = elementType.baseType;
-        assert(elementBase.ty == Tchar || elementBase.ty == Twchar);
-        const hook = elementBase.ty == Twchar
-            ? DruntimeHook.arrayAppendWchar : DruntimeHook.arrayAppendChar;
+        const hook = dcharAppendHook(typeFacts(expression.e1.type.nextOf).size);
         auto plan = planOf(_bytecode._staticWorld.plans, hook);
 
         const arrayOffset = compileAddress(expression.e1);
@@ -8129,7 +8124,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     ) {
         import snakebite.frontend.ast: isType, Loc;
         import snakebite.frontend.compiler: inFrontend;
-        import snakebite.language.call.druntimehook: DruntimeHook, planOf;
+        import snakebite.language.call.druntimehook:
+            DruntimeHook, newArrayHook, planOf;
         import snakebite.frontend.dmd.functions: moduleOf;
 
         if (callee.ident is null || callee.parent is null)
@@ -8155,8 +8151,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
         const hook = name == "_d_newarrayU"
             ? DruntimeHook.newArrayUninitialized
-            : inFrontend!"isZeroInit"(elementType, Loc.initial)
-            ? DruntimeHook.newArrayZeroed : DruntimeHook.newArrayInitialized;
+            : newArrayHook(
+                inFrontend!"isZeroInit"(elementType, Loc.initial),
+            );
         auto plan = planOf(_bytecode._staticWorld.plans, hook);
 
         const length = reserveTemp(pointerFacts);

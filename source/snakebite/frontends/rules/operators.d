@@ -414,12 +414,16 @@ private Value resultOfOthers(Reading)(
         }
         case Family.concatenation:
             if (operands.left.isText && operands.right.isText
-                    && operands.left.type == operands.right.type)
-                return Value.ofText(
+                    && operands.left.type == operands.right.type) {
+                const text = Value.ofText(
                     reading.elaboration
                         .joined(operands.left.text, operands.right.text),
                     operands.left.type,
                 );
+                return operands.left.keepsType || operands.right.keepsType
+                    ? text.withKeptType
+                    : text;
+            }
             reading.notImplemented(node, "a `~` of arrays");
         case Family.bitwise, Family.shift:
             reading.notImplemented(node, operatorOnOther);

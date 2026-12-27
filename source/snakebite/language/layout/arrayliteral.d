@@ -6,13 +6,14 @@ private:
 import snakebite.frontend.typefacts: typeFacts;
 
 
+import snakebite.language.layout.arraystorage: arrayStorage, ArrayStorage;
 import snakebite.native.value: TypeFacts;
 
 
 public struct ArrayLiteralPlan {
     import snakebite.frontend.ast: Type;
 
-    public enum Storage { empty, temporary, lowering }
+    public alias Storage = ArrayStorage;
     public enum Result { slice, pointer, value }
 
     public Storage storage;
@@ -49,10 +50,8 @@ public ArrayLiteralPlan planArrayLiteral(
     plan.count = expression.elements is null ? 0 : expression.elements.length;
     plan.bytes = plan.count * plan.elementFacts.size;
     // Scope-local and equality transforms can set onstack after lowering.
-    plan.storage = plan.count == 0 ? ArrayLiteralPlan.Storage.empty
-        : expression.onstack || kind == Tsarray
-            || (moduleOf(function_).filetype == FileType.c && kind == Tpointer)
-        ? ArrayLiteralPlan.Storage.temporary
-        : ArrayLiteralPlan.Storage.lowering;
+    const isOnStack = expression.onstack || kind == Tsarray
+        || (moduleOf(function_).filetype == FileType.c && kind == Tpointer);
+    plan.storage = arrayStorage(plan.count, isOnStack);
     return plan;
 }

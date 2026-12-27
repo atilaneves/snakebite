@@ -5,7 +5,8 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
+import snakebite.frontends.rules.conditions:
+    branchOn, checkWritten, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
@@ -227,8 +228,20 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return staticIfStatement(reading, node);
         case staticForeach:
             return staticForeachStatement(reading, node);
-        case alias_, enumConstant, enumType, importedName, fullImport, message,
-                template_, aggregate, staticVariable, staticAssert, aliasAssign:
+        case fullImport: {
+            const import_ =
+                reading.source.import_(reading.node(node).import_);
+            if (!import_.isInFunction)
+                goto case;
+            // D reads the module also when nothing uses a name of it.
+            reading.elaboration.importedModule(
+                reading.source.module_,
+                reading.node(node).import_,
+            );
+            return Flow.of(falling);
+        }
+        case alias_, enumConstant, enumType, importedName, message, template_,
+                 aggregate, staticVariable, staticAssert, aliasAssign:
             // The block of a mixin of a template has an order in a function
             // too.
             if (reading.elaboration.isInnermost(reading.source.instance))
@@ -252,11 +265,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
-            beginExpression(reading);
-            if (discarded(reading, reading.firstChild(node)).use == Use.useless)
-                reading.invalid;
-            endExpression(reading, reading.firstTemporary, node);
-            return flowSince(reading, start);
+            return expressionStatement(reading, node);
         case with_:
             return withStatement(reading, node);
         case if_:
@@ -305,7 +314,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 slice, arrayLiteral, qualified, pointer, functionType,
                 parameterType, typeof_, vector, is_, traits, namedArgument,
                 enumMember, bases, super_, new_, typeid_, successor, field,
-                templateParameter, lateName, mixedPart:
+                templateParameter, lateName, mixedPart, fileName, lineNumber:
             internalFailure(text(kind, notStatement));
     }
 }
@@ -750,11 +759,11 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
         case template_:
             return Visible.template_;
         // The next element checks the names that its text declares.
-        case expansion, templateMixin, compound, expression, if_, while_, do_, for_, foreach_, switch_,
-                finalSwitch, case_, caseRange, default_, label, return_, break_,
-                continue_, breakTo, continueTo, goto_, gotoCase, gotoDefault,
-                assert_, staticAssert, importedName, fullImport, message, with_,
-                missing:
+        case expansion, templateMixin, compound, expression, if_, while_, do_,
+                for_, foreach_, switch_, finalSwitch, case_, caseRange,
+                default_, label, return_, break_, continue_, breakTo,
+                continueTo, goto_, gotoCase, gotoDefault, assert_, staticAssert,
+                importedName, fullImport, message, with_, missing:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
@@ -765,7 +774,8 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 slice, arrayLiteral, qualified, pointer, functionType,
                 parameterType, typeof_, vector, is_, traits, enumMember, bases,
                 super_, new_, typeid_, successor, field, templateParameter,
-                aliasAssign, namedArgument, lateName, mixedPart:
+                aliasAssign, namedArgument, lateName, mixedPart, fileName,
+                lineNumber:
             internalFailure(text(source.node(node).kind, notStatement));
     }
 }
@@ -776,9 +786,8 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.arrays:
         ArrayTarget, IsInitial, storeArray, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
-    import snakebite.frontends.rules.expressions:
-        anyOperand, implicitlyConverted;
-    import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.layouts: hasPointers, innermost;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
@@ -816,18 +825,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "`{ a: b }` with no type");
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
-        // D converts the value to the type with the qualifiers.
-        const converts = value.isUsable && !value.isConstant
-            && qualifiers.get != Qualifiers.none
-            && conversionOf(*reading.elaboration, value.type, type)
-                == Match.none;
-        if (converts)
-            value = implicitlyConverted(
-                reading,
-                value,
-                type,
-                parts.initializer,
-            );
+        checkQualified(reading, value, type, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (isBraced)
         value = bracedValue(reading, parts.initializer, type);
@@ -837,14 +835,9 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid)
         return Flow.init;
     checkType(*reading.elaboration, reading.source, node, type);
-    if (reading.elaboration.hasInout(type)) {
-        if (reading.function_.isNone)
-            reading.notImplemented(node, "an `inout` variable");
-        if (!hasInoutParameter(*reading.elaboration, reading.function_)) {
-            reading.invalid;
-            return Flow.init;
-        }
-    }
+    checkInout(reading, type, node);
+    if (reading.isInvalid)
+        return Flow.init;
     // `@safe` code cannot read a pointer that has no value.
     if (item.kind == Node.Kind.uninitialized
             && hasPointers(
@@ -919,6 +912,30 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isResult)
         addEndOfResult(reading, variable);
     return flow;
+}
+
+
+// Stops when `value`, of the expression at `node`, does not convert to `type`,
+// its own type with more qualifiers, by its type alone: D then finds out if
+// something else refers to the same memory.
+private void checkQualified(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    if (reading.isInvalid || !value.isUsable)
+        return;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // Nothing else refers to the elements of a literal.
+    const isLiteral = reading.node(node).kind == Node.Kind.arrayLiteral;
+    const from = isLiteral ? elaboration.nextOf(value.type) : value.type;
+    const to = isLiteral ? elaboration.nextOf(type) : type;
+    if (conversionOf(*elaboration, from, to) == Match.none)
+        reading.notImplemented(node, "this conversion of a value");
 }
 
 
@@ -1073,6 +1090,28 @@ package Value initialOf(Reading)(ref Reading reading, in Type type) {
 }
 
 
+private Flow expressionStatement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    const start = reading.mark;
+    const expression = reading.firstChild(node);
+    reading.leavingCall = expression;
+    beginExpression(reading);
+    const result = discarded(reading, expression);
+    if (result.use == Use.useless)
+        reading.invalid;
+    endExpression(reading, reading.firstTemporary, node);
+    if (!result.value.type.isAny(BasicType.noreturn_))
+        return flowSince(reading, start);
+    // `auto`: the call can throw.
+    auto flow = Flow.of(ending);
+    if (reading.canThrowSince(start))
+        flow.addThrow;
+    return flow;
+}
+
+
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.pointers: asCondition;
@@ -1181,6 +1220,7 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const start = reading.mark;
     CodeWriter.PendingJumps toElse;
     beginExpression(reading);
+    checkWritten(reading, parts.condition);
     const truth = branchOn(
         reading,
         parts.condition,
@@ -1278,6 +1318,8 @@ private Flow loopWithTest(Reading)(
     const beforeCondition = reading.mark;
     CodeWriter.PendingJumps toEnd;
     beginExpression(reading);
+    if (!reading.isAbsent(condition))
+        checkWritten(reading, condition);
     const truth = reading.isAbsent(condition)
         ? Truth.alwaysTrue
         : branchOn(
@@ -1354,6 +1396,7 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
     void readCondition() {
         const beforeCondition = reading.mark;
         beginExpression(reading);
+        checkWritten(reading, parts.condition);
         truth = branchOn(
             reading,
             parts.condition,

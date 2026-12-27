@@ -385,6 +385,7 @@ public struct NativeData {
     // word that names the vtable of `T` in the host.
     public T newObject(T)(Dsymbol owner = null) if (is(T == class)) {
         import core.stdc.string: memcpy;
+        import snakebite.language.statics.typedata: vtableSymbol;
         import std.traits: InterfacesTuple;
 
         // An interface slot of the initial image holds a table address, and
@@ -393,14 +394,12 @@ public struct NativeData {
         static assert(InterfacesTuple!T.length == 0,
             T.stringof ~ " implements an interface");
 
-        // The vtable of a class of druntime, as the code generator names it.
-        enum vtable = "_D" ~ T.mangleof[1 .. $] ~ "6__vtblZ";
         const initial = T.classinfo.m_init;
         auto placed = reserve(
             TypeFacts(initial.length, (void*).alignof), owner);
         memcpy(placed.ptr, initial.ptr, initial.length);
         storeAddress(&this, placed.ptr,
-            Address(Target.Kind.hostSymbol, named(vtable)));
+            Address(Target.Kind.hostSymbol, named(vtableSymbol!T)));
         return cast(T) placed.ptr;
     }
 

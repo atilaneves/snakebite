@@ -130,6 +130,9 @@ private Nullable!Type merged(Lookup)(
         if (leftKind == TypeTable.Kind.functionLiteral
                 || rightKind == TypeTable.Kind.functionLiteral)
             scope_.notImplemented(node, "a `?:` with a function as an arm");
+        if (leftKind.isClassOrInterface && rightKind.isClassOrInterface
+                && left.unqualified != right.unqualified)
+            scope_.notImplemented(node, "a `?:` of the objects of two classes");
         demandAliases(elaboration, left);
         demandAliases(elaboration, right);
         if (left.isAny(BasicType.null_) || right.isAny(BasicType.null_))

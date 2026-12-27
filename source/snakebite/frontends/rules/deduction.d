@@ -77,7 +77,8 @@ package struct Parameters {
                     functionLiteral, compound, expression, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
-                    arrayLiteral, is_, traits, namedArgument, mixedPart:
+                    arrayLiteral, is_, traits, namedArgument, mixedPart,
+                    typeid_, fileName, lineNumber, new_:
                 return false;
             // The deduction stops at the ones that it does not know.
             case slot, basicType, name, moduleScope, dot, typeof_, functionType,
@@ -89,10 +90,9 @@ package struct Parameters {
                     while_, do_, for_, switch_, finalSwitch, case_, caseRange,
                     default_, label, foreach_, with_, return_, alias_,
                     enumConstant, enumType, enumMember, successor, aggregate,
-                    bases, super_, new_, typeid_, field, template_,
-                    templateParameter, aliasAssign, staticVariable, staticIf,
-                    staticForeach, staticAssert, assert_, lateName, expansion,
-                    templateMixin:
+                    bases, super_, field, template_, templateParameter,
+                    aliasAssign, staticVariable, staticIf, staticForeach,
+                    staticAssert, assert_, lateName, expansion, templateMixin:
                 return areInFrom(first, node);
         }
     }
@@ -416,7 +416,7 @@ private Match deduced(Lookup)(
                 typeid_, field, template_, templateParameter, aliasAssign,
                 staticVariable, staticIf, staticForeach, staticAssert, assert_,
                 fullImport, message, lateName, mixedPart, expansion,
-                templateMixin:
+                templateMixin, fileName, lineNumber:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -944,8 +944,8 @@ private bool isMadeTwice(Lookup)(
     in Qualifiers outer,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, enum_, struct_, union_, class_, interface_,
-                functionLiteral, placeholder:
+        case basic, enum_, struct_, union_, class_, interface_, functionLiteral,
+                placeholder:
             return false;
         case pointer, dynamicArray, staticArray, associativeArray, function_,
                 parameter:

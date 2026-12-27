@@ -431,7 +431,7 @@ package void storeTexts(Reading)(
 
 
 // Whether a value of `type` has a part that an image has in a form of its own.
-private bool hasOwnForm(Lookup)(
+package bool hasOwnForm(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,

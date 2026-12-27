@@ -32,7 +32,8 @@ package void variables(
     // around the variable.
     const isOther = attributes.isScope || attributes.isReturn
         || attributes.isDisabled || attributes.isOfClass
-        || attributes.isCrtConstructor || attributes.isCrtDestructor
+        || attributes.isIntrinsic || attributes.isCrtConstructor
+        || attributes.isCrtDestructor
         || (attributes.isAuto && !typeStart.isNull);
     if (isOther)
         parser.missing("this attribute of a variable");

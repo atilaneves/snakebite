@@ -800,7 +800,8 @@ private bool isValidNow(Lookup)(
                 parameterType, typeof_, vector, is_, traits, enumMember, bases,
                 super_, new_, typeid_, successor, field, templateParameter,
                 aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                fullImport, message, lateName, mixedPart, expansion:
+                fullImport, message, lateName, mixedPart, expansion, fileName,
+                lineNumber:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

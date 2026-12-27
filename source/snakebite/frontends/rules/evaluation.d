@@ -176,6 +176,8 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     pointerCall,
     moduleVariable,
     floating,
+    druntimeFunction,
+    typeInformation,
 }
 
 
@@ -227,6 +229,11 @@ package(snakebite.frontends) void stopAt(
             case floating:
                 return "a floating point number at compile time that its type"
                     ~ " can round";
+            case druntimeFunction:
+                return "a `new`, an array literal, an append or a new length"
+                    ~ " of an array at compile time";
+            case typeInformation:
+                return "a `typeid` at compile time";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:
@@ -416,7 +423,7 @@ package(snakebite.frontends) void eachPointer(Lookup, Visit)(
         );
     }
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case pointer:
+        case pointer, class_, interface_:
             visit(*cast(const(void)**) value, isElement);
             return;
         case dynamicArray: {
@@ -448,8 +455,8 @@ package(snakebite.frontends) void eachPointer(Lookup, Visit)(
             return;
         case enum_:
             return eachIn(elaboration.valuesOf(type), value, isElement);
-        case basic, associativeArray, class_, interface_, functionLiteral,
-                function_, parameter, placeholder:
+        case basic, associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             return;
     }
 }
