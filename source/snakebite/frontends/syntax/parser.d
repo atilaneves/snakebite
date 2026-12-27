@@ -1170,9 +1170,9 @@ package(snakebite.frontends) struct Parser {
             else
                 typeAt(start);
             const needsValue = hasNoType || isFirstLast;
-            if (token.isName && peek == Token.Kind.parenOpen)
-                return Declared.function_;
-            variableAfterType(variable, needsValue);
+            const declared = variableAfterType(variable, needsValue);
+            if (declared == Declared.function_)
+                return declared;
             // dmd: such names are not visible.
             if (hasNoType && hasAttributes && token == Token.Kind.comma)
                 missing("two variables with an attribute and with no type");
@@ -1190,22 +1190,28 @@ package(snakebite.frontends) struct Parser {
         return lexer.next.isName && lexer.next == next;
     }
 
-    // The name and the value of the variable whose open node is `variable`.
-    private void variableAfterType(in NodeIndex variable, in bool needsValue) {
+    // The name and the value of the variable whose open node is `variable`. A
+    // `(` after the name says that it is a function.
+    private Declared variableAfterType(
+        in NodeIndex variable,
+        in bool needsValue,
+    ) {
         import snakebite.frontends.syntax.templates: declaredSlot;
 
         const isNamed = token != Token.Kind.colon;
         const number = isNamed ? identifier : IdentifierNumber.init;
         if (token == Token.Kind.colon)
             missing(bitField);
+        if (token == Token.Kind.parenOpen)
+            return Declared.function_;
         // The initializer does not see the variable.
         const isUninitialized = variableInitializer(needsValue);
         // An error in the text can leave the variable with no name.
         if (isInvalid)
-            return;
+            return Declared.variables;
         const slot = declaredSlot(this, number, TemplateName.Kind.variable);
         if (isInvalid)
-            return;
+            return Declared.variables;
         if (isInTemplate)
             _syntax.setCanHideRepeat(templatePosition.template_);
         // `auto`: it gets what the text says.
@@ -1215,6 +1221,7 @@ package(snakebite.frontends) struct Parser {
             node.becomeUninitialized;
         _syntax.setNode(variable, node);
         _nodes.close(variable);
+        return Declared.variables;
     }
 
     // The `= value` after the name of a variable, if any, which has to be there

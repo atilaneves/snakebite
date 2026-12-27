@@ -9,7 +9,8 @@ module snakebite.backends.bytecode.writer;
 private:
 
 
-import snakebite.backends.bytecode.closures: copyOfWord, isOfFrame;
+import snakebite.backends.bytecode.closures:
+    CapturedVariable, copyOfWord, isOfFrame;
 import snakebite.backends.bytecode.emitted: CompileBuffer, EmittedCode,
     FinishedCode, PendingExceptionHandler, pointerFacts, writesReturnPlace;
 import snakebite.backends.bytecode.guarded: Guard;
@@ -20,6 +21,7 @@ import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.ffi.callplan: CallPlan;
 import snakebite.ffi.names: Linked;
+import snakebite.language.context.closure: ClosureFrame;
 import snakebite.language.control.protection: CodeRange;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.equality: EqualityPlan;
@@ -31,18 +33,6 @@ import snakebite.native.value: CastKind, TypeFacts;
 import snakebite.stack.frames: ReturnPlace;
 import snakebite.stack.hostcall: HostCallLayout;
 import std.typecons: Nullable;
-
-
-// A variable that `CodeWriter.moveToClosure` moves.
-package(snakebite) struct ClosureVariable {
-    package(snakebite) size_t place;
-    package(snakebite) size_t size;
-    // Whether the frame has its value when the function starts.
-    package(snakebite) bool isGiven;
-    // Whether nothing changes it, so that the function can use the one in its
-    // frame.
-    package(snakebite) bool isFixed;
-}
 
 
 // The binary operations on integers that are neither a shift nor a
@@ -285,10 +275,10 @@ package(snakebite) struct CodeWriter {
     // Whether an instruction of `loadFrameAddress` is there.
     private bool _hasFrameAddresses;
     // What `moveToClosure` found: the frame slot with the address of the
-    // memory, or `size_t.max` for a function that needs none, the size of the
-    // memory, and what the VM copies to it when the function starts.
+    // closure, or `size_t.max` for a function that needs none, and what the VM
+    // copies to the closure when the function starts.
     private size_t _closureSlot = size_t.max;
-    private size_t _closureSize;
+    private ClosureFrame _closure;
     private ClosureSlot[] _closureSlots;
     // The checks for a run while the program compiles.
     private CompileBuffer!Guard _guards;
@@ -321,6 +311,26 @@ package(snakebite) struct CodeWriter {
         _countingSites = countingSites;
         _guards = guards;
         _declarations = declarations;
+    }
+
+    // The same code in arrays of its own, for a function that has to run before
+    // its code is final.
+    package(snakebite) CodeWriter copy() {
+        // `auto`: its arrays change.
+        auto result = this;
+        foreach (ref field; result.code.tupleof)
+            separate(field);
+        foreach (ref field; result.tupleof)
+            separate(field);
+        return result;
+    }
+
+    // Gives `field` its own array, if it is a buffer.
+    private static void separate(Field)(ref Field field) {
+        static if (is(Field == CompileBuffer!Item, Item)) {
+            field._storage = field.data.dup;
+            field.data = field._storage;
+        }
     }
 
     // Gives the next instruction a guard for a run while the program compiles.
@@ -1078,23 +1088,25 @@ package(snakebite) struct CodeWriter {
         return indirectStorage(slot);
     }
 
-    // The frame slot with the address that `place` is at or after.
-    package(snakebite) static size_t pointerSlotOf(in size_t place)
-        @safe @nogc nothrow pure
+    // The place that `place`, which is at or after an address in the frame of
+    // another function, has for this one. `frame` is the place of that frame.
+    package(snakebite) size_t behindAddressOf(
+        in size_t frame,
+        in size_t place,
+    )
     in (!isInFrame(place))
     {
-        return place.addressSlotOf;
+        const slot = reserveTemporary(TypeFacts.pointer);
+        copyValue(slot, placeAfter(frame, place.addressSlotOf), size_t.sizeof);
+        return withAddressSlot(place, slot);
     }
 
-    // `place`, which is at or after an address, for another address, which is
-    // in the frame at `slot`.
-    package(snakebite) static size_t withPointerIn(
-        in size_t place,
-        in size_t slot,
-    ) @safe @nogc nothrow pure
-    in (!isInFrame(place))
+    // Where the frame has what says where `place` is: the storage itself, or
+    // the address before it.
+    package(snakebite) static size_t frameSlotOf(in size_t place)
+        @safe @nogc nothrow pure
     {
-        return withAddressSlot(place, slot);
+        return isInFrame(place) ? place : place.addressSlotOf;
     }
 
     // `place`, which is at or after an address in a frame slot that the program
@@ -1151,11 +1163,16 @@ package(snakebite) struct CodeWriter {
     // variables of the function around it are, or `this`.
     package(snakebite) enum size_t firstWord = 0;
 
+    // Whether another function gets the address of the frame.
+    package(snakebite) bool givesFrame() const @safe @nogc nothrow pure {
+        return _hasFrameAddresses;
+    }
+
     // No function uses a variable of this one, so what `loadFrameAddress`
     // writes is the first word of the frame, or null when the function gets no
     // such word.
-    package(snakebite) void settleFrameAddresses(in bool hasFirstWord) {
-        import std.algorithm.iteration: filter;
+    package(snakebite) void giveOwnContext(in bool hasFirstWord) {
+        import std.algorithm.mutation: remove;
 
         if (!_hasFrameAddresses)
             return;
@@ -1174,40 +1191,45 @@ package(snakebite) struct CodeWriter {
                 width: size_t.sizeof,
             );
             // Nothing differs while the program compiles.
-            size_t numKept;
-            foreach (guard; _guards.data.filter!(each =>
-                    each.instruction != index
-                        || each.kind != Guard.Kind.stop))
-                _guards.data[numKept++] = guard;
-            _guards.truncate(numKept);
+            _guards.truncate(_guards.data.remove!(each =>
+                each.instruction == index && each.kind == Guard.Kind.stop,
+            ).length);
         }
     }
 
-    // Moves the variables `moved` of the function out of its frame to memory
-    // of the garbage collector, because a function that uses them can run after
-    // this one. The code of that function has the place of each variable from
-    // the start of the frame, so the variable has the same place in that
-    // memory. A run while the program compiles stops, as for `guardNext`.
+    // Puts `variables` in the closure `closure`, because a function that uses
+    // them can run after this one. `hasFirstWord` is as for `giveOwnContext`. A run while the program compiles stops,
+    // as for `guardNext`.
+    //
+    // This writes the instructions of the function again. It cannot be known
+    // before: see `snakebite.backends.bytecode.closures`. A function with no
+    // closure does not come here.
     package(snakebite) void moveToClosure(
-        in ClosureVariable[] moved,
+        in CapturedVariable[] variables,
+        in ClosureFrame closure,
+        in bool hasFirstWord,
         in uint node,
         in ubyte construct,
     ) {
-        import snakebite.backends.bytecode.closures: throughClosure;
-        import std.algorithm.comparison: max;
+        import snakebite.backends.bytecode.closures: useClosure;
 
-        const slot = reserveTemporary(TypeFacts.pointer);
-        code.throughClosure(moved, slot);
-        _closureSlot = slot;
-        foreach (ref variable; moved) {
-            _closureSize = max(_closureSize, variable.place + variable.size);
-            if (variable.isGiven)
+        endCode;
+        _closure = closure;
+        _closureSlot = reserveTemporary(TypeFacts.pointer);
+        code.useClosure(variables, _closureSlot);
+        if (hasFirstWord)
+            _closureSlots ~= ClosureSlot(
+                sourceOffset: firstWord,
+                closureOffset: 0,
+                width: size_t.sizeof,
+            );
+        foreach (ref variable; variables)
+            if (variable.isParameter)
                 _closureSlots ~= ClosureSlot(
-                    variable.place,
-                    variable.place,
-                    variable.size,
+                    sourceOffset: variable.place,
+                    closureOffset: variable.closureOffset,
+                    width: variable.facts.size,
                 );
-        }
         _declarations.truncate(0);
         _guards.truncate(0);
         Guard stop = {
@@ -1216,6 +1238,25 @@ package(snakebite) struct CodeWriter {
             node: node,
         };
         _guards ~= stop;
+    }
+
+    // The function around this one whose context is in the frame slots
+    // `contexts` has `variables` in a closure.
+    package(snakebite) void useOuterClosure(
+        in CapturedVariable[] variables,
+        in size_t[] contexts,
+    ) {
+        import snakebite.backends.bytecode.closures: useOuterClosure;
+
+        code.useOuterClosure(variables, contexts);
+    }
+
+    // The function around this one whose context is in the frame slots
+    // `contexts` did `giveOwnContext`.
+    package(snakebite) void skipOuterFrame(in size_t[] contexts) {
+        import snakebite.backends.bytecode.closures: skipOuterFrame;
+
+        code.skipOuterFrame(contexts);
     }
 
     // The frame slot that holds the address of `place` already, or null.
@@ -2106,11 +2147,12 @@ package(snakebite) struct CodeWriter {
     }
 
     // Completes a function that no other function copies and that has no
-    // exception handler, and makes it ready to run on `runner`. The rules
-    // wrote each instruction with its final operands, so no pass moves or
-    // removes one. `returnFacts` is of the value that it returns, or `init`.
-    // The function keeps arrays of `arrays`. Returns the guards of the
-    // function, for a run while the program compiles.
+    // exception handler, and makes it ready to run on `runner`. Each
+    // instruction has its final operands: the rules wrote them so, or
+    // `moveToClosure` did for a function with a closure. `returnFacts` is of
+    // the value that it returns, or `init`. The function keeps arrays of
+    // `arrays`. Returns the guards of the function, for a run while the program
+    // compiles.
     package(snakebite) Guard[] completeInto(
         Function* function_,
         in TypeFacts returnFacts,
@@ -2138,10 +2180,12 @@ package(snakebite) struct CodeWriter {
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
-        shape.closureOffset = _closureSlot;
-        shape.closureSize = _closureSize;
-        shape.closureAlignment = code.frameAlignment;
-        shape.closureSlots = _closureSlots;
+        if (_closureSlot != size_t.max) {
+            shape.closureOffset = _closureSlot;
+            shape.closureSize = _closure.size;
+            shape.closureAlignment = _closure.alignment;
+            shape.closureSlots = _closureSlots;
+        }
         shape.exceptionHandlers = putHandlers(
             arrays.exceptionHandlers.take(numHandlers),
             (in ThrownClass type) =>

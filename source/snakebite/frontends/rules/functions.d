@@ -132,11 +132,6 @@ package(snakebite.frontends) struct DeclaredFunction {
     // Whether D makes it pure because the function around it is: see
     // `isPureFromOutside`.
     package bool isPureFromOutside;
-    // How many times the program takes the address of the function, as dmd
-    // counts them (`tookAddressOf`).
-    package uint numAddresses;
-    // Whether a function in this one uses its context to get further out.
-    package bool isPassed;
     // The place of the first parameter in those of all functions: see
     // `Elaboration.parametersOf`.
     package uint firstParameter;
@@ -174,10 +169,9 @@ package(snakebite.frontends) struct DeclaredFunction {
         return findings.returnType.get;
     }
 
-    // Whether the function can run after the one around it returns, for dmd: it
-    // is one of a struct, or the program has its address.
-    package bool canLeave() const @safe @nogc nothrow pure {
-        return hasThis || numAddresses != 0;
+    // Whether the frame starts with `this` or a context.
+    package bool hasFirstWord() const @safe @nogc nothrow pure {
+        return hasThis || hasContext;
     }
 }
 
@@ -827,10 +821,14 @@ private void compileWith(Lookup, Writer)(
     in Scope scope_,
     Writer writer,
 ) {
+    import snakebite.frontends.rules.closures:
+        completeCode, dropCode, markUses;
+
     // `auto`: the reading moves the writer.
     auto reading = readingOf(elaboration, scope_, writer);
     reading.beginFrame(elaboration.functionAt(index).frame);
-    const isValid = readBody(reading, index);
+    const uses = markUses(elaboration);
+    const isValid = readBody(reading, index, uses);
     reading.endUnwinding;
 
     // `auto`: it gets what was found.
@@ -841,6 +839,7 @@ private void compileWith(Lookup, Writer)(
     const template_ = elaboration.templateOf(function_.instance);
     const start = template_.calledWith;
     if (!isValid) {
+        dropCode(elaboration, uses);
         if (function_.isAssumedValid && elaboration.numTests != 0)
             scope_.notImplemented(
                 start,
@@ -863,7 +862,7 @@ private void compileWith(Lookup, Writer)(
         function_.findings = withPromises(reading.findings, attributes);
     }
     static if (reading.hasCode)
-        elaboration.complete(index, reading.writer);
+        completeCode(elaboration, index, reading.writer, uses);
 }
 
 
@@ -916,9 +915,13 @@ private auto readingOf(Lookup, Writer)(
 
 
 // Reads the body of the function `index`, whose instance is the source of
-// `reading`. The result says whether it is valid.
-private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
-    import snakebite.frontends.rules.closures: markUses, settleClosure;
+// `reading`. `uses` is from before it. The result says whether it is valid.
+private bool readBody(Reading)(
+    ref Reading reading,
+    in FunctionIndex index,
+    in imported!"snakebite.frontends.rules.closures".UsesMark uses,
+) {
+    import snakebite.frontends.rules.closures: settleClosure;
     import snakebite.frontends.rules.constructors:
         checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
@@ -944,7 +947,6 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     );
 
     const truncated = elaboration.startLocals;
-    const uses = markUses(*elaboration);
     reading.firstOwn = elaboration.locals.next;
     foreach (parameter; elaboration.parametersOf(function_))
         bindParameter(*elaboration, reading.source, parameter);

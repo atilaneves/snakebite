@@ -1,17 +1,41 @@
 module snakebite.backends.bytecode.closures;
 
 
-// Changes complete code so that it uses some variables in the memory of a
-// closure and not in the frame.
+// Changes the code of a function after its last instruction, for the variables
+// that the functions in it use. Whether these variables are in the frame or in
+// a closure is known only then: a function near the end can be the first one
+// that uses a variable, or the one that runs after this one returns.
 private:
 
 
 import snakebite.backends.bytecode.emitted: EmittedCode;
 import snakebite.backends.bytecode.vm;
 import snakebite.backends.bytecode.writer:
-    ClosureVariable, indirectWindowCallHandler, windowCallHandler;
+    indirectWindowCallHandler, windowCallHandler;
 import snakebite.failure.report: internalFailure;
 import std.traits: EnumMembers;
+
+
+// A variable of a function that a function in it uses.
+package(snakebite) struct CapturedVariable {
+    import snakebite.native.value: TypeFacts;
+
+    // Where the frame has it.
+    package(snakebite) size_t place;
+    package(snakebite) TypeFacts facts;
+    // Whether the frame has its value when the function starts.
+    package(snakebite) bool isParameter;
+    // Whether nothing changes it, so that the function can use the one in its
+    // frame.
+    package(snakebite) bool isFixed;
+    // Where the closure has it, if the function has one.
+    package(snakebite) size_t closureOffset;
+
+    // Whether the byte of the frame at `offset` is one of the variable.
+    private bool has(in size_t offset) const @safe @nogc nothrow pure {
+        return offset - place < facts.size;
+    }
+}
 
 
 // Whether `instruction` writes the address of its frame for another function.
@@ -34,70 +58,129 @@ package Instruction copyOfWord(in size_t destination, in size_t source)
 }
 
 
-// Makes `code` use each of `variables` at the same distance from the address in
-// the frame slot `closureSlot` as from the start of the frame. An address of
-// the frame for another function becomes the one in that slot.
-package void throughClosure(
+// Makes `code`, that of the function which has `variables`, use each of them in
+// the closure whose address is in the frame slot `closureSlot`.
+package void useClosure(
     ref EmittedCode code,
-    in ClosureVariable[] variables,
+    in CapturedVariable[] variables,
     in size_t closureSlot,
 ) {
-    import snakebite.backends.bytecode.relocation: Place;
-
-    const instructions = code.instructions.data.dup;
-    // Where each instruction goes, and where a jump to it goes: to the code
-    // that loads the addresses for it.
-    auto places = new size_t[instructions.length];
-    auto targets = new size_t[instructions.length + 1];
-    code.instructions.truncate(0);
-    auto moved = Moved(&code, variables, closureSlot);
-    foreach (index, instruction; instructions) {
-        targets[index] = code.instructions.length;
-        moved.storeCaught(index);
-        // Not `auto`, which is `const` here: it gets other places.
-        Instruction changed = instruction;
-        moved.change(changed);
-        places[index] = code.instructions.length;
-        code.instructions ~= changed;
-    }
-    targets[$ - 1] = code.instructions.length;
-    foreach (ref instruction; code.instructions)
-        if (auto target = branchTargetField(instruction))
-            *target = targets[*target];
-    foreach (ref handler; code.exceptionHandlers.data) {
-        handler._bodyStart = targets[handler._bodyStart];
-        handler._bodyEnd = targets[handler._bodyEnd];
-        handler._handler = targets[handler._handler];
-        if (handler._cleanupEnd != size_t.max)
-            handler._cleanupEnd = targets[handler._cleanupEnd];
-    }
-    foreach (ref reloc; code.relocs)
-        if (reloc.place.section == Place.Section.instruction)
-            reloc.place.index = places[reloc.place.index];
+    // `auto`: it gets the frame slots that it loads addresses to.
+    auto owner = ClosureOwner(&code, variables, closureSlot);
+    code.rewrite((in size_t index, ref Instruction instruction) {
+        owner.storeCaught(index);
+        owner.change(instruction);
+    });
 }
 
 
-private struct Moved {
-    private EmittedCode* _code;
-    private const(ClosureVariable)[] _variables;
-    private size_t _closureSlot;
-    // The frame slot for each operand whose address is in a moved variable, or
-    // 0 for one that has none yet: that is the place of a parameter.
-    private size_t[numOperands] _slots;
+// Makes `code`, that of a function which uses `variables` of a function around
+// it, use them in the closure of that one. The frame slots `contexts` have the
+// address of the closure.
+package void useOuterClosure(
+    ref EmittedCode code,
+    in CapturedVariable[] variables,
+    in size_t[] contexts,
+) {
+    code.eachPlaceBehind(contexts, (ref size_t place) {
+        const offset = place.displacementOf;
+        foreach (ref variable; variables)
+            if (variable.has(offset)) {
+                place += variable.closureOffset - variable.place;
+                return;
+            }
+    });
+}
 
-    // An index and a callee can only be in the frame.
+
+// The function whose context `code` has in the frame slots `contexts` has no
+// variable that another one uses, so it gave its own context and not the
+// address of its frame: what was the first word of that frame is the slot.
+package void skipOuterFrame(ref EmittedCode code, in size_t[] contexts) {
+    code.eachPlaceBehind(contexts, (ref size_t place) {
+        place = place.addressSlotOf;
+    });
+}
+
+
+// Gives `change` each storage operand of `code` that is behind an address in
+// one of the frame slots `slots`.
+private void eachPlaceBehind(Change)(
+    ref EmittedCode code,
+    in size_t[] slots,
+    scope Change change,
+) {
+    import std.algorithm.searching: canFind;
+
+    void changeIfBehind(ref size_t place) {
+        if (!place.isFrameOperand && slots.canFind(place.addressSlotOf))
+            change(place);
+    }
+
+    foreach (ref instruction; code.instructions.data) {
+        instruction.eachStorage(
+            (ref size_t place, in Field field) { changeIfBehind(place); },
+        );
+        if (instruction.isCall)
+            code.callSites[instruction.source].eachArgument(&changeIfBehind);
+    }
+}
+
+
+private bool isCall(in Instruction instruction) {
+    return factsOf(instruction.handler).source == Facts.Word.callSite;
+}
+
+
+// Gives `change` each operand of `instruction` that is a place, and its field.
+private void eachStorage(Change)(
+    ref Instruction instruction,
+    scope Change change,
+) {
+    const form = handlerForms.find(instruction.handler);
+    if (form is null || form.isAmbiguous)
+        internalFailure("the VM does not know what a handler does");
+    const facts = factsOf(instruction.handler);
+    foreach (field; EnumMembers!Field) {
+        // `auto`: `change` can write to it.
+        auto operand = instruction.operandOf(field);
+        const isStorage = field == Field.destination
+            ? facts.hasStorageDestination(*operand)
+            : (form.storage & 1 << field) != 0;
+        if (isStorage)
+            change(*operand, field);
+    }
+}
+
+
+private void eachArgument(Change)(ref CallSite site, scope Change change) {
+    foreach (arguments; [site.args, site.nativeArgs, site.value.surplus])
+        foreach (ref argument; arguments)
+            change(argument.callerOffset);
+}
+
+
+// The code of a function while its variables get their places in its closure.
+private struct ClosureOwner {
+    import std.typecons: Nullable;
+
+    // What an instruction can need the address of a variable for: each of its
+    // fields, an index, which is only in the frame, and a callee, as the index.
     private enum indexOperand = EnumMembers!Field.length;
     private enum calleeOperand = indexOperand + 1;
     private enum numOperands = calleeOperand + 1;
 
+    private EmittedCode* _code;
+    private const(CapturedVariable)[] _variables;
+    private size_t _closureSlot;
+    // The frame slots that have a word of the closure for an operand.
+    private Nullable!size_t[numOperands] _loaded;
+
     // Writes the exception that a handler at `index` has in the frame to its
-    // variable, when that is a moved one: the VM knows no other place for it.
+    // variable, when the closure has that: the VM knows no other place for it.
     private void storeCaught(in size_t index) {
-        foreach (ref handler; _code.exceptionHandlers.data) {
-            const offset = handler._catchOffset;
-            if (handler._handler != index || offset == size_t.max)
-                continue;
-            const place = storage(offset);
+        foreach (offset; _code.caughtAt(index)) {
+            const place = placeOfFrame(offset);
             if (place != offset)
                 _code.instructions ~= copyOfWord(place, offset);
         }
@@ -110,24 +193,13 @@ private struct Moved {
                 placeOf(instruction.destination, Field.destination);
             return;
         }
-        const form = handlerForms.find(instruction.handler);
-        if (form is null || form.isAmbiguous)
-            internalFailure("the VM does not know what a handler does");
-        const facts = factsOf(instruction.handler);
-        foreach (field; EnumMembers!Field) {
-            // `auto`: it gets the other place.
-            auto operand = instruction.operandOf(field);
-            const isStorage = field == Field.destination
-                ? facts.hasStorageDestination(*operand)
-                : (form.storage & 1 << field) != 0;
-            if (isStorage)
-                *operand = placeOf(*operand, field);
-        }
+        instruction.eachStorage((ref size_t place, in Field field) {
+            place = placeOf(place, field);
+        });
         const indexSlot = instruction.checkedIndexSlot;
         if (indexSlot != size_t.max)
-            instruction.width = (instruction.width & ~size_t(uint.max))
-                | inFrame(indexSlot, indexOperand);
-        if (facts.source == Facts.Word.callSite)
+            instruction.setCheckedIndexSlot(wordOf(indexSlot, indexOperand));
+        if (instruction.isCall)
             changeCall(instruction);
     }
 
@@ -139,59 +211,58 @@ private struct Moved {
             instruction.handler = indirectWindowCallHandler(destination);
         // `auto`: its arguments get other places.
         auto site = &_code.callSites[instruction.source];
-        foreach (arguments; [site.args, site.nativeArgs, site.value.surplus])
-            foreach (ref argument; arguments)
-                argument.callerOffset = ofArgument(argument.callerOffset);
+        (*site).eachArgument((ref size_t place) {
+            place = placeOfArgument(place);
+        });
         const isThroughValue = site.kind == CallSite.Kind.value
             || site.kind == CallSite.Kind.indirect;
         if (isThroughValue)
             site.calleeSlotOffset =
-                inFrame(site.calleeSlotOffset, calleeOperand);
+                wordOf(site.calleeSlotOffset, calleeOperand);
     }
 
-    // The place of an argument at `place`. The other arguments can need a load
-    // too.
-    private size_t ofArgument(in size_t place) {
+    // The other place of `place`, for the operand `operand`.
+    private size_t placeOf(in size_t place, in size_t operand) {
+        return place.isFrameOperand
+            ? placeOfFrame(place)
+            : place.withAddressSlot(wordOf(place.addressSlotOf, operand));
+    }
+
+    // As above, for an argument. The other ones can need an address too, so
+    // each gets a slot of its own.
+    private size_t placeOfArgument(in size_t place) {
         import snakebite.native.value: TypeFacts;
 
         if (place.isFrameOperand)
-            return storage(place);
-        const pointer = storage(place.addressSlotOf);
-        if (pointer == place.addressSlotOf)
+            return placeOfFrame(place);
+        const word = placeOfFrame(place.addressSlotOf);
+        if (word == place.addressSlotOf)
             return place;
         const slot = _code.growFrame(TypeFacts.pointer);
-        _code.instructions ~= copyOfWord(slot, pointer);
+        _code.instructions ~= copyOfWord(slot, word);
         return place.withAddressSlot(slot);
     }
 
-    // The place of the storage operand `place`, which is the one of the kind
-    // `operand` of its instruction.
-    private size_t placeOf(in size_t place, in size_t operand) {
-        return place.isFrameOperand
-            ? storage(place)
-            : place.withAddressSlot(inFrame(place.addressSlotOf, operand));
-    }
-
     // The place of the byte that the frame had at `offset`.
-    private size_t storage(in size_t offset) const {
-        if (!offset.isFrameOperand)
-            return offset;
+    private size_t placeOfFrame(in size_t offset) const {
         foreach (ref variable; _variables)
-            if (!variable.isFixed && offset - variable.place < variable.size)
-                return indirectStorage(_closureSlot) + offset;
+            if (!variable.isFixed && variable.has(offset))
+                return indirectStorage(_closureSlot)
+                    + variable.closureOffset + (offset - variable.place);
         return offset;
     }
 
-    // A frame slot with the word at `offset`, for `operand`.
-    private size_t inFrame(in size_t offset, in size_t operand) {
+    // A frame slot with the word that the frame had at `offset`, for the
+    // operand `operand`.
+    private size_t wordOf(in size_t offset, in size_t operand) {
         import snakebite.native.value: TypeFacts;
 
-        const place = storage(offset);
+        const place = placeOfFrame(offset);
         if (place == offset)
             return offset;
-        if (_slots[operand] == 0)
-            _slots[operand] = _code.growFrame(TypeFacts.pointer);
-        _code.instructions ~= copyOfWord(_slots[operand], place);
-        return _slots[operand];
+        if (_loaded[operand].isNull)
+            _loaded[operand] = _code.growFrame(TypeFacts.pointer);
+        _code.instructions ~= copyOfWord(_loaded[operand].get, place);
+        return _loaded[operand].get;
     }
 }

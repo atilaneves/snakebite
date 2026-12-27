@@ -495,7 +495,6 @@ private Value localValue(Reading)(
 
 // The value of `meaning`, a variable or a parameter of a function around the
 // one of `reading`.
-pragma(inline, false)
 private Value outerValue(Reading)(
     ref Reading reading,
     in Meaning meaning,

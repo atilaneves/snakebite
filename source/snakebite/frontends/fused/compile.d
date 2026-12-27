@@ -278,6 +278,21 @@ private struct Compilation {
         ref DeclaredFunction function_,
         ref CodeWriter writer,
     ) {
+        const guards =
+            completeInto(elaboration, function_, writer, function_.code);
+        if (guards.length != 0)
+            _guards[function_.code] = guards;
+        putBack(writer);
+    }
+
+    // Gives `code` the code of `writer`, which is that of `function_`. Returns
+    // its guards.
+    private const(Guard)[] completeInto(
+        ref Elaboration!Compilation elaboration,
+        in DeclaredFunction function_,
+        ref CodeWriter writer,
+        Function* code,
+    ) {
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.types: factsOfBasic = factsOf;
         import snakebite.frontends.syntax.representation: BasicType;
@@ -297,17 +312,14 @@ private struct Compilation {
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
                 : factsOf(elaboration, scope_, type));
-        const guards = writer.completeInto(
-            function_.code,
+        return writer.completeInto(
+            code,
             returnFacts,
             signatureOf(elaboration, scope_, function_),
             layout,
             *_runner,
             _functionArrays,
         );
-        if (guards.length != 0)
-            _guards[function_.code] = guards;
-        putBack(writer);
     }
 
     package(snakebite.frontends) void putBack(ref CodeWriter writer) {
@@ -321,6 +333,8 @@ private struct Compilation {
         ref Elaboration!Compilation elaboration,
         in FunctionIndex index,
     ) {
+        import snakebite.frontends.rules.closures: openCodeOf;
+
         while (_guardedFunctions.length <= index.value)
             _guardedFunctions.put(null);
         // `auto`: the run changes it.
@@ -328,14 +342,25 @@ private struct Compilation {
         if (known !is null)
             return known;
         const function_ = elaboration.functionAt(index);
+        // Not `auto`: another function can have the code.
+        const(Function)* code = function_.code;
+        // Not `const`: as above.
+        const(Guard)[] guards = _guards.get(function_.code, null);
+        if (auto open = openCodeOf(elaboration, index)) {
+            // `auto`: it gets the code.
+            auto early = new Function;
+            auto writer = open.copy;
+            guards = completeInto(elaboration, function_, writer, early);
+            code = early;
+        }
         const facts = factsForRun(
             elaboration,
             index,
-            _guards.get(function_.code, null),
+            guards,
             function_.returnsPlace ? Type.init : function_.returnType,
         );
         // `auto`: as above.
-        auto made = GuardedFunction.copyOf(function_.code, facts, &_host);
+        auto made = GuardedFunction.copyOf(code, facts, &_host);
         _guardedFunctions[index] = made;
         return made;
     }

@@ -643,6 +643,11 @@ package size_t addressSlotOf(in size_t operand) @safe pure nothrow @nogc {
     return (operand >> 32) & addressSlotMask;
 }
 
+// How many bytes after its address the storage of an indirect operand is.
+package size_t displacementOf(in size_t operand) @safe pure nothrow @nogc {
+    return cast(uint) operand;
+}
+
 // The indirect operand `operand` with its address held in `addressSlot`.
 package size_t withAddressSlot(in size_t operand, in size_t addressSlot)
         @safe pure nothrow @nogc {
@@ -4843,6 +4848,15 @@ package size_t checkedIndexSlot(in Instruction instruction) @nogc nothrow {
     return checkedTable.find(instruction.handler) !is null
         ? cast(uint) instruction.width
         : size_t.max;
+}
+
+// Gives `instruction`, an access to an element with a check of its index, the
+// index in the frame slot `slot`.
+package void setCheckedIndexSlot(ref Instruction instruction, in size_t slot)
+    @safe @nogc nothrow pure
+{
+    enum size_t slotBits = uint.max;
+    instruction.width = (instruction.width & ~slotBits) | slot;
 }
 
 package AddressOf addressKindOf(in Instruction instruction)

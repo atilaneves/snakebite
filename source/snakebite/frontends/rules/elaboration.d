@@ -14,7 +14,8 @@ import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 import snakebite.frontends.rules.arrayliterals: HeldNumber;
-import snakebite.frontends.rules.closures: OuterUse, SiblingCall;
+import snakebite.frontends.rules.closures:
+    OpenFunction, OuterContext, OuterUse, SiblingCall;
 import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
@@ -313,6 +314,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // How the functions that the rules are reading use the ones around them.
     package Column!OuterUse outerUses;
     package Column!SiblingCall siblingCalls;
+    package Column!OuterContext outerContexts;
+    // Those whose code is not final: see `OpenFunction`.
+    package Column!OpenFunction openFunctions;
     // Those that no function uses now.
     private Column!(Unwinding*) _unwindings;
     // The calls of functions that were not read at the call: see `OpenCall`.

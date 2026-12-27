@@ -473,7 +473,7 @@ private struct Mangler(Lookup) {
         const template_ = &_elaboration.templateOf(function_.instance);
         const scope_ = _elaboration.scopeOf(function_.instance);
         const attributes = template_.attributes;
-        if (function_.hasThis || function_.hasContext)
+        if (function_.hasFirstWord)
             output.put('M');
         qualifiers(attributes.qualifiers);
         output.put(letterOf(attributes.linkage));
