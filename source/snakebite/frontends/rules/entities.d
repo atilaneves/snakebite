@@ -1004,6 +1004,9 @@ package PointedFunction pointedFunction(Reading)(
     const index = function_.function_;
     if (!elaboration.functionAt(index).notRunnable.isNone)
         reading.notImplemented(node, "the address of this function");
+    // A delegate has the context too.
+    if (elaboration.functionAt(index).hasContext)
+        reading.notImplemented(node, "the address of a function in a function");
     if (!isKnown(reading, node, index, /*needsAttributes*/ true)) {
         reading.invalid;
         return PointedFunction.init;

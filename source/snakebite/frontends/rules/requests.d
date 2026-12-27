@@ -514,6 +514,7 @@ package Meaning holdArguments(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
+    import snakebite.frontends.rules.closures: isNestedFunction;
     import std.algorithm.searching: any;
 
     const templateNode = scope_.firstChild(node);
@@ -527,7 +528,8 @@ package Meaning holdArguments(Lookup)(
         const meaning = argumentMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
-        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
+                || isNestedFunction(elaboration, meaning))
             scope_.notImplemented(
                 argument,
                 "an argument of a template that is a part of a function",

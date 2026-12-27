@@ -395,8 +395,8 @@ private bool isAggregate(Lookup)(
 
 
 // Whether the function or the aggregate `meaning` uses, or can use, the
-// variables of a function around it. Only a literal can be in a function, but
-// an argument of an instance around another one can be from one.
+// variables of a function around it. An argument of an instance around another
+// one can be from a function too.
 private bool isNested(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,

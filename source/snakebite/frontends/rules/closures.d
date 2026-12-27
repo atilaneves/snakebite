@@ -22,8 +22,10 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Local;
 import snakebite.frontends.rules.evaluation: StoppedOperation;
 import snakebite.frontends.rules.functions: DeclaredFunction;
-import snakebite.frontends.rules.meanings: FunctionIndex, InstanceIndex;
+import snakebite.frontends.rules.meanings:
+    FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.representation: FunctionAttributes;
 import snakebite.native.value: TypeFacts;
 
 
@@ -79,8 +81,18 @@ package InstanceIndex scopeAround(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
+    return declaringScope(elaboration, elaboration.instance(instance).outer);
+}
+
+
+// The function or the members of the struct whose declarations are in
+// `instance`, or none.
+private InstanceIndex declaringScope(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
     // Not `auto`, which is `const` here: it goes out.
-    InstanceIndex around = elaboration.instance(instance).outer;
+    InstanceIndex around = instance;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
         const template_ = &elaboration.templateOf(around);
         const isMixin = template_.isMixedText
@@ -98,18 +110,52 @@ package bool isNested(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
+    return isNestedIn(
+        elaboration,
+        elaboration.instance(instance).outer,
+        elaboration.templateOf(instance).attributes,
+    );
+}
+
+
+// As above, for a function that `outer` declares with these `attributes`.
+private bool isNestedIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex outer,
+    in FunctionAttributes attributes,
+) {
     import snakebite.ffi.argumentplan: Linkage;
 
     // Most functions are directly in a module.
-    if (elaboration.instance(instance).outer.isNone)
+    if (outer.isNone)
         return false;
-    const attributes = &elaboration.templateOf(instance).attributes;
     const isOfD = attributes.linkage == Linkage.default_
         || attributes.linkage == Linkage.d;
     if (attributes.isStatic || !isOfD)
         return false;
-    const around = scopeAround(elaboration, instance);
+    const around = declaringScope(elaboration, outer);
     return !around.isNone && elaboration.templateOf(around).isFunction;
+}
+
+
+// Whether `meaning` is a function that `isNested`. An instance with it as an
+// argument is in the function around it too (`hasNestedArgs` of
+// `templatesem.d`).
+package bool isNestedFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    if (!meaning.isSymbol)
+        return false;
+    const symbol = elaboration.symbolOf(meaning);
+    if (symbol.instance.isNone)
+        return false;
+    const scope_ = elaboration.scopeOf(symbol.module_);
+    const template_ = &scope_.template_(symbol.template_);
+    return template_.form == Template.Form.function_
+        && isNestedIn(elaboration, symbol.instance, template_.attributes);
 }
 
 
