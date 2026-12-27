@@ -397,8 +397,7 @@ package(snakebite.frontends) struct Modules {
         in ModuleIndex module_,
         in ImportIndex import_,
     ) {
-        const path = pathOf(module_, import_);
-        return !loadedModule(path).isNone || fileNameOf(path) !is null;
+        return canHaveModule(pathOf(module_, import_));
     }
 
     // The module with the name `path`, or none when nothing read it yet.
@@ -444,6 +443,11 @@ package(snakebite.frontends) struct Modules {
         placeOf(path)._module = index;
         _modules[index]._parser.isImported = true;
         return index;
+    }
+
+    // Whether the compile read the module with the name `path`, or a file has it.
+    package(snakebite.frontends) bool canHaveModule(in ModulePath path) {
+        return !loadedModule(path).isNone || fileNameOf(path) !is null;
     }
 
     // Whether there can be a module with the name `path`, or one in the package

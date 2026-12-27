@@ -28,6 +28,7 @@ import snakebite.frontends.rules.nesting: Nesting, Origin;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
+import snakebite.frontends.rules.symbols: OutsideSymbol;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.rules.variables: DeclaredVariable;
@@ -184,6 +185,8 @@ package(snakebite.frontends) struct Scope {
 //     read, or none;
 //   `moduleAt(path)`: as `loadedModule`, but reads the module; none when no
 //     file has it;
+//   `canHaveModule(path)`: whether the compile read the module with the name
+//     `path`, or a file has it;
 //   `addStart(module_, role, function_, position, isInStruct)`: adds a function
 //     that the start of the program calls, which is at a byte of the source
 //     file;
@@ -252,6 +255,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // See `DeclaredFunction.firstParameter`.
     private Column!(DeclaredFunction.Parameter) _parameters;
     private Column!(DeclaredVariable, VariableIndex) _variables;
+    // See `checkSymbols`.
+    private Column!OutsideSymbol _outsideSymbols;
     // The values of the default arguments of those parameters.
     private Column!(Value, DefaultIndex) _defaults;
     // The functions whose body D checks after what asked for them.
@@ -592,6 +597,22 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _variables[index];
     }
 
+    // Notes that the code takes `symbol`, the linker symbol of the declaration
+    // at `node`, from another object.
+    package void noteOutside(
+        in char[] symbol,
+        in ModuleIndex module_,
+        in NodeIndex node,
+    ) {
+        _outsideSymbols.put(OutsideSymbol(numberOf(symbol), module_, node));
+    }
+
+    package const(OutsideSymbol)[] outsideSymbols() const
+        @safe @nogc nothrow pure
+    {
+        return _outsideSymbols.items;
+    }
+
     package auto variableIndices() const @safe @nogc nothrow pure {
         return _variables.indices;
     }
@@ -637,6 +658,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in FunctionIndex index,
     ) return @safe @nogc nothrow pure {
         return _functions[index];
+    }
+
+    package auto functionIndices() const @safe @nogc nothrow pure {
+        return _functions.indices;
     }
 
     // Makes room for the parameters of a function: the rules can make other
@@ -1510,6 +1535,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package ModuleIndex loadedModule(in ModulePath path) const {
         return _lookup.loadedModule(path);
+    }
+
+    package bool canHaveModule(in ModulePath path) {
+        return _lookup.canHaveModule(path);
     }
 
     package ModuleIndex moduleAt(in ModulePath path) {

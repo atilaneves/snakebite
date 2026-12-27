@@ -30,6 +30,7 @@ package(snakebite.frontends) Validity checkModules(Lookup, Roots)(
     Roots roots,
 ) {
     import snakebite.frontends.rules.analysisorder: AnalysisPlace;
+    import snakebite.frontends.rules.symbols: checkSymbols;
 
     // This comes first for all modules, because the check of one can go through
     // the imports of another one.
@@ -61,6 +62,7 @@ package(snakebite.frontends) Validity checkModules(Lookup, Roots)(
     foreach (root; roots)
         if (!checkFunctions(elaboration, elaboration.scopeOf(root)))
             return Validity.invalid;
+    checkSymbols(elaboration);
     return Validity.valid;
 }
 
@@ -720,7 +722,7 @@ private bool isValid(Lookup)(
     in Scope scope_,
     in Declaration declaration,
 ) {
-    import snakebite.frontends.rules.declarations: errorBefore, hasTest;
+    import snakebite.frontends.rules.declarations: canHaveTest, errorBefore;
     import snakebite.frontends.rules.meanings: Meaning;
     import std.algorithm.searching: any;
 
@@ -734,7 +736,8 @@ private bool isValid(Lookup)(
             .meaningOfName(scope_.module_, name) == Meaning.invalid;
     }
     const isHidden = before != Meaning.unset
-        || (scope_.hasTest && scope_.declarationIndices.any!isOtherWrong);
+        || (canHaveTest(elaboration, scope_)
+            && scope_.declarationIndices.any!isOtherWrong);
     if (isHidden)
         scope_.notImplementedAt(declaration.start, errorBefore);
     return false;
