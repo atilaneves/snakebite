@@ -1068,6 +1068,13 @@ private void enumType(ref Parser parser) @safe {
 private void enumWithNoName(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
+    const around = parser.outerAttributes;
+    // dmd gives the other attributes to what comes after the enum in a group
+    // of a user attribute too: `@a: @safe enum { b } void f() {}`.
+    const isLeaving = !around.lastUserAttribute.isNone
+        && around.withoutUserAttributes != FunctionAttributes.init;
+    if (isLeaving)
+        parser.missing("an enum with no name and with these attributes");
     const numPassed = parser.numPassedAttributes;
     const first = parser.open(Node.ofMemberOfEnum);
     parser.advance;
