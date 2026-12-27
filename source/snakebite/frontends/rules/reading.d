@@ -36,6 +36,17 @@ package struct FixedSlice {
     package uint numElements;
     // Whether a cast gives its elements another type.
     package bool isCast;
+    // Whether it is a `~` of strings that cannot change.
+    package bool isJoined;
+
+    package static FixedSlice ofJoined(in NodeIndex node)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it gets what it is.
+        auto result = FixedSlice(node);
+        result.isJoined = true;
+        return result;
+    }
 }
 
 

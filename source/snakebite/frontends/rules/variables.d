@@ -456,6 +456,8 @@ package Nullable!size_t numElementsOf(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    if (slice.isJoined)
+        reading.notImplemented(node, "the length of a `~` of such strings");
     if (slice.variable.isNull)
         return Nullable!size_t(slice.numElements);
     const index = slice.variable.get;

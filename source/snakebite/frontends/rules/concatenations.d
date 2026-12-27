@@ -8,12 +8,13 @@ private:
 
 import snakebite.frontends.rules.expressions: implicitlyConverted, valueOperand;
 import snakebite.frontends.rules.mixins: unmixed;
+import snakebite.frontends.rules.reading: FixedSlice;
 import snakebite.frontends.rules.typetable:
     isAggregate, isArray, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, LeftChain, Node, OperandParts, Operator, Qualifiers;
+    BasicType, LeftChain, Node, OperandParts, Operator, Qualifiers, SliceParts;
 import std.typecons: nullable, Nullable;
 
 
@@ -23,6 +24,8 @@ private struct Left {
     // of the innermost call are then its operands.
     private Nullable!Value _value;
     private Type _type;
+    // Whether D knows the elements of each operand: see `isFixed`.
+    private bool _isFixed;
 }
 
 
@@ -70,9 +73,13 @@ package Value concatenated(Reading)(
         && reading.node(chain.front).operator == Operator.concatenate);
     if (reading.isInvalid)
         return Value.init;
-    return left.get._value.isNull
-        ? druntimeCall(reading, node, left.get._type, firstCalled)
-        : left.get._value.get;
+    if (!left.get._value.isNull)
+        return left.get._value.get;
+    const type = left.get._type;
+    const value = druntimeCall(reading, node, type, firstCalled);
+    if (left.get._isFixed && isCharacter(elaboration.nextOf(type)))
+        reading.fixedSlice = FixedSlice.ofJoined(node);
+    return value;
 }
 
 
@@ -151,7 +158,8 @@ private Left afterOperator(Reading)(
     Left left = before.get(Left.init);
     if (before.isNull && !isLeftLiteral) {
         const value = operandAt(reading, leftNode);
-        left = Left(Nullable!Value(value), value.type);
+        const isKnown = isFixed(reading, value, leftNode);
+        left = Left(Nullable!Value(value), value.type, isKnown);
     }
     if (reading.isInvalid)
         return Left.init;
@@ -169,6 +177,8 @@ private Left afterOperator(Reading)(
         checkOperand(reading, right.type, rightNode);
     if (reading.isInvalid)
         return Left.init;
+    const areFixed = left._isFixed && !isRightLiteral
+        && isFixed(reading, right, rightNode);
     // `auto`: a literal on the right adds to it.
     auto rightCode = reading.codeSince(beforeRight);
     // `auto`: a literal gives it.
@@ -200,7 +210,7 @@ private Left afterOperator(Reading)(
 
     const text = constantOf(reading, node, left, right, joining);
     if (!text.isNull)
-        return Left(text, text.get.type);
+        return Left(text, text.get.type, /*_isFixed*/ true);
     addLeft(reading, node, left, joining, firstCalled);
     // The left operand runs first, but some of its code comes after the code of
     // the right one: the type of that one decides what it is.
@@ -214,7 +224,24 @@ private Left afterOperator(Reading)(
     if (reading.isInvalid)
         return Left.init;
     addOperand(reading, asOperand(right, converted), rightNode);
-    return Left(Nullable!Value.init, joining._type);
+    return Left(Nullable!Value.init, joining._type, areFixed);
+}
+
+
+// Whether D knows the elements of `value`, the operand at `node`: it is a
+// constant, or a slice that cannot change.
+private bool isFixed(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    if (value.isConstant || value.isText)
+        return true;
+    // Not `auto`, which is `const` here: it goes to what the slices are of.
+    NodeIndex base = node;
+    while (reading.node(base).kind == Node.Kind.slice)
+        base = reading.parts!SliceParts(base).base;
+    return !reading.fixedSlice.node.isNone && reading.fixedSlice.node == base;
 }
 
 
