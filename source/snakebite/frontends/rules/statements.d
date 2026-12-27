@@ -1356,10 +1356,8 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             declared.instance = reading.source.instance;
         }
     }
-    if (value.isConstant && !value.isNumber && !isInitial
-            && (type.qualifiers & fixed))
-        declared.numElements =
-            numElementsOfLocal(reading, value, parts.initializer);
+    if (value.isText && !isInitial && (type.qualifiers & fixed))
+        declared.numElements = numElementsOfLocal(reading, value);
     reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const hasValue = item.kind != Node.Kind.uninitialized;
     reading.addVariable(/*canCaseSkip*/ !hasValue);

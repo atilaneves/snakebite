@@ -1797,7 +1797,7 @@ package struct Local {
     // The code that gives a variable its first value, or null for a parameter.
     package Nullable!(CodeWriter.Part) declaration;
     // The number of elements of a slice that cannot change and that gets a
-    // string or `null`. D takes its length for a constant.
+    // string. D takes its length for a constant.
     package Nullable!uint numElements;
     // What D knows of the value of a variable that cannot change, for an
     // integer.

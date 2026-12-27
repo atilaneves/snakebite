@@ -443,8 +443,8 @@ package Value storedVariable(Reading)(
 
 
 // The number of elements of `slice`, which the expression at `node` is, or null
-// when D does not take it for a constant. D does so for a string and for `null`,
-// and for an array literal that a `static immutable` variable has
+// when D does not take it for a constant. D does so for a string, and for the
+// array literal or the `null` of a `static immutable` variable
 // (`visitArrayLength` in `optimize.d` of dmd).
 package Nullable!size_t numElementsOf(Reading)(
     ref Reading reading,
@@ -482,7 +482,7 @@ package Nullable!size_t numElementsOf(Reading)(
             ? Nullable!size_t(scope_.children(initializer).walkLength)
             : Nullable!size_t.init;
     const value = valueOfTyped(elaboration.valueOf(initial));
-    if (value.isText && !takesLiteral && !isString(*elaboration, value))
+    if (!takesLiteral && !isString(*elaboration, value))
         return Nullable!size_t.init;
     if (value.isText)
         return Nullable!size_t(reading.lengthOfText(value));
@@ -493,33 +493,26 @@ package Nullable!size_t numElementsOf(Reading)(
 }
 
 
-// Whether `value`, a constant with elements, is one of characters.
+// Whether `value` is a constant string.
 private bool isString(Lookup)(ref Elaboration!Lookup elaboration, in Value value)
 {
-    import snakebite.frontends.rules.types: isCharacter;
+    import snakebite.frontends.rules.strings: isCharacter;
 
-    const element = elaboration.nextOf(value.type);
-    return element.isBasic && element.basic.isCharacter;
+    return value.isText && elaboration.nextOf(value.type).isCharacter;
 }
 
 
 // As `numElementsOf`, for a variable of a function that is not `static`, that
-// cannot change, and that gets `value` from the expression at `node`.
+// cannot change, and that gets `value`.
 package Nullable!uint numElementsOfLocal(Reading)(
     ref Reading reading,
     in Value value,
-    in NodeIndex node,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const isSlice =
         elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
-    const isLiteral = reading.node(node).kind == Node.Kind.arrayLiteral;
-    if (!value.isConstant || !isSlice || isLiteral)
-        return Nullable!uint.init;
-    if (!value.isText)
-        return Nullable!uint(0);
-    return isString(*elaboration, value)
+    return isSlice && isString(*elaboration, value)
         ? Nullable!uint(cast(uint) reading.lengthOfText(value))
         : Nullable!uint.init;
 }
