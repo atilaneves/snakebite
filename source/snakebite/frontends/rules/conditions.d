@@ -17,7 +17,8 @@ import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
 import snakebite.frontends.rules.equality: comparisonOfOthers;
 import snakebite.frontends.rules.floating:
-    areFloating, floatingComparison, hasExcessAs, roundedArms, unifiedNumbers;
+    areFloating, checkZeroComparison, computedIn, floatingComparison,
+    hasExcessAs, roundedArms, unifiedNumbers;
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
     Operands, operandsOf, unified, wordsOf;
@@ -418,9 +419,11 @@ private Condition branchOnComparison(Reading)(
     const areFloating = operands.areFloating;
     if (!words.isNull)
         operands = words.get;
-    else if (areFloating)
+    else if (areFloating) {
         operands = unifiedNumbers(reading, operands);
-    else if (!operands.areIntegers)
+        reading.unrounded = node;
+        checkZeroComparison(reading, operator, operands);
+    } else if (!operands.areIntegers)
         return branchOnOthers(
             reading,
             comparisonOfOthers(reading, node, operands),
@@ -655,6 +658,7 @@ package Value conditionalValue(Reading)(
         value.rounded = roundedArms(reading, first, second, common, node);
         value.hasExcess = hasExcessAs(first, common)
             || hasExcessAs(second, common);
+        value.computed = computedIn(common);
         return value;
     }
     if (!first.isInteger || !second.isInteger) {
@@ -676,6 +680,9 @@ package Value conditionalValue(Reading)(
         value.rounded =
             roundedArms(reading, first, second, first.basic, node);
         value.hasExcess = first.hasExcess || second.hasExcess;
+        value.computed = first.computed > second.computed
+            ? first.computed
+            : second.computed;
         if (isInPlace)
             storeBuilt(reading, second, place);
         else if (isInMemory)

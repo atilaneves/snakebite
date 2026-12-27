@@ -467,9 +467,26 @@ package(snakebite.frontends) struct Value {
         }
     }
     package Rounded rounded;
-    // Whether native code can have more bits of this `float` or `double` than
-    // the type: see `snakebite.language.operators.floating.keepsExcess`.
-    package bool hasExcess;
+    // Whether an instruction of native code makes this `float` or `double`. When
+    // dmd tests such a value for zero, a NaN can be zero, and it can leave out
+    // the cast that made the value. A variable and the result of a call or of an
+    // assignment have no such fault.
+    package enum Computed : ubyte {
+        no,
+        // It is a cast to a type with more bits, which is wrong only where the
+        // value itself is the condition.
+        widened,
+        yes,
+    }
+    // In one byte: see `maxSize`.
+    mixin(bitfields!(
+        // Whether native code can have more bits of this `float` or `double`
+        // than the type: see
+        // `snakebite.language.operators.floating.keepsExcess`.
+        bool, "hasExcess", 1,
+        Computed, "computed", 2,
+        uint, "", 5,
+    ));
     package Path path;
     // The values that an integer can have, or the lengths that a slice can
     // have. For the address of a constant text, the length of that text.

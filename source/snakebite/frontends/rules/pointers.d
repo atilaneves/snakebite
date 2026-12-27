@@ -274,6 +274,7 @@ private Value otherAsCondition(Reading)(
         // number after it is rounded.
         if (value.isConstant && isZeroInType(*reading.elaboration, value))
             reading.notImplemented(node, "a condition that rounds to zero");
+        reading.unrounded = node;
         // `auto`: it gets what D knows of the expression.
         auto truth = castTo(reading, value, BasicType.bool_);
         truth.assignment = value.assignment;

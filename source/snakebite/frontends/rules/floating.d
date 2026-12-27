@@ -99,6 +99,7 @@ package Value floatingCast(Reading)(
     if (type == BasicType.bool_) {
         if (value.isConstant)
             return Value.ofConstant(value.truth == Truth.alwaysTrue, type);
+        checkZeroTest(reading, value, Value.Computed.widened);
         const truth = reading.owned(value);
         reading.reduceFloatingToBool(truth.place, value.basic.factsOf.size);
         return Value.ofPlace(truth.place, type);
@@ -129,8 +130,41 @@ package Value floatingCast(Reading)(
     if (type.isFloating) {
         result.conversions = conversionsOfOperand(value);
         result.hasExcess = hasExcessAs(value, type);
+        result.computed = computedAs(value, type);
     }
     return result;
+}
+
+
+// Stops when dmd tests `value` for zero in its own manner: see
+// `Value.Computed`. `least` is the smallest one that has the fault here.
+private void checkZeroTest(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Value.Computed least,
+) {
+    if (value.computed >= least)
+        reading.notImplemented(
+            reading.unrounded,
+            "a test for zero of a computed `float` or `double`",
+        );
+}
+
+
+// How native code has `value`, a number, after a conversion to the floating
+// point type `type`.
+package Value.Computed computedAs(in Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.comparison: max;
+
+    with (Value.Computed) {
+        if (value.isConstant || !value.isFloating || type == BasicType.real_)
+            return no;
+        if (value.basic == type)
+            return value.computed;
+        return isNarrower(type, value.basic) ? yes : max(value.computed, widened);
+    }
 }
 
 
@@ -376,7 +410,10 @@ package Value floatingArithmetic(Reading)(
         const left = reading.owned(operands.left).place;
         const right = reading.placeOf(operands.right);
         reading.floatingRemainder(left, right, type.factsOf.size);
-        return Value.ofPlace(left, type);
+        // `auto`: the rules say how native code has it.
+        auto remainder = Value.ofPlace(left, type);
+        remainder.computed = computedIn(type);
+        return remainder;
     }
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = floatingHandler(arithmeticOf(operator));
@@ -386,7 +423,15 @@ package Value floatingArithmetic(Reading)(
         ? reading.lastResult(Type(type))
         : Value.ofPlace(wanted.get, type);
     result.hasExcess = type != BasicType.real_;
+    result.computed = computedIn(type);
     return result;
+}
+
+
+// How native code has the result of an operation on the floating point type
+// `type`.
+package Value.Computed computedIn(in BasicType type) @safe @nogc nothrow pure {
+    return type == BasicType.real_ ? Value.Computed.no : Value.Computed.yes;
 }
 
 
@@ -454,10 +499,30 @@ package Value floatingComparison(Reading)(
         );
     if (operator.isIdentity)
         return identity(reading, operator, operands);
+    checkZeroComparison(reading, operator, operands);
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = floatingComparisonHandler(comparisonOf(operator));
     writeCombination(reading, handler, operands, unplaced);
     return reading.lastResult(Type(BasicType.bool_));
+}
+
+
+// Stops when `operator` compares one of `operands`, two values of one floating
+// point type, with zero and dmd does that in its own manner.
+package void checkZeroComparison(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.operators: isIdentity, isOrder;
+    import snakebite.frontends.rules.value: Truth;
+
+    if (operator.isOrder || operator.isIdentity)
+        return;
+    if (operands.right.truth == Truth.alwaysFalse)
+        checkZeroTest(reading, operands.left, Value.Computed.yes);
+    if (operands.left.truth == Truth.alwaysFalse)
+        checkZeroTest(reading, operands.right, Value.Computed.yes);
 }
 
 
@@ -528,6 +593,7 @@ package Value floatingUnary(Reading)(
     // `auto`: it keeps the bits of the operand.
     auto result = Value.ofPlace(place, operand.type);
     result.hasExcess = operand.hasExcess;
+    result.computed = computedIn(operand.basic);
     return result;
 }
 

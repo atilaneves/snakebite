@@ -493,7 +493,7 @@ package Nullable!Operands wordsOf(Reading)(
 
 
 // Whether `operator` is `<`, `<=`, `>` or `>=`.
-private bool isOrder(in Operator operator) @safe @nogc nothrow pure {
+package bool isOrder(in Operator operator) @safe @nogc nothrow pure {
     return operator.isComparison && !operator.isIdentity
         && operator != Operator.equal && operator != Operator.notEqual;
 }

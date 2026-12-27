@@ -721,7 +721,7 @@ package Value step(Reading)(
     in Kept kept,
 ) {
     import snakebite.frontends.rules.floating:
-        floatingAssignment, floatingConstant;
+        computedIn, floatingAssignment, floatingConstant;
 
     const start = reading.mark;
     const operand = reading.firstChild(node);
@@ -754,7 +754,13 @@ package Value step(Reading)(
             /*isStored*/ false,
         );
         reading.addAssignment;
-        return result;
+        if (kept != Kept.oldValue)
+            return result;
+        // Not `auto`, which is `const` here: the rules say how native code has
+        // it.
+        Value old = result;
+        old.computed = computedIn(target.basic);
+        return old;
     }
     const one = Value.ofConstant(/*constant*/ 1, target.basic);
     writeArithmetic(
