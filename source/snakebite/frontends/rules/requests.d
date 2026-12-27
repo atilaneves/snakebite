@@ -875,17 +875,15 @@ private bool hasArgumentsOf(Lookup)(
     const scope_ = elaboration.scopeOf(instance);
     foreach (slot; 0 .. elaboration.templateOf(instance).numParameters) {
         const meaning = elaboration.meaningIn(scope_, MemberSlot(slot));
-        const isSequence = meaning.isSequence;
-        const numItems =
-            isSequence ? elaboration.itemsOf(meaning).length : 1;
-        if (rest.length < numItems)
-            return false;
-        const areEqual = isSequence
-            ? elaboration.itemsOf(meaning) == rest[0 .. numItems]
-            : rest[0] == meaning;
+        const areEqual = elaboration.allExpanded(meaning, (in Meaning item) {
+            pragma(inline, true);
+            if (rest.length == 0 || rest[0] != item)
+                return false;
+            rest = rest[1 .. $];
+            return true;
+        });
         if (!areEqual)
             return false;
-        rest = rest[numItems .. $];
     }
     return rest.length == 0;
 }

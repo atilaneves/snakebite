@@ -647,22 +647,33 @@ package Value castTo(Reading)(
     auto ref in Value value,
     in BasicType type,
 ) {
-    return !value.isUsable || value.isOf(type)
-        ? value
-        : castToOther(reading, value, type);
+    return needsCast(value, type)
+        ? castWithChange(reading, value, type)
+        : value;
 }
 
 
-// Whether `type` is the type of `value`, with no enum around it.
-package bool isOf(in ref Value value, in BasicType type)
+private bool needsCast(in ref Value value, in BasicType type)
     @safe @nogc nothrow pure
 {
-    return value.basic == type && value.type.isBasic;
+    return value.isUsable && !value.type.isAny(type);
+}
+
+
+// Makes `value` what `castTo` gives, with no copy of a value that has the type.
+pragma(inline, true)
+package void castInPlace(Reading)(
+    ref Reading reading,
+    ref Value value,
+    in BasicType type,
+) {
+    if (needsCast(value, type))
+        value = castWithChange(reading, value, type);
 }
 
 
 // As `castTo`, for a value that does not have the type.
-private Value castToOther(Reading)(
+private Value castWithChange(Reading)(
     ref Reading reading,
     in ref Value value,
     in BasicType type,
