@@ -104,7 +104,7 @@ package Nesting nestingOfBlock(Lookup)(
     in InstanceIndex instance,
 ) {
     const now = elaboration.nesting;
-    if (isPlain(elaboration, instance))
+    if (!isCounted(elaboration, instance))
         return now;
     if (now.numBlocks >= maxNested && !isArgument(elaboration, instance))
         refuse(elaboration, scope_, node, instance);
@@ -137,7 +137,7 @@ package void checkOrigin(Lookup)(
     enum maxLength = maxNested + 2;
     if (origin._length <= maxLength && origin._nesting.numBodies < maxNested)
         return;
-    if (isPlain(elaboration, instance) || isArgument(elaboration, instance))
+    if (!isCounted(elaboration, instance) || isArgument(elaboration, instance))
         return;
     const readsFunctions = origin._isInCode
         && (origin.isFirst || isFunction(elaboration, result));
@@ -159,7 +159,7 @@ package Nesting nestingOfBody(Lookup)(
     const instance = elaboration.functionAt(index).instance;
     if (elaboration.templateOf(instance).form == Template.Form.functionTemplate)
         return ofFunctionsIn(elaboration.originOf(instance));
-    const outer = outsideStructs(elaboration, instance);
+    const outer = outerInstance(elaboration, instance);
     const isInFunction =
         !outer.isNone && elaboration.templateOf(outer).isFunction;
     // dmd reads one that it infers nothing for after all the declarations.
@@ -182,15 +182,18 @@ package Nesting nestingOfBody(Lookup)(
 
 
 // The instance that `instance` is in, or none. The scope of the members of a
-// struct is no instance for dmd.
-private InstanceIndex outsideStructs(Lookup)(
+// struct and a mixin are no instance for dmd.
+private InstanceIndex outerInstance(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
-    // Not `auto`, which is `const` here: it goes to the outside.
-    InstanceIndex outer = elaboration.instance(instance).outer;
+    import snakebite.frontends.rules.mixins: outsideMixins;
+
+    // `auto`: it goes to the outside.
+    auto outer =
+        outsideMixins(elaboration, elaboration.instance(instance).outer);
     while (!outer.isNone && elaboration.templateOf(outer).hasMembers)
-        outer = elaboration.instance(outer).outer;
+        outer = outsideMixins(elaboration, elaboration.instance(outer).outer);
     return outer;
 }
 
@@ -226,6 +229,32 @@ package Restored!uint countedFunction(Lookup)(
     if (num > maxNested)
         scope_.notImplemented(node, "so many functions that need each other");
     return elaboration.numFunctionsRead.setUntilEnd(num);
+}
+
+
+// Counts `mixin_`, which a mixin made, until the result goes: the rules start
+// to read its declarations. dmd refuses more than `maxNested` mixins of
+// templates that it reads for each other (`visit(TemplateMixin)`), and it
+// counts no mixin of a text.
+package Restored!uint countedMixin(Lookup)(
+    return ref Elaboration!Lookup elaboration,
+    in InstanceIndex mixin_,
+) {
+    const num = elaboration.numMixinsRead
+        + (elaboration.templateOf(mixin_).form == Template.Form.mixinTemplate);
+    const place = elaboration.mixinOf(mixin_);
+    checkMixins(elaboration.scopeOf(place.module_), place.node, num);
+    return elaboration.numMixinsRead.setUntilEnd(num);
+}
+
+
+// Stops at `node`, a mixin, when it is one too many of the `num` mixins that
+// need each other.
+package void checkMixins(in Scope scope_, in NodeIndex node, in uint num)
+    @safe
+{
+    if (num > maxNested)
+        scope_.notImplemented(node, "so many mixins in each other");
 }
 
 
@@ -280,6 +309,17 @@ package void countSizesIn(Lookup)(
         elaboration.numSizes,
         elaboration.aggregateOf(inner).numSizes,
     );
+}
+
+
+// Whether `instance` can be an instance of a template for dmd. A function that
+// is no template and a mixin are none.
+private bool isCounted(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    return !isPlain(elaboration, instance)
+        && elaboration.templateOf(instance).form != Template.Form.mixinTemplate;
 }
 
 

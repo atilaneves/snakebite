@@ -111,8 +111,8 @@ package Condition branchOn(Reading)(
     ref CodeWriter.PendingJumps jumps,
     in ConditionOf place = ConditionOf.other,
 ) {
-    if (reading.isInvalid)
-        return Condition.init;
+    import snakebite.frontends.rules.mixins: readPart;
+
     const item = reading.node(node);
     if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr) {
         scope conditional = reading.startConditional;
@@ -124,6 +124,15 @@ package Condition branchOn(Reading)(
         return branchOnNegation(reading, node, jumpWhen, jumps);
     if (item.kind == Node.Kind.binary && item.operator.isComparison)
         return branchOnComparison(reading, node, jumpWhen, jumps);
+    if (item.kind == Node.Kind.mixedPart)
+        return readPart!branchOn(
+            reading,
+            node,
+            Condition.init,
+            jumpWhen,
+            jumps,
+            place,
+        );
 
     // `auto`: the end of the full expression can change it.
     auto value = conditionAt(reading, node);

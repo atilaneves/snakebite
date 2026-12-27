@@ -99,7 +99,8 @@ private Nullable!NamedConstant namedAt(Lookup)(
                 dot, index, slice, arrayLiteral, namedArgument, qualified,
                 pointer, typeof_, vector, alias_, enumConstant, enumType,
                 enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
+                lateName, mixedPart, expansion, templateMixin:
             return Nullable!NamedConstant.init;
     }
 }
@@ -110,8 +111,11 @@ private Nullable!NamedConstant namedInModule(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const index = scope_.declarationOf(scope_.node(node).name);
-    if (index.isNone || !scope_.declaration(index).next.isNone)
+    const index =
+        elaboration.firstDeclaration(scope_, scope_.node(node).name);
+    const isAlone = !index.isNone && elaboration
+        .activeFrom(scope_, scope_.declaration(index).next).isNone;
+    if (!isAlone)
         return Nullable!NamedConstant.init;
     return namedByDeclaration(
         elaboration,
@@ -187,7 +191,8 @@ private Nullable!NamedConstant namedByInstance(Lookup)(
             return NamedConstant(instance.module_, index).nullable;
         case alias_:
             return namedAt(elaboration, instance, template_.value);
-        case functionTemplate, function_, literal, members:
+        case functionTemplate, function_, literal, members, mixinTemplate,
+                mixedStatements, mixedDeclarations:
             return Nullable!NamedConstant.init;
         case block, struct_, union_:
             return template_.eponymousSlot.isNone

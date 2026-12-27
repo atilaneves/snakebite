@@ -281,9 +281,11 @@ private Value otherAsCondition(Reading)(
             node,
             "a slice as a condition with values to destroy",
         );
+    // The result of a call gets its place here, one time.
+    const place = reading.placeOf(value);
     Value wordAt(in size_t offset) {
         return Value.ofPlace(
-            CodeWriter.placeAfter(reading.placeOf(value), offset),
+            CodeWriter.placeAfter(place, offset),
             BasicType.ulong_,
         );
     }

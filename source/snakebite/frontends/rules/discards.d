@@ -49,6 +49,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         stopAtTemplate, stopAtTemplateIn;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.lifetimes: kept;
+    import snakebite.frontends.rules.mixins: readPart;
     import std.conv: text;
 
     // Reads the expression as one whose value something uses.
@@ -58,16 +59,16 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded(value.withNoUse, use);
     }
 
-    if (reading.isInvalid)
-        return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            return readPart!discarded(reading, node, Discarded.init);
         case assign: {
             const value = assigned(reading, node, Kept.none);
             reading.drop(value);
             return Discarded(value.withNoUse, Use.effect);
         }
-        case call, name, slot, dot, moduleScope, instance:
+        case call, name, lateName, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
         case prefixStep, postfixStep:
             return Discarded(
@@ -121,7 +122,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                staticIf, staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

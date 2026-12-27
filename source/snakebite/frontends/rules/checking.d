@@ -136,8 +136,17 @@ package Meaning convertedMeaningAt(Lookup)(
     import snakebite.frontends.rules.evaluation: evaluated;
     import snakebite.frontends.rules.expressions:
         foldedOperand, implicitlyConverted;
+    import snakebite.frontends.rules.mixins: ofPart;
 
     const item = scope_.node(node);
+    if (item.kind == Node.Kind.mixedPart)
+        return ofPart!convertedMeaningAt(
+            elaboration,
+            scope_,
+            node,
+            Meaning.invalid,
+            type,
+        );
     // D gives a literal the type that its use needs.
     if (item.kind == Node.Kind.arrayLiteral) {
         const kind = elaboration.kindOf(type);
@@ -186,7 +195,7 @@ package Meaning ofLocal(Lookup)(
             stopAtRuntime(scope_, node);
         return convertedMeaningAt(
             elaboration,
-            scope_,
+            elaboration.scopeOf(local.instance),
             local.initializer,
             local.type,
         );

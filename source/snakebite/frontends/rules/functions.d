@@ -198,6 +198,11 @@ package Meaning functionMeaning(Lookup)(
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
+    if (!template_.outer.isNone && isInFunction(elaboration, instance))
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a function in a function",
+        );
     if (isForbiddenDefault(scope_, elaboration.instance(instance).template_))
         return Meaning.invalid;
     const attributes = template_.attributes;
@@ -332,6 +337,25 @@ package Meaning functionMeaning(Lookup)(
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
+}
+
+
+// Whether the function `instance` is in another one: a mixin can be in it.
+private bool isInFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = elaboration.instance(instance).outer;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const template_ = elaboration.templateOf(around);
+        // It is a function of the struct.
+        if (template_.hasMembers)
+            return false;
+        if (template_.isFunction)
+            return true;
+    }
+    return false;
 }
 
 
@@ -586,6 +610,7 @@ private bool infersAttributes(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.syntax.representation: Template;
 
@@ -596,13 +621,15 @@ private bool infersAttributes(Lookup)(
     if (template_.form != Template.Form.function_
             || scope_.isAbsent(template_.type))
         return true;
-    const outer = elaboration.instance(instance).outer;
+    const outer = outsideTexts(elaboration, instance);
     if (outer.isNone)
         return false;
     const around = &elaboration.templateOf(outer);
     final switch (around.form) with (Template.Form) {
         case function_, functionTemplate, literal:
             return true;
+        case mixinTemplate:
+            return isInTemplate(elaboration, outer);
         case members:
             return isInTemplate(elaboration, outer)
                 || isInSafe(elaboration, outer);
@@ -611,7 +638,24 @@ private bool infersAttributes(Lookup)(
             return hasNameOfTemplate(elaboration, instance);
         case constant, alias_, struct_, union_:
             return false;
+        case mixedStatements, mixedDeclarations:
+            internalFailure("the text of a mixin is not around a function");
+            return false;
     }
+}
+
+
+// The innermost instance around `instance` that is not the text of a mixin, or
+// none: for D, what such a text declares is directly in what is around it.
+private InstanceIndex outsideTexts(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex outer = elaboration.instance(instance).outer;
+    while (!outer.isNone && elaboration.templateOf(outer).isMixedText)
+        outer = elaboration.instance(outer).outer;
+    return outer;
 }
 
 
@@ -627,7 +671,7 @@ private bool isInSafe(Lookup)(
     InstanceIndex around = members;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
         const template_ = &elaboration.templateOf(around);
-        if (template_.isFunction)
+        if (template_.isFunction && !template_.isMixedText)
             return template_.attributes.safety == Safety.safe;
     }
     return false;
@@ -642,11 +686,13 @@ package bool hasNameOfTemplate(Lookup)(
 ) {
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
-    if (template_.outer.isNone)
+    const outer = outsideTexts(elaboration, instance);
+    // A function literal has no name.
+    if (outer.isNone || template_.name.isNone)
         return false;
-    const outer = scope_.template_(template_.outer).name;
-    return !outer.isNone
-        && scope_.identifierOf(outer) == scope_.identifierOf(template_.name);
+    const name = elaboration.templateOf(outer).name;
+    return !name.isNone && elaboration.scopeOf(outer).identifierOf(name)
+        == scope_.identifierOf(template_.name);
 }
 
 
@@ -686,6 +732,7 @@ private void compile(Lookup)(
     checkBodies(elaboration, scope_, start);
     const outerCount = countedFunction(elaboration, scope_, start, instance);
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const later = elaboration.readLater;
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // Only what the body says of the function counts when another object has
@@ -840,7 +887,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         const name =
             record.nameNode.isNone ? record.calledWith : record.nameNode;
         reading.trapAtEnd(
-            elaboration.fileNameOf(reading.source),
+            elaboration.fileNameOf(reading.source, name),
             elaboration.lineOf(reading.source, name),
         );
     } else if (flow.possible.falls) {

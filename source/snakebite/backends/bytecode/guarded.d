@@ -1584,12 +1584,15 @@ package(snakebite) struct GuardedFunction {
         run.enter(activation);
         // The new frame can have the address of one that ended. Most functions
         // and most runs have nothing to do here.
-        if (callee._hasEntry || _host.hasPlaces)
+        if (callee._hasEntry || _host.hasPlaces) {
+            // It writes in the frame before the VM takes the storage.
+            state.frames.commitTo(cast(ubyte*) end);
             callee.enterVariables(
                 frame,
                 cast(ubyte*) place + facts.frameOffset,
                 start,
             );
+        }
         return enterActivation(
             pc,
             active,

@@ -124,7 +124,7 @@ private struct MembersScope {
     private bool usesField(ref Parser parser) const @safe {
         foreach (i; firstField.value .. parser.nextNode.value) {
             const node = parser.node(NodeIndex(i));
-            if (node.kind != Node.Kind.name && node.kind != Node.Kind.slot)
+            if (!node.isIdentifier)
                 continue;
             const used = parser.identifierOf(node.name);
             // Not `auto`, which is `const` here: it goes over the fields.

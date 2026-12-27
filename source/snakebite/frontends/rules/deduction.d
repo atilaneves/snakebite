@@ -77,7 +77,7 @@ package struct Parameters {
                     functionLiteral, compound, expression, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
-                    arrayLiteral, is_, traits, namedArgument:
+                    arrayLiteral, is_, traits, namedArgument, mixedPart:
                 return false;
             // The deduction stops at the ones that it does not know.
             case slot, basicType, name, moduleScope, dot, typeof_, parameter,
@@ -87,7 +87,8 @@ package struct Parameters {
                     if_, while_, do_, for_, with_, return_, alias_,
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_:
+                    staticForeach, staticAssert, assert_, lateName, expansion,
+                    templateMixin:
                 return areInFrom(first, node);
         }
     }
@@ -401,7 +402,8 @@ private Match deduced(Lookup)(
                 arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                staticAssert, assert_, lateName, mixedPart, expansion,
+                templateMixin:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");

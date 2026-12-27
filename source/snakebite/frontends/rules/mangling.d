@@ -244,6 +244,14 @@ private struct Mangler(Lookup) {
                     functionOf(instance, scope_),
                     WithResult.no,
                 );
+            // For D, what the text declares is directly in what is around it.
+            case mixedStatements, mixedDeclarations:
+                return around(outer, scope_);
+            case mixinTemplate:
+                scope_.notImplementedAt(
+                    /*position*/ 0,
+                    "the symbol of something in a mixin of a template",
+                );
             case block, struct_, union_, constant, alias_:
                 around(outer, scope_);
                 return templateInstance(instance);

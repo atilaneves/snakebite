@@ -14,6 +14,7 @@ import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.operators:
     binaryValue, operatorOnOther, typedOnly, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
@@ -33,13 +34,16 @@ package enum literalInExpression = "an array literal in an expression";
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: stopAtTemplateIn;
+    import snakebite.frontends.rules.mixins: readPart;
     import std.conv: text;
 
-    if (reading.isInvalid)
-        return Value.init;
     const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            // The part is in the place of the mixin.
+            reading.wanted = wanted;
+            return readPart!(.expression)(reading, node, Value.init);
         case integer:
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
@@ -75,8 +79,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, slot, dot, index, slice, moduleScope, instance, addressOf,
-                dereference, traits:
+        case name, lateName, slot, dot, index, slice, moduleScope, instance,
+                addressOf, dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
             reading.notImplemented(node, literalInExpression);
@@ -90,7 +94,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                staticIf, staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -241,7 +246,12 @@ package Value converted(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    if (reading.node(node).kind == Node.Kind.arrayLiteral) {
+    import snakebite.frontends.rules.mixins: readPart;
+
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.mixedPart)
+        return readPart!converted(reading, node, Value.init, type);
+    if (kind == Node.Kind.arrayLiteral) {
         const literal = literalOf(reading, node, type);
         if (!literal.isNull)
             return literal.get;
@@ -342,7 +352,8 @@ private Value otherConverted(Reading)(
         const isVariable = value.hasAddress && !value.isConstant
             && value.type.qualifiers == Qualifiers.none;
         const isChoice = from == TypeTable.Kind.dynamicArray
-            && reading.node(node).kind == Node.Kind.conditional;
+            && reading.node(unmixed(reading, node)).kind
+                == Node.Kind.conditional;
         // An assignment to a static array takes each array.
         const isUnknown = to == TypeTable.Kind.staticArray || isChoice
             || (!isVariable && (to == TypeTable.Kind.enum_

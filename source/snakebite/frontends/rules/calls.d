@@ -14,6 +14,7 @@ import snakebite.frontends.rules.lifetimes:
     addUnowned, argumentOf, hasLifetime, kept;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.nativecalls: GivenArguments;
 import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
@@ -48,6 +49,9 @@ package Value callValue(Reading)(
     import snakebite.frontends.rules.typetable: isAggregate;
 
     const calleeNode = reading.firstChild(node);
+    const calleePart = unmixed(reading, calleeNode);
+    if (reading.isInvalid)
+        return Value.init;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
@@ -55,19 +59,19 @@ package Value callValue(Reading)(
     scope held = elaboration.startHolding;
     const firstHeld = held.first;
 
-    if (reading.node(calleeNode).kind == Node.Kind.functionLiteral)
-        return callOfLiteral(reading, node, calleeNode);
+    if (reading.node(calleePart).kind == Node.Kind.functionLiteral)
+        return callOfLiteral(reading, node, calleePart);
     const start = reading.mark;
-    const callee = calleeOf(reading, calleeNode);
+    const callee = calleeOf(reading, calleeNode, calleePart);
     if (reading.isInvalid)
         return Value.init;
     // An instance of a template that is no function takes the place of the
     // template, and the arguments of the template are not for the call.
-    const isInstance = reading.node(calleeNode).kind == Node.Kind.instance
+    const isInstance = reading.node(calleePart).kind == Node.Kind.instance
         && callee.meaning.isSymbol
         && !isFunctionSymbol(*elaboration, callee.meaning);
     const named = isInstance
-        ? meaningOf(*elaboration, reading.source, calleeNode)
+        ? meaningOf(*elaboration, reading.source, calleePart)
         : callee.meaning;
     // The function in the template can take the rest of the arguments of the
     // template from the call.
@@ -100,7 +104,7 @@ package Value callValue(Reading)(
         reading.notImplemented(node, callOfTemplate);
     const called = Callee(named, callee.hasReceiver);
     const firstExplicit = isInstance ? elaboration.numHeld : firstHeld;
-    if (!readArguments(reading, node, calleeNode, firstCalled, called, start))
+    if (!readArguments(reading, node, firstCalled, called, start))
         return Value.init;
     return callOf(reading, node, called, firstExplicit, firstCalled);
 }
@@ -144,7 +148,6 @@ private Value constructed(Reading)(
             readArguments(
                 reading,
                 node,
-                calleeNode,
                 firstCalled,
                 called,
                 start,
@@ -251,10 +254,14 @@ private Type typeOfConstructed(Reading)(
 }
 
 
-// What the callee at `node` of a call means. Holds its arguments when it is a
-// template with arguments. The value that a member is called on becomes the
-// first argument.
-private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
+// What the callee at `node` of a call means. The call has it at `written`,
+// which can be a mixin. Holds its arguments when it is a template with
+// arguments. The value that a member is called on becomes the first argument.
+private Callee calleeOf(Reading)(
+    ref Reading reading,
+    in NodeIndex written,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.constructors: constructorOfThis;
     import snakebite.frontends.rules.entities: entityOf, isMember, thisValue;
@@ -296,7 +303,10 @@ private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
         if (meaning.isSymbol || meaning.isFunction)
             return ofThis(reading, meaning, node);
     }
-    const constructor = constructorOfThis(reading, node);
+    // The `this` of a mixin is a value for D.
+    const constructor = written == node
+        ? constructorOfThis(reading, node)
+        : Meaning.unset;
     if (constructor != Meaning.unset) {
         reading.elaboration
             .addCallArgument(CallArgument(thisValue(reading, node).get, node));
@@ -443,7 +453,7 @@ package Nullable!Value calledInstance(Reading)(
     const truncated = elaboration.startCallArguments;
     scope held = elaboration.startHolding;
     const firstHeld = held.first;
-    const callee = calleeOf(reading, node);
+    const callee = calleeOf(reading, node, node);
     if (reading.isInvalid)
         return Value.init.nullable;
     return elaboration.callArguments.length == firstCalled
@@ -475,7 +485,6 @@ private Callee calledMember(Reading)(ref Reading reading, in NodeIndex node) {
 private bool readArguments(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in NodeIndex calleeNode,
     in uint firstCalled,
     in Callee callee,
     in Reading.Mark start,
@@ -508,7 +517,11 @@ private bool readArguments(Reading)(
             /*number*/ 0,
             elaboration.callArguments[firstCalled].value,
         );
-    foreach (argument; reading.source.childrenAfter(node, calleeNode)) {
+    const calleeNode = reading.firstChild(node);
+    foreach (written; reading.source.childrenAfter(node, calleeNode)) {
+        const argument = unmixed(reading, written);
+        if (reading.isInvalid)
+            return false;
         const before = reading.mark;
         const numBefore = elaboration.callArguments.length;
         const canChange =
@@ -868,7 +881,8 @@ private bool takesAssigned(Reading)(
         return false;
     }
     const truncated = elaboration.startCallArguments;
-    elaboration.addCallArgument(CallArgument(value, reading.assigned));
+    const assigned = unmixed(reading, reading.assigned);
+    elaboration.addCallArgument(CallArgument(value, assigned));
     const called = callee.meaning.isFunction
         ? callee.meaning
         : calledMeaning(
@@ -1693,7 +1707,7 @@ private Value callOfLiteral(Reading)(
         if (!function_.isValid)
             return reading.invalid;
         const own = Callee(function_);
-        return readArguments(reading, node, literal, firstCalled, own, start)
+        return readArguments(reading, node, firstCalled, own, start)
             ? invoked(
                 reading,
                 node,
@@ -1704,7 +1718,7 @@ private Value callOfLiteral(Reading)(
             : Value.init;
     }
     const callee = Callee.init;
-    if (!readArguments(reading, node, literal, firstCalled, callee, start))
+    if (!readArguments(reading, node, firstCalled, callee, start))
         return Value.init;
     const result = checkedLiteral(
         *elaboration,

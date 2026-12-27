@@ -10,12 +10,13 @@ private:
 import snakebite.frontends.rules.aggregates: Aggregate;
 import snakebite.frontends.rules.elaboration: Scope;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.mixins: outsideMixins, unmixed;
 import snakebite.frontends.rules.reading: FieldsSet;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    DotParts, Node, Operator, SlotUse;
+    DotParts, Node, Operator;
 
 
 // Whether the template `index` is a constructor.
@@ -203,23 +204,26 @@ package void joinRight(Reading)(
 private Type typeOfStruct(Reading)(ref Reading reading) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const outer = elaboration.instance(reading.source.instance).outer;
+    const function_ = outsideMixins(*elaboration, reading.source.instance);
+    const outer = elaboration.instance(function_).outer;
     return elaboration.instance(outer).result.type;
 }
 
 
-// The field that the expression at `node`, which is `a` or `this.a`, names, or
-// none.
+// The field that the expression at `written`, which is `a` or `this.a`, names,
+// or none.
 private FieldIndex fieldOfThis(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.withs: subjectFor;
 
-    const kind = reading.node(node).kind;
-    if (kind == Node.Kind.slot || kind == Node.Kind.name) {
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return FieldIndex.init;
+    if (reading.node(node).isIdentifier) {
         const meaning = meaningOf(*reading.elaboration, reading.source, node);
         const own = typeOfStruct(reading).unqualified;
         // In a `with`, the name can be of a field of another struct.
@@ -233,7 +237,7 @@ private FieldIndex fieldOfThis(Reading)(
         );
         return subject.isNull ? meaning.field : FieldIndex.init;
     }
-    if (kind != Node.Kind.dot)
+    if (reading.node(node).kind != Node.Kind.dot)
         return FieldIndex.init;
     const parts = reading.parts!DotParts(node);
     if (!isThis(reading, parts.base))
@@ -249,20 +253,23 @@ private FieldIndex fieldOfThis(Reading)(
 }
 
 
-// The field of `this` that a change of the expression at `node` changes, or
+// The field of `this` that a change of the expression at `written` changes, or
 // none. It is no field when the expression goes through a pointer.
-private Changed changedAt(Reading)(ref Reading reading, in NodeIndex node) {
+private Changed changedAt(Reading)(ref Reading reading, in NodeIndex written) {
     import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.typetable: isAggregate;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return Changed.init;
     const field = fieldOfThis(reading, node);
     if (!field.isNone)
         return Changed(field, elaboration.field(field).type);
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.dereference) {
-        const inner = reading.firstChild(node);
+        const inner = unmixed(reading, reading.firstChild(node));
         return reading.node(inner).kind == Node.Kind.addressOf
             ? changedAt(reading, reading.firstChild(inner))
             : Changed.init;
@@ -275,7 +282,7 @@ private Changed changedAt(Reading)(ref Reading reading, in NodeIndex node) {
             && kind != Node.Kind.slice)
         return Changed.init;
     // `(&a).b` is `a.b`.
-    const holderNode = reading.firstChild(node);
+    const holderNode = unmixed(reading, reading.firstChild(node));
     const isAddress = kind == Node.Kind.dot
         && reading.node(holderNode).kind == Node.Kind.addressOf;
     const baseNode =
@@ -309,11 +316,14 @@ private Changed changedAt(Reading)(ref Reading reading, in NodeIndex node) {
 
 // Whether the expression at `node` is the `this` of the function itself.
 package bool isThis(Reading)(ref Reading reading, in NodeIndex node) {
-    const item = reading.node(node);
-    const slot = reading.elaboration
-        .templateOf(reading.source.instance).thisSlot;
-    return item.kind == Node.Kind.slot && !slot.isNone
-        && item.slotUse == SlotUse(/*depth*/ 0, slot);
+    const item = reading.node(unmixed(reading, node));
+    if (item.kind != Node.Kind.slot)
+        return false;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const function_ = outsideMixins(*elaboration, reading.source.instance);
+    return item.slotUse.slot == elaboration.templateOf(function_).thisSlot
+        && elaboration.ownerOf(reading.source, item.slotUse) == function_;
 }
 
 

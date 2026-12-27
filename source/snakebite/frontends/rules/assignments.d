@@ -38,16 +38,25 @@ private Value targetOf(Reading)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.lifetimes: hasLifetime, isPlainLiteral;
+    import snakebite.frontends.rules.mixins: readPart;
     import std.conv: text;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            return readPart!targetOf(
+                reading,
+                node,
+                /*invalid*/ Value.init,
+                assigned,
+                isFirst,
+            );
         case binary: {
             // `size_t* p = null;` looks like an assignment to a product.
             const left = reading.parts!OperandParts(node).left;
             const kind = reading.node(left).kind;
-            if (kind == name || kind == instance || kind == dot
-                    || kind == moduleScope)
+            if (kind == name || kind == lateName || kind == instance
+                    || kind == dot || kind == moduleScope)
                 anyOperand(reading, left);
             break;
         }
@@ -67,11 +76,11 @@ private Value targetOf(Reading)(
         }
         case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
-        case name, slot, dot, moduleScope, index, slice, instance, call, null_,
-                otherLiteral, string_, dollar, functionLiteral, missing,
-                addressOf, dereference, arrayLiteral, is_, traits, basicType,
-                obsoleteType, namedArgument, qualified, pointer, typeof_,
-                vector: {
+        case name, lateName, slot, dot, moduleScope, index, slice, instance,
+                call, null_, otherLiteral, string_, dollar, functionLiteral,
+                missing, addressOf, dereference, arrayLiteral, is_, traits,
+                basicType, obsoleteType, namedArgument, qualified, pointer,
+                typeof_, vector: {
             reading.target = node;
             reading.assigned = assigned;
             const target = valueOperand(reading, node);
@@ -113,7 +122,8 @@ private Value targetOf(Reading)(
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                staticIf, staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -169,7 +179,7 @@ package bool canChange(Reading)(
 // that changes more than one element.
 private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
     return item.kind == Node.Kind.dot || item.kind == Node.Kind.slice
-        || item.kind == Node.Kind.name || item.kind == Node.Kind.slot;
+        || item.isIdentifier;
 }
 
 

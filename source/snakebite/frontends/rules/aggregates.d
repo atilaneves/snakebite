@@ -232,6 +232,8 @@ private auto readWithSizes(alias read, Lookup)(
 ) {
     import std.algorithm.comparison: max;
 
+    // The fields are no part of the operand that asks for them.
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const outer = elaboration.numSizes;
     elaboration.numSizes = 0;
     const result = read(elaboration, type);
@@ -311,8 +313,13 @@ private InstanceIndex contextFunctionOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.mixins: outsideMixins;
+
     const scope_ = elaboration.scopeOfMembers(type);
-    const outer = elaboration.instance(scope_.instance).outer;
+    const outer = outsideMixins(
+        elaboration,
+        elaboration.instance(scope_.instance).outer,
+    );
     if (outer.isNone || !elaboration.templateOf(outer).isFunction
             || elaboration.templateOf(scope_.instance).attributes.isStatic
             || elaboration.kindOf(type) == TypeTable.Kind.union_)
@@ -914,7 +921,9 @@ package Aggregate.State readDeclarations(Lookup)(
     elaboration.aggregateOf(type).declaredState = Aggregate.State.inProgress;
     const members = elaboration.aggregateOf(type).members;
     scope declaration = startDeclaration(elaboration, members);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const scope_ = elaboration.scopeOfMembers(type);
+    const open = elaboration.openBlock(scope_);
     const isValid =
         declare(elaboration, scope_, bodyOfMembers(elaboration, type));
     return elaboration.aggregateOf(type).declaredState = isValid
@@ -972,6 +981,7 @@ package void readSignatures(Lookup)(
     if (members.isNone)
         return;
     scope declaration = startDeclaration(elaboration, members);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const scope_ = elaboration.scopeOfMembers(type);
     eachFunction(
         elaboration,
@@ -1075,7 +1085,7 @@ package Meaning initialOf(Lookup)(
     in FieldIndex index,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.properties: initialValue;
 
     const field = elaboration.field(index);
@@ -1087,7 +1097,9 @@ package Meaning initialOf(Lookup)(
             field.initializer,
             "a field of a union with a value",
         );
-    const value = oneMeaningOf(elaboration, scope_, field.initializer);
+    // D reads it after the declarations around the type.
+    const later = elaboration.readLater;
+    const value = valueMeaningOf(elaboration, scope_, field.initializer);
     return convertedMeaning(
         elaboration,
         scope_,

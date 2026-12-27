@@ -76,7 +76,7 @@ private void checkNames(Lookup)(
     in NodeIndex valueNode,
 ) {
     foreach (item; scope_.tree(valueNode)) {
-        if (item.kind != Node.Kind.name && item.kind != Node.Kind.slot)
+        if (!item.isIdentifier)
             continue;
         const identifier = scope_.identifierOf(item.name);
         foreach (member; members.save) {

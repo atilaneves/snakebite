@@ -15,6 +15,7 @@ import snakebite.frontends.rules.lifetimes:
     addEndOfResult, begin, beginExpression, construct, endExpression,
     hasLifetime, leave, StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: Loop, Wanted;
 import snakebite.frontends.rules.returns:
     isReturnedInMemory, isReturnedVariable, returnStatement;
@@ -178,6 +179,7 @@ package Flow flowSince(Reading)(
 package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.declarations: declareOne;
+    import snakebite.frontends.rules.mixins: isSecondDeclaration;
     import snakebite.frontends.rules.withs: withStatement;
     import std.conv: text;
 
@@ -194,7 +196,14 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return flow;
         }
         case variable, uninitialized:
-            return declareVariable(reading, node);
+            if (!isSecondDeclaration(
+                *reading.elaboration,
+                reading.source,
+                node,
+            ))
+                return declareVariable(reading, node);
+            reading.invalid;
+            return Flow.init;
         case assert_:
             return assertStatement(reading, node);
         case staticIf:
@@ -202,10 +211,25 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case staticForeach:
             return foreachStatement(reading, node);
         case alias_, enumConstant, enumType, importedName, fullImport, message,
-                template_, aggregate, staticAssert:
+                template_, aggregate, staticAssert, aliasAssign:
+            // The block of a mixin of a template has an order in a function
+            // too.
+            if (reading.elaboration.isInnermost(reading.source.instance))
+                reading.elaboration.reach(node);
             if (!declareOne(*reading.elaboration, reading.source, node))
                 reading.invalid;
             return Flow.of(falling);
+        case expansion:
+            return mixedStatements(reading, node);
+        case templateMixin:
+            if (!isSecondDeclaration(
+                *reading.elaboration,
+                reading.source,
+                node,
+            ))
+                return mixedStatements(reading, node);
+            reading.invalid;
+            return Flow.init;
         case missing:
             reading.elaboration.stopAt(reading.source, node);
         case Node.Kind.expression:
@@ -259,10 +283,42 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                namedArgument, enumMember, field, templateParameter,
-                aliasAssign:
+                namedArgument, enumMember, field, templateParameter, lateName,
+                mixedPart:
             internalFailure(text(kind, notStatement));
     }
+}
+
+
+// The statements of the mixin at `node`. They are in the block that
+// the mixin is in.
+private Flow mixedStatements(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.mixins: hasOwnNames, mixedInstance;
+    import snakebite.frontends.rules.nesting: countedMixin;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const instance = mixedInstance(*elaboration, reading.source, node);
+    if (instance.isNone || !hasOwnNames(*elaboration, instance)) {
+        reading.invalid;
+        return Flow.init;
+    }
+    const hasBlock = reading.node(node).kind == Node.Kind.templateMixin;
+    const outer =
+        reading.source.setUntilEnd(elaboration.scopeOf(instance).inCode);
+    const template_ = elaboration.instance(instance).template_;
+    const body_ = reading.source.bodyOf(template_);
+    if (!hasBlock)
+        return inSameScope(reading, body_);
+    // The mixin of a template has a block of declarations in a function too.
+    const outerCount = countedMixin(*elaboration, instance);
+    const open = elaboration.openBlock(elaboration.scopeOf(instance));
+    elaboration.reach(body_);
+    return inSameScope(reading, body_);
 }
 
 
@@ -341,9 +397,16 @@ private Flow foreachStatement(Reading)(
         if (numDone == 1)
             checkNames(reading, node, isStatic);
         if (numDone++ != 0)
-            foreach (slot; firstSlot .. form.slotsEnd)
-                reading.elaboration
-                    .bind(source, MemberSlot(slot), Meaning.unset);
+            foreach (value; firstSlot .. form.slotsEnd) {
+                const slot = MemberSlot(value);
+                // The code after a `static foreach` can use the names of each
+                // of its mixins.
+                const isKept = isStatic
+                    && reading.elaboration.meaningIn(source, slot).isContainer
+                    && isMixinOf(source, parts.body_, slot);
+                if (!isKept)
+                    reading.elaboration.bind(source, slot, Meaning.unset);
+            }
         // A `break` in a `static foreach` needs a label.
         reading.loop = isStatic
             ? Nullable!Loop.init
@@ -386,6 +449,36 @@ private Flow foreachStatement(Reading)(
 }
 
 
+// Whether `slot` is the one of a mixin whose names the code after `body_`, the
+// body of a `static foreach`, can use.
+private bool isMixinOf(
+    in Scope source,
+    in NodeIndex body_,
+    in imported!"snakebite.frontends.syntax.numbers".MemberSlot slot,
+) @safe {
+    import std.algorithm.searching: any;
+
+    return source.children(body_).any!((child) {
+        const item = source.node(child);
+        if (item.kind == Node.Kind.expansion
+                || item.kind == Node.Kind.templateMixin)
+            return item.memberSlot == slot;
+        if (item.kind == Node.Kind.staticForeach)
+            return isMixinOf(
+                source,
+                source.parts!ForeachParts(child).body_,
+                slot,
+            );
+        if (item.kind != Node.Kind.staticIf)
+            return false;
+        const parts = source.parts!StaticIfParts(child);
+        return isMixinOf(source, parts.body_, slot)
+            || (!source.isAbsent(parts.else_)
+                && isMixinOf(source, parts.else_, slot));
+    });
+}
+
+
 // Checks that the body of the loop at `node` can declare its names again for
 // another element. The statements after a `static foreach` can use them, so D
 // permits only one element to declare such a name.
@@ -422,6 +515,7 @@ private void checkVisibleNames(Reading)(
             case no:
                 break;
             case name:
+                checkOverloadOfAlias(reading, child);
                 reading.invalid;
                 break;
             case ofSomeElements:
@@ -438,6 +532,25 @@ private void checkVisibleNames(Reading)(
                 );
         }
     }
+}
+
+
+// Stops at the alias at `node` of a function or a template in the block of a
+// mixin: for D, it adds to the overloads of its name, and the one for the next
+// element can do so too.
+private void checkOverloadOfAlias(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    const source = reading.source;
+    const item = reading.node(node);
+    if (item.kind != Node.Kind.alias_ || source.instance.isNone)
+        return;
+    const block = reading.elaboration.instance(source.instance).template_;
+    const isOverload = !source.template_(block).isFunction
+        && reading.elaboration.meaningIn(source, item.memberSlot).isSymbol;
+    if (isOverload)
+        reading.notImplemented(node, "overloads that a loop declares");
 }
 
 
@@ -483,9 +596,10 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
         }
         case template_:
             return Visible.template_;
-        case compound, expression, if_, while_, do_, for_, return_, break_,
-                continue_, assert_, staticAssert, importedName, fullImport,
-                message, with_, missing:
+        // The next element checks the names that its text declares.
+        case expansion, templateMixin, compound, expression, if_, while_,
+                do_, for_, return_, break_, continue_, assert_, staticAssert,
+                importedName, fullImport, message, with_, missing:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
@@ -495,7 +609,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
                 enumMember, field, templateParameter, aliasAssign,
-                namedArgument:
+                namedArgument, lateName, mixedPart:
             internalFailure(text(source.node(node).kind, notStatement));
     }
 }
@@ -622,8 +736,10 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         declared.range = value.range;
         if (value.isConstant)
             declared.constant = value.constant;
-        else
+        else {
             declared.initializer = parts.initializer;
+            declared.instance = reading.source.instance;
+        }
     }
     reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const flow = flowSince(reading, start);
@@ -719,7 +835,8 @@ private void checkArraysIn(Reading)(
         const value = isNamed
             ? reading.parts!NamedArgumentParts(argument).value
             : argument;
-        if (reading.node(value).kind == Node.Kind.arrayLiteral)
+        if (reading.node(unmixed(reading, value)).kind
+                == Node.Kind.arrayLiteral)
             reading.notImplemented(
                 value,
                 "an array literal in `{ a: b }` of values with a postblit",
@@ -799,7 +916,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.placeOf(settled),
                 reading.factsOf(settled.type).size,
                 message,
-                reading.elaboration.fileNameOf(reading.source),
+                reading.elaboration.fileNameOf(reading.source, node),
                 reading.elaboration.lineOf(reading.source, node),
             );
         }

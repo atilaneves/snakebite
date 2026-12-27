@@ -71,6 +71,8 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, moduleVariable);
+    if (hasAttributes && parser.token == Keyword.mixin_)
+        parser.missing("a `mixin` after an attribute");
     head.typeStart = parser.token.start;
     const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {

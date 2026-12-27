@@ -9,6 +9,7 @@ import snakebite.frontends.rules.elaboration: Scope;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.properties: isOfType, isTextOf;
@@ -55,10 +56,11 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.calls: calledInstance;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.expressions: valueAt = expression;
+    import snakebite.frontends.rules.mixins: readPart;
 
-    if (reading.isInvalid)
-        return Entity(Value.init);
     final switch (reading.node(node).kind) with (Node.Kind) {
+        case mixedPart:
+            return readPart!entityOf(reading, node, Entity(Value.init));
         case dot:
             return member(reading, node, memberAtDot(reading, node));
         case traits: {
@@ -101,7 +103,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                     return Entity(call.get);
             }
             goto case;
-        case name, slot, moduleScope, null_, otherLiteral, string_,
+        case name, lateName, slot, moduleScope, null_, otherLiteral, string_,
                 functionLiteral, missing, is_, basicType, obsoleteType,
                 qualified, pointer, typeof_, vector, namedArgument:
         // The meaning at compile time stops at each of these.
@@ -110,7 +112,8 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                staticIf, staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -278,7 +281,8 @@ package bool isAmongMembers(Reading)(ref Reading reading) {
             case literal:
                 isInFunction = false;
                 break;
-            case block, constant, alias_, struct_, union_:
+            case block, constant, alias_, struct_, union_, mixinTemplate,
+                    mixedStatements, mixedDeclarations:
                 break;
         }
         instance = elaboration.instance(instance).outer;
@@ -293,15 +297,19 @@ package Nullable!Value thisValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.mixins: outsideMixins;
     import snakebite.frontends.syntax.representation: Template;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    // `auto`: it goes out of the function literals.
-    auto instance = reading.source.instance;
+    // `auto`: it goes out of the function literals and the mixins.
+    auto instance = outsideMixins(*elaboration, reading.source.instance);
     while (!instance.isNone && elaboration.templateOf(instance).form
             == Template.Form.literal)
-        instance = elaboration.instance(instance).outer;
+        instance = outsideMixins(
+            *elaboration,
+            elaboration.instance(instance).outer,
+        );
     if (instance.isNone)
         return Nullable!Value.init;
     const slot = elaboration.templateOf(instance).thisSlot;
@@ -659,7 +667,7 @@ package Value behind(Reading)(
 private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constructors: addAddressed;
 
-    const operandNode = reading.firstChild(node);
+    const operandNode = unmixed(reading, reading.firstChild(node));
     if (isMember(reading.source, operandNode)) {
         Meaning member;
         reading.readDropped({ member = functionOf(reading, operandNode); });
@@ -727,9 +735,12 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
 private bool isOfPointer(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.node(node).kind != Node.Kind.dereference)
         return false;
-    const pointer = reading.firstChild(node);
+    const pointer = unmixed(reading, reading.firstChild(node));
     return reading.node(pointer).kind != Node.Kind.addressOf
-        || isOfPointer(reading, reading.firstChild(pointer));
+        || isOfPointer(
+            reading,
+            unmixed(reading, reading.firstChild(pointer)),
+        );
 }
 
 
@@ -739,8 +750,7 @@ private bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.constructors: isThis;
 
-    const kind = reading.node(node).kind;
-    return (kind == Node.Kind.name || kind == Node.Kind.slot)
+    return reading.node(node).isIdentifier
         && !isThis(reading, node)
         && meaningOf(*reading.elaboration, reading.source, node).isLocal;
 }
@@ -879,8 +889,11 @@ private Entity memberAt(Reading)(
     }
     if (!isRuntime(reading, base, name)) {
         const meaning = ofMeaning(reading, base.meaning, node, name);
-        return meaning.isField
-            ? ofField(reading, meaning, node)
+        if (meaning.isField)
+            return ofField(reading, meaning, node);
+        // The mixin with the name `a` can be in a function.
+        return meaning.isLocal
+            ? Entity(localValue(reading, meaning, node))
             : Entity(meaning);
     }
     if (!base.isValue && isTextOf(name))
@@ -1159,7 +1172,7 @@ private Nullable!Value fieldOfLiteral(Reading)(
     }
     // The literal can also be in the base in another way.
     const base = reading.node(node).kind == Node.Kind.dot
-        ? reading.parts!DotParts(node).base
+        ? unmixed(reading, reading.parts!DotParts(node).base)
         : NodeIndex.init;
     if (base.isNone || reading.node(base).kind != Node.Kind.call)
         reading.notImplemented(node, "a field of a literal");
@@ -1336,14 +1349,15 @@ private Entity property(Reading)(
 }
 
 
-// The value `a` when the expression at `node` is `a.tupleof`, the fields of a
-// value of a struct, or null.
+// The value `a` when the expression at `written` is `a.tupleof`, the fields of
+// a value of a struct, or null.
 private Nullable!Value valueOfTupleof(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
     import snakebite.frontends.rules.aggregates: demandFields;
 
+    const node = unmixed(reading, written);
     if (reading.node(node).kind != Node.Kind.dot)
         return Nullable!Value.init;
     const parts = reading.parts!DotParts(node);
@@ -1906,7 +1920,7 @@ package void failBounds(Reading, size_t numPlaces)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const fileAndLine = reading.fileAndLine(
-        elaboration.fileNameAddress(reading.source.module_),
+        elaboration.fileNameAddress(reading.source, node),
         elaboration.lineOf(reading.source, node),
     );
     enum numBefore = fileAndLine.length;

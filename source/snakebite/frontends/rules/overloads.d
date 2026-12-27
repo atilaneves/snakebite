@@ -680,6 +680,7 @@ private Nullable!Matches matchedCall(Lookup)(
         deducedArgument, isAlias, withoutQualifiers;
     import snakebite.frontends.rules.elaboration: Local;
     import snakebite.frontends.rules.functions: canBeOut;
+    import snakebite.frontends.rules.mixins: checkNoMixin;
     import snakebite.frontends.syntax.representation:
         ParameterParts, Qualifiers, Template, TemplateParameterParts;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -721,6 +722,8 @@ private Nullable!Matches matchedCall(Lookup)(
             const parts = scope_.parts!ParameterParts(node);
             if (template_.isVariadic)
                 checkOneParameter(elaboration, scope_, parts.type);
+            if (hasOpen)
+                checkNoMixin(scope_, parts.type);
             // The argument goes to the type when the arguments of the template
             // give all of it.
             const isGiven = !parameters.areInFrom(firstDeduced, parts.type);
@@ -1363,7 +1366,8 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, with_,
-                    namedArgument:
+                    namedArgument, lateName, mixedPart, expansion,
+                    templateMixin:
                 return false;
         }
     return true;

@@ -11,6 +11,7 @@ import snakebite.frontends.rules.entities: AssignedSlice;
 import snakebite.frontends.rules.evaluation:
     refuseNext, stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Addressable, Value;
@@ -308,7 +309,7 @@ private void assignElements(Reading)(
 // there: a copy makes the variable refer to the array on the right, and one
 // value for all the elements gives an unknown error.
 private Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
-    wholeReference(Reading)(ref Reading reading, in NodeIndex node)
+    wholeReference(Reading)(ref Reading reading, in NodeIndex written)
 {
     import snakebite.frontends.rules.entities: hasBounds;
     import snakebite.frontends.rules.meanings: LocalIndex;
@@ -317,6 +318,7 @@ private Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
     static if (!Reading.hasCode)
         return Nullable!LocalIndex.init;
     else {
+        const node = unmixed(reading, written);
         if (hasBounds(reading, node))
             return Nullable!LocalIndex.init;
         const local = variableAt(reading, reading.firstChild(node));
@@ -691,11 +693,12 @@ package Value innerSlice(Reading)(
 // know what dmd does.
 private bool isStaticSlice(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
     import snakebite.frontends.rules.entities: hasBounds;
     import snakebite.frontends.rules.expressions: anyOperand;
 
+    const node = unmixed(reading, written);
     if (reading.node(node).kind != Node.Kind.slice)
         return false;
     const parts = reading.parts!SliceParts(node);
@@ -709,7 +712,7 @@ private bool isStaticSlice(Reading)(
     if (!hasBounds(reading, node))
         return isOfArray;
     bool isFixed(in NodeIndex bound) {
-        const kind = reading.node(bound).kind;
+        const kind = reading.node(unmixed(reading, bound)).kind;
         return kind == Node.Kind.integer
             || (isOfArray && kind == Node.Kind.dollar);
     }
@@ -809,7 +812,7 @@ private Nullable!(Guard.Array) arrayAt(Reading)(
     const structs = hasStructs(*elaboration, value.type);
     if (value.isConstant || value.isNew)
         return Guard.Array(Guard.Source.new_, structs).nullable;
-    const kind = reading.node(node).kind;
+    const kind = reading.node(unmixed(reading, node)).kind;
     // An array and its only element are at one address.
     const inner = elaboration.nextOf(value.type);
     const isAmbiguous = elaboration.lengthOf(value.type) == 1
@@ -888,7 +891,8 @@ package void storeArray(Reading)(
         const isNamed = !target.node.isNone
             && !variableAt(reading, target.node).isNull;
         const isPointee = !target.node.isNone
-            && reading.node(target.node).kind == Node.Kind.dereference;
+            && reading.node(unmixed(reading, target.node)).kind
+                == Node.Kind.dereference;
         const isStruct = hasStructs(reading.elaboration.types, value.type);
         // dmd copies the elements for these.
         if ((target.isInitial && isStruct) || (isPointee && !isStruct)) {
