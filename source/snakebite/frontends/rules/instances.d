@@ -4,6 +4,10 @@ module snakebite.frontends.rules.instances;
 private:
 
 
+// A function here with `pragma(inline, true)` and no other reason is a short
+// read: see `CONTEXT.md`.
+
+
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.nesting: Origin;
@@ -110,10 +114,12 @@ package struct Instances {
         return _items[index];
     }
 
+    pragma(inline, true)
     package Origin originOf(in InstanceIndex index) const @nogc {
         return _items[index]._origin;
     }
 
+    pragma(inline, true)
     package void setOrigin(in InstanceIndex index, in Origin origin) @nogc {
         _items[index]._origin = origin;
     }
@@ -210,6 +216,7 @@ package struct Instances {
         return _slots[_items[index]._firstSlot + slot.value];
     }
 
+    pragma(inline, true)
     package void bind(
         in InstanceIndex index,
         in MemberSlot slot,
@@ -219,6 +226,7 @@ package struct Instances {
     }
 
     // Says what the instance stands for.
+    pragma(inline, true)
     package void finish(in InstanceIndex index, in Meaning result) @nogc {
         _items[index].result = result;
     }
@@ -248,9 +256,23 @@ package struct Instances {
             (in RequestIndex index) {
                 pragma(inline, true);
                 return _requests[index]._symbol == symbol
-                    && argumentsOf(index) == arguments;
+                    && areSame(argumentsOf(index), arguments);
             },
         );
+    }
+
+    // Whether `left` and `right` are equal. Most requests have one or two
+    // arguments, which is too few for `==`: it calls a function of the C
+    // library. `equal` of Phobos also costs more than this loop: 0.4 % more
+    // instructions for a whole program with many templates.
+    pragma(inline, true)
+    private static bool areSame(in Meaning[] left, in Meaning[] right) @nogc {
+        if (left.length != right.length)
+            return false;
+        foreach (i, item; left)
+            if (item != right[i])
+                return false;
+        return true;
     }
 
     // Adds a request that `find` does not find.
@@ -292,6 +314,7 @@ package struct Instances {
 
     // The instance that the request is for, or none when the template is not
     // chosen yet.
+    pragma(inline, true)
     package InstanceIndex instanceOf(in RequestIndex index) const @nogc {
         return _requests[index]._instance;
     }

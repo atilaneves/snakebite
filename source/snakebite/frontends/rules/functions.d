@@ -194,6 +194,8 @@ package(snakebite.frontends) struct DeclaredFunction {
     package Findings findings;
     package InheritedAttributes inherited;
 
+    // It is a short read, see `CONTEXT.md`.
+    pragma(inline, true)
     package(snakebite.frontends) Type returnType() const
         @safe @nogc nothrow pure
     {
@@ -758,8 +760,28 @@ package bool isInferred(Lookup)(
 }
 
 
-// As above, for the function that `instance` stands for.
+// As above, for the function that `instance` stands for. For most functions, the
+// declaration of the function is sufficient to know it. That test is in line,
+// and only the look at what is around the function is a call.
+pragma(inline, true)
 private bool infersAttributes(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    const template_ = &elaboration.templateOf(instance);
+    if (template_.block.isNone)
+        return false;
+    return template_.form != Template.Form.function_
+        || elaboration.scopeOf(instance).isAbsent(template_.type)
+        || infersFromOutside(elaboration, instance);
+}
+
+
+// Whether D infers the attributes of a function with a body and a type because
+// of what `instance`, which stands for the function, is in.
+private bool infersFromOutside(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
@@ -767,13 +789,6 @@ private bool infersAttributes(Lookup)(
     import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.syntax.representation: Template;
 
-    const template_ = &elaboration.templateOf(instance);
-    if (template_.block.isNone)
-        return false;
-    const scope_ = elaboration.scopeOf(instance);
-    if (template_.form != Template.Form.function_
-            || scope_.isAbsent(template_.type))
-        return true;
     const outer = outsideTexts(elaboration, instance);
     if (outer.isNone)
         return false;

@@ -59,7 +59,9 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return _storage.ptr[place];
     }
 
-    // Appends `item` and returns its index.
+    // Appends `item` and returns its index. It is almost always one store, so
+    // there is no call for it.
+    pragma(inline, true)
     package(snakebite.frontends) Index put(T item) @safe nothrow pure {
         const index = next;
         if (_length == _storage.length)
@@ -101,6 +103,8 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         _length = numItems;
     }
 
+    // It is seldom needed, so its code stays out of its caller.
+    pragma(inline, false)
     private void grow(in size_t minCapacity) @safe nothrow pure {
         import std.algorithm.comparison: max;
 

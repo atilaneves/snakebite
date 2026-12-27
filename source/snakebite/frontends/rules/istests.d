@@ -45,14 +45,16 @@ package Meaning isMeaning(Lookup)(
 
     const isEqual = scope_.node(node).operator == Operator.equal;
     const pattern = scope_.node(parts.pattern);
-    const isOfPart = pattern.kind == Node.Kind.typeKeyword
+    const isOfKeyword = pattern.kind == Node.Kind.typeKeyword;
+    const isWithNames = !isOfKeyword && hasNames(scope_, node, parts);
+    const isOfPart = isOfKeyword
         ? pattern.typeKeyword.isPartOfFunction
-        : hasNames(scope_, node, parts);
+        : isWithNames;
     const isUnknown =
         elaboration.kindOf(type) == TypeTable.Kind.functionLiteral;
     if (isUnknown || (isOfPart && hasFunction(elaboration, type)))
         scope_.notImplemented(node, "a test of the type of a function");
-    if (pattern.kind == Node.Kind.typeKeyword) {
+    if (isOfKeyword) {
         const keyword = pattern.typeKeyword;
         if (!scope_.childrenAfter(node, parts.pattern).empty)
             scope_.notImplemented(node, "an `is()` with a keyword and a name");
@@ -66,7 +68,7 @@ package Meaning isMeaning(Lookup)(
         }
         return Meaning.ofBool(isYes);
     }
-    if (hasNames(scope_, node, parts))
+    if (isWithNames)
         return matches(elaboration, scope_, node, parts, isEqual, type);
 
     const target = meaningOf(elaboration, scope_, parts.pattern);
