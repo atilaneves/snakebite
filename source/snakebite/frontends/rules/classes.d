@@ -371,6 +371,7 @@ private bool findMethods(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates:
         eachFunctionOf, demandFields, readDeclarations;
+    import snakebite.frontends.rules.hiddenfunctions: checkHiddenFunctions;
     import snakebite.frontends.rules.requests: plainFunction;
     import std.algorithm.searching: any;
 
@@ -400,6 +401,7 @@ private bool findMethods(Lookup)(
     });
     if (!isValid)
         return false;
+    checkHiddenFunctions(elaboration, type, methods.ofBase, methods.functions);
     // `auto`: it gets what was found.
     auto class_ = &elaboration.classOf(type);
     class_.methods = methods.functions;
@@ -447,6 +449,13 @@ private bool addMethod(Lookup)(
     const name = scope_.identifierOf(record.name);
     const isMade = Identifiers.isOfLifetime(name);
     const canReplace = isVirtual(scope_, template_);
+    // The linker finds no such function that the class information refers to. A
+    // module that the program only imports has it in another object.
+    const isInClassInfo = canReplace || isMade;
+    const isAllowed = isMade ? attributes.isDisabled : attributes.isAbstract;
+    const isLeftOut = record.block.isNone && !isAllowed;
+    if (isInClassInfo && isLeftOut && elaboration.isRoot(scope_.module_))
+        scope_.notImplemented(node, "a function of a class with no body");
     if (!canReplace) {
         if (!isMade)
             return !attributes.isAbstract && !attributes.isOverride;
