@@ -1385,7 +1385,10 @@ package Meaning literalFunction(Lookup)(
     elaboration.checkStack(scope_, node);
     const instance = literalInstance(elaboration, scope_, node);
     // A `ref` parameter of a literal says so itself.
-    return functionMeaning(elaboration, instance, /*refs*/ 0);
+    const result = functionMeaning(elaboration, instance, /*refs*/ 0);
+    // A function in the literal finds it there.
+    elaboration.finish(instance, result);
+    return result;
 }
 
 

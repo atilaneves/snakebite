@@ -1382,10 +1382,15 @@ private bool canGetContext(Reading)(
     in FunctionIndex index,
 ) {
     import snakebite.frontends.rules.closures: hasFrame, reachesCallee;
+    import snakebite.frontends.syntax.representation: Template;
 
     if (hasFrame(reading))
-        return reachesCallee(reading, index);
-    if (Reading.hasCode)
+        return reachesCallee(reading, index, node);
+    // The code that uses the context of a literal stops when it runs.
+    const instance = reading.elaboration.functionAt(index).instance;
+    const isLiteral = reading.elaboration.templateOf(instance).form
+        == Template.Form.literal;
+    if (Reading.hasCode && !isLiteral)
         reading.notImplemented(
             node,
             "a function in a function that runs while the program compiles",
@@ -1758,7 +1763,8 @@ private size_t writeCall(Reading)(
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.arrays: ArrayTarget, storeArray;
-        import snakebite.frontends.rules.closures: scopeAround, storeContext;
+        import snakebite.frontends.rules.closures:
+            hasFrame, scopeAround, storeContext;
         import snakebite.frontends.rules.nativecalls: planOfType;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
@@ -1821,9 +1827,15 @@ private size_t writeCall(Reading)(
         }
         if (function_.hasContext) {
             const operand = inWindow(window, CodeWriter.firstWord);
-            const around =
-                scopeAround(*elaboration, function_.instance);
-            storeContext(reading, around, operand, node);
+            if (hasFrame(reading))
+                storeContext(
+                    reading,
+                    scopeAround(*elaboration, function_.instance),
+                    operand,
+                    node,
+                );
+            else
+                reading.loadWord(operand, /*value*/ 0);
             arguments[$ - 1] =
                 Arg(operand, CodeWriter.firstWord, size_t.sizeof);
         }
@@ -2222,9 +2234,6 @@ private Value callOfLiteral(Reading)(
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
     static if (Reading.hasCode) {
-        // The literal of a function can use the variables of that function.
-        if (!reading.function_.isNone)
-            reading.notImplemented(literal, "a function literal that runs");
         const function_ =
             literalFunction(*elaboration, reading.source, literal);
         if (!function_.isValid)

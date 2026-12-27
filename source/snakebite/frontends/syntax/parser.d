@@ -1060,8 +1060,10 @@ package(snakebite.frontends) struct Parser {
     }
 
     // Whether the name, the `typeof` or the `mixin` at the position is the
-    // start of a type, and the name of a variable follows that type.
-    private bool startsVariable() {
+    // start of a type, and the name of a variable follows that type. With
+    // `needsValue`, only a variable with a `=` counts: `if (a * b > c)` has an
+    // expression.
+    private bool startsVariable(in bool needsValue = false) {
         // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;
         const isTypeof = (token == Keyword.typeof_ || token == Keyword.mixin_)
@@ -1093,7 +1095,8 @@ package(snakebite.frontends) struct Parser {
                     break;
                 default:
                     // No expression has a `function` after a name.
-                    return next.isName || next == Keyword.function_;
+                    return next == Keyword.function_ || (next.isName
+                        && (!needsValue || lexer.next == assign));
             }
             next = lexer.next;
         }
@@ -1328,7 +1331,7 @@ package(snakebite.frontends) struct Parser {
             return next != Token.Kind.parenOpen && next != Token.Kind.dot
                 || qualifierOf(token) != Qualifiers.none;
         }
-        return startsVariable || token == Keyword.auto_
+        return startsVariable(/*needsValue*/ true) || token == Keyword.auto_
             || token == Keyword.scope_;
     }
 
@@ -1390,8 +1393,10 @@ package(snakebite.frontends) struct Parser {
 
     private void condition() {
         expect(Token.Kind.parenOpen);
-        if (startsType(token) || startsVariable || token == Keyword.auto_
-                || token == Keyword.scope_)
+        const hasVariable = startsType(token)
+            || startsVariable(/*needsValue*/ true) || token == Keyword.auto_
+            || token == Keyword.scope_;
+        if (hasVariable)
             missing("a variable in a condition");
         fullExpression!expression;
         expect(Token.Kind.parenClose);

@@ -137,10 +137,14 @@ package bool isPureFromOutside(Lookup)(
 ) {
     import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.rules.functions: attributesOf;
+    import snakebite.frontends.syntax.representation: Template;
 
     // Most functions are directly in a module.
     if (elaboration.instance(instance).outer.isNone)
         return false;
+    // The code around a literal says it, as for one that nothing runs.
+    if (elaboration.templateOf(instance).form == Template.Form.literal)
+        return elaboration.promises.isPure;
     // Not `auto`, which is `const` here: it goes out.
     InstanceIndex around = instance;
     do {
@@ -207,13 +211,14 @@ private FunctionIndex indexOf(Lookup)(
 package bool reachesFunction(Reading)(
     ref Reading reading,
     in InstanceIndex owner,
+    in NodeIndex node,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const start = elaboration.functionAt(reading.function_).instance;
     if (start == owner)
         return true;
-    if (!hasPath(*elaboration, start, owner))
+    if (!hasPath(reading, start, owner, node))
         return false;
     const OuterUse use = {
         _user: reading.function_,
@@ -226,16 +231,25 @@ package bool reachesFunction(Reading)(
 
 // Whether the contexts from the function `start` on get to the function
 // `owner`. Each function between them has to give its own frame then.
-private bool hasPath(Lookup)(
-    ref Elaboration!Lookup elaboration,
+private bool hasPath(Reading)(
+    ref Reading reading,
     in InstanceIndex start,
     in InstanceIndex owner,
+    in NodeIndex node,
 ) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
     // Not `auto`, which is `const` here: it goes out.
-    InstanceIndex around = functionAround(elaboration, start);
+    InstanceIndex around = functionAround(*elaboration, start);
     while (!around.isNone && around != owner) {
-        elaboration.functionAt(indexOf(elaboration, around)).isPassed = true;
-        around = functionAround(elaboration, around);
+        // A literal that nothing runs is no function.
+        if (!elaboration.instance(around).result.isFunction)
+            reading.notImplemented(
+                node,
+                "a function in a function literal that uses what is around it",
+            );
+        elaboration.functionAt(indexOf(*elaboration, around)).isPassed = true;
+        around = functionAround(*elaboration, around);
     }
     return !around.isNone;
 }
@@ -323,7 +337,7 @@ package bool usesOuter(Reading)(
             node,
             "a function in a function literal that uses a variable of it",
         );
-    if (!reachesFunction(reading, owner))
+    if (!reachesFunction(reading, owner, node))
         return false;
     const index = indexOf(*elaboration, owner);
     const function_ = elaboration.functionAt(index);
@@ -416,6 +430,7 @@ package size_t placeOfOuter(Reading)(
 package bool reachesCallee(Reading)(
     ref Reading reading,
     in FunctionIndex callee,
+    in NodeIndex node,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -426,7 +441,7 @@ package bool reachesCallee(Reading)(
         return true;
     if (callee != reading.function_)
         elaboration.siblingCalls.put(SiblingCall(callee, reading.function_));
-    return reachesFunction(reading, owner);
+    return reachesFunction(reading, owner, node);
 }
 
 

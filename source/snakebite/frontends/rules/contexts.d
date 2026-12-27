@@ -59,7 +59,7 @@ package void giveContext(Reading)(ref Reading reading, in StoredValue value) {
     // runs. The word of an initial value is null.
     if (!hasFrame(reading))
         return;
-    if (!reachesFunction(reading, aggregate.contextFunction)) {
+    if (!reachesFunction(reading, aggregate.contextFunction, value.node)) {
         reading.invalid;
         return;
     }
