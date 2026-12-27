@@ -20,8 +20,7 @@ import snakebite.frontends.rules.operators:
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value:
-    Addressable, doubted, EnumTarget, Value;
+import snakebite.frontends.rules.value: Addressable, EnumTarget, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, CastParts, isFloating, isIntegerOrVoid, isNumberOrVoid, Node,

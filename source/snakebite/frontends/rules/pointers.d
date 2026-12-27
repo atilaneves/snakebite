@@ -10,7 +10,7 @@ import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.expressions: castTo;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators:
-    Operands, operatorOnOther, typedOnly, writeArithmetic, writeCombination;
+    Operands, operatorOnOther, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type, TypeTable;

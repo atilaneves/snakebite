@@ -204,8 +204,6 @@ private enum functionQualifier =
 package enum bitField = "a bit field";
 
 
-
-
 // Whether a token of the kind `kind` cannot be between the start of a function
 // and its name. A type or an attribute can have each other token.
 private bool isNotBeforeName(in Token.Kind kind) @safe @nogc nothrow pure {

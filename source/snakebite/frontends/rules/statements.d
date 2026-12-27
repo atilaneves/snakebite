@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
-import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
+import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.functions: Finding;
@@ -433,7 +433,7 @@ private Flow staticForeachStatement(Reading)(
         if (numDone++ != 0)
             variablesOfStatic(source, node)
                 .forgetBody(*reading.elaboration, source);
-        result.follow(bodyOfElement(reading, body_, result));
+        result.follow(bodyOfElement!inSameScope(reading, body_, result));
         return !reading.isInvalid;
     });
     endTarget(reading, target);
@@ -443,18 +443,18 @@ private Flow staticForeachStatement(Reading)(
 }
 
 
-// The body `body_` of a loop that the compiler runs, for one element. The
-// bodies before it have the flow `before`.
-private Flow bodyOfElement(Reading)(
+// The body `body_` of a loop that the compiler runs, for one element, as `read`
+// reads it. The bodies before it have the flow `before`.
+private Flow bodyOfElement(alias read, Reading)(
     ref Reading reading,
     in NodeIndex body_,
     in Flow before,
 ) {
     Flow flow;
     if (before.possible.falls)
-        flow = statement(reading, body_);
+        flow = read(reading, body_);
     else {
-        reading.readUnreachable({ flow = statement(reading, body_); });
+        reading.readUnreachable({ flow = read(reading, body_); });
         flow.possible = Exits.init;
     }
     return flow;
@@ -504,7 +504,7 @@ package Flow overSequence(Reading)(
             if (numDone++ != 0)
                 variables.forgetBody(*reading.elaboration, source);
             // `auto`: the end of the iteration changes it.
-            auto flow = bodyOfElement(reading, parts.body_, result);
+            auto flow = bodyOfElement!statement(reading, parts.body_, result);
             if (reading.isInvalid)
                 return false;
             const exits = flow.assumed;

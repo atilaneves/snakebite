@@ -21,7 +21,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ForeachParts, isIntegerOrVoid, Node, Operator, ParameterParts,
+    BasicType, ForeachParts, isIntegerOrVoid, Operator, ParameterParts,
     Qualifiers;
 import std.typecons: Nullable, nullable;
 

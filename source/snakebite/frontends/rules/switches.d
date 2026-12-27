@@ -8,8 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.jumps:
     endTarget, jumping, startTarget, Target;
 import snakebite.frontends.rules.lifetimes: beginExpression, leave;
-import snakebite.frontends.rules.statements:
-    ending, Exits, Flow, flowSince, statement;
+import snakebite.frontends.rules.statements: ending, Flow, flowSince, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -443,7 +442,6 @@ private void addRange(Reading)(
 
 // `goto case;`, `goto case value;` or `goto default;`.
 package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.checking: convertedMeaningAt;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;

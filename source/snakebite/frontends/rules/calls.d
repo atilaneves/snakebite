@@ -110,7 +110,7 @@ package Value callValue(Reading)(
     // A function in a template in a struct has no `this` here.
     if (isInstance && callee.hasReceiver)
         reading.notImplemented(node, callOfTemplate);
-    const called = Callee(named, callee.hasReceiver);
+    const called = Callee(named, callee.hasReceiver, callee.pointer);
     const firstExplicit = isInstance ? elaboration.numHeld : firstHeld;
     if (!readArguments(reading, node, calleeNode, firstCalled, called, start))
         return Value.init;
@@ -1186,6 +1186,8 @@ private Value invokedThrough(Reading)(
         reading.addThrow;
     const type = function_.returnType;
     const through = Nullable!FunctionPointer(pointer);
+    // The next code gives the function its arguments, or calls it.
+    stopNext(reading, node, StoppedOperation.pointerCall);
     const place = writeCall(reading, index, type, firstCalled, through);
     if (type.isAny(BasicType.void_))
         return Value.init;
@@ -1502,7 +1504,6 @@ private size_t writeCall(Reading)(
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.arrays: ArrayTarget, storeArray;
-        import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
         import snakebite.frontends.rules.nativecalls: planOfType;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
@@ -1552,7 +1553,6 @@ private size_t writeCall(Reading)(
             // The function can write the result while it reads what an argument
             // refers to, so no variable is the place of it.
             const result = isVoid ? discardResult : reading.temporary(type);
-            stopNext(reading, NodeIndex.init, StoppedOperation.pointerCall);
             reading.callThroughPointer(
                 site,
                 elaboration.signatureOf(reading.source, function_),

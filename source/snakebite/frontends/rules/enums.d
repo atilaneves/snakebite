@@ -4,8 +4,7 @@ module snakebite.frontends.rules.enums;
 private:
 
 
-import snakebite.frontends.rules.elaboration:
-    Elaboration, orderOfAnalysis, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.declarations: emptyEnum;

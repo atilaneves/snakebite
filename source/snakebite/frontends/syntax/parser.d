@@ -18,7 +18,6 @@ import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.tokenreader: TokenReader;
-import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: Nullable;
 
 
@@ -785,7 +784,11 @@ package(snakebite.frontends) struct Parser {
     // when `needsValue`. Returns whether it is `= void`.
     package bool variableInitializer(in bool needsValue) {
         const hasInitializer = accept(Token.Kind.assign);
-        const isUninitialized = hasInitializer && accept(Keyword.void_);
+        // `void*.init` is a value.
+        const isUninitialized = hasInitializer && token == Keyword.void_
+            && (peek == Token.Kind.semicolon || peek == Token.Kind.comma);
+        if (isUninitialized)
+            advance;
         if (needsValue && (!hasInitializer || isUninitialized))
             fail;
         else if (!hasInitializer || isUninitialized)

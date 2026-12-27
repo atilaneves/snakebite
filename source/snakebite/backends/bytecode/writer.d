@@ -219,9 +219,8 @@ package(snakebite) Instruction.Handler swappedForm(
 }
 
 
-// `kind` as the compile-time argument of `opCastAs`. A cast that no
-// instruction does (`copy`, `classReference`, `zero`) and the truth of a value
-// have no handler here.
+// `kind` as the compile-time argument of `opCastAs`, for the kinds that have
+// such a handler.
 private Instruction.Handler castOp(in CastKind kind) @safe {
     import std.traits: EnumMembers;
 
@@ -232,8 +231,7 @@ private Instruction.Handler castOp(in CastKind kind) @safe {
     case truth:
         internalFailure();
     static foreach (member; EnumMembers!CastKind) {
-        static if (member != copy && member != classReference
-                && member != zero && member != truth)
+        static if (hasCastHandler!member)
             case member:
                 return &opCastAs!member;
     }

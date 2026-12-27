@@ -224,7 +224,6 @@ package Meaning oneMeaningOf(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
-    import snakebite.frontends.rules.checking: ofLocal;
     import snakebite.frontends.rules.evaluation: evaluated;
 
     if (scope_.node(node).kind == Node.Kind.call)

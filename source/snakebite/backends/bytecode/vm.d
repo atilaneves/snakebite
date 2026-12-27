@@ -4554,6 +4554,12 @@ private const(Instruction)* runCastWidenUnsigned(Decoded)(
 package alias opCastAs(CastKind kind) =
     execute!(runCastAs, OperandKind.storage, OperandKind.storage, kind);
 
+// Whether `opCastAs` has an instance for `kind`. No instruction does the first
+// three, and the truth of a value has handlers of its own.
+package enum hasCastHandler(CastKind kind) = kind != CastKind.copy
+    && kind != CastKind.classReference && kind != CastKind.zero
+    && kind != CastKind.truth;
+
 private const(Instruction)* runCastAs(CastKind kind, Decoded)(
     ref Decoded execution,
 ) {
@@ -6117,8 +6123,9 @@ shared static this() {
                     opCastFixedAs!(kind, destinationSize, sourceSize),
                 )(factsOfExecuted!(opCastFixedAs!(kind, destinationSize,
                         sourceSize)));
-    tables.addAlone!(opCastAs!(CastKind.sliceToPointer))(
-        factsOfExecuted!(opCastAs!(CastKind.sliceToPointer)));
+    static foreach (kind; EnumMembers!CastKind)
+        static if (hasCastHandler!kind)
+            tables.addAlone!(opCastAs!kind)(factsOfExecuted!(opCastAs!kind));
     // A handler that no specialisation covers states its facts here, by the
     // name that the compiler uses for it. A handler without facts stops the
     // build.

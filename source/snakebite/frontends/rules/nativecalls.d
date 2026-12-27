@@ -163,9 +163,11 @@ package Value promoted(Reading)(
     import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
-    const value = reading.withoutEnum(
-        reading.settled(argument.kept.get(argument.value)),
-    );
+    const own = reading.settled(argument.kept.get(argument.value));
+    // dmd promotes a `float`, but not a value of an enum of `float`.
+    if (!own.type.isBasic && own.isNumber && own.basic == BasicType.float_)
+        return own;
+    const value = reading.withoutEnum(own);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {

@@ -537,7 +537,6 @@ package Value valueFor(Reading)(
     import snakebite.frontends.rules.expressions: anyOperand, converted;
     import snakebite.frontends.rules.lifetimes:
         addUnowned, finishCopy, hasLifetime, StoredValue;
-    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;

@@ -387,7 +387,6 @@ package Value knownValue(Lookup)(
 // integers, and an operand that is one needs no call for this.
 pragma(inline, true)
 package Value valueOfTyped(in TypedValue value) @safe @nogc nothrow pure {
-    import snakebite.frontends.rules.meanings: textOfBits;
 
     const basic = value.type.basicOfValues;
     if (basic.isIntegerOrVoid) {

@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, lastNumber, lastOperand, valueOperand;
+    anyOperand, castRange, castTo, lastNumber, valueOperand;
 import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
     floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
@@ -342,10 +342,30 @@ private Value floatingResult(Reading)(
     reading.unrounded = node;
     if (!operator.isArithmeticOperator && !operator.isComparison)
         return reading.invalid;
+    if (!operator.isOrder && areEnumAndItsNumber(operands))
+        reading.notImplemented(
+            node,
+            "an operator on a value of an enum of floating point numbers and"
+                ~ " one of another type",
+        );
     const numbers = unifiedNumbers(reading, operands);
     return operator.isComparison
         ? floatingComparison(reading, operator, numbers)
         : floatingArithmetic(reading, operator, numbers);
+}
+
+
+// Whether one of `operands` is of an enum, and the other one is of another type
+// with the same floating point numbers. D converts neither of them. dmd then
+// compares them for equality as complex numbers, and it does not round a
+// constant for that.
+private bool areEnumAndItsNumber(in Operands operands)
+    @safe @nogc nothrow pure
+{
+    const left = operands.left.type.unqualified;
+    const right = operands.right.type.unqualified;
+    return left != right && left.basic == right.basic
+        && (!left.isBasic || !right.isBasic);
 }
 
 
@@ -445,8 +465,7 @@ package Nullable!Operands wordsOf(Reading)(
         );
     const operator = reading.node(node).operator;
     // Two addresses have an order at compile time only in one array.
-    if (!operator.isIdentity && operator != Operator.equal
-            && operator != Operator.notEqual)
+    if (operator.isOrder)
         stopNext(reading, node, StoppedOperation.pointerOrder);
     // dmd says that a struct and its first field have two addresses. Only
     // `void*` lets a program compare them.
@@ -464,6 +483,13 @@ package Nullable!Operands wordsOf(Reading)(
     const second = reading.settled(operands.right);
     guardPointers(reading, first, second);
     return Operands(first.asWord, second.asWord).nullable;
+}
+
+
+// Whether `operator` is `<`, `<=`, `>` or `>=`.
+private bool isOrder(in Operator operator) @safe @nogc nothrow pure {
+    return operator.isComparison && !operator.isIdentity
+        && operator != Operator.equal && operator != Operator.notEqual;
 }
 
 
