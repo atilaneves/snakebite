@@ -372,6 +372,13 @@ package struct Reading(Lookup, Writer) {
         firstSwitch = elaboration.switches.length;
     }
 
+    @disable this(this);
+
+    // Nothing ends the values of an expression that is only checked.
+    ~this() {
+        dropLives(firstLive);
+    }
+
     // The program can skip a part of the expression that is read until the
     // result goes.
     package auto startConditional() @safe @nogc nothrow pure return {
