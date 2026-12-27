@@ -448,7 +448,10 @@ package struct Reading(Lookup, Writer) {
     // to `destination`, for a program that names it.
     package void storeAddress(in Value value, in size_t destination) {
         const kind = addressKindOf(value);
-        writer.loadAddress(destination, value.place, kind);
+        const width = kind == AddressOf.array
+            ? factsOf(value.type).size
+            : size_t.sizeof;
+        writer.loadAddress(destination, value.place, kind, width);
         if (Reading.hasCode && value.isVariable)
             noteNamed(value.place);
     }
@@ -482,12 +485,14 @@ package struct Reading(Lookup, Writer) {
 
         if (value.isVariable) {
             const kind = elaboration.kindOf(value.type);
-            const isObject =
-                kind.isAggregate || kind == TypeTable.Kind.staticArray;
-            return isObject ? AddressOf.aggregate : AddressOf.variable;
+            if (kind == TypeTable.Kind.staticArray)
+                return AddressOf.array;
+            return kind.isAggregate ? AddressOf.aggregate : AddressOf.variable;
         }
         // Another value has an address of its own, or is a part.
-        const part = value.path.isField ? AddressOf.field : AddressOf.place;
+        const part = value.path.isField
+            ? AddressOf.field
+            : value.path.isInStruct ? AddressOf.partOfStruct : AddressOf.place;
         if (CodeWriter.slotWithAddressOf(value.place).isNull)
             return part;
         if (value.path.isVariable)
@@ -559,6 +564,40 @@ package struct Reading(Lookup, Writer) {
         }
     }
 
+    // Writes `value` to `place`, which is of a new variable or a temporary.
+    pragma(inline, false)
+    package void storeNew(in Value value, in size_t place) {
+        static if (hasCode)
+            if (value.isResult && !value.type.isBasic)
+                guardResult(value, place);
+        store(value, place);
+    }
+
+    // If `value`, which a call gives, is a static array: the variable or the
+    // temporary at `place` gets the array that the function returns.
+    private void guardResult(in Value value, in size_t place) {
+        import snakebite.backends.bytecode.guarded: Guard;
+        import snakebite.frontends.rules.arrays: hasStructs;
+        import snakebite.frontends.rules.typetable: TypeTable;
+
+        const isArray =
+            elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
+        if (!isArray)
+            return;
+        const array = Guard.Array(
+            Guard.Source.call,
+            hasStructs(*elaboration, value.type),
+            /*isVariable*/ true,
+            /*isTargetVariable*/ true,
+        );
+        writer.guardResult(
+            value.instruction,
+            array,
+            place,
+            factsOf(value.type).size,
+        );
+    }
+
     // The bytes of a constant of the program, which never moves.
     private static const(ubyte)[] bytesAt(in size_t address, in size_t width)
         @trusted @nogc nothrow pure
@@ -626,7 +665,7 @@ package struct Reading(Lookup, Writer) {
         if (!isElsewhere)
             return value;
         const place = temporary(value.type);
-        store(value, place);
+        storeNew(value, place);
         return value.movedTo(place);
     }
 

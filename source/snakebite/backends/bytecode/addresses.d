@@ -4,8 +4,9 @@ module snakebite.backends.bytecode.addresses;
 private:
 
 
-// Addresses that a run while the program compiles keeps. The set also keeps the
-// memory of each one, so no later allocation gets the address.
+// Addresses that a run while the program compiles keeps, for a search of a
+// range. The set also keeps the memory of each one, so no later allocation gets
+// the address.
 package struct AddressSet {
     private const(ubyte)*[] _slots;
     private size_t _length;
@@ -59,5 +60,23 @@ package struct AddressSet {
 
     package bool has(const(ubyte)* address) const @nogc nothrow {
         return !isEmpty && _slots[slotFor(address)] !is null;
+    }
+
+    // Whether one of the addresses is in the `numBytes` bytes at `place`.
+    package bool hasIn(const(ubyte)* place, in size_t numBytes) const
+        @nogc nothrow
+    {
+        if (_length == 0)
+            return false;
+        if (numBytes < _slots.length) {
+            foreach (i; 0 .. numBytes)
+                if (_slots[slotFor(place + i)] !is null)
+                    return true;
+            return false;
+        }
+        foreach (address; _slots)
+            if (address >= place && address < place + numBytes)
+                return true;
+        return false;
     }
 }

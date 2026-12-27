@@ -33,6 +33,16 @@ address into a variable is **by object**: dmd keeps the value in it.
    variable that no call has. Each other pointer of a run is an address.
 6. The copy has the order of evaluation of dmd. In a few cases native code finds
    a place after the code beside it ran, and dmd finds it before.
+7. In a run, a static array that is a full variable is not at a fixed place. The
+   variable says where its array is, and each instruction finds the array
+   through the variable. In dmd `int[2] c = b;` gives `c` the array of `b`, so
+   after `c[0] = 9;` the value of `b[0]` is 9 while dmd compiles, and 1 in a
+   program that runs. A run does this for a first value, an assignment, an
+   argument, a result and a part of a static array. An address that the program
+   took before an assignment stays in the array that the variable had.
+8. The place of a static array in a struct or in another array is fixed, because
+   the layout is that of native code. When such an array gets the array of a
+   variable, the array moves there, and the variables that had it find it there.
 
 ## Where a run stops for now
 
@@ -41,16 +51,19 @@ disagree on each of these, and one emission gives the native result. A run
 that comes to one of them stops as "not implemented", and the same code still
 runs when the program does.
 
-- The address of a struct or a static array that a loop body declares. dmd
-  makes a new one in each iteration; native code uses the storage again.
-- A copy of a static array that something else can still use. After
-  `int[2] c = b; c[0] = 9;` the value of `b[0]` is 9 while dmd compiles, and 1
-  in a program that runs. A copy between elements that are static arrays does
-  the same for each element.
-- An assignment to a full static array that has an address. dmd gives the
-  variable new elements, and an older slice keeps the old ones.
-- An assignment to all the elements of a `ref` to a static array. dmd makes the
-  `ref` and the array on the right one array.
+- One static array for two parts of variables, as after `s.a = t.a;`. Decision 8
+  has one place for an array.
+- A copy to a static array in a struct or in another array when the program has
+  an address in one of the two arrays, or when a `ref` names the target. The
+  array cannot move then, or dmd has another rule that depends on what the `ref`
+  is of.
+- An assignment to a static array of structs when the program has an address in
+  one of its structs, or when another variable has the structs. dmd makes new
+  structs, and what had the old ones keeps them.
+- A copy between elements that are static arrays. dmd gives each element of the
+  target the array of the source.
+- A copy of a static array that is not storage of the program and not the result
+  of a call.
 - An assignment to elements of what a call or an assignment gives. dmd finds
   that array one more time after the value.
 - The return of a slice with a by-name pointer in an element, when dmd refuses
@@ -76,12 +89,17 @@ runs when the program does.
 - An address for each by-name pointer, and a search for the variable that it is
   in. dmd reads the variable of the last call, which can have another address,
   so an address cannot give the result of dmd.
+- A place for each static array in a struct or in another array that the run can
+  change, as for a variable. Each access to a struct as a whole must then
+  collect its parts, and an address in it does not have the layout of D.
 - Give the storage back at the end of each call, and check each address when
   the run uses it. A new call can use the storage before the check, so a wrong
   address is not found.
 
 ## Consequences
 
+- An access to a static array in a run reads one more address. A static array
+  that no copy and no address has a part in stays at a fixed place.
 - A run needs memory for each call that has an address in a struct, a static
   array or a temporary, until the run ends. A by-name pointer to another
   variable needs none. A run that needs more than the reserved address space

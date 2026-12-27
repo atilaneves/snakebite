@@ -382,24 +382,129 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
-    // Gives the next instruction a guard: the function cannot run while the
-    // program compiles if it takes an address in the variable at `place`,
-    // which has `size` bytes. The others are fields of `Guard`.
-    package(snakebite) void guardAddresses(
-        in size_t place,
-        in size_t size,
-        in uint node,
-        in ubyte construct,
+    // Gives the code since `start` a guard: it copies `array`, a static array
+    // of `numElements` elements and `numBytes` bytes that is at `source`, to
+    // `target`. dmd has one array for the two while it compiles.
+    package(snakebite) void guardShared(
+        in Position start,
+        in Guard.Array array,
+        in size_t target,
+        in size_t source,
+        in size_t numBytes,
+        in size_t numElements,
+    ) {
+        const first = start._numInstructions;
+        Guard guard = {
+            kind: Guard.Kind.shared_,
+            array: array,
+            instruction: cast(uint) first,
+            numInstructions: cast(uint) (numInstructions - first),
+            numBytes: cast(uint) numBytes,
+            numElements: cast(uint) numElements,
+            target: target,
+            value: Guard.Operand(/*isConstant*/ false, source),
+        };
+        insertGuard(guard);
+    }
+
+    // Gives the call `instruction` a guard: the variable or the temporary at
+    // `target` gets the static array `array`, of `numBytes` bytes, that the
+    // function returns.
+    package(snakebite) void guardResult(
+        in size_t instruction,
+        in Guard.Array array,
+        in size_t target,
+        in size_t numBytes,
+    ) {
+        if (_isAbandoned)
+            return;
+        Guard guard = {
+            kind: Guard.Kind.shared_,
+            array: array,
+            instruction: cast(uint) instruction,
+            numBytes: cast(uint) numBytes,
+            target: target,
+        };
+        insertGuard(guard);
+    }
+
+    // Gives the call `instruction` a guard: the function returns the static
+    // array, of `numBytes` bytes, that the call returns.
+    package(snakebite) void guardReturnedResult(
+        in size_t instruction,
+        in size_t numBytes,
+    ) {
+        if (_isAbandoned)
+            return;
+        Guard guard = {
+            kind: Guard.Kind.returned,
+            array: Guard.Array(Guard.Source.call),
+            instruction: cast(uint) instruction,
+            numBytes: cast(uint) numBytes,
+        };
+        insertGuard(guard);
+    }
+
+    // Gives the next instruction a guard: the function returns the static array
+    // `array`, which is at `source` and has `numBytes` bytes.
+    package(snakebite) void guardReturned(
+        in Guard.Array array,
+        in size_t source,
+        in size_t numBytes,
     ) {
         Guard guard = {
-            kind: Guard.Kind.stopIfAddressed,
-            construct: construct,
+            kind: Guard.Kind.returned,
+            array: array,
             instruction: cast(uint) numInstructions,
-            node: node,
+            numBytes: cast(uint) numBytes,
+            value: Guard.Operand(/*isConstant*/ false, source),
+        };
+        _guards ~= guard;
+    }
+
+    // The variable at `place`, which has `size` bytes, has a part in a copy
+    // that `guardShared` or `guardReturned` is for.
+    package(snakebite) void noteHolder(in size_t place, in size_t size) {
+        Guard guard = {
+            kind: Guard.Kind.holder,
+            instruction: cast(uint) numInstructions,
             numBytes: cast(uint) size,
             target: place,
         };
         _guards ~= guard;
+    }
+
+    // Another iteration of a loop can come again to the declaration, which
+    // starts at `start`, of the struct or the static array at `place`, which
+    // has `size` bytes.
+    package(snakebite) void guardRenewed(
+        in Position start,
+        in size_t place,
+        in size_t size,
+    ) {
+        Guard guard = {
+            kind: Guard.Kind.renewed,
+            instruction: cast(uint) start._numInstructions,
+            numBytes: cast(uint) size,
+            target: place,
+        };
+        insertGuard(guard);
+    }
+
+    // Adds `guard`, whose instruction can be before those of other guards. It
+    // comes first at its instruction.
+    private void insertGuard(in Guard guard) {
+        import std.algorithm.mutation: bringToFront;
+
+        // Not `auto`, which is `const` here: the loop changes it.
+        size_t index = _guards.length;
+        while (index != 0
+                && _guards.data[index - 1].instruction >= guard.instruction)
+            --index;
+        const isLast = index == _guards.length;
+        _guards ~= guard;
+        if (!isLast)
+            bringToFront(_guards.data[index .. $ - 1], _guards.data[$ - 1 .. $]);
     }
 
     // Writes the code in `part` again. dmd does not run it again while it
@@ -855,17 +960,19 @@ package(snakebite) struct CodeWriter {
     }
 
     // Writes the address of `place` to `destination`. `named` says if it is the
-    // address of a variable that the program takes by its name.
+    // address of a variable that the program takes by its name, and `width` is
+    // the size of a static array that is one.
     package(snakebite) void loadAddress(
         in size_t destination,
         in size_t place,
         in AddressOf named = AddressOf.place,
+        in size_t width = size_t.sizeof,
     ) {
         emit(
             &opFrameAddress,
             destination,
             place,
-            size_t.sizeof,
+            width,
             named,
         );
     }
@@ -1630,11 +1737,8 @@ package(snakebite) struct CodeWriter {
         _declarations ~= declared;
     }
 
-    // Gives the noted declarations their guards.
+    // Gives the noted declarations their guards, after all the others.
     private void guardDeclarations() {
-        import std.algorithm.mutation: SwapStrategy;
-        import std.algorithm.sorting: sort;
-
         // Most functions have none.
         if (_declarations.length == 0)
             return;
@@ -1650,10 +1754,6 @@ package(snakebite) struct CodeWriter {
             add(Guard.Kind.declared, declared.place, declared.code.first);
             add(Guard.Kind.initialised, declared.place, declared.code.end);
         }
-        _guards.data.sort!(
-            (a, b) => a.instruction < b.instruction,
-            SwapStrategy.stable,
-        );
     }
 
     // Dispatch tests no end of the code: the last instruction leaves it, and no

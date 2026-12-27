@@ -4780,12 +4780,24 @@ package(snakebite) enum AddressOf : ubyte {
     field,
     // A full variable.
     variable,
-    // As above, for a `struct` or a static array.
+    // As above, for a `struct`.
     aggregate,
+    // As above, for a static array. `width` is its number of bytes.
+    array,
+    // A part of a struct, or a part of such a part.
+    partOfStruct,
     // All of what a `ref` parameter refers to.
     reference,
     // All of what another address refers to.
     pointee,
+}
+
+// The frame slot of the index of `instruction`, or `size_t.max` when it is not
+// an access to an element with a check of its index.
+package size_t checkedIndexSlot(in Instruction instruction) @nogc nothrow {
+    return instruction.handler in checkedInstanceOf
+        ? cast(uint) instruction.width
+        : size_t.max;
 }
 
 package AddressOf addressKindOf(in Instruction instruction)

@@ -9,12 +9,19 @@ module snakebite.backends.bytecode.positions;
 private:
 
 
+import snakebite.backends.bytecode.homes: Home;
+
+
 // The first bit of a word that is a handle. No address of a process has it.
 private enum size_t handleBit = size_t(1) << 63;
 
 
 // A handle of no variable. dmd refuses each use of it.
 package enum size_t noVariable = size_t.max;
+
+
+// Says that the array of a variable is always where the frame has the variable.
+package enum size_t noHome = size_t.max;
 
 
 package bool isHandle(in size_t word) @safe @nogc nothrow pure {
@@ -47,7 +54,23 @@ package struct Positions {
         private bool isReference;
         // Where a frame of that function has the variable.
         private size_t offset;
+        // Where such a frame has the home of the variable, or `noHome`.
+        private size_t home;
         private Position position;
+
+        // Where the value of the variable is that has the position `position`.
+        private const(ubyte)* arrayOf(in Position position) const
+            @nogc nothrow
+        {
+            return home == noHome
+                ? position.address
+                : homeIn(position).place;
+        }
+
+        private Home* homeIn(in Position position) const @nogc nothrow {
+            const frame = position.address - offset;
+            return cast(Home*) (frame + home);
+        }
     }
 
     // What a call that runs replaced.
@@ -67,9 +90,16 @@ package struct Positions {
         const(void)* function_,
         in bool isReference,
         in size_t offset,
+        in size_t home,
     ) {
-        _variables ~= Variable(function_, isReference, offset);
+        _variables ~= Variable(function_, isReference, offset, home);
         return cast(uint) (_variables.length - 1);
+    }
+
+    // Whether a call that runs, or that ended, gave a variable a position.
+    pragma(inline, true)
+    package bool hasSaved() const @safe @nogc nothrow pure {
+        return _numSaved != 0;
     }
 
     // The call of `frame` runs, and each call after it has ended: their
@@ -141,7 +171,7 @@ package struct Positions {
             return noVariable;
         if (!_variables[number].isReference) {
             isAlias = true;
-            return cast(size_t) old.address;
+            return cast(size_t) _variables[number].arrayOf(old);
         }
         isAlias = old.isAlias;
         return *cast(const(size_t)*) old.address;
@@ -175,10 +205,28 @@ package struct Positions {
                     || !variable.position.hasValue)
                 return null;
             if (!variable.isReference)
-                return variable.position.address;
+                return variable.arrayOf(variable.position);
             word = *cast(const(size_t)*) variable.position.address;
         }
         return cast(const(ubyte)*) word;
+    }
+
+    // The home of the variable that `handle` names, or null when it has none or
+    // when dmd cannot read it.
+    package Home* homeOf(in size_t handle) const @nogc nothrow {
+        // Not `auto`: as above.
+        size_t word = handle;
+        while (word.isHandle && word != noVariable) {
+            const variable = &_variables[numberOf(word)];
+            if (variable.position.address is null)
+                return null;
+            if (!variable.isReference)
+                return variable.home == noHome
+                    ? null
+                    : variable.homeIn(variable.position);
+            word = *cast(const(size_t)*) variable.position.address;
+        }
+        return null;
     }
 
     // Whether dmd refuses to return the pointer `handle` from the call of

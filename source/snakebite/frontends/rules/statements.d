@@ -535,7 +535,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
 
 private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.arrays:
-        IsInitial, stopIfShared, valueFor;
+        ArrayTarget, IsInitial, storeArray, valueFor;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
 
@@ -560,9 +560,6 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
-        if (!type.isBasic && reading.elaboration.kindOf(type)
-                == TypeTable.Kind.staticArray)
-            stopIfShared(reading, value, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (!isInitial)
         value = valueFor(reading, parts.initializer, type, IsInitial.yes);
@@ -589,24 +586,26 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     const place = value.isNew
         ? value.place
         : reading.reserveVariable(reading.factsOf(type));
+    const isArray = !type.isBasic
+        && reading.elaboration.kindOf(type) == TypeTable.Kind.staticArray;
     if (item.kind == Node.Kind.uninitialized)
         // D refuses a read of it at compile time.
         stopNext(reading, node, StoppedOperation.uninitializedVariable);
+    else if (isArray && !isInitial)
+        storeArray(
+            reading,
+            value,
+            parts.initializer,
+            ArrayTarget(place, NodeIndex.init, /*isInitial*/ true),
+        );
     else
         reading.store(value, place);
-    // dmd makes a new one each time that a run comes here. The storage is the
-    // same, so an address that is still there shows it.
+    // dmd makes a new one each time that a run comes here.
     bool isObject() {
-        const kind = reading.elaboration.kindOf(type);
-        return kind.isAggregate || kind == TypeTable.Kind.staticArray;
+        return isArray || reading.elaboration.kindOf(type).isAggregate;
     }
     if (!reading.loop.isNull && isObject)
-        reading.guardAddresses(
-            place,
-            reading.factsOf(type).size,
-            node.value,
-            StoppedOperation.variableOfLoop,
-        );
+        reading.guardRenewed(start, place, reading.factsOf(type).size);
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     declared.declaration = CodeWriter.Part(start, reading.position);
@@ -1025,7 +1024,7 @@ private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
         if (Reading.hasCode)
             checkType(*reading.elaboration, reading.source, node, type);
-        stopIfReturnShared(reading, value, operand);
+        returnArray(reading, value, operand);
         returnValue(reading, node, value);
         return;
     }
@@ -1034,28 +1033,26 @@ private void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const value = converted(reading, operand, returned.get);
     if (reading.isInvalid)
         return;
-    stopIfReturnShared(reading, value, operand);
+    returnArray(reading, value, operand);
     returnValue(reading, node, value);
 }
 
 
-// Stops a run that comes to the `return` of `value`, the one of the expression
-// at `node`, if it is an array that something else can use after the call: see
-// `stopIfShared`. Nothing uses a variable of the function then.
-private void stopIfReturnShared(Reading)(
+// Notes that the function returns `value`, the one of the expression at `node`,
+// next, if it is a static array: something else can use the array after the
+// call.
+private void returnArray(Reading)(
     ref Reading reading,
     in Value value,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.arrays: stopIfShared;
+    import snakebite.frontends.rules.arrays: noteReturnedArray;
 
-    const isOwn = value.isVariable
-        && reading.node(node).kind == Node.Kind.slot;
-    const isArray = !value.type.isBasic
+    const isArray = value.isUsable && !value.type.isBasic
         && reading.elaboration.kindOf(value.type)
             == TypeTable.Kind.staticArray;
-    if (isArray && !isOwn)
-        stopIfShared(reading, value, node);
+    if (isArray)
+        noteReturnedArray(reading, value, node);
 }
 
 

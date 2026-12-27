@@ -190,6 +190,8 @@ package struct Path {
         fieldOfPointee,
         // `a[i]`.
         element,
+        // As above, for an array in a struct: `s.a[i]`.
+        elementOfField,
         // `a[1]`, where `a` is a static array that is a variable.
         elementOfVariable,
         // As above, for an element of such an element.
@@ -204,17 +206,25 @@ package struct Path {
     package Path toElement(in bool isIndexConstant) const
         @safe @nogc nothrow pure
     {
+        return Path(kindOfElement(isIndexConstant));
+    }
+
+    private Kind kindOfElement(in bool isIndexConstant) const
+        @safe @nogc nothrow pure
+    {
         if (!isIndexConstant)
-            return Path(Kind.element);
+            return isInStruct ? Kind.elementOfField : Kind.element;
         final switch (_kind) with (Kind) {
-            case other, field, pointee, referent:
-                return Path(element);
+            case other, pointee, referent:
+                return element;
+            case field:
+                return elementOfField;
             case variable:
-                return Path(elementOfVariable);
+                return elementOfVariable;
             case elementOfVariable, elementOfElement:
-                return Path(elementOfElement);
-            case fieldOfPointee, element, misplaced:
-                return Path(misplaced);
+                return elementOfElement;
+            case fieldOfPointee, element, elementOfField, misplaced:
+                return misplaced;
         }
     }
 
@@ -227,6 +237,12 @@ package struct Path {
 
     package bool isField() const @safe @nogc nothrow pure {
         return _kind == Kind.field || _kind == Kind.fieldOfPointee;
+    }
+
+    // Whether it is a field, or can be a part of one.
+    package bool isInStruct() const @safe @nogc nothrow pure {
+        return isField || _kind == Kind.elementOfField
+            || _kind == Kind.misplaced;
     }
 
     package bool isVariable() const @safe @nogc nothrow pure {

@@ -96,7 +96,7 @@ package bool isOrderSeen(Reading)(
 
 // Whether a node of the kind `kind` is a name that can be a variable of the
 // function.
-private bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
+package bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
     return kind == Node.Kind.slot || kind == Node.Kind.lateName;
 }
 
@@ -149,50 +149,6 @@ package Value withOwnAddress(Reading)(ref Reading reading, in Value value) {
 }
 
 
-// Stops a run that comes to the code that follows, an assignment to the full
-// static array that the expression at `target` is, if something can have an
-// address in the array. dmd gives the variable new elements while it compiles,
-// and an address stays in the old ones.
-package void stopIfReplaced(Reading)(
-    ref Reading reading,
-    in NodeIndex target,
-) {
-    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
-
-    static if (Reading.hasCode) {
-        const variable = rootOf(reading, target);
-        if (variable.isNull)
-            stopNext(reading, target, StoppedOperation.replacedArray);
-        else
-            stopIfAddressed(
-                reading,
-                variable.get,
-                target,
-                StoppedOperation.replacedArray,
-            );
-    }
-}
-
-
-// Stops a run that comes to the code that follows, with `operation` at `node`,
-// if the function takes the address of `variable`.
-private void stopIfAddressed(Reading, Variable)(
-    ref Reading reading,
-    in Variable variable,
-    in NodeIndex node,
-    in imported!"snakebite.frontends.rules.evaluation".StoppedOperation
-        operation,
-) {
-    const local = reading.elaboration.locals[variable.local];
-    reading.guardAddresses(
-        local.place,
-        reading.factsOf(local.type).size,
-        node.value,
-        operation,
-    );
-}
-
-
 // The variable of a function that the expression at `node` is, or null.
 package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
     variableAt(Reading)(ref Reading reading, in NodeIndex written)
@@ -210,30 +166,42 @@ package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
 }
 
 
-// The variable that the expression at `node` is, or that it is a field of. Null
-// for each other expression, also for what is behind an address.
-private Nullable!(imported!"snakebite.frontends.rules.meanings".Meaning)
-    rootOf(Reading)(ref Reading reading, in NodeIndex written)
-{
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.meanings: Meaning;
-
+// Whether the expression at `node` is the storage of a variable, of a part of
+// one, or of what an address refers to, and this frontend can say so. Its value
+// has an address.
+package bool isStorage(Reading)(ref Reading reading, in NodeIndex written) {
     const node = unmixed(reading, written);
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const type = partType(reading, node);
-    if (type.isNull)
-        return Nullable!Meaning.init;
-    if (reading.node(node).kind == Node.Kind.dot) {
-        const base = reading.firstChild(node);
-        const isBehind = elaboration.kindOf(partType(reading, base).get)
-            == TypeTable.Kind.pointer;
-        return isBehind ? Nullable!Meaning.init : rootOf(reading, base);
+    switch (reading.node(node).kind) with (Node.Kind) {
+        case slot, lateName, dereference:
+            return true;
+        case index:
+            return isStorage(reading, reading.firstChild(node));
+        case dot: {
+            if (!partType(reading, node).isNull)
+                return true;
+            // `a.b` can also be a call when `a` is another `.`.
+            const base = unmixed(reading, reading.firstChild(node));
+            const kind = reading.node(base).kind;
+            return (kind == index || kind == dereference)
+                && isStorage(reading, base);
+        }
+        // Each other expression has a value of its own, or stops the run.
+        default:
+            return false;
     }
-    const meaning = meaningOf(*elaboration, reading.source, node);
-    return elaboration.locals[meaning.local].isRef
-        ? Nullable!Meaning.init
-        : Nullable!Meaning(meaning);
+}
+
+
+// The variable of the function that has the storage at `node` (`isStorage`) in
+// it, or null when the storage is behind an address.
+package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
+    holderOf(Reading)(ref Reading reading, in NodeIndex written)
+{
+    const node = unmixed(reading, written);
+    const kind = reading.node(node).kind;
+    return kind == Node.Kind.index || kind == Node.Kind.dot
+        ? holderOf(reading, reading.firstChild(node))
+        : variableAt(reading, node);
 }
 
 

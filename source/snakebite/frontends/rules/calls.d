@@ -639,6 +639,7 @@ private size_t writeCall(Reading)(
     else {
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
+        import snakebite.frontends.rules.arrays: ArrayTarget, storeArray;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
 
@@ -660,6 +661,15 @@ private size_t writeCall(Reading)(
             const width = reading.factsOf(parameter).size;
             if (parameter.isRef)
                 reading.storeAddress(value, operand);
+            else if (!parameter.type.isBasic
+                    && elaboration.kindOf(parameter.type)
+                        == TypeTable.Kind.staticArray)
+                storeArray(
+                    reading,
+                    value,
+                    elaboration.callArguments.items[firstCalled + i].node,
+                    ArrayTarget(operand),
+                );
             else
                 reading.store(reading.settledForWindow(value), operand);
             arguments[i] = Arg(operand, parameter.offset, width);
@@ -782,7 +792,6 @@ private Value passed(Reading)(
     in Type type,
     in bool isRef,
 ) {
-    import snakebite.frontends.rules.arrays: stopIfShared;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
 
     // `auto`: the rules change it.
@@ -795,9 +804,6 @@ private Value passed(Reading)(
                 == TypeTable.Kind.staticArray;
         const value =
             isSliced ? argument.value : argument.kept.get(argument.value);
-        if (!type.isBasic
-                && elaboration.kindOf(type) == TypeTable.Kind.staticArray)
-            stopIfShared(reading, value, argument.node);
         return implicitlyConverted(reading, value, type, argument.node);
     }
     const match =

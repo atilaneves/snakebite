@@ -163,8 +163,6 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     pointerArithmetic,
     uninitializedVariable,
     sharedArray,
-    replacedArray,
-    variableOfLoop,
     untypedAddress,
     nestedElement,
     emptyTarget,
@@ -219,12 +217,6 @@ package(snakebite.frontends) void stopAt(
                 return "a variable with `= void` at compile time";
             case sharedArray:
                 return "a copy of a static array at compile time";
-            case replacedArray:
-                return "an assignment at compile time to a static array that"
-                    ~ " has an address";
-            case variableOfLoop:
-                return "the address of a struct or a static array of the body"
-                    ~ " of a loop at compile time";
             case untypedAddress:
                 return "a comparison of `void*` at compile time";
             case nestedElement:
