@@ -520,11 +520,11 @@ private bool isFreeText(in Value value) @safe @nogc nothrow pure {
 
 // The `~` of an array of the type `left` and one of the type `right`, whose
 // elements differ only in their qualifiers. dmd first gives the two one type:
-// that of both when they are equal, or else a slice of elements that are `const`
-// when their qualifiers differ. Then the array itself loses its qualifiers
-// (`toHeadMutable`). Those of a static array are the ones of its elements too.
-// When the qualifiers of the elements differ, the elements then lose the `const`
-// again, if they are not structs or unions.
+// that of both when they are equal, or else a slice of elements that are
+// `const` when their qualifiers differ. Then the array itself loses its
+// qualifiers (`toHeadMutable`). Those of a static array are the ones of its
+// elements too. When the qualifiers of the elements differ, the elements then
+// lose the `const` again, if they are not structs or unions.
 private Joining ofArrays(Reading)(
     ref Reading reading,
     in Type left,
@@ -616,8 +616,8 @@ private bool isConstantArray(Reading)(ref Reading reading, in Value value) {
 }
 
 
-// The constant that the `~` at `node` gives of `whole`, a constant array, and the
-// constant `element`.
+// The constant that the `~` at `node` gives of `whole`, a constant array, and
+// the constant `element`.
 private Value ofElement(Reading)(
     ref Reading reading,
     in NodeIndex node,

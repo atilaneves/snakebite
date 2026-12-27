@@ -315,7 +315,8 @@ package Meaning functionMeaning(Lookup)(
                     scope_.notImplemented(node, defaultOfAutoRef);
                 return Meaning.invalid;
             }
-            parameter.get.isRef = passedAs.isRefFor((refs >> item.number & 1) != 0);
+            const hasAddress = (refs >> item.number & 1) != 0;
+            parameter.get.isRef = passedAs.isRefFor(hasAddress);
             // D reads the default argument here, and not at each call.
             if (!scope_.isAbsent(parameter.get.default_)) {
                 const value = defaultValue(elaboration, scope_, parameter.get);

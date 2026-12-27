@@ -500,11 +500,9 @@ private Value localValue(Reading)(
     value.owner = owner;
     value.access = local.isRef ? Access.behindPointer : Access.direct;
     value.isVariable = !local.isRef;
-    value.path = Path(
-        local.reference == Local.Reference.this_
-            ? Path.Kind.object
-            : Path.Kind.variable,
-    );
+    const isThis = local.reference == Local.Reference.this_;
+    const kind = isThis ? Path.Kind.object : Path.Kind.variable;
+    value.path = Path(kind);
     if (!local.range.isNull)
         value.range = local.range.get;
     if (local.isTemporary)

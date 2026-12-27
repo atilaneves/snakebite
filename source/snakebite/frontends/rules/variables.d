@@ -494,8 +494,10 @@ package Nullable!size_t numElementsOf(Reading)(
 
 
 // Whether `value` is a constant string.
-private bool isString(Lookup)(ref Elaboration!Lookup elaboration, in Value value)
-{
+private bool isString(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Value value,
+) {
     import snakebite.frontends.rules.strings: isCharacter;
 
     return value.isText && elaboration.nextOf(value.type).isCharacter;
