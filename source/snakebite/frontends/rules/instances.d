@@ -6,13 +6,32 @@ private:
 
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.nesting: Origin;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    MemberSlot, ModuleIndex, Number, TemplateIndex;
+    MemberSlot, ModuleIndex, NodeIndex, Number, TemplateIndex;
 
 
 // The place of a request in `Instances`.
 package alias RequestIndex = Number!"request";
+
+
+// The place of a mixin in `Instances`.
+package alias MixinIndex = Number!"mixin";
+
+
+// What the rules know of an instance that a mixin made.
+package struct Mixin {
+    // The node of the mixin, and the module of it.
+    package NodeIndex node;
+    package ModuleIndex module_;
+    // Of a mixin in a `static foreach`: what the same mixin made for the first
+    // element, or none when this is it. The names of all of them are there.
+    package InstanceIndex first;
+    // Of a mixin of a template: the instance of this for the arguments, which
+    // is where its declaration is. None for a mixin of a text.
+    package InstanceIndex definition;
+}
 
 
 // A template with arguments, or one use of a function literal. It has no copy
@@ -27,9 +46,11 @@ package struct Instance {
     package Meaning symbol;
     // What the instance stands for: `Meaning.inProgress` until it is known.
     package Meaning result = Meaning.inProgress;
-    // How many instances of templates are in the chain in which each one asked
-    // for the next one, up to this one. 0 when this is no such instance.
-    package uint numInChain;
+    // Of a mixin, or none.
+    package MixinIndex mixin_;
+    private Origin _origin;
+    // The first request that it is for, or none.
+    private RequestIndex _request;
     // The first of its slots in `Instances`, and how many it has.
     private uint _firstSlot;
     private uint _numSlots;
@@ -53,10 +74,14 @@ package struct Instances {
 
     private Column!(Instance, InstanceIndex) _items;
     private Column!Meaning _slots;
+    private Column!(Mixin, MixinIndex) _mixins;
     private Column!(Request, RequestIndex) _requests;
     // The arguments of the requests.
     private Column!Meaning _arguments;
     private HashIndex!RequestIndex _index;
+    // One request for each symbol of the first `_numIndexed` requests.
+    private HashIndex!RequestIndex _symbols;
+    private uint _numIndexed;
 
     @disable this(this);
     // Such an object would have no table.
@@ -72,14 +97,25 @@ package struct Instances {
         _requests = typeof(_requests)(numExpected);
         _arguments = Column!Meaning(argumentsPerRequest * numExpected);
         _index = HashIndex!RequestIndex(numExpected);
+        // Most programs do not use it.
+        _symbols = HashIndex!RequestIndex(/*numExpected*/ 1);
     }
 
-    // It is one read, so there is no call for it.
+    // The instance stays where it is only until a new one comes. It is one
+    // read, so there is no call for it.
     pragma(inline, true)
     package ref const(Instance) instance(in InstanceIndex index) const return
         @nogc
     {
         return _items[index];
+    }
+
+    package Origin originOf(in InstanceIndex index) const @nogc {
+        return _items[index]._origin;
+    }
+
+    package void setOrigin(in InstanceIndex index, in Origin origin) @nogc {
+        _items[index]._origin = origin;
     }
 
     // The instance that is `depth` instances out of `instance`.
@@ -92,7 +128,12 @@ package struct Instances {
     }
 
     // Adds `instance` with `numSlots` slots, which have no meaning.
-    package InstanceIndex addInstance(Instance instance, in uint numSlots) {
+    package InstanceIndex addInstance(
+        Instance instance,
+        in uint numSlots,
+        in Origin origin,
+    ) {
+        instance._origin = origin;
         instance._firstSlot = _slots.length;
         instance._numSlots = numSlots;
         const index = _items.put(instance);
@@ -100,13 +141,47 @@ package struct Instances {
         return index;
     }
 
-    package void putInChain(in InstanceIndex index, in uint numInChain) @nogc {
-        _items[index].numInChain = numInChain;
+    private void addSlots(in uint numSlots) {
+        const first = _slots.length;
+        _slots.extend(numSlots);
+        // Most blocks have few slots: a call to copy an array costs more.
+        foreach (ref slot; _slots.items[first .. $])
+            slot = Meaning.unset;
     }
 
-    private void addSlots(in uint numSlots) {
-        foreach (_; 0 .. numSlots)
-            _slots.put(Meaning.unset);
+    package MixinIndex addMixin(in Mixin mixin_) {
+        return _mixins.put(mixin_);
+    }
+
+    package bool hasMixins() const @nogc {
+        return _mixins.length != 0;
+    }
+
+    package Mixin mixinOf(in InstanceIndex index) const @nogc {
+        return _mixins[_items[index].mixin_];
+    }
+
+    // Whether a request asked for `symbol` with arguments.
+    package bool isRequested(in Meaning symbol) {
+        import snakebite.frontends.rules.hashindex: hashOf;
+
+        RequestIndex find(in uint hash, in Meaning wanted) {
+            return _symbols.find(
+                hash,
+                (in RequestIndex index) => _requests[index]._symbol == wanted,
+            );
+        }
+
+        // Few programs ask, so the requests from after the last question get
+        // their entries now.
+        for (; _numIndexed != _requests.length; ++_numIndexed) {
+            const index = RequestIndex(_numIndexed);
+            const own = _requests[index]._symbol;
+            const hash = hashOf(own);
+            if (find(hash, own).isNone)
+                _symbols.add(hash, index);
+        }
+        return !find(hashOf(symbol), symbol).isNone;
     }
 
     // Gives `index` `numSlots` slots, which are not less than it has.
@@ -127,6 +202,8 @@ package struct Instances {
         addSlots(numSlots - numOld);
     }
 
+    // It is a few reads, so there is no call for it.
+    pragma(inline, true)
     package Meaning meaningOf(in InstanceIndex index, in MemberSlot slot)
         const @nogc
     {
@@ -184,8 +261,10 @@ package struct Instances {
         in InstanceIndex instance = InstanceIndex.init,
     ) {
         const first = _arguments.length;
-        foreach (argument; arguments)
-            _arguments.put(argument);
+        _arguments.extend(arguments.length);
+        // As for the slots.
+        foreach (i, ref item; _arguments.items[first .. $])
+            item = arguments[i];
         const index = _requests.put(
             Request(symbol, first, cast(uint) arguments.length, instance),
         );
@@ -198,6 +277,17 @@ package struct Instances {
         @nogc
     {
         _requests[index]._instance = instance;
+        if (_items[instance]._request.isNone)
+            _items[instance]._request = index;
+    }
+
+    // The arguments in the source that made the instance. D keeps those of the
+    // first request.
+    package const(Meaning)[] givenTo(in InstanceIndex index) const @nogc
+        return
+    {
+        const request = _items[index]._request;
+        return request.isNone ? null : argumentsOf(request);
     }
 
     // The instance that the request is for, or none when the template is not

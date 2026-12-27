@@ -18,6 +18,8 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, FunctionAttributes, LeftChain, Node, Operator;
+import snakebite.backends.bytecode.vm: AddressOf;
+import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
 
@@ -146,6 +148,15 @@ package struct Code {
 }
 
 
+// The turn of a part of an expression: where its code starts, and what the code
+// before it does.
+package struct CodeTurn {
+    package CodeWriter.Position place;
+    // The number of effects and calls.
+    private size_t _numChanges;
+}
+
+
 // What the rules give an instruction for the place of a result that
 // `Reading.store` places later.
 package enum unplaced = CodeWriter.Destination.init;
@@ -179,6 +190,12 @@ package struct Wanted {
 
     package Taker taker;
     package size_t place;
+
+    // Whether a variable or a field gets the value where the code makes it.
+    package bool isOfVariable() const @safe @nogc nothrow pure {
+        return taker == Taker.field || taker == Taker.variable
+            || taker == Taker.returnedVariable;
+    }
 }
 
 
@@ -220,6 +237,8 @@ package struct Reading(Lookup, Writer) {
     // The expression that an assignment changes, or none. When it is a call
     // with no parentheses, D first looks for a function that takes the value.
     package NodeIndex target;
+    // The value that `target` gets, or none for an operator that changes it.
+    package NodeIndex assigned;
     // Where the value of the next expression goes. See `placeForNew`.
     package Wanted wanted;
     // The first loop or `switch` of the function in `Elaboration.targets`, and
@@ -449,6 +468,17 @@ package struct Reading(Lookup, Writer) {
         return local.value >= firstOwn.value;
     }
 
+    // Whether the source says that the function is `@safe`.
+    package bool isWrittenSafe() {
+        import snakebite.frontends.syntax.representation: Safety;
+
+        if (function_.isNone)
+            return false;
+        const instance = elaboration.functionAt(function_).instance;
+        return elaboration.templateOf(instance).attributes.safety
+            == Safety.safe;
+    }
+
     // Whether the rules found an error. Nothing uses the code that they wrote,
     // and they read no more of the body.
     package bool isInvalid() const @safe @nogc nothrow pure {
@@ -511,6 +541,9 @@ package struct Reading(Lookup, Writer) {
     package TypeFacts factsOf(in Type type) {
         import snakebite.frontends.rules.layouts: factsOf;
 
+        // An expression that nothing runs can have a value of any type.
+        if (!hasCode && !type.isBasic && !elaboration.isOfFunctions(type))
+            return TypeFacts.init;
         return factsOf(*elaboration, source, type);
     }
 
@@ -522,20 +555,24 @@ package struct Reading(Lookup, Writer) {
     }
 
     // The address of the constant `value`.
-    package auto constantOf(in Value value)
+    package Address constantOf(in Value value)
     in (value.isConstant)
     {
         static if (hasCode) {
+            import snakebite.frontends.rules.evaluation:
+                stopNext, StoppedOperation;
             import snakebite.frontends.rules.layouts: stopAtValue;
 
             if (!value.isInteger && !elaboration.isOfFunctions(value.type))
                 stopAtValue(*elaboration, source);
-            return elaboration.constantOf(source, value);
-        } else {
-            import snakebite.native.address: Address;
-
+            bool isExact;
+            const address = elaboration.constantOf(source, value, isExact);
+            // While dmd compiles, it does not round the number.
+            if (!isExact)
+                stopNext(this, unrounded, StoppedOperation.floating);
+            return address;
+        } else
             return Address.init;
-        }
     }
 
     // The code up to now, to take back what comes after it.
@@ -548,6 +585,11 @@ package struct Reading(Lookup, Writer) {
         private size_t _numHidden;
         private size_t _numThreadAddresses;
         private size_t _numStackStores;
+
+        // The turn of the part that starts here.
+        package CodeTurn turn() const @safe @nogc nothrow pure {
+            return CodeTurn(_code.position, _numEffects + _numPureCalls);
+        }
     }
 
     package Mark mark() {
@@ -582,6 +624,17 @@ package struct Reading(Lookup, Writer) {
         return _numStackStores != mark._numStackStores;
     }
 
+    package CodeTurn turn() const @safe @nogc nothrow pure {
+        return CodeTurn(writer.position, _numEffects + _numPureCalls);
+    }
+
+    // Whether the code since `turn` can change a variable.
+    package bool canChangeSince(in CodeTurn turn) const
+        @safe @nogc nothrow pure
+    {
+        return _numEffects + _numPureCalls != turn._numChanges;
+    }
+
     // The code since `mark`.
     package Code codeSince(in Mark mark) const @safe @nogc nothrow pure {
         const place = CodeWriter.Part(mark._code.position, writer.position);
@@ -590,17 +643,28 @@ package struct Reading(Lookup, Writer) {
 
     // Writes `code` again, for a second evaluation of its expression.
     package void repeat(in Code code) {
+        checkRepeated(code);
+        writer.repeat(code.place);
+    }
+
+    // As above, but not while the program compiles.
+    package void repeatWhenRun(in Code code) {
+        checkRepeated(code);
+        writer.repeatWhenRun(code.place);
+    }
+
+    private static void checkRepeated(in Code code) {
         import snakebite.failure.report: internalFailure;
 
         if (code.runsOnce)
             internalFailure("an expression with an effect runs again");
-        writer.repeat(code.place);
     }
 
     // Writes `code` again for the call that reports a bad index. dmd gives the
-    // length to it as the same expression, also when that has an effect.
+    // length to it as the same expression, also when that has an effect. While
+    // the program compiles, no function gets it.
     package void repeatForReport(in CodeWriter.Part code) {
-        writer.repeat(code);
+        writer.repeatWhenRun(code);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd
@@ -621,10 +685,7 @@ package struct Reading(Lookup, Writer) {
         if (_numEffects != mark._numEffects)
             return true;
         if (_numPureCalls != mark._numPureCalls)
-            notImplemented(
-                _pureCall,
-                "a call that can have no side effect in this expression",
-            );
+            notImplemented(_pureCall, callWithNoEffect);
         return false;
     }
 
@@ -757,6 +818,11 @@ package struct Reading(Lookup, Writer) {
         return isRefused;
     }
 
+    // Whether the rules read such a part.
+    package bool isDropped() const @safe @nogc nothrow pure {
+        return _isUnfolded;
+    }
+
     // Reads, with `read`, a value that D converts to another type or gives to
     // a function. dmd folds the constants of such a value at once, also in a
     // part that it drops later. `node` is of the value.
@@ -802,14 +868,100 @@ package struct Reading(Lookup, Writer) {
             : value;
     }
 
-    // Writes the address of what is at `place` to `destination`.
-    package void storeAddress(in size_t place, in size_t destination) {
-        // An instruction that adds to an address needs it in the frame.
-        const isWhole = CodeWriter.isAddressInOneStep(place);
-        const address =
-            isWhole ? destination : writer.reserveTemporary(TypeFacts.pointer);
-        writer.loadAddress(address, place);
-        writer.copyValue(destination, address, TypeFacts.pointer.size);
+    // Writes the address of the variable or the other storage that has `value`
+    // to `destination`, for a program that names it.
+    package void storeAddress(in Value value, in size_t destination) {
+        const isPlaced = !value.isConstant && !value.isResult;
+        const stored = isPlaced ? value : owned(value);
+        const kind = addressKindOf(stored);
+        const width = kind == AddressOf.array
+            ? factsOf(value.type).size
+            : size_t.sizeof;
+        writer.loadAddress(destination, stored.place, kind, width);
+        if (Reading.hasCode && stored.isVariable)
+            noteNamed(stored.place);
+    }
+
+    // The next instruction returns `value`, or its address, from a function
+    // that returns `ref`.
+    package void noteReturned(in Value value) {
+        import snakebite.backends.bytecode.guarded: Guard;
+
+        if (!Reading.hasCode)
+            return;
+        const kind = addressKindOf(value);
+        const isObject = kind == AddressOf.object;
+        if (isObject || kind == AddressOf.reference)
+            writer.guardAddress(
+                isObject ? Guard.Kind.object : Guard.Kind.reference,
+                addressOf(value.place),
+            );
+    }
+
+    // A function gets the address of the temporary that has `value`. The
+    // program can come here again, and then an address of the last value has to
+    // keep that one.
+    package void guardTemporary(in Value value) {
+        static if (hasCode)
+            writer.guardTemporary(value.place, factsOf(value.type).size);
+    }
+
+    // The next instruction gives the struct `target` a new value.
+    package void guardWhole(in Value target) {
+        import snakebite.backends.bytecode.guarded: Guard;
+        import snakebite.frontends.rules.lifetimes: hasLifetime;
+        import snakebite.frontends.rules.typetable: isAggregate;
+
+        // An assignment that has to destroy or to copy is a call of a function
+        // of the struct.
+        const canBeObject = Reading.hasCode && target.path.isPointee
+            && !target.type.isBasic
+            && elaboration.kindOf(target.type).isAggregate
+            && !hasLifetime(this, target.type);
+        if (!canBeObject)
+            return;
+        const slot = CodeWriter.slotWithAddressOf(target.place);
+        if (!slot.isNull)
+            writer.guardAddress(Guard.Kind.whole, slot.get);
+    }
+
+    // Notes that the program takes the variable at `place` by its name.
+    private void noteNamed(in size_t place) {
+        import snakebite.frontends.rules.meanings: LocalIndex;
+
+        foreach_reverse (i; firstOwn.value .. elaboration.locals.next.value) {
+            const local = elaboration.locals[LocalIndex(i)];
+            if (local.isRef || local.place != place)
+                continue;
+            // The call gives a parameter its value.
+            if (!local.declaration.isNull)
+                writer.noteNamed(place, local.declaration.get);
+            return;
+        }
+    }
+
+    private AddressOf addressKindOf(in Value value) {
+        import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
+
+        if (value.isVariable) {
+            const kind = elaboration.kindOf(value.type);
+            if (kind == TypeTable.Kind.staticArray)
+                return AddressOf.array;
+            return kind.isAggregate ? AddressOf.aggregate : AddressOf.variable;
+        }
+        if (value.path.isReceiver)
+            return AddressOf.receiver;
+        // Another value has an address of its own, or is a part.
+        const part = value.path.isField
+            ? AddressOf.field
+            : value.path.isInStruct ? AddressOf.partOfStruct : AddressOf.place;
+        if (CodeWriter.slotWithAddressOf(value.place).isNull)
+            return part;
+        if (value.path.isVariable)
+            return AddressOf.reference;
+        if (value.path.isObject)
+            return AddressOf.object;
+        return value.path.isPointee ? AddressOf.pointee : part;
     }
 
     // The frame slot that holds the address of what is at `place`.
@@ -851,11 +1003,24 @@ package struct Reading(Lookup, Writer) {
     // Writes `value` to `place`.
     package void store(in Value value, in size_t place) {
         static if (hasCode) {
+            import snakebite.frontends.rules.images: storeTexts;
+
             const facts = factsOf(value.type);
             if (value.isText && isSlice(value.type))
                 storeText(value, place);
-            else if (value.isConstant)
-                writer.loadConstant(place, constantOf(value), facts.size);
+            else if (value.isConstant) {
+                const constant = constantOf(value);
+                writer.loadConstant(place, constant, facts.size);
+                const canHaveText = !value.type.isBasic
+                    && (facts.isDynamicArray || facts.canHoldAddress);
+                if (canHaveText)
+                    storeTexts(
+                        this,
+                        value.type,
+                        bytesAt(constant.word, facts.size),
+                        place,
+                    );
+            }
             else if (value.isResult)
                 writer.placeResult(value.instruction, place, facts);
             else if (value.isUsable)
@@ -870,6 +1035,47 @@ package struct Reading(Lookup, Writer) {
         return type == value.type ? value : value.reinterpreted(type);
     }
 
+    // Writes `value` to `place`, which is of a new variable or a temporary.
+    pragma(inline, false)
+    package void storeNew(in Value value, in size_t place) {
+        static if (hasCode)
+            if (value.isResult && !value.type.isBasic)
+                guardResult(value, place);
+        store(value, place);
+    }
+
+    // If `value`, which a call gives, is a static array: the variable or the
+    // temporary at `place` gets the array that the function returns.
+    private void guardResult(in Value value, in size_t place) {
+        import snakebite.backends.bytecode.guarded: Guard;
+        import snakebite.frontends.rules.arrays: hasStructs;
+        import snakebite.frontends.rules.typetable: TypeTable;
+
+        const isArray =
+            elaboration.kindOf(value.type) == TypeTable.Kind.staticArray;
+        if (!isArray)
+            return;
+        const array = Guard.Array(
+            Guard.Source.call,
+            hasStructs(*elaboration, value.type),
+            /*isVariable*/ true,
+            /*isTargetVariable*/ true,
+        );
+        writer.guardResult(
+            value.instruction,
+            array,
+            place,
+            factsOf(value.type).size,
+        );
+    }
+
+    // The bytes of a constant of the program, which never moves.
+    private static const(ubyte)[] bytesAt(in size_t address, in size_t width)
+        @trusted @nogc nothrow pure
+    {
+        return (cast(const(ubyte)*) address)[0 .. width];
+    }
+
     private bool isSlice(in Type type) {
         import snakebite.frontends.rules.typetable: TypeTable;
 
@@ -879,9 +1085,11 @@ package struct Reading(Lookup, Writer) {
 
     // The number of characters of the string constant `value`.
     package size_t lengthOfText(in Value value) {
+        import snakebite.frontends.rules.images: numElementsOf;
+
         const slice = elaboration.valuesOf(value.type);
-        const size = factsOf(elaboration.nextOf(slice)).size;
-        return elaboration.textAt(value.text).length / size;
+        const element = elaboration.nextOf(slice);
+        return numElementsOf(*elaboration, source, value.text, element);
     }
 
     private void storeText(in Value value, in size_t place) {
@@ -931,7 +1139,7 @@ package struct Reading(Lookup, Writer) {
         if (!isElsewhere)
             return value;
         const place = temporary(value.type);
-        store(value, place);
+        storeNew(value, place);
         return movedTo(value, place);
     }
 
@@ -951,3 +1159,7 @@ package struct Reading(Lookup, Writer) {
             : value.place;
     }
 }
+
+
+package enum callWithNoEffect =
+    "a call that can have no side effect in this expression";

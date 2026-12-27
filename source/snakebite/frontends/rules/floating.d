@@ -8,6 +8,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.operators: Operands;
 import snakebite.frontends.rules.reading: unplaced;
@@ -45,6 +46,38 @@ package real realOf(Lookup)(
 }
 
 
+// Whether the constant `value` is zero in its type and not before it is rounded
+// to that. While dmd compiles, it does not round a constant.
+package bool isZeroInType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Value value,
+) {
+    if (!value.basic.isFloating)
+        return false;
+    const number = realOf(elaboration, value);
+    return withFloating!(
+        zero => number != 0 && cast(typeof(zero)) number == 0
+    )(value.basic);
+}
+
+
+// Whether dmd can have an integer for the constant of `type` with the bits
+// `bits`, so that it converts to an integer type. It has one for the first
+// member of an enum when the source gives that member no value, also when the
+// values are floating point numbers.
+package bool canBeInteger(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in ulong bits,
+) {
+    import snakebite.frontends.rules.meanings: isZeroOfBits;
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    return elaboration.kindOf(type) == TypeTable.Kind.enum_
+        && type.basicOfValues.isFloating && isZeroOfBits(bits);
+}
+
+
 // The number `value` as one of `type`, where one of the two types is a floating
 // point one and the types are not the same.
 package Value floatingCast(Reading)(
@@ -66,6 +99,7 @@ package Value floatingCast(Reading)(
     if (type == BasicType.bool_) {
         if (value.isConstant)
             return Value.ofConstant(value.truth == Truth.alwaysTrue, type);
+        checkZeroTest(reading, value, Value.Computed.widened);
         const truth = reading.owned(value);
         reading.reduceFloatingToBool(truth.place, value.basic.factsOf.size);
         return Value.ofPlace(truth.place, type);
@@ -82,6 +116,7 @@ package Value floatingCast(Reading)(
         constant.conversions = conversionsOfOperand(value);
         return constant;
     }
+    stopNext(reading, reading.unrounded, StoppedOperation.floating);
     const from = value.basic.factsOf;
     const to = type.factsOf;
     const source = reading.settled(value).place;
@@ -95,8 +130,41 @@ package Value floatingCast(Reading)(
     if (type.isFloating) {
         result.conversions = conversionsOfOperand(value);
         result.hasExcess = hasExcessAs(value, type);
+        result.computed = computedAs(value, type);
     }
     return result;
+}
+
+
+// Stops when dmd tests `value` for zero in its own manner: see
+// `Value.Computed`. `least` is the smallest one that has the fault here.
+private void checkZeroTest(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Value.Computed least,
+) {
+    if (value.computed >= least)
+        reading.notImplemented(
+            reading.unrounded,
+            "a test for zero of a computed `float` or `double`",
+        );
+}
+
+
+// How native code has `value`, a number, after a conversion to the floating
+// point type `type`.
+package Value.Computed computedAs(in Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.comparison: max;
+
+    with (Value.Computed) {
+        if (value.isConstant || !value.isFloating || type == BasicType.real_)
+            return no;
+        if (value.basic == type)
+            return value.computed;
+        return isNarrower(type, value.basic) ? yes : max(value.computed, widened);
+    }
 }
 
 
@@ -197,8 +265,9 @@ package Value.Rounded roundedArms(Reading)(
             ? roundedConstant(*reading.elaboration, arm)
             : arm.rounded;
         result.needed = max(result.needed, rounded.needed);
-        result.isTwiceRounded |= rounded.isTwiceRounded;
-        result.isCast |= rounded.isCast;
+        result.isTwiceRounded =
+            result.isTwiceRounded || rounded.isTwiceRounded;
+        result.isCast = result.isCast || rounded.isCast;
     }
     add(first);
     add(second);
@@ -314,9 +383,6 @@ package Value floatingArithmetic(Reading)(
     in Operands operands,
     in CodeWriter.Destination wanted = unplaced,
 ) {
-    import snakebite.backends.bytecode.writer: floatingHandler;
-    import snakebite.frontends.rules.operators:
-        arithmeticOf, writeCombination;
     import snakebite.language.operators.floating: keepsExcess;
 
     const type = operands.type;
@@ -330,6 +396,8 @@ package Value floatingArithmetic(Reading)(
         );
         return floatingConstant(*elaboration, value, Type(type));
     }
+    // While dmd compiles, it computes with a `real`.
+    stopNext(reading, reading.unrounded, StoppedOperation.floating);
     if (operator == Operator.modulo) {
         if (keepsExcess(/*isRemainder*/ true, type.factsOf)) {
             checkStackValue(reading, operands.left);
@@ -339,17 +407,74 @@ package Value floatingArithmetic(Reading)(
         const left = reading.owned(operands.left).place;
         const right = reading.placeOf(operands.right);
         reading.floatingRemainder(left, right, type.factsOf.size);
-        return Value.ofPlace(left, type);
+        // `auto`: the rules say how native code has it.
+        auto remainder = Value.ofPlace(left, type);
+        remainder.computed = computedIn(type);
+        return remainder;
     }
+    // `auto`: the rules say what is left of the bits.
+    auto result = operator == Operator.multiply && hasMinusOne(reading, operands)
+        ? negatedOther(reading, operands, wanted)
+        : combined(reading, operator, operands, wanted);
+    result.hasExcess = type != BasicType.real_;
+    result.computed = computedIn(type);
+    return result;
+}
+
+
+// Whether one of `operands` is the constant -1. Native code changes the sign of
+// the other one then, also that of a NaN, which a multiplication keeps.
+private bool hasMinusOne(Reading)(ref Reading reading, in Operands operands) {
+    import std.algorithm.searching: any;
+    import std.range: only;
+
+    return only(operands.left, operands.right).any!(operand =>
+        operand.isConstant && realOf(*reading.elaboration, operand) == -1
+    );
+}
+
+
+// The operand that is no constant, with the other sign. It goes to `wanted`
+// when that has a place.
+private Value negatedOther(Reading)(
+    ref Reading reading,
+    in Operands operands,
+    in CodeWriter.Destination wanted,
+) {
+    const operand = operands.left.isConstant ? operands.right : operands.left;
+    if (!wanted.isNull)
+        reading.store(operand, wanted.get);
+    const place = wanted.isNull ? reading.owned(operand).place : wanted.get;
+    reading.negateFloating(place, operand.basic.factsOf.size);
+    return Value.ofPlace(place, operand.type);
+}
+
+
+// The result of the instruction for `operator`. It goes to `wanted` when that
+// has a place.
+private Value combined(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+    in CodeWriter.Destination wanted,
+) {
+    import snakebite.backends.bytecode.writer: floatingHandler;
+    import snakebite.frontends.rules.operators:
+        arithmeticOf, writeCombination;
+
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = floatingHandler(arithmeticOf(operator));
     writeCombination(reading, handler, operands, wanted);
-    // `auto`: the rules say what is left of the bits.
-    auto result = wanted.isNull
-        ? reading.lastResult(Type(type))
-        : Value.ofPlace(wanted.get, type);
-    result.hasExcess = type != BasicType.real_;
-    return result;
+    return wanted.isNull
+        ? reading.lastResult(Type(operands.type))
+        : Value.ofPlace(wanted.get, operands.type);
+}
+
+
+// How native code has the result of an operation on the floating point type
+// `type`.
+package Value.Computed computedIn(in BasicType type) @safe @nogc nothrow pure {
+    return type == BasicType.real_ ? Value.Computed.no : Value.Computed.yes;
 }
 
 
@@ -417,10 +542,30 @@ package Value floatingComparison(Reading)(
         );
     if (operator.isIdentity)
         return identity(reading, operator, operands);
+    checkZeroComparison(reading, operator, operands);
     // `auto`: a handler is a pointer to a function that changes the frame.
     auto handler = floatingComparisonHandler(comparisonOf(operator));
     writeCombination(reading, handler, operands, unplaced);
     return reading.lastResult(Type(BasicType.bool_));
+}
+
+
+// Stops when `operator` compares one of `operands`, two values of one floating
+// point type, with zero and dmd does that in its own manner.
+package void checkZeroComparison(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.operators: isIdentity, isOrder;
+    import snakebite.frontends.rules.value: Truth;
+
+    if (operator.isOrder || operator.isIdentity)
+        return;
+    if (operands.right.truth == Truth.alwaysFalse)
+        checkZeroTest(reading, operands.left, Value.Computed.yes);
+    if (operands.left.truth == Truth.alwaysFalse)
+        checkZeroTest(reading, operands.right, Value.Computed.yes);
 }
 
 
@@ -491,6 +636,7 @@ package Value floatingUnary(Reading)(
     // `auto`: it keeps the bits of the operand.
     auto result = Value.ofPlace(place, operand.type);
     result.hasExcess = operand.hasExcess;
+    result.computed = computedIn(operand.basic);
     return result;
 }
 

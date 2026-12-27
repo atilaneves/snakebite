@@ -18,6 +18,7 @@ __gshared Compiler compiler;
 private shared uint _moduleCounter;
 
 public import snakebite.frontend.lock: metadataGeneration, withCompilerQuery;
+import snakebite.frontend.loaded: hasObserver;
 import snakebite.frontend.lock: discardMetadata, frontendMutex;
 
 shared static this() {
@@ -129,6 +130,15 @@ public string[] filesRead() {
         return copied;
     });
     return names.map!(name => name.fromStringz.idup).array;
+}
+
+// Runs `load`, which loads one whole program (`parseRootModules`) and throws
+// the errors that dmd finds in it. Gives what dmd loaded for the program, or
+// null when something that is not in the result decided it too.
+public imported!"std.typecons".Nullable!(
+    imported!"snakebite.frontend.loaded".LoadedFiles
+) filesLoadedBy(Load)(scope Load load) {
+    return compiler.filesLoadedBy(load);
 }
 
 // `path` as a Makefile rule names it, escaped as `dmd -makedeps` escapes it.
@@ -578,6 +588,10 @@ public void forceIfNeeded(alias dmdFunction, Args...)(
 
 final class Compiler {
     import dmd.dmodule: Module;
+    import dmd.dscope: Scope;
+    import dmd.statement: Statement;
+    import snakebite.frontend.loaded: LoadedFiles, Loading;
+    import std.typecons: Nullable;
 
     private bool initialized;
     // Keyed by source content; prevents re-registering the same root module
@@ -587,6 +601,8 @@ final class Compiler {
     // so `reset` can tell whether anything was parsed since and redo it.
     private Snippets snippets;
     private size_t initialModuleCount;
+    // What dmd loads is collected here, for `filesLoadedBy`; null outside it.
+    private Loading* _loading;
 
     private this() {
         // Construct only. DMD's process-global state (allInst, the lightning
@@ -742,6 +758,13 @@ final class Compiler {
             import core.stdc.string: strcmp;
             import std.string: fromStringz;
 
+            if (global.gag) {
+                // Not `this._loading`: the closure of this function is in
+                // the arena, and `this` is a GC object (ADR-0015).
+                if (auto loading = compiler._loading)
+                    loading.noteGaggedError(fmt, args);
+                return true;
+            }
             if (!header || strcmp(header, "Error: ") != 0)
                 return true;
 
@@ -902,6 +925,59 @@ final class Compiler {
         action();
     }
 
+    Nullable!LoadedFiles filesLoadedBy(Load)(scope Load load) {
+        import dmd.compiler: DmdCompiler = Compiler;
+        import dmd.globals: global;
+
+        frontendMutex.lock;
+        scope(exit) frontendMutex.unlock;
+        requireInitialized;
+
+        Loading loading;
+        _loading = &loading;
+        scope(exit) _loading = null;
+        auto verbosity = &global.params.v;
+        // `auto`: dmd gets it back.
+        auto before = *verbosity;
+        scope(exit) *verbosity = before;
+        // dmd gives the errors that it does not report to the diagnostic
+        // handler too.
+        verbosity.showGaggedErrors = true;
+        const analysisStarts = DmdCompiler.onStatementSemanticStart;
+        const analysisEnds = DmdCompiler.onStatementSemanticDone;
+        DmdCompiler.onStatementSemanticStart = &startLoadedStatement;
+        DmdCompiler.onStatementSemanticDone = &endLoadedStatement;
+        scope(exit) {
+            DmdCompiler.onStatementSemanticStart = analysisStarts;
+            DmdCompiler.onStatementSemanticDone = analysisEnds;
+        }
+        static if (hasObserver) {
+            import dmd.location: Observer;
+            import snakebite.frontend.loaded: LoadingObserver;
+
+            Observer.current = new LoadingObserver(&loading);
+            scope(exit) Observer.current = null;
+        }
+        load();
+        return loading.loaded;
+    }
+
+    // The analysis of the statement `statement` in `scope_` starts.
+    private void startStatement(Statement statement, Scope* scope_) {
+        _loading.startStatement(statement, scope_);
+    }
+
+    private void endStatement() {
+        _loading.endStatement;
+    }
+
+    // The declarations of the root modules are analysed. The analysis of their
+    // function bodies starts.
+    private void startBodies() {
+        if (_loading)
+            _loading.startBodies;
+    }
+
     Module[] parseRootModules(
         in string[] filePaths,
         in string[] importPaths,
@@ -990,6 +1066,8 @@ final class Compiler {
         driveSharedSemantic(modules, null, dependencyImage);
         if (global.errors != 0)
             throw new Exception(diagnosticMessageWithLocations);
+        if (_loading)
+            _loading.finish(modules, captured.isEmpty);
 
         captured.replay;
 
@@ -1227,6 +1305,23 @@ final class Compiler {
     }
 }
 
+// dmd calls these two around the analysis of each statement. No function
+// literals: dmd takes functions with C++ linkage, and the name of a literal in
+// a template with a delegate has no C++ form.
+private extern(C++) void startLoadedStatement(
+    imported!"dmd.statement".Statement statement,
+    imported!"dmd.dscope".Scope* scope_,
+) {
+    compiler.startStatement(statement, scope_);
+}
+
+private extern(C++) void endLoadedStatement(
+    imported!"dmd.statement".Statement,
+    imported!"dmd.dscope".Scope*,
+) {
+    compiler.endStatement;
+}
+
 // Drive dmd's shared semantic phases (the ones that must see every root
 // before the next phase starts, e.g. deferred semantic) across `modules`,
 // the way `dmd -unittest <files>` drives them across its whole root set.
@@ -1285,6 +1380,7 @@ private void driveSharedSemantic(
     runDeferredSemantic;
     foreach (m; rootModules) m.semantic2(null);
     runDeferredSemantic2;
+    compiler.startBodies;
     foreach (m; rootModules) m.semantic3(null);
     runDeferredSemantic3;
     if (rootImportPaths.length)
@@ -1966,6 +2062,22 @@ struct CapturedStderr {
 
     private int savedFd = -1;
     private FILE* sink;
+
+    // Whether the captured output is known to be empty.
+    bool isEmpty() const @safe nothrow @nogc {
+        return savedFd >= 0 && capturedSize == 0;
+    }
+
+    // @trusted: flushes C stderr and asks for the offset of fd 2, which is the
+    // temporary file. No memory is involved.
+    private static long capturedSize() @trusted nothrow @nogc {
+        import core.stdc.stdio: fflush, SEEK_CUR, stderr;
+        import core.sys.posix.unistd: lseek, STDERR_FILENO;
+
+        fflush(stderr);
+        const noMove = 0;
+        return lseek(STDERR_FILENO, noMove, SEEK_CUR);
+    }
 
     // Restore fd 2, then copy the captured bytes to the original stderr. Used
     // when the parse succeeds so legitimate raw output (e.g. `pragma(msg)`)

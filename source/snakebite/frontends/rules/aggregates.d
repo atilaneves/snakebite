@@ -14,6 +14,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     AggregateParts, BasicType, FieldParts, Node, StaticIfParts, TypeKeyword;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import std.typecons: Nullable;
 
 
@@ -21,6 +22,8 @@ import std.typecons: Nullable;
 package struct Field {
     package Type type;
     package IdentifierNumber name;
+    // The struct or the union that has it.
+    package Type owner;
     // Its declaration.
     package NodeIndex node;
     // The value that the declaration gives it, which can be absent.
@@ -55,8 +58,29 @@ package struct Aggregate {
         endless,
     }
 
+    // What the rules know of the values that the declaration gives the fields.
+    package enum Initials : ubyte {
+        unread,
+        inProgress,
+        valid,
+        invalid,
+    }
+
+    // What a question can need of the structs that a value has values of: see
+    // `completeness`.
+    package enum Need : ubyte {
+        // Their fields, with the values of an enum that is the type of one.
+        fields,
+        // Also their other declarations.
+        declarations,
+    }
+
     package State state;
     package LayoutState layoutState;
+    package Initials initials;
+    // The most sizes that dmd can be reading for each other when it reads this
+    // aggregate: see `countSize`.
+    package uint numSizes;
     // Whether the rules for functions have a value of each field.
     package bool isOfFunctions;
     package bool canHoldAddress;
@@ -79,6 +103,13 @@ package struct Aggregate {
     package InstanceIndex members;
     // What the rules know of the declarations that are no fields.
     package State declaredState;
+    // The number of its declarations that the rules are reading: see
+    // `completeness`.
+    package int numDeclaring;
+    // What the rules know of the structs that a value has values of.
+    package State[Need.max + 1] partStates;
+    // The last search through the fields that came here: see `completeness`.
+    package uint lastWalk;
     package Layout layout;
     // Whether something asked for the bodies of its functions.
     package bool areBodiesDemanded;
@@ -108,6 +139,7 @@ package Meaning aggregateType(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
 
     const parts = scope_.parts!AggregateParts(node);
     const kind = scope_.node(parts.keyword).typeKeyword == TypeKeyword.union_
@@ -125,8 +157,9 @@ package Meaning aggregateType(Lookup)(
         result: Meaning(type),
     };
     const numSlots = scope_.template_(template_).numSlots;
+    const origin = originAround(elaboration, scope_.instance);
     elaboration.aggregateOf(type).members =
-        elaboration.addInstance(members, numSlots);
+        elaboration.addInstance(members, numSlots, origin);
     return Meaning(type);
 }
 
@@ -188,7 +221,35 @@ package Aggregate.State readFields(Lookup)(
 ) {
     if (elaboration.aggregateOf(type).state != Aggregate.State.unread)
         return elaboration.aggregateOf(type).state;
+    return readWithSizes!readTypes(elaboration, type);
+}
 
+
+// Gives the result of `read`, which reads a part of the aggregate `type`, and
+// records the sizes that it asks for.
+private auto readWithSizes(alias read, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.algorithm.comparison: max;
+
+    // The fields are no part of the operand that asks for them.
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
+    const outer = elaboration.numSizes;
+    elaboration.numSizes = 0;
+    const result = read(elaboration, type);
+    // `auto`: it gets the number.
+    auto aggregate = &elaboration.aggregateOf(type);
+    aggregate.numSizes = max(aggregate.numSizes, elaboration.numSizes);
+    elaboration.numSizes = max(outer, elaboration.numSizes);
+    return result;
+}
+
+
+private Aggregate.State readTypes(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
     const scope_ = elaboration.scopeOfMembers(type);
 
     Aggregate.State ended(in Aggregate.State state, in NodeIndex cause) {
@@ -223,6 +284,7 @@ package Aggregate.State readFields(Lookup)(
         const Field field = {
             type: elaboration.heldFrom(each)[0].type,
             name: scope_.identifierAt(parts.name),
+            owner: type.unqualified,
             node: member,
             initializer: parts.initializer,
         };
@@ -252,8 +314,13 @@ private InstanceIndex contextFunctionOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.mixins: outsideMixins;
+
     const scope_ = elaboration.scopeOfMembers(type);
-    const outer = elaboration.instance(scope_.instance).outer;
+    const outer = outsideMixins(
+        elaboration,
+        elaboration.instance(scope_.instance).outer,
+    );
     if (outer.isNone || !elaboration.templateOf(outer).isFunction
             || elaboration.templateOf(scope_.instance).attributes.isStatic
             || elaboration.kindOf(type) == TypeTable.Kind.union_)
@@ -387,11 +454,28 @@ package bool declares(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
+    import snakebite.frontends.rules.declarations: hasMember;
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
+
     const members = elaboration.aggregateOf(type).members;
     if (members.isNone)
         return false;
+    const own = elaboration.scopeOf(members);
     const template_ = elaboration.instance(members).template_;
-    return !elaboration.scopeOf(members).slotOf(template_, name).isNone;
+    const slot = own.slotOf(template_, name);
+    if (slot.isNone)
+        return false;
+    if (hasMember(elaboration, own, slot))
+        return true;
+    // A `static if` has the declaration, and its condition decides.
+    const node = elaboration.declaredType(type).node;
+    const isDeclared =
+        memberOf(elaboration, type, name, own, node) != Meaning.unset;
+    const isKnown = isDeclared || elaboration.aggregateOf(type).declaredState
+        != Aggregate.State.inProgress;
+    if (!isKnown)
+        own.notImplemented(node, orderOfAnalysis);
+    return isDeclared;
 }
 
 
@@ -424,6 +508,7 @@ private bool isCopyOrMoveConstructor(Lookup)(
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.functions: declareThis;
     import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
     import snakebite.frontends.syntax.representation:
         ParameterParts, Template;
     import std.range: dropOne, take;
@@ -441,7 +526,8 @@ private bool isCopyOrMoveConstructor(Lookup)(
         template_: template_,
         outer: scope_.instance,
     };
-    const instance = elaboration.addInstance(made, record.numSlots);
+    const origin = originAround(elaboration, scope_.instance);
+    const instance = elaboration.addInstance(made, record.numSlots, origin);
     const inner = elaboration.scopeOf(instance);
     // The text can also have `typeof(this)`.
     const truncated = elaboration.startLocals;
@@ -453,6 +539,129 @@ private bool isCopyOrMoveConstructor(Lookup)(
     );
     // The rules refuse the constructor itself when its type is not valid.
     return !taken.isNull && taken.get.unqualified == type.unqualified;
+}
+
+
+// Whether D copies a value of `type` as bytes, and does nothing at its end: no
+// struct or union in it says more, and none has a context.
+package bool isPlain(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.algorithm.searching: all;
+
+    const inner = elementOf(elaboration, type);
+    if (!elaboration.kindOf(inner).isAggregate)
+        return true;
+    demandFields(elaboration, inner);
+    const hasOwn = !elaboration.aggregateOf(inner).contextFunction.isNone
+        || declares(elaboration, inner, Identifiers.WellKnown.__dtor_)
+        || declares(elaboration, inner, Identifiers.WellKnown.__postblit_)
+        || hasCopyOrMoveConstructor(elaboration, inner);
+    return !hasOwn && elaboration.aggregateOf(inner).indices.all!(
+        index => isPlain(elaboration, elaboration.field(index).type),
+    );
+}
+
+
+// Whether D refuses a copy of a value of `type` because a postblit in it is
+// `@disable`.
+package bool hasDisabledPostblit(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.algorithm.searching: any;
+
+    alias postblit = Identifiers.WellKnown.__postblit_;
+
+    const inner = elementOf(elaboration, type);
+    if (!elaboration.kindOf(inner).isAggregate)
+        return false;
+    demandFields(elaboration, inner);
+    if (declares(elaboration, inner, postblit)) {
+        const scope_ = elaboration.scopeOfMembers(inner);
+        const node = elaboration.declaredType(inner).node;
+        const meaning = memberOf(elaboration, inner, postblit, scope_, node);
+        const template_ = elaboration.symbolOf(meaning).template_;
+        if (scope_.template_(template_).attributes.isDisabled)
+            return true;
+    }
+    return elaboration.aggregateOf(inner).indices.any!(
+        index => hasDisabledPostblit(
+            elaboration,
+            elaboration.field(index).type,
+        ),
+    );
+}
+
+
+// The type of the values of `type` that are no array and no member of an enum
+// (`Type.baseElemOf`).
+private Type elementOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.layouts: innermost;
+
+    // `auto`: the loop changes it.
+    auto inner = innermost(elaboration.types, type);
+    while (elaboration.kindOf(inner) == TypeTable.Kind.enum_)
+        inner = innermost(elaboration.types, elaboration.nextOf(inner));
+    return inner;
+}
+
+
+// Stops when `name` is one that D can give a member of the aggregate `type`
+// that the source does not declare, such as `opAssign`. The expression at
+// `node` uses it.
+package void checkGenerated(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const canBeGenerated =
+        Identifiers.isOperator(name) || elaboration.isReserved(name);
+    if (canBeGenerated && !isPlain(elaboration, type))
+        scope_.notImplemented(node, "a member that D makes for a struct");
+}
+
+
+// The names of the members of the aggregate `type`, as D has them in
+// `__traits(allMembers)`. Holds each one time.
+package void holdNames(Lookup, NameMeaning)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+    scope NameMeaning nameMeaning,
+) {
+    if (!isPlain(elaboration, type))
+        scope_.notImplemented(node, "the members that D makes for a struct");
+    if (elaboration.aggregateOf(type).members.isNone) {
+        foreach (index; elaboration.aggregateOf(type).indices)
+            elaboration.hold(nameMeaning(elaboration.field(index).name));
+        return;
+    }
+    const own = elaboration.scopeOfMembers(type);
+    const template_ = elaboration.instance(own.instance).template_;
+    const names = own.namesOf(template_);
+    const body_ = bodyOfMembers(elaboration, type);
+    // `auto`: it gets each name.
+    auto isHeld = new bool[own.template_(template_).numSlots];
+    foreach (member; own.children(body_)) {
+        const item = own.node(member);
+        // It can declare some of its members only.
+        if (item.kind == Node.Kind.staticIf)
+            scope_.notImplemented(node, "the names in a `static if`");
+        if (!item.declaresMember || isHeld[item.memberSlot.value])
+            continue;
+        isHeld[item.memberSlot.value] = true;
+        foreach (each; names)
+            if (each.slot == item.memberSlot)
+                elaboration.hold(nameMeaning(each.identifier));
+    }
 }
 
 
@@ -568,21 +777,62 @@ private FieldIndex fieldNamed(Lookup)(
 }
 
 
+// The type of the field that `meaning` is.
+package Type typeOfField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    return elaboration.qualified(
+        elaboration.field(meaning.field).type,
+        meaning.fieldQualifiers,
+    );
+}
+
+
+// The fields of the struct or the union `type`, for the node `node`.
+package Meaning fieldsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.completeness: demandComplete;
+
+    // dmd has the context as a field here.
+    if (!demandFields(elaboration, type).contextFunction.isNone)
+        scope_.notImplemented(
+            node,
+            "`.tupleof` of a struct with a function in a function",
+        );
+    demandComplete(elaboration, scope_, node, type);
+    scope held = elaboration.startHolding;
+    foreach (index; demandFields(elaboration, type).indices)
+        elaboration.hold(Meaning(index, type.qualifiers));
+    return elaboration.ofSequence(elaboration.heldFrom(held.first));
+}
+
+
 // Whether the declaration of the aggregate `type` is valid.
 package bool isValidAggregate(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
     import snakebite.frontends.rules.layouts: measure;
+    import snakebite.frontends.rules.nesting: nestingAfterBlock;
 
     if (readFields(elaboration, type) == Aggregate.State.invalid
             || !hasValidFields(elaboration, type))
         return false;
-    foreach (index; demandFields(elaboration, type).indices)
-        if (!initialOf(elaboration, type, index).isValid)
+    {
+        // If nothing asked for the size, dmd reads the values of the fields
+        // after the declarations of the instance that has the aggregate.
+        const outer = elaboration.nesting
+            .setUntilEnd(nestingAfterBlock(elaboration.nesting));
+        if (!hasValidInitials(elaboration, type)
+                || measure(elaboration, type) == Aggregate.LayoutState.endless)
             return false;
-    return measure(elaboration, type) != Aggregate.LayoutState.endless
-        && readDeclarations(elaboration, type) != Aggregate.State.invalid
+    }
+    return readDeclarations(elaboration, type) != Aggregate.State.invalid
         && !hasForbiddenName(elaboration, type)
         && demandBodies(elaboration, type);
 }
@@ -616,12 +866,82 @@ private bool hasForbiddenName(Lookup)(
 }
 
 
+// Whether the values that the declaration of the aggregate `type`, whose
+// fields are known, gives them are valid. True while the rules are reading
+// them.
+package bool hasValidInitials(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    if (elaboration.aggregateOf(type).initials == Aggregate.Initials.unread) {
+        elaboration.aggregateOf(type).initials = Aggregate.Initials.inProgress;
+        const areValid = readWithSizes!readInitials(elaboration, type);
+        elaboration.aggregateOf(type).initials = areValid
+            ? Aggregate.Initials.valid
+            : Aggregate.Initials.invalid;
+    }
+    return elaboration.aggregateOf(type).initials
+        != Aggregate.Initials.invalid;
+}
+
+
+// Stops at `node`, which needs the initial value of `type`, when the rules are
+// reading a value that is a part of it. D refuses that as a circular
+// reference, but not at each place.
+package void checkInitial(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.completeness: demandComplete;
+    import snakebite.frontends.rules.layouts: innermost;
+
+    demandComplete(elaboration, scope_, node, type);
+    if (!elaboration.isReadingInitials)
+        return;
+    const inner = innermost(elaboration.types, type);
+    const isCircular = elaboration.kindOf(inner).isAggregate
+        && elaboration.aggregateOf(inner).initials
+            == Aggregate.Initials.inProgress;
+    if (isCircular)
+        scope_.notImplemented(
+            node,
+            "the initial value of a struct in the value of its own field",
+        );
+}
+
+
+private bool readInitials(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.completeness: startDeclaration;
+    import snakebite.frontends.rules.nesting: countSizesIn;
+
+    const members = elaboration.aggregateOf(type).members;
+    scope declaration = startDeclaration(elaboration, members);
+    const outerIsReading = elaboration.isReadingInitials.setUntilEnd(true);
+    // What asks for the aggregate changes nothing in them.
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
+    const outerSequence =
+        elaboration.indexedSequence.setUntilEnd(Meaning.unset);
+    foreach (index; elaboration.aggregateOf(type).indices) {
+        countSizesIn(elaboration, elaboration.field(index).type);
+        if (!initialOf(elaboration, type, index).isValid)
+            return false;
+    }
+    return true;
+}
+
+
 // Reads the declarations of the aggregate `type` that are no fields if nothing
 // did before.
 package Aggregate.State readDeclarations(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.completeness: startDeclaration;
     import snakebite.frontends.rules.declarations: declare;
 
     if (elaboration.aggregateOf(type).members.isNone)
@@ -629,7 +949,11 @@ package Aggregate.State readDeclarations(Lookup)(
     if (elaboration.aggregateOf(type).declaredState != Aggregate.State.unread)
         return elaboration.aggregateOf(type).declaredState;
     elaboration.aggregateOf(type).declaredState = Aggregate.State.inProgress;
+    const members = elaboration.aggregateOf(type).members;
+    scope declaration = startDeclaration(elaboration, members);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const scope_ = elaboration.scopeOfMembers(type);
+    const open = elaboration.openBlock(scope_);
     const isValid =
         declare(elaboration, scope_, bodyOfMembers(elaboration, type));
     return elaboration.aggregateOf(type).declaredState = isValid
@@ -662,8 +986,89 @@ private bool demandBodiesIn(Lookup)(
     in Scope scope_,
     in NodeIndex body_,
 ) {
+    import snakebite.frontends.rules.requests: demandPlain;
+
+    return eachFunction(
+        elaboration,
+        scope_,
+        body_,
+        (in Meaning symbol, in TemplateIndex template_) =>
+            demandMember(elaboration, scope_, symbol, template_),
+    );
+}
+
+
+// Asks for the body of `template_`, a function of the struct with the members
+// of `scope_`, which `symbol` can mean. False when it is not valid.
+private bool demandMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning symbol,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.requests: demandPlain;
+
+    const function_ = demandPlain(elaboration, scope_, symbol, template_);
+    if (!function_.isValid)
+        return false;
+    const record = scope_.template_(template_);
+    if (record.startRole.isNull)
+        return true;
+    if (!isInModule(elaboration, scope_))
+        scope_.notImplemented(
+            record.calledWith,
+            "this function in a struct of a template or of a function",
+        );
+    elaboration.addStart(
+        scope_.module_,
+        record.startRole.get,
+        function_.function_,
+        scope_.positionOf(record.calledWith),
+        /*isInStruct*/ true,
+    );
+    return true;
+}
+
+
+// Reads the types and the default arguments of the functions of the aggregate
+// `type`, whose declarations are known, but not of its templates.
+package void readSignatures(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.completeness: startDeclaration;
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    const members = elaboration.aggregateOf(type).members;
+    if (members.isNone)
+        return;
+    scope declaration = startDeclaration(elaboration, members);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
+    const scope_ = elaboration.scopeOfMembers(type);
+    eachFunction(
+        elaboration,
+        scope_,
+        bodyOfMembers(elaboration, type),
+        (in Meaning symbol, in TemplateIndex template_) {
+            const node = scope_.template_(template_).calledWith;
+            const set = elaboration.symbolOf(symbol);
+            plainFunction(elaboration, scope_, node, set, template_);
+            return true;
+        },
+    );
+}
+
+
+// Calls `visit` with each function in the node `body_` that is no template, and
+// with the symbol of its name, as long as the result is true. Returns the last
+// result.
+private bool eachFunction(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex body_,
+    scope Visit visit,
+) {
     import snakebite.frontends.rules.compiletime: truthOf;
-    import snakebite.frontends.rules.requests: demandPlain, plainFunction;
     import snakebite.frontends.syntax.representation: Template, TemplateParts;
 
     foreach (member; scope_.children(body_)) {
@@ -673,7 +1078,7 @@ private bool demandBodiesIn(Lookup)(
             const isTrue = truthOf(elaboration, scope_, parts.condition).get;
             const branch = isTrue ? parts.body_ : parts.else_;
             if (!scope_.isAbsent(branch)
-                    && !demandBodiesIn(elaboration, scope_, branch))
+                    && !eachFunction(elaboration, scope_, branch, visit))
                 return false;
         }
         if (kind != Node.Kind.template_)
@@ -683,31 +1088,8 @@ private bool demandBodiesIn(Lookup)(
         if (scope_.template_(template_).form != Template.Form.function_)
             continue;
         const slot = scope_.node(member).memberSlot;
-        const symbol = elaboration.meaningIn(scope_, slot);
-        if (!demandPlain(elaboration, scope_, symbol, template_))
+        if (!visit(elaboration.meaningIn(scope_, slot), template_))
             return false;
-        const role = scope_.template_(template_).startRole;
-        if (role.isNull)
-            continue;
-        if (!isInModule(elaboration, scope_))
-            scope_.notImplemented(
-                member,
-                "this function in a struct of a template or of a function",
-            );
-        const function_ = plainFunction(
-            elaboration,
-            scope_,
-            member,
-            elaboration.symbolOf(symbol),
-            template_,
-        );
-        elaboration.addStart(
-            scope_.module_,
-            role.get,
-            function_.function_,
-            scope_.positionOf(member),
-            /*isInStruct*/ true,
-        );
     }
     return true;
 }
@@ -776,7 +1158,7 @@ package Meaning initialOf(Lookup)(
     in FieldIndex index,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.properties: initialValue;
 
     const field = elaboration.field(index);
@@ -788,7 +1170,9 @@ package Meaning initialOf(Lookup)(
             field.initializer,
             "a field of a union with a value",
         );
-    const value = oneMeaningOf(elaboration, scope_, field.initializer);
+    // D reads it after the declarations around the type.
+    const later = elaboration.readLater;
+    const value = valueMeaningOf(elaboration, scope_, field.initializer);
     return convertedMeaning(
         elaboration,
         scope_,

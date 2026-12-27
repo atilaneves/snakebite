@@ -144,8 +144,8 @@ private struct Order {
             return;
         }
         const import_ = syntax.import_(index);
-        itemOf(root)._edges ~=
-            Edge(imported, import_.start, import_.isSelective);
+        const position = syntax.source.placeInFile(import_.start);
+        itemOf(root)._edges ~= Edge(imported, position, import_.isSelective);
     }
 
     // The root module that the import names, or none.
@@ -278,9 +278,13 @@ private struct Order {
                 continue;
             if (_own[root.value].areInStruct)
                 stop(root, /*position*/ 0);
-            foreach (edge; itemOf(root)._edges)
-                if (edge._isSelective && areInOneGroup(root, edge._imported))
+            foreach (edge; itemOf(root)._edges) {
+                // One mixin has the import and the first function.
+                const isInOneMixin = edge._position == _own[root.value].first;
+                const isHard = edge._isSelective || isInOneMixin;
+                if (isHard && areInOneGroup(root, edge._imported))
                     stop(root, edge._position);
+            }
         }
         const needsAtMost = needsWhen(/*needsLibrary*/ true);
         const needsAtLeast = needsWhen(/*needsLibrary*/ false);

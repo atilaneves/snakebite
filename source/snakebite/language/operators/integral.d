@@ -125,3 +125,137 @@ package(snakebite) bool readsPromotedIntegerFirst(
     return targetSize < operationSize
         && (isDivision || operationSize > int.sizeof);
 }
+
+
+// How dmd computes `a op= b` on integers while it compiles: it converts `b` to
+// the common type of both operands and uses the value of `a` as it is. The
+// operation has 64 bits, and the result gets the type of `a`. A program that
+// runs converts `a` too, so it can get another result.
+package(snakebite) struct CompoundRule {
+    package(snakebite) enum Operator : ubyte {
+        divide,
+        modulo,
+        shiftLeft,
+        shiftRight,
+        shiftRightUnsigned,
+    }
+
+    // The type of an operand.
+    package(snakebite) struct Operand {
+        package(snakebite) ubyte size;
+        package(snakebite) bool isUnsigned;
+
+        package(snakebite) this(in TypeFacts facts)
+            @safe @nogc nothrow pure
+        {
+            size = cast(ubyte) facts.size;
+            isUnsigned = facts.isUnsigned;
+        }
+    }
+
+    package(snakebite) Operator operator;
+    package(snakebite) Operand target;
+    package(snakebite) Operand value;
+    // The common type of both, after the integer promotions.
+    package(snakebite) Operand common;
+
+    // The number of bits of the operation in which dmd shifts to the right.
+    // The processor uses the count modulo this number.
+    private size_t numShiftedBits() const @safe @nogc nothrow pure {
+        return (target.size == long.sizeof ? long.sizeof : int.sizeof)
+            * numBitsPerByte;
+    }
+
+    // The greatest count for which a program that runs shifts by as many bits
+    // as dmd does.
+    package(snakebite) size_t greatestCount() const @safe @nogc nothrow pure {
+        import std.algorithm.comparison: min;
+
+        return min(numShiftedBits, common.size * numBitsPerByte) - 1;
+    }
+
+    // Whether the two results can differ, or whether dmd can refuse one of the
+    // operations and permit the other one. `isValueNegative` says that `b` can
+    // be negative, and `isCountSmall` that it is at most `greatestCount`.
+    package(snakebite) bool canDiffer(
+        in bool isValueNegative,
+        in bool isCountSmall,
+    ) const @safe @nogc nothrow pure {
+        const isWider = common.size > target.size;
+        final switch (operator) with (Operator) {
+            case divide, modulo:
+                // dmd divides the 64 bits of a negative `a`, and it looks for
+                // an overflow in an unsigned common type too.
+                if (common.isUnsigned)
+                    return !target.isUnsigned;
+                // The common type has a quotient that `int` does not have.
+                return isValueNegative && (target.isUnsigned
+                    || (target.size == int.sizeof && isWider));
+            case shiftLeft, shiftRight:
+                return !isCountSmall;
+            case shiftRightUnsigned:
+                // The program shifts the sign bits of a wider type into it.
+                return !isCountSmall || (!target.isUnsigned && isWider
+                    && common.size == long.sizeof);
+        }
+    }
+
+    // The value that `a` gets when `a` and `b` have the bits `left` and
+    // `rightBits`, which are those of the types extended to a word. False when dmd
+    // refuses the operation.
+    package(snakebite) bool compute(
+        in ulong left,
+        in ulong rightBits,
+        out ulong result,
+    ) const @safe @nogc nothrow pure {
+        const right = asCommon(rightBits);
+        // dmd does not check the count, and the processor takes these bits.
+        const count = cast(uint) right & (long.sizeof * numBitsPerByte - 1);
+        final switch (operator) with (Operator) {
+            case divide, modulo: {
+                const least =
+                    target.size == long.sizeof ? long.min : int.min;
+                const isOverflow = !target.isUnsigned
+                    && right == ulong.max && left == cast(ulong) least;
+                if (right == 0 || isOverflow)
+                    return false;
+                const isUnsigned = target.isUnsigned || common.isUnsigned;
+                if (operator == divide)
+                    result = isUnsigned
+                        ? left / right
+                        : cast(long) left / cast(long) right;
+                else
+                    result = isUnsigned
+                        ? left % right
+                        : cast(long) left % cast(long) right;
+                return true;
+            }
+            case shiftLeft:
+                result = left << count;
+                return true;
+            case shiftRight: {
+                const used = count % numShiftedBits;
+                result = target.isUnsigned
+                    ? left >> used
+                    : cast(long) left >> used;
+                return true;
+            }
+            case shiftRightUnsigned: {
+                const unused =
+                    (long.sizeof - target.size) * numBitsPerByte;
+                result = left << unused >> unused >> count;
+                return true;
+            }
+        }
+    }
+
+    // The bits of `b` as a value of the common type, extended to a word.
+    private ulong asCommon(in ulong bits) const @safe @nogc nothrow pure {
+        if (common.size == long.sizeof)
+            return bits;
+        return common.isUnsigned ? cast(uint) bits : cast(int) bits;
+    }
+}
+
+
+package(snakebite) enum numBitsPerByte = 8;

@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.meanings: bitsOf, Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex, TextIndex;
@@ -21,6 +22,18 @@ package Type stringTypeOf(Lookup)(
     const character =
         elaboration.qualified(Type(element), Qualifiers.immutable_);
     return elaboration.arrayOf(character);
+}
+
+
+// The string with the characters of `text`, as the literal of it is.
+package Meaning textMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in char[] text,
+) {
+    return elaboration.ofValue(TypedValue(
+        stringTypeOf(elaboration, BasicType.char_),
+        bitsOf(elaboration.ofText(text)),
+    ));
 }
 
 
@@ -83,8 +96,16 @@ package Nullable!Value convertedText(Reading)(
             || elaboration.kindOf(value.type) != TypeTable.Kind.dynamicArray)
         return Nullable!Value.init;
     const element = elaboration.nextOf(type);
-    if (!element.isCharacter)
+    if (!element.isCharacter) {
+        const isOfArray = kind == TypeTable.Kind.staticArray
+            && !elaboration.nextOf(value.type).isCharacter;
+        if (isOfArray)
+            reading.notImplemented(
+                node,
+                "this array constant as a static array",
+            );
         return Nullable!Value.init;
+    }
 
     const isArray = kind == TypeTable.Kind.staticArray;
     const canChange = (element.qualifiers
@@ -151,26 +172,4 @@ package Value pointerTo(Reading)(
             reading.elaboration.addressOfPointedText(text.text),
         );
     return Value.ofPlace(place, type);
-}
-
-
-// The character `index` of the string constant `text`, which has it.
-package Value characterOf(Reading)(
-    ref Reading reading,
-    in Value text,
-    in ulong index,
-) {
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const type = elaboration.nextOf(text.type);
-    const size = reading.factsOf(type).size;
-    const start = cast(size_t) index * size;
-    ulong bits;
-    enum bitsPerByte = 8;
-    foreach (i, unit; elaboration.textAt(text.text)[start .. start + size])
-        bits |= ulong(unit) << i * bitsPerByte;
-    // `auto`: it gets the qualifiers.
-    auto character = Value.ofConstant(bits, type.basic);
-    character.type = type;
-    return character;
 }

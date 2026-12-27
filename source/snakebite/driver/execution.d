@@ -342,56 +342,96 @@ public struct FusedPreparation {
 }
 
 
-// Compiles the project in `directory`, whose sources are `sources`, with the
-// fused frontend. It reports no error of the program: the caller lets dmd print
-// them.
-public FusedPreparation prepareFused(
-    in string directory,
-    imported!"snakebite.project.dub".SourceSet sources,
-    in imported!"core.time".Duration discovery,
-    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
-    in imported!"snakebite.image.preparation".Optimise optimise,
-) {
-    import snakebite.frontends.fused.compile: compile;
-    import snakebite.frontends.syntax.parser: Validity;
-    import snakebite.project.loading: Project;
-    import core.memory: GC;
-    import std.datetime.stopwatch: AutoStart, StopWatch;
+// A program whose imported modules have no error that dmd finds
+// (`SavedCheck`): the constructor throws such an error, or the compile does
+// when it finds a module that dmd did not check. So the error comes before
+// each message about what the fused frontend does not have in that module.
+public struct CheckedProgram {
+    import core.time: Duration;
+    import snakebite.backends.bytecode.jitsetting: JitSetting;
+    import snakebite.image.preparation: Optimise;
+    import snakebite.project.dub: SourceSet;
+    import snakebite.project.savedcheck: SavedCheck;
+    import std.datetime.stopwatch: StopWatch;
 
-    // `auto`: it measures two things.
-    auto stopWatch = StopWatch(AutoStart.yes);
-    const input = fusedInput(directory, sources);
-    // `auto`: the time of the image is not in it.
-    auto duration = stopWatch.peek;
-    stopWatch.reset;
-    // `auto`: the program keeps it.
-    auto image = dependencyImageOf(directory, sources, optimise);
-    const imageDuration = stopWatch.peek;
-    stopWatch.reset;
+    private string _directory;
+    private SourceSet _sources;
+    private const(string)[] _hostImportPaths;
+    private SavedCheck _check;
+    // Runs since the start of the check.
+    private StopWatch _stopWatch;
 
-    // The compile keeps almost all that it allocates until its end, so a
-    // collection would cost time and give almost no memory back. The program
-    // runs with the GC on.
-    GC.disable;
-    scope(exit) GC.enable;
-    // `auto`: the compile and the run change the program.
-    auto made = newProgram(image, jit);
-    scope(failure) made.runner.end;
-    const validity = compile(input, *made.program, *made.runner);
-    duration += stopWatch.peek;
+    public this(in string directory, SourceSet sources) {
+        import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
+        import std.datetime.stopwatch: AutoStart;
 
-    FusedPreparation result;
-    result.report = PreparationReport(
-        Project(directory, sources),
-        discovery,
-        duration,
-        imageDuration,
-    );
-    if (validity == Validity.valid)
-        result.program = made;
-    else
-        made.runner.end;
-    return result;
+        _stopWatch = StopWatch(AutoStart.yes);
+        _directory = directory;
+        _sources = sources;
+        _hostImportPaths = hostCompiler.hostImportPaths;
+        // As the dmd frontend loads the program (`prepareSources`).
+        const nativeDependencies = true;
+        _check = SavedCheck(
+            directory,
+            sources,
+            _hostImportPaths,
+            () => cast(void) loadedProject(
+                directory,
+                sources,
+                nativeDependencies,
+            ),
+        );
+        _check.ensure;
+    }
+
+    // Compiles the program with the fused frontend. The caller lets dmd print
+    // the errors of the program.
+    public FusedPreparation prepareFused(
+        in Duration discovery,
+        in JitSetting jit,
+        in Optimise optimise,
+    ) {
+        import snakebite.frontends.fused.compile: compile;
+        import snakebite.frontends.syntax.parser: Validity;
+        import snakebite.project.loading: Project;
+        import core.memory: GC;
+        import std.datetime.stopwatch: AutoStart;
+
+        // `auto`: it gets the two delegates.
+        auto input = fusedInput(_directory, _sources, _hostImportPaths);
+        input.onImportedFile = &_check.ensureModule;
+        input.onMessage = &_check.ensureProgram;
+        // The report has the time of the image apart.
+        _stopWatch.stop;
+        const imageWatch = StopWatch(AutoStart.yes);
+        // `auto`: the program keeps it.
+        auto image = dependencyImageOf(_directory, _sources, optimise);
+        const imageDuration = imageWatch.peek;
+        _stopWatch.start;
+
+        // The compile keeps almost all that it allocates until its end, so a
+        // collection would cost time and give almost no memory back. The
+        // program runs with the GC on.
+        GC.disable;
+        scope(exit) GC.enable;
+        // `auto`: the compile and the run change the program.
+        auto made = newProgram(image, jit);
+        scope(failure) made.runner.end;
+        const validity = compile(input, *made.program, *made.runner);
+
+        FusedPreparation result;
+        result.report = PreparationReport(
+            Project(_directory, _sources),
+            discovery,
+            _stopWatch.peek,
+            imageDuration,
+        );
+        if (validity == Validity.valid)
+            result.program = made;
+        else
+            made.runner.end;
+        return result;
+    }
 }
 
 
@@ -426,10 +466,11 @@ dependencyImageOf(
 private imported!"snakebite.frontends.fused.compile".Input fusedInput(
     in string directory,
     imported!"snakebite.project.dub".SourceSet sources,
+    in string[] hostImportPaths,
 ) {
     import snakebite.frontend.checks: Checks;
     import snakebite.frontend.compiler: checksOf, rootFileName;
-    import snakebite.frontend.hostcompiler: hostCompiler, hostImportPaths;
+    import snakebite.frontend.hostcompiler: hostCompiler;
     import snakebite.frontend.inlineasm: inlineAsmVersion;
     import snakebite.frontends.fused.compile: Input;
     import snakebite.frontends.fused.modules: RootFile;
@@ -462,7 +503,7 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
         );
     }
     // The order is the one that the dmd frontend has.
-    input.importPaths = host.hostImportPaths ~ sources.importPaths;
+    input.importPaths = hostImportPaths ~ sources.importPaths;
     // The unit tests of the program are on, as with the dmd frontend.
     input.versionIdentifiers = host.versionIdentifiers
         .filter!(identifier => identifier != inlineAsmVersion)
@@ -488,8 +529,8 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
 }
 
 
-// Runs the program that `prepareFused` made, as `executeLoaded` runs one from
-// a file.
+// Runs the program that `CheckedProgram.prepareFused` made, as `executeLoaded`
+// runs one from a file.
 public ExecutionReport executeFused(
     LoadedProgram program,
     in string[] arguments,

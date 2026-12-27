@@ -13,8 +13,8 @@ import snakebite.frontends.syntax.token: keywords;
 // the lexer compares numbers and no text. The keywords have the first ones.
 package(snakebite) struct Identifiers {
     // Spellings that the rules of D name and that are not keywords: the entry
-    // point, the properties of each type, the traits, the attributes, and the
-    // module that each module imports.
+    // point, the properties of each type, the traits, the attributes, the
+    // module that each module imports, and the variable of the compiler.
     private enum string[] wellKnown = [
         "main",
         "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
@@ -22,11 +22,19 @@ package(snakebite) struct Identifiers {
         "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
         "im", "min_normal", "nan", "offsetof", "ptr", "re", "sizeof",
         "stringof", "tupleof", "values",
-        "compiles", "getAliasThis", "getMember", "isArithmetic",
-        "isAssociativeArray", "isFloating", "isIntegral", "isSame",
-        "isScalar", "isStaticArray", "isTemplate", "isUnsigned", "isZeroInit",
+        "allMembers", "compiles", "derivedMembers", "getAliasThis",
+        "getAttributes", "getMember", "hasCopyConstructor", "hasMember",
+        "hasPostblit", "identifier", "isAbstractClass",
+        "isAbstractFunction", "isArithmetic", "isAssociativeArray",
+        "isCopyable", "isDisabled", "isFinalClass", "isFinalFunction",
+        "isFloating", "isIntegral", "isLazy", "isNested", "isOut",
+        "isOverrideFunction", "isPOD", "isRef", "isSame", "isScalar",
+        "isStaticArray", "isStaticFunction", "isTemplate", "isUnsigned",
+        "isVirtualFunction", "isVirtualMethod", "isZeroInit",
+        "needsDestruction", "parent",
         "nogc", "property", "safe", "system", "trusted",
         "object",
+        "__ctfe",
         "disable", "live",
         // The languages that a function can have, and what a `pragma` says of
         // one.
@@ -60,9 +68,9 @@ package(snakebite) struct Identifiers {
     }());
 
     // Whether an operator calls the member of a struct with this name.
-    package static bool isOperator(in IdentifierNumber identifier)
-        @safe @nogc nothrow pure
-    {
+    package(snakebite.frontends) static bool isOperator(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
         return identifier.value >= WellKnown.opApply_.value
             && identifier.value <= WellKnown.opUnaryRight_.value;
     }

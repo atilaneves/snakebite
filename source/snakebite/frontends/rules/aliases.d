@@ -13,15 +13,20 @@ import snakebite.frontends.syntax.representation: Node;
 import std.typecons: Nullable;
 
 
-// What the node at `node`, which an `alias` gives a name to, means. It can be a
-// value only when it is a name of one: `alias a = b.sizeof;` is an error.
+// What the node at `written`, which an `alias` gives a name to, means. It can
+// be a value only when it is a name of one: `alias a = b.sizeof;` is an error.
 package Meaning aliasedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.modulenames: propertyOfModule;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.dot)
         return aliasedMember(elaboration, scope_, node);
@@ -30,8 +35,16 @@ package Meaning aliasedMeaning(Lookup)(
         scope_.notImplemented(node, "an alias of this value");
     if (!meaning.isValue)
         return meaning;
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.moduleScope || kind == Node.Kind.instance
+    if (kind == Node.Kind.traits)
+        scope_.notImplemented(node, "an alias of a value that a trait gives");
+    // D permits it when the item is the name of a constant. The rules do not
+    // know of an item if it was a name.
+    if (kind == Node.Kind.index)
+        scope_.notImplemented(node, "an alias of a value in a sequence");
+    const isName = scope_.node(node).isIdentifier
+        || (kind == Node.Kind.moduleScope
+            && propertyOfModule(elaboration, scope_, node) == Meaning.unset)
+        || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral;
     return isName ? meaning : Meaning.invalid;
 }
@@ -142,24 +155,24 @@ private Meaning memberOfPath(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
-    import snakebite.frontends.rules.names: memberOfModule;
-    import snakebite.frontends.rules.properties: isOfEachType, memberMeaning;
+    import snakebite.frontends.rules.properties: isOfEachType, memberNamed;
     import snakebite.frontends.syntax.representation: DotParts;
 
     alias WellKnown = Identifiers.WellKnown;
 
     if (!base.isValid)
         return base;
-    if (base.isModule)
-        return memberOfModule(elaboration, scope_, node, base);
+    const name = scope_.identifierAt(scope_.parts!DotParts(node).name);
     const own = typeOfPart(elaboration, base);
     if (own.isNull) {
-        const member = memberMeaning(elaboration, scope_, node, base);
-        return member.isValue
+        const member = memberNamed(elaboration, scope_, node, base, name);
+        // An instance, a module and a package have only declarations. The
+        // symbol of a function or a template is a text.
+        const isMade = base.isSequence || name == WellKnown.mangleof_;
+        return member.isValue && isMade
             ? asExpression(elaboration.valueOf(member).type)
             : member;
     }
-    const name = scope_.identifierAt(scope_.parts!DotParts(node).name);
     const isThrough = !base.isType && !isOfEachType(name)
         && elaboration.kindOf(own.get) == TypeTable.Kind.pointer;
     // A pointer that is a field has no value without a value of the struct.
@@ -181,7 +194,7 @@ private Meaning memberOfPath(Lookup)(
     if (name == WellKnown.tupleof_ && elaboration.kindOf(type).isAggregate) {
         if (!base.isType)
             scope_.notImplemented(node, "`.tupleof` of a value in an alias");
-        return memberMeaning(elaboration, scope_, node, base);
+        return memberNamed(elaboration, scope_, node, base, name);
     }
     return Meaning.unset;
 }
@@ -194,7 +207,7 @@ private Meaning asExpression(in Type type) @safe @nogc nothrow pure {
 
 
 // The type whose members the part of a path that means `part` has, or null for
-// a sequence, a function, a template or a module.
+// what has no type.
 private Nullable!Type typeOfPart(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning part,
@@ -212,7 +225,7 @@ private Nullable!Type typeOfPart(Lookup)(
             return typeof(return)(elaboration.field(part.field).type);
         case runtime, runtimeOfEnum:
             return typeof(return)(elaboration.runtimeTypeOf(part));
-        case none, symbol, sequence, function_, module_:
+        case none, symbol, sequence, function_, container, module_:
             return typeof(return).init;
     }
 }

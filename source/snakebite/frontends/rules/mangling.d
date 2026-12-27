@@ -116,6 +116,18 @@ package const(char)[] mangledMeaning(Lookup)(
 }
 
 
+// The name of the module of `scope_` as each symbol in it has it.
+package const(char)[] mangledModuleName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    // `auto`: it writes the text.
+    auto writer = start(elaboration);
+    writer.around(InstanceIndex.init, scope_);
+    return writer.text;
+}
+
+
 // Whether `function_` is a constructor, which gives the value that it made as a
 // function that returns `ref` does.
 package bool isConstructor(Lookup)(
@@ -247,12 +259,22 @@ private struct Mangler(Lookup) {
         final switch (_elaboration.templateOf(instance).form)
                 with (Template.Form) {
             case members:
-                return declaredName(_elaboration.instance(instance).result.type);
+                return declaredName(
+                    _elaboration.instance(instance).result.type,
+                );
             case function_, functionTemplate:
                 functionName(instance);
                 return functionType(
                     functionOf(instance, scope_),
                     WithResult.no,
+                );
+            // For D, what the text declares is directly in what is around it.
+            case mixedStatements, mixedDeclarations:
+                return around(outer, scope_);
+            case mixinTemplate:
+                scope_.notImplementedAt(
+                    /*position*/ 0,
+                    "the symbol of something in a mixin of a template",
                 );
             case block, struct_, union_, constant, alias_:
                 around(outer, scope_);

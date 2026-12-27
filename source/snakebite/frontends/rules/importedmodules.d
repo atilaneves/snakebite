@@ -42,6 +42,8 @@ package struct ImportedModules {
     private Column!ModuleIndex _withConditionalImport;
     // Whether one of the modules can declare names that nothing here has.
     package bool haveHiddenNames;
+    // Those that are modules of the program: a mixin can give them names.
+    private Column!ModuleIndex _roots;
 
     // The names of the modules that the import declarations of the module
     // make visible, and of the packages around them. The value of each key is
@@ -49,6 +51,10 @@ package struct ImportedModules {
     private NumberTable!(ModulePath, ModulePath) _modulePaths;
     private NumberTable!(ModulePath, ModulePath) _packagePaths;
     private bool _arePathsKnown;
+
+    package const(ModuleIndex)[] roots() const @safe @nogc nothrow pure {
+        return _roots.items;
+    }
 
     private void add(in ModuleIndex module_) @safe nothrow pure {
         if (_placeOf.find(module_).isNone)
@@ -99,9 +105,12 @@ package ImportedModules* importedModulesOf(Lookup)(
             *result,
         );
     }
-    foreach (module_; result._modules.items)
+    foreach (module_; result._modules.items) {
         result.haveHiddenNames = result.haveHiddenNames
             || elaboration.scopeOf(module_).hasHiddenNames;
+        if (elaboration.isRoot(module_))
+            result._roots.put(module_);
+    }
     result._state = ImportedModules.State.known;
     return result;
 }
