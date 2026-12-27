@@ -212,11 +212,16 @@ package struct Flow {
         const isReached = possible.falls || reading.guard(guard).hasExits;
         dropLast(reading, index);
         Flow flow;
+        void read() {
+            flow = cleanup(reading, guard);
+        }
         if (isReached) {
             startGuard(reading, guard);
-            flow = cleanup(reading, guard);
-        } else
-            reading.readUnreachable({ flow = cleanup(reading, guard); });
+            read;
+        } else if (assumed.areOnlyHalting)
+            reading.readUnreachable(&read);
+        else
+            reading.uncoded(&read);
         // For dmd, a condition skips the statement.
         flow.assumed.falls = true;
         endGuard(reading, guard, flow);
@@ -262,7 +267,12 @@ package struct Flow {
         const isEmpty = Reading.hasCode && live.firstProtected.get == end;
         if (isEmpty) {
             dropLast(reading, index);
-            reading.readUnreachable(&read);
+            // dmd counts what the statement throws, also when nothing in the
+            // scope can.
+            if (hasRest)
+                reading.uncoded(&read);
+            else
+                reading.readUnreachable(&read);
         } else
             writeInCatch(reading, index, end, {
                 read;
@@ -658,7 +668,7 @@ private Flow compoundStatement(Reading)(
     // `auto`: the loop takes the children from it.
     auto children = reading.children(node);
     for (; !children.empty && result.possible.falls; children.popFront) {
-        noteRest(reading, children.front);
+        noteRest(reading);
         result.follow(statement(reading, children.front));
     }
     if (!children.empty)
@@ -667,7 +677,7 @@ private Flow compoundStatement(Reading)(
             // `auto`: the statements change it.
             auto rest = Flow.of(falling);
             foreach (child; children) {
-                noteRest(reading, child);
+                noteRest(reading);
                 rest.follow(statement(reading, child));
             }
             // D checks the statements of the guards in it too.
@@ -680,21 +690,11 @@ private Flow compoundStatement(Reading)(
 }
 
 
-// The statement at `node` comes: a guard for a failure before it in the scope
-// has something to guard, unless the statement is an empty block.
-private void noteRest(Reading)(ref Reading reading, in NodeIndex node) {
-    if (reading.hasUnwinding && !isEmptyBlock(reading.source, node))
+// Another statement of the scope comes, an empty block too: a guard for a
+// failure before it has something to guard.
+private void noteRest(Reading)(ref Reading reading) {
+    if (reading.hasUnwinding)
         reading.unwinding.noteRest;
-}
-
-
-private bool isEmptyBlock(in Scope source, in NodeIndex node)
-    @safe @nogc nothrow pure
-{
-    import std.algorithm.searching: all;
-
-    return source.node(node).kind == Node.Kind.compound
-        && source.children(node).all!(child => isEmptyBlock(source, child));
 }
 
 
@@ -1526,7 +1526,7 @@ private Flow loopWithTest(Reading)(
         if (!increment.isNone && isRepeated)
             readIncrement;
         else if (!increment.isNone)
-            reading.readUnreachable(&readIncrement);
+            reading.uncoded(&readIncrement);
         if (isRepeated)
             reading.jump(start);
     }

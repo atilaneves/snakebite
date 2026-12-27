@@ -66,14 +66,19 @@ public struct StatementExits {
             way |= other.tupleof[i];
     }
 
+    // Whether control only ends the program: no code after it counts.
+    public bool areOnlyHalting() const @safe @nogc nothrow pure {
+        enum onlyHalting = StatementExits(halts: true);
+
+        return this == onlyHalting;
+    }
+
     // These are the exits of the body of a `finally` that has the exits
     // `finally_` (`visitTryFinally` in `blockexit.d` of dmd).
     public void endIn(StatementExits finally_) @safe @nogc nothrow pure {
-        enum onlyHalting = StatementExits(halts: true);
-
-        if (this == onlyHalting)
+        if (areOnlyHalting)
             return;
-        if (finally_ == onlyHalting)
+        if (finally_.areOnlyHalting)
             this = StatementExits.init;
         falls = falls && finally_.falls;
         finally_.falls = false;
