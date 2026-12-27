@@ -892,7 +892,7 @@ package struct Reading(Lookup, Writer) {
         import snakebite.frontends.rules.images: numElementsOf;
 
         const element = elaboration.nextOf(value.type);
-        return numElementsOf(*elaboration, source, value.text, element);
+        return numElementsOf(*elaboration, value.text, element);
     }
 
     private void storeText(in Value value, in size_t place) {

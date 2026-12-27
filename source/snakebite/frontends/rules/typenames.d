@@ -5,13 +5,13 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.meanings: InstanceIndex;
-import snakebite.frontends.rules.typetable: hasMembers;
+import snakebite.frontends.rules.typetable: hasMembers, Type;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Qualifiers, Template;
+import std.typecons: Flag;
 
 
 // The text of `T.stringof` at `node`, where `T` is `type`.
@@ -128,18 +128,33 @@ package IdentifierNumber nameOfDeclared(Lookup)(
 }
 
 
+// Whether the names of the types that are arguments of a template have the
+// names of what is around those types.
+private alias HasFullArguments = Flag!"HasFullArguments";
+
+
 // The name of the class `type` in its class information: `toPrettyChars` in
 // `dsymbol.d` of dmd.
 package string prettyNameOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    return prettyNameOf(elaboration, type, HasFullArguments.yes);
+}
+
+
+// As above, for a type with members.
+private string prettyNameOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in HasFullArguments areFull,
+) {
     import std.conv: text;
 
     const name = elaboration.spellingOf(nameOfDeclared(elaboration, type));
     const around = elaboration.declaredType(type).instance;
     const scope_ = elaboration.scopeOfDeclared(type);
-    return text(prettyAround(elaboration, scope_, around), name);
+    return text(prettyAround(elaboration, scope_, around, areFull), name);
 }
 
 
@@ -149,6 +164,7 @@ private string prettyAround(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in InstanceIndex instance,
+    in HasFullArguments areFull,
 ) {
     import std.algorithm.iteration: map;
     import std.array: join;
@@ -161,13 +177,16 @@ private string prettyAround(Lookup)(
     const made = elaboration.instance(instance);
     const own = elaboration.scopeOf(instance);
     string around() {
-        return prettyAround(elaboration, own, made.outer);
+        return prettyAround(elaboration, own, made.outer, areFull);
     }
     const name = elaboration.templateOf(instance).name;
     final switch (elaboration.templateOf(instance).form)
             with (Template.Form) {
         case members, classMembers:
-            return text(prettyNameOf(elaboration, made.result.type), ".");
+            return text(
+                prettyNameOf(elaboration, made.result.type, areFull),
+                ".",
+            );
         case function_:
             return text(
                 around,
@@ -178,7 +197,7 @@ private string prettyAround(Lookup)(
             return text(
                 around,
                 elaboration.spellingOf(own.identifierOf(name)),
-                prettyArguments(elaboration, own),
+                prettyArguments(elaboration, own, areFull),
                 ".",
             );
         case mixedDeclarations, mixedStatements:
@@ -196,6 +215,7 @@ private string prettyAround(Lookup)(
 private string prettyArguments(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
+    in HasFullArguments areFull,
 ) {
     import std.algorithm.iteration: map;
     import std.array: join;
@@ -204,6 +224,8 @@ private string prettyArguments(Lookup)(
     const template_ = elaboration.instance(scope_.instance).template_;
     // `auto`: it gets each argument.
     auto names = new string[scope_.template_(template_).numParameters];
+    // dmd puts one keyword after the `!` with no parentheses. `typeof(null)`
+    // and `noreturn` are none for it.
     // `auto`: the arguments change it.
     auto isPlain = names.length == 1;
     foreach (i, ref name; names) {
@@ -218,14 +240,64 @@ private string prettyArguments(Lookup)(
                 /*position*/ 0,
                 "class information of a class with this template argument",
             );
-        isPlain = isPlain && meaning.type.isBasic;
+        isPlain = isPlain && meaning.type.isBasic
+            && !meaning.type.isAny(BasicType.null_)
+            && !meaning.type.isAny(BasicType.noreturn_);
         name = meaning.type.isBasic
             ? meaning.type.basic.nameOfBasic
-            : prettyNameOf(elaboration, meaning.type);
+            : nameOfArgument(elaboration, meaning.type, areFull);
     }
     return isPlain
         ? text("!", names[0])
         : text("!(", names.join(", "), ")");
+}
+
+
+// The name of the type `type` as an argument of a template: `toChars` of
+// `TypeStruct` and `TypeClass` in dmd. A type that an instance stands for has
+// the name of the instance. The arguments in that name are not full for dmd.
+private string nameOfArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in HasFullArguments isFull,
+) {
+    import std.algorithm.searching: endsWith;
+    import std.conv: text;
+
+    const last = elaboration.spellingOf(nameOfDeclared(elaboration, type));
+    const instance = elaboration.declaredType(type).instance;
+    const isInstance =
+        !instance.isNone && standsFor(elaboration, instance, type);
+    if (!isFull && isInstance)
+        return text(
+            last,
+            prettyArguments(
+                elaboration,
+                elaboration.scopeOf(instance),
+                HasFullArguments.no,
+            ),
+        );
+    if (!isFull)
+        return last.idup;
+    const name = prettyNameOf(elaboration, type, HasFullArguments.no);
+    if (!isInstance)
+        return name;
+    assert(name.endsWith(text(".", last)));
+    return name[0 .. $ - ".".length - last.length];
+}
+
+
+// Whether dmd takes `instance` for its member `type`: they have one name.
+private bool standsFor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+    in Type type,
+) {
+    const template_ = elaboration.templateOf(instance);
+    return !template_.name.isNone && !template_.hasMembers
+        && template_.form != Template.Form.function_
+        && elaboration.scopeOf(instance).identifierOf(template_.name)
+            == nameOfDeclared(elaboration, type);
 }
 
 

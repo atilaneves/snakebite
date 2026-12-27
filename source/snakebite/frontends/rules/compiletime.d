@@ -151,7 +151,7 @@ private Meaning anyMeaningOf(Lookup)(
         case otherLiteral:
             scope_.notImplemented(
                 node,
-                "a floating point value at compile time",
+                floatingConstant,
             );
         case string_:
             return stringMeaning(elaboration, scope_, item);
@@ -322,6 +322,9 @@ package enum valueOfFunction = "a value at compile time that a function gives";
 
 
 package enum fieldAlone = "a field with no value that has it";
+
+
+package enum floatingConstant = "a floating point value at compile time";
 
 
 // The type at `node`, or null when it is not a valid type.

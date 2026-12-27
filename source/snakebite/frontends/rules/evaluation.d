@@ -29,7 +29,7 @@ package Meaning evaluated(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
-    import snakebite.frontends.rules.checking: ofValue;
+    import snakebite.frontends.rules.checking: ofValue, stopAtNumber;
     import snakebite.frontends.rules.expressions:
         expression, implicitlyConverted;
     import snakebite.frontends.rules.images: valueOfBytes;
@@ -60,8 +60,10 @@ package Meaning evaluated(Lookup)(
         return Meaning.invalid;
     if (value.isConstant)
         return ofValue(elaboration, value);
-    if (!wanted.isNull && isConvertible(value, wanted.get))
+    if (!wanted.isNull && isConvertible(value, wanted.get)) {
+        stopAtNumber(scope_, value.type, wanted.get, node);
         value = implicitlyConverted(reading, value, wanted.get, node);
+    }
 
     const facts = reading.factsOf(value.type);
     reading.returnValue(value);

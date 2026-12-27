@@ -622,13 +622,14 @@ private Match ofInstance(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.classes: hasBaseInstance;
-    import snakebite.frontends.rules.typetable: hasMembers, isClass;
+    import snakebite.frontends.rules.typetable: hasMembers, isClassOrInterface;
 
     if (!elaboration.kindOf(type).hasMembers)
         return Match.none;
     const scope_ = parameters.scope_;
     // D also looks at the base classes when the class itself does not match.
-    if (elaboration.kindOf(type).isClass && hasBaseInstance(elaboration, type))
+    const isObject = elaboration.kindOf(type).isClassOrInterface;
+    if (isObject && hasBaseInstance(elaboration, type))
         scope_.notImplemented(
             node,
             "a pattern for a class whose base class is one of a template",

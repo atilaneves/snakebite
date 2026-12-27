@@ -7,11 +7,9 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.functions: Finding;
-import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -68,12 +66,13 @@ package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
             node,
         );
         const own = typeOfConstructed(reading, node, type, constructors);
+        const given = hasArguments ? HasArguments.yes : HasArguments.no;
         construct(
             reading,
             node,
             Value.ofPlace(place, own),
             constructors,
-            hasArguments ? HasArguments.yes : HasArguments.no,
+            given,
         );
     }
     reading.addEffect;
@@ -90,20 +89,41 @@ private void writeNewObject(Reading)(
 ) {
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm: Arg;
+        import snakebite.frontends.rules.classes: hasDestructor;
+        import snakebite.frontends.rules.layouts: layoutOfObject;
+        import snakebite.language.call.druntimehook:
+            initialImageOffset, memoryAttributesOf;
         import snakebite.native.value: TypeFacts;
 
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
+        const layout = layoutOfObject(*elaboration, type);
+        const size = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadWord(size, layout.size);
+        const attributes = reading.reserveTemporary(TypeFacts.pointer);
+        const isDestroyed = hasDestructor(*elaboration, type);
+        reading.loadWord(attributes, memoryAttributesOf(isDestroyed));
         const info = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadFixedAddress(info, elaboration.classInfoOf(type));
+        enum numArguments = 3;
         // `auto`: the code keeps it.
-        auto arguments = elaboration.arguments(/*numArguments*/ 1);
-        arguments[0] = Arg(info, /*calleeOffset*/ 0, size_t.sizeof);
+        auto arguments = elaboration.arguments(numArguments);
+        arguments[0] = Arg(size, /*calleeOffset*/ 0, size_t.sizeof);
+        arguments[1] = Arg(attributes, /*calleeOffset*/ 0, uint.sizeof);
+        arguments[2] = Arg(info, /*calleeOffset*/ 0, size_t.sizeof);
         reading.callNative(
-            elaboration.planOf(DruntimeHook.newClass),
+            elaboration.planOf(DruntimeHook.gcMalloc),
             arguments,
             size_t.sizeof,
             place,
+        );
+        const imageAddress = CodeWriter
+            .placeAfter(CodeWriter.placeBehind(info), initialImageOffset);
+        reading.copyValue(info, imageAddress, size_t.sizeof);
+        reading.copyValue(
+            CodeWriter.placeBehind(place),
+            CodeWriter.placeBehind(info),
+            cast(size_t) layout.size,
         );
     }
 }
@@ -142,8 +162,11 @@ package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
     const isType = !entity.isValue && entity.meaning.isType;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (isType && elaboration.kindOf(entity.meaning.type)
-            == TypeTable.Kind.class_)
+    // A type with a qualifier has type information of its own.
+    const isClass = isType
+        && entity.meaning.type.qualifiers == Qualifiers.none
+        && elaboration.kindOf(entity.meaning.type) == TypeTable.Kind.class_;
+    if (isClass)
         return infoOfClass(reading, entity.meaning.type, node);
     if (isType)
         reading.notImplemented(node, typeidOfOther);
@@ -195,27 +218,11 @@ package Value classOfObject(Reading)(
     const type = typeOfInfo(reading, node);
     const place = reading.temporary(type);
     stopNext(reading, node, StoppedOperation.objectMember);
-    loadInfo(reading, reading.placeOf(object), place);
+    static if (Reading.hasCode) {
+        reading.copyValue(place, reading.placeOf(object), size_t.sizeof);
+        reading.loadClassInfo(place, place);
+    }
     return Value.ofPlace(place, type);
-}
-
-
-// Writes the address of the class information of the object that the reference
-// at `object` refers to into the frame at `place`.
-private void loadInfo(Reading)(
-    ref Reading reading,
-    in size_t object,
-    in size_t place,
-) {
-    // The first word of the object has the address of its virtual table, and
-    // the first word of the table the one of the class information.
-    reading.copyValue(place, object, size_t.sizeof);
-    foreach (i; 0 .. 2)
-        reading.copyValue(
-            place,
-            CodeWriter.placeBehind(place),
-            size_t.sizeof,
-        );
 }
 
 
@@ -245,7 +252,7 @@ package Value classCast(Reading)(
 ) {
     import snakebite.frontends.rules.classes: isSameOrBase, stopAtInterface;
     import snakebite.frontends.rules.typeconversions:
-        canQualify, conversionOf, Match;
+        canQualify, conversionOf, isArithmetic, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -257,7 +264,10 @@ package Value classCast(Reading)(
         stopAtInterface(*elaboration, type);
     if (value.type.isAny(BasicType.null_))
         return Value.ofInitial(type);
-    if (!from.isClass || !to.isClass) {
+    // D takes an object as a condition, but it has no cast to a number.
+    if (type.isBasic && type.basic.isArithmetic)
+        return reading.invalid;
+    if (!from.isClassOrInterface || !to.isClassOrInterface) {
         const isPointer = from == TypeTable.Kind.pointer
             || to == TypeTable.Kind.pointer;
         if (!isPointer)
@@ -289,39 +299,22 @@ private Value checkedCast(Reading)(
     static if (!Reading.hasCode)
         return Value.ofPlace(reading.temporary(type), type);
     else {
-        import snakebite.backends.bytecode.vm: Arg;
+        import snakebite.frontends.rules.classes: isFinalClass;
         import snakebite.native.value: TypeFacts;
 
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
         const place = reading.temporary(type);
         reading.store(value, place);
-        CodeWriter.PendingJumps isDone;
-        reading.addPending(
-            isDone,
-            reading.branch(/*jumpWhen*/ false, place, size_t.sizeof),
-        );
-        const own = reading.reserveTemporary(TypeFacts.pointer);
-        loadInfo(reading, place, own);
-        const target = reading.reserveTemporary(TypeFacts.pointer);
-        reading.loadFixedAddress(target, elaboration.classInfoOf(type));
-        // `auto`: the code keeps them.
-        auto arguments = elaboration.arguments(/*numArguments*/ 2);
-        arguments[0] = Arg(own, /*calleeOffset*/ 0, size_t.sizeof);
-        arguments[1] = Arg(target, /*calleeOffset*/ 0, size_t.sizeof);
-        // It says whether the second class is the first one or a base of it.
-        reading.callNative(
-            elaboration.planOf(DruntimeHook.isBaseOf),
-            arguments,
-            int.sizeof,
-            own,
-        );
-        reading.addPending(
-            isDone,
-            reading.branch(/*jumpWhen*/ true, own, int.sizeof),
-        );
-        reading.loadWord(place, /*null*/ 0);
-        reading.resolveHere(isDone);
+        const CodeWriter.ClassTest test = {
+            object: place,
+            objectInfo: reading.reserveTemporary(TypeFacts.pointer),
+            targetInfo: reading.reserveTemporary(TypeFacts.pointer),
+            result: reading.reserveTemporary(TypeFacts.pointer),
+            target: elaboration.classInfoOf(type),
+            isFinal: isFinalClass(*elaboration, type),
+        };
+        reading.castObject(test, elaboration.planOf(DruntimeHook.isBaseOf));
         return Value.ofPlace(place, type);
     }
 }

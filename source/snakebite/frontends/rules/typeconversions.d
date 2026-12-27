@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
@@ -185,9 +185,15 @@ private Match ofStaticArray(Lookup)(
         if (elaboration.lengthOf(from) != elaboration.lengthOf(to))
             return Match.none;
         const target = elaboration.nextOf(to);
-        return conversionOf(elaboration, next, target) >= Match.qualifies
-            ? Match.qualifies
-            : Match.none;
+        const match = conversionOf(elaboration, next, target);
+        // The elements are copies, so objects can become ones of a base class.
+        // dmd does not permit that for an interface.
+        const isOfBase = match == Match.converts
+            && elaboration.kindOf(next).isClassOrInterface
+            && elaboration.kindOf(target) == TypeTable.Kind.class_;
+        if (isOfBase)
+            return match;
+        return match >= Match.qualifies ? Match.qualifies : Match.none;
     }
     if (kind != TypeTable.Kind.dynamicArray)
         return Match.none;
@@ -248,9 +254,8 @@ private Match ofClass(Lookup)(
     in Type to,
 ) {
     import snakebite.frontends.rules.classes: isSameOrBase;
-    import snakebite.frontends.rules.typetable: isClass;
 
-    if (!elaboration.kindOf(to).isClass
+    if (!elaboration.kindOf(to).isClassOrInterface
             || !canQualify(from.qualifiers, to.qualifiers))
         return Match.none;
     if (from.unqualified == to.unqualified)

@@ -138,9 +138,14 @@ package bool startsGroup(
             || attributes.qualifiers != Qualifiers.none
             || !attributes.symbolName.isNone)
         parser.missing("this attribute for more than one declaration");
+    if (attributes.isOfClass && !parser.isInClassMembers)
+        parser.missing(attributeOfClass);
     parser.outerAttributes = attributes.within(parser.outerAttributes);
     return true;
 }
+
+
+package enum attributeOfClass = "an attribute of a member of a class";
 
 
 private enum functionQualifier =
@@ -273,10 +278,8 @@ package TemplateIndex functionAfterName(
         ? Template.Form.functionTemplate
         : Template.Form.function_;
     const isMember = parser.isInMembers;
-    const isOfClass = head.attributes.isOverride || head.attributes.isFinal
-        || head.attributes.isAbstract;
-    if (isOfClass && !parser.isInClassMembers)
-        parser.missing("an attribute of a member of a class");
+    if (head.attributes.isOfClass && !parser.isInClassMembers)
+        parser.missing(attributeOfClass);
     const template_ =
         addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
@@ -321,6 +324,10 @@ package TemplateIndex functionAfterName(
     SeenKeywords seen = head.seen;
     readAttributes(parser, record.attributes, seen, place);
     record.attributes = record.attributes.within(parser.outerAttributes);
+    // D refuses each instance of it, and accepts one that has no instance.
+    if (isTemplate
+            && (record.attributes.isOverride || record.attributes.isAbstract))
+        parser.missing("a template with `override` or `abstract`");
     if (isTemplate)
         constraint(parser, record);
     else {

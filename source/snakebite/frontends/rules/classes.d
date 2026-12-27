@@ -11,13 +11,13 @@ import snakebite.frontends.rules.aggregates: Aggregate;
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: FieldIndex, FunctionIndex, Meaning;
-import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.native.address: Address;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     AggregateParts, FunctionAttributes, Safety, Template, Visibility;
-import std.typecons: Nullable;
+import std.typecons: nullable, Nullable;
 
 
 // What the rules know of a class besides its members.
@@ -50,9 +50,7 @@ package(snakebite.frontends) Nullable!Type baseOf(Lookup)(
     in Type type,
 ) {
     if (readBase(elaboration, type) != Aggregate.State.known) {
-        const declaration = elaboration.declaredType(type);
-        elaboration.scopeOfDeclared(type)
-            .notImplemented(declaration.node, "a class whose base is an error");
+        elaboration.notImplementedAt(type, "a class whose base is an error");
     }
     return elaboration.classOf(type).base;
 }
@@ -67,10 +65,7 @@ package Aggregate.State readBase(Lookup)(
         stopAtInterface(elaboration, type);
     const state = elaboration.classOf(type).baseState;
     if (state == Aggregate.State.inProgress)
-        elaboration.scopeOfDeclared(type).notImplemented(
-            elaboration.declaredType(type).node,
-            orderOfAnalysis,
-        );
+        elaboration.notImplementedAt(type, orderOfAnalysis);
     if (state != Aggregate.State.unread)
         return state;
     elaboration.classOf(type).baseState = Aggregate.State.inProgress;
@@ -88,10 +83,7 @@ package noreturn stopAtInterface(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    elaboration.scopeOfDeclared(type).notImplemented(
-        elaboration.declaredType(type).node,
-        "the members of an interface",
-    );
+    elaboration.notImplementedAt(type, "the members of an interface");
 }
 
 
@@ -108,7 +100,7 @@ private Nullable!Type writtenBase(Lookup)(
     const node = elaboration.declaredType(type).node;
     const instance = elaboration.declaredType(type).instance;
     const isOfTemplate = !instance.isNone
-        && elaboration.templateOf(instance).isClass;
+        && elaboration.templateOf(instance).isClassOrInterface;
     const bases = isOfTemplate
         ? elaboration.templateOf(instance).type
         : scope_.parts!AggregateParts(node).keyword;
@@ -124,8 +116,7 @@ private Nullable!Type writtenBase(Lookup)(
         scope_.notImplemented(written.front, "a class with an interface");
     if (kind != TypeTable.Kind.class_)
         return Nullable!Type.init;
-    const members = elaboration.aggregateOf(first.get).members;
-    if (elaboration.templateOf(members).attributes.isFinal)
+    if (isFinalClass(elaboration, first.get))
         return Nullable!Type.init;
     written.popFront;
     if (!written.empty)
@@ -133,6 +124,15 @@ private Nullable!Type writtenBase(Lookup)(
     // It also looks for a class that is its own base.
     baseOf(elaboration, first.get);
     return Nullable!Type(first.get.unqualified);
+}
+
+
+package bool isFinalClass(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const members = elaboration.aggregateOf(type).members;
+    return elaboration.templateOf(members).attributes.isFinal;
 }
 
 
@@ -144,8 +144,8 @@ private Nullable!Type implicitBase(Lookup)(
     const root =
         classOfObjectModule(elaboration, Identifiers.WellKnown.Object_);
     if (root.isNull)
-        elaboration.scopeOfDeclared(type).notImplemented(
-            elaboration.declaredType(type).node,
+        elaboration.notImplementedAt(
+            type,
             "a class when the module `object` has no `Object`",
         );
     return root;
@@ -177,16 +177,54 @@ package bool isSameOrBase(Lookup)(
     in Type base,
     in Type type,
 ) {
+    return !elaboration
+        .firstOfClasses!(each => each == base.unqualified)(type).isNull;
+}
+
+
+// The first one of `type` and the classes that it derives from, from the
+// nearest one on, for which `isWanted` says yes. Null for none.
+package Nullable!Type firstOfClasses(alias isWanted, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
     // `auto`: it goes to each base.
     auto each = Nullable!Type(type.unqualified);
-    while (!each.isNull) {
-        if (each.get == base.unqualified)
-            return true;
-        if (elaboration.kindOf(each.get) != TypeTable.Kind.class_)
-            return false;
-        each = baseOf(elaboration, each.get);
+    while (!each.isNull && !isWanted(each.get))
+        each = elaboration.kindOf(each.get) == TypeTable.Kind.class_
+            ? baseOf(elaboration, each.get)
+            : Nullable!Type.init;
+    return each;
+}
+
+
+// The class `type` and each one that it derives from, from the nearest one on.
+package Type[] classesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    Type[] classes;
+    bool isLast(in Type each) {
+        classes ~= each;
+        return false;
     }
-    return false;
+    elaboration.firstOfClasses!isLast(type);
+    return classes;
+}
+
+
+// Whether the end of an object of the class `type` runs a function, of the
+// class or of a base class. A field with a destructor does not count for dmd.
+package bool hasDestructor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: declares;
+
+    enum name = Identifiers.WellKnown.__dtor_;
+    return !elaboration
+        .firstOfClasses!(each => declares(elaboration, each, name))(type)
+        .isNull;
 }
 
 
@@ -201,7 +239,7 @@ package bool hasField(Lookup)(
     if (elaboration.kindOf(type) != TypeTable.Kind.class_)
         return false;
     const owner = elaboration.field(field).owner;
-    return elaboration.kindOf(owner).isClass
+    return elaboration.kindOf(owner).isClassOrInterface
         && isSameOrBase(elaboration, owner, type);
 }
 
@@ -211,27 +249,56 @@ package bool hasBaseInstance(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    // `auto`: it goes to each base.
-    auto each = baseOf(elaboration, type);
-    for (; !each.isNull; each = baseOf(elaboration, each.get))
-        if (!elaboration.declaredType(each.get).instance.isNone)
-            return true;
-    return false;
+    const base = baseOf(elaboration, type);
+    return !base.isNull && !elaboration.firstOfClasses!(
+        each => !elaboration.declaredType(each).instance.isNone,
+    )(base.get).isNull;
+}
+
+
+// Whether a call of the function `index` on an object takes the function from
+// the virtual table of the object: the word there, or null.
+package Nullable!uint tableSlotOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
+
+    alias None = Nullable!uint;
+
+    if (!elaboration.functionAt(index).hasThis)
+        return None.init;
+    const instance = elaboration.functionAt(index).instance;
+    const owner = aggregateOfMembers(
+        elaboration,
+        elaboration.instance(instance).outer,
+    );
+    if (owner.isNull || !elaboration.kindOf(owner.get).isClassOrInterface)
+        return None.init;
+    const scope_ = elaboration.scopeOf(instance);
+    if (!isVirtual(scope_, elaboration.instance(instance).template_)
+            || isFinal(elaboration, index))
+        return None.init;
+    foreach (i, method; methodsOf(elaboration, owner.get))
+        if (method == index)
+            return nullable(firstMethod + cast(uint) i);
+    scope_.notImplemented(
+        elaboration.templateOf(instance).calledWith,
+        orderOfAnalysis,
+    );
 }
 
 
 // Whether the function of `template_`, a member of a class, is one that an
 // object finds in its virtual table: `isVirtual` in `funcsem.d`.
-private bool isVirtual(in Scope scope_, in TemplateIndex template_)
+package bool isVirtual(in Scope scope_, in TemplateIndex template_)
     @safe @nogc nothrow pure
 {
     const record = scope_.template_(template_);
     if (record.form != Template.Form.function_ || record.thisSlot.isNone
             || record.name.isNone)
         return false;
-    const name = scope_.identifierOf(record.name);
-    if (name == Identifiers.WellKnown.__ctor_
-            || name == Identifiers.WellKnown.__dtor_)
+    if (Identifiers.isOfLifetime(scope_.identifierOf(record.name)))
         return false;
     final switch (record.attributes.visibility) with (Visibility) {
         case private_, package_, namedPackage:
@@ -254,40 +321,6 @@ private bool isFinal(Lookup)(
 }
 
 
-// Whether a call of the function `index` on an object takes the function from
-// the virtual table of the object. `slot` gets its word there.
-package bool readsTable(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in FunctionIndex index,
-    out uint slot,
-) {
-    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
-
-    if (!elaboration.functionAt(index).hasThis)
-        return false;
-    const instance = elaboration.functionAt(index).instance;
-    const owner = aggregateOfMembers(
-        elaboration,
-        elaboration.instance(instance).outer,
-    );
-    if (owner.isNull || !elaboration.kindOf(owner.get).isClass)
-        return false;
-    const scope_ = elaboration.scopeOf(instance);
-    if (!isVirtual(scope_, elaboration.instance(instance).template_)
-            || isFinal(elaboration, index))
-        return false;
-    foreach (i, method; methodsOf(elaboration, owner.get))
-        if (method == index) {
-            slot = firstMethod + cast(uint) i;
-            return true;
-        }
-    scope_.notImplemented(
-        elaboration.templateOf(instance).calledWith,
-        orderOfAnalysis,
-    );
-}
-
-
 // Whether a program can make no object of the class `type`.
 package(snakebite.frontends) bool isAbstract(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -304,8 +337,8 @@ package(snakebite.frontends) const(FunctionIndex)[] methodsOf(Lookup)(
     in Type type,
 ) {
     if (readMethods(elaboration, type) != Aggregate.State.known)
-        elaboration.scopeOfDeclared(type).notImplemented(
-            elaboration.declaredType(type).node,
+        elaboration.notImplementedAt(
+            type,
             "a class with a function that is an error",
         );
     return elaboration.classOf(type).methods;
@@ -321,10 +354,7 @@ package Aggregate.State readMethods(Lookup)(
 ) {
     const state = elaboration.classOf(type).methodsState;
     if (state == Aggregate.State.inProgress)
-        elaboration.scopeOfDeclared(type).notImplemented(
-            elaboration.declaredType(type).node,
-            orderOfAnalysis,
-        );
+        elaboration.notImplementedAt(type, orderOfAnalysis);
     if (state != Aggregate.State.unread)
         return state;
     elaboration.classOf(type).methodsState = Aggregate.State.inProgress;
@@ -415,8 +445,7 @@ private bool addMethod(Lookup)(
     const attributes = record.attributes;
     const node = record.calledWith;
     const name = scope_.identifierOf(record.name);
-    const isMade = name == Identifiers.WellKnown.__ctor_
-        || name == Identifiers.WellKnown.__dtor_;
+    const isMade = Identifiers.isOfLifetime(name);
     const canReplace = isVirtual(scope_, template_);
     if (!canReplace) {
         if (!isMade)
@@ -707,7 +736,30 @@ private bool canBeMade(Lookup)(
     if (declares(elaboration, type, Identifiers.WellKnown.__ctor_))
         return true;
     const maker = classWithConstructor(elaboration, type);
-    return maker.isNull || hasSimpleConstructor(elaboration, maker.get);
+    if (maker.isNull)
+        return true;
+    checkFieldsLeft(elaboration, type);
+    return hasSimpleConstructor(elaboration, maker.get);
+}
+
+
+// Stops when the constructor that D makes for the class `type`, whose fields
+// are known, leaves a field with no value that must have one.
+private void checkFieldsLeft(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: needsConstructor;
+    import snakebite.frontends.rules.constructors: fieldWithNoValue;
+    import snakebite.frontends.rules.layouts: aggregateIn;
+
+    foreach (index; elaboration.aggregateOf(type).indices) {
+        const inner =
+            aggregateIn(elaboration, elaboration.field(index).type);
+        const hasContext = inner !is null && inner.hasContext;
+        if (hasContext || needsConstructor(elaboration, type, index))
+            elaboration.notImplementedAt(type, fieldWithNoValue);
+    }
 }
 
 
@@ -719,14 +771,9 @@ package Nullable!Type classWithConstructor(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: declares;
 
-    // `auto`: it goes to each base.
-    auto each = Nullable!Type(type.unqualified);
-    while (!each.isNull) {
-        if (declares(elaboration, each.get, Identifiers.WellKnown.__ctor_))
-            return each;
-        each = baseOf(elaboration, each.get);
-    }
-    return each;
+    enum name = Identifiers.WellKnown.__ctor_;
+    return elaboration
+        .firstOfClasses!(each => declares(elaboration, each, name))(type);
 }
 
 

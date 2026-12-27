@@ -6,14 +6,14 @@ private:
 
 import snakebite.frontends.syntax.functions: AttributesOf;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.members: IsClass, members;
+import snakebite.frontends.syntax.members: IsClassOrInterface, members;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, GroupIndex, IdentifierNumber,
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
-    Template, TemplateParts, TypeKeyword;
+    aggregateAs, Declaration, EnumConstantParts, ForeachUse,
+    FunctionAttributes, Node, Template, TemplateParts, TypeKeyword;
 import snakebite.frontends.syntax.templates:
     declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -837,14 +837,20 @@ package void aggregate(
     in FunctionAttributes attributes,
 ) @safe {
     const aggregate = parser.open(Node.Kind.aggregate);
-    const isClass = startsClass(parser.token) ? IsClass.yes : IsClass.no;
-    const keyword = aggregateKeywordOf(parser.token);
-    if (!canBeOfAggregate(attributes, isClass))
+    const keyword = parser.token.keyword.aggregateAs!TypeKeyword;
+    const isOfObjects = startsClass(parser.token)
+        ? IsClassOrInterface.yes
+        : IsClassOrInterface.no;
+    if (!canBeOfAggregate(attributes, isOfObjects))
         parser.missingAtToken("this attribute of a declaration of a type");
+    if (parser.outerAttributes.isOfClass)
+        parser.missingAtToken(
+            "a type in a block with an attribute of a member of a class",
+        );
     const keywordPosition = parser.token.start;
     parser.advance;
     const next = parser.peek;
-    const startsBases = isClass && next == Token.Kind.colon;
+    const startsBases = isOfObjects && next == Token.Kind.colon;
     if (!parser.token.isName || (next != Token.Kind.braceOpen
             && next != Token.Kind.parenOpen && !startsBases))
         return missingInstead(
@@ -857,74 +863,39 @@ package void aggregate(
         // The members of an instance get the attributes from the record.
         const outer = parser.outerAttributes;
         parser.outerAttributes = attributes.within(outer);
-        templateAfterName(parser, formOf(keyword), aggregate, name);
+        templateAfterName(parser, keyword.aggregateAs!(Template.Form), aggregate, name);
         parser.outerAttributes = outer;
         return;
     }
-    if (isClass)
+    if (isOfObjects)
         bases(parser, keyword);
     else
         parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
     // The members can use the name.
     setSlot(parser, aggregate, name);
-    members(parser, isClass, attributes);
+    members(parser, isOfObjects, attributes);
     parser.close(aggregate);
-}
-
-
-private TypeKeyword aggregateKeywordOf(in Token token)
-    @safe @nogc nothrow pure
-{
-    if (token == Keyword.union_)
-        return TypeKeyword.union_;
-    if (token == Keyword.class_)
-        return TypeKeyword.class_;
-    return token == Keyword.interface_
-        ? TypeKeyword.interface_
-        : TypeKeyword.struct_;
-}
-
-
-private Template.Form formOf(in TypeKeyword keyword) @safe @nogc nothrow pure {
-    if (keyword == TypeKeyword.union_)
-        return Template.Form.union_;
-    if (keyword == TypeKeyword.class_)
-        return Template.Form.class_;
-    return keyword == TypeKeyword.interface_
-        ? Template.Form.interface_
-        : Template.Form.struct_;
-}
-
-
-private TypeKeyword keywordOf(in Template.Form form) @safe @nogc nothrow pure {
-    if (form == Template.Form.union_)
-        return TypeKeyword.union_;
-    if (form == Template.Form.class_)
-        return TypeKeyword.class_;
-    return form == Template.Form.interface_
-        ? TypeKeyword.interface_
-        : TypeKeyword.struct_;
 }
 
 
 // Whether this frontend has all of `attributes` for a declaration of a type.
 private bool canBeOfAggregate(
     in FunctionAttributes attributes,
-    in IsClass isClass,
+    in IsClassOrInterface isClassOrInterface,
 ) @safe @nogc nothrow pure {
     import snakebite.ffi.argumentplan: Linkage;
 
     // A linkage of a class can also change its layout.
     const hasKnownLinkage =
-        !isClass || attributes.linkage == Linkage.default_
+        !isClassOrInterface || attributes.linkage == Linkage.default_
             || attributes.linkage == Linkage.d;
     const FunctionAttributes known = {
         safety: attributes.safety,
         linkage: attributes.linkage,
         isStatic: attributes.isStatic,
-        isFinal: isClass && attributes.isFinal,
-        isAbstract: isClass && attributes.isAbstract,
+        isFinal: isClassOrInterface && attributes.isFinal,
+        isAbstract: isClassOrInterface && attributes.isAbstract,
     };
     return hasKnownLinkage && attributes == known;
 }
@@ -951,9 +922,11 @@ package void aggregateOfTemplate(
     const position = parser.token.start;
     const aggregate = parser.open(Node.Kind.aggregate);
     parser.add(Node.ofPlainName(template_.name), position);
-    const keyword = keywordOf(template_.form);
-    const isClass = template_.isClass ? IsClass.yes : IsClass.no;
-    if (isClass)
+    const keyword = template_.form.aggregateAs!TypeKeyword;
+    const isOfObjects = template_.isClassOrInterface
+        ? IsClassOrInterface.yes
+        : IsClassOrInterface.no;
+    if (isOfObjects)
         parser.close(parser.open(Node.ofBases(keyword)));
     else
         parser.add(Node.ofTypeKeyword(keyword), position);
@@ -961,7 +934,7 @@ package void aggregateOfTemplate(
         isFinal: template_.attributes.isFinal,
         isAbstract: template_.attributes.isAbstract,
     };
-    members(parser, isClass, attributes);
+    members(parser, isOfObjects, attributes);
     setSlot(parser, aggregate, template_.name);
     parser.close(aggregate);
 }

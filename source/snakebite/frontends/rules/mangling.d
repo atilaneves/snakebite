@@ -317,17 +317,16 @@ private struct Mangler(Lookup) {
     // Whether `type` is a class whose name dmd keeps for itself. A symbol of
     // something in the class has the module all the same.
     private bool hasReservedClassName(in Type type) {
-        import snakebite.frontends.rules.typetable: isClass;
-        import snakebite.language.call.druntimehook: hasReservedName;
+        import snakebite.frontends.rules.typetable: isClassOrInterface;
 
-        if (!_elaboration.kindOf(type).isClass)
+        if (!_elaboration.kindOf(type).isClassOrInterface)
             return false;
         const declared = _elaboration.declaredType(type);
         const scope_ = _elaboration.scopeOfDeclared(type);
         const name = scope_.identifierAt(scope_.firstChild(declared.node));
         const isInObject = declared.instance.isNone
             && declared.module_ == _elaboration.objectModule;
-        return hasReservedName(_elaboration.spellingOf(name), isInObject);
+        return isReservedName(_elaboration.spellingOf(name), isInObject);
     }
 
     // The names of what is around the declaration of `type`.
@@ -483,12 +482,12 @@ private struct Mangler(Lookup) {
         const givesThis = isConstructor(*_elaboration, function_);
         const result = givesThis
             ? _elaboration.qualified(
-                _elaboration.parametersOf(function_)[0].type,
+                _elaboration.thisParameterOf(function_).type,
                 Qualifiers.none,
             )
             : function_.returnType;
         const returnsRef = function_.returnsPlace
-            || (givesThis && _elaboration.parametersOf(function_)[0].isRef);
+            || (givesThis && _elaboration.thisParameterOf(function_).isRef);
         functionAttributes(function_, attributes, result, returnsRef);
 
         // `this` has no node in the text.
@@ -551,7 +550,7 @@ private struct Mangler(Lookup) {
         // `scope` says nothing of a value that refers to nothing.
         const isScope = attributes.isScope && (!function_.hasThis
             || hasPointers(_elaboration
-                .parametersOf(function_)[0].type));
+                .thisParameterOf(function_).type));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
         const isReturn = attributes.isReturn
@@ -652,6 +651,21 @@ private struct Mangler(Lookup) {
 
         return hasPointers(*_elaboration, type);
     }
+}
+
+
+// Whether the linker symbol of the class or the interface `name` has no name of
+// a module in it: dmd keeps these names for itself (`dmangle`). `isInObject`
+// says whether the module `object` declares it.
+private bool isReservedName(in char[] name, in bool isInObject) @safe pure {
+    import snakebite.language.call.druntimehook:
+        exceptionName, ObjectMember, typeInfoName;
+    import std.algorithm.searching: startsWith;
+    import std.conv: text;
+
+    enum objectName = ObjectMember.Object.text;
+    return name == typeInfoName || name.startsWith(typeInfoName ~ "_")
+        || (isInObject && (name == objectName || name == exceptionName));
 }
 
 

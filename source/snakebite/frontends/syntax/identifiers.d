@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.token: keywords;
+import snakebite.language.call.druntimehook: ObjectMember;
 
 
 // The identifiers of one compile. Each spelling has one number, so code after
@@ -22,7 +23,8 @@ package(snakebite) struct Identifiers {
         "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
         "im", "min_normal", "nan", "offsetof", "ptr", "re", "sizeof",
         "stringof", "tupleof", "values",
-        "allMembers", "compiles", "derivedMembers", "getAliasThis",
+        "allMembers", "classInstanceSize", "compiles", "derivedMembers",
+        "getAliasThis",
         "getAttributes", "getMember", "hasCopyConstructor", "hasMember",
         "hasPostblit", "identifier", "isAbstractClass",
         "isAbstractFunction", "isArithmetic", "isAssociativeArray",
@@ -33,7 +35,7 @@ package(snakebite) struct Identifiers {
         "isVirtualFunction", "isVirtualMethod", "isZeroInit",
         "needsDestruction", "parent",
         "nogc", "property", "safe", "system", "trusted",
-        "object", "Object", "TypeInfo_Class",
+        "object",
         "__ctfe",
         "disable", "live",
         // The languages that a function can have, and what a `pragma` says of
@@ -42,13 +44,15 @@ package(snakebite) struct Identifiers {
         "mangle", "inline", "printf", "scanf",
         // The names that dmd gives to `this(...)`, `~this()` and `this(this)`.
         "__ctor", "__dtor", "__postblit",
+        // Other members that dmd gives an object.
+        "__vptr", "__monitor", "__xdtor",
         // The functions of a struct that an operator calls.
         "opApply", "opApplyReverse", "opAssign", "opBinary", "opBinaryRight",
         "opCall", "opCast", "opCmp", "opDispatch", "opDollar", "opEquals",
         "opIndex", "opIndexAssign", "opIndexOpAssign", "opIndexUnary",
         "opOpAssign", "opSlice", "opSliceAssign", "opSliceOpAssign",
         "opSliceUnary", "opUnary", "opUnaryRight",
-    ];
+    ] ~ [__traits(allMembers, ObjectMember)];
     // The number of each, after the keywords, with a `_` after its spelling:
     // `sizeof` and others cannot be the name of a member.
     package(snakebite.frontends) mixin(() {
@@ -72,6 +76,14 @@ package(snakebite) struct Identifiers {
     ) @safe @nogc nothrow pure {
         return identifier.value >= WellKnown.opApply_.value
             && identifier.value <= WellKnown.opUnaryRight_.value;
+    }
+
+    // Whether dmd gives this name to a function that makes or ends a value.
+    package(snakebite.frontends) static bool isOfLifetime(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
+        return identifier == WellKnown.__ctor_
+            || identifier == WellKnown.__dtor_;
     }
 
     @disable this(this);

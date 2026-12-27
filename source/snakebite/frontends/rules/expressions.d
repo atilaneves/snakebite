@@ -338,9 +338,11 @@ private Value otherConverted(Reading)(
     in Type type,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
     import snakebite.frontends.rules.strings: convertedText;
     import snakebite.frontends.rules.typeconversions:
         conversionOf, Match, withNoQualifiers;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
 
     if (value.isText) {
         const text = convertedText(reading, value, type, node);
@@ -363,8 +365,10 @@ private Value otherConverted(Reading)(
             && reading.node(unmixed(reading, node)).kind
                 == Node.Kind.conditional;
         // An assignment to a static array takes each array.
+        const isOfBase = from.isClassOrInterface && to.isClassOrInterface
+            && isSameOrBase(*elaboration, type, value.type);
         const isUnknown = to == TypeTable.Kind.staticArray || isChoice
-            || (!isVariable && (to == TypeTable.Kind.enum_
+            || (!isVariable && (to == TypeTable.Kind.enum_ || isOfBase
             || (from == to
                 && withNoQualifiers(*elaboration, value.type)
                     == withNoQualifiers(*elaboration, type))
@@ -465,7 +469,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.pointers:
         asWord, isPointerOrNull, isSafeCast;
     import snakebite.frontends.rules.objects: classCast;
-    import snakebite.frontends.rules.typetable: isClass;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
 
     const parts = reading.parts!CastParts(node);
     const type = typeAt(*reading.elaboration, reading.source, parts.type);
@@ -486,10 +490,10 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return same;
     }
     const from = reading.elaboration.kindOf(value.type);
-    const isOfClass = from.isClass
-        || reading.elaboration.kindOf(type.get).isClass;
+    const isOfClass = from.isClassOrInterface
+        || reading.elaboration.kindOf(type.get).isClassOrInterface;
     const isCondition = type.get.isAny(BasicType.bool_)
-        && (from.isClass || isPointerOrNull(reading, value));
+        && isPointerOrNull(reading, value);
     if (isCondition)
         return castTo(reading, value.asWord, BasicType.bool_);
     if (isOfClass)

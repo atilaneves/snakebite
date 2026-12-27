@@ -111,7 +111,7 @@ private size_t lengthOf(Lookup)(
             const next = elaboration.nextOf(value.type);
             return text.isNone
                 ? 0
-                : numElementsOf(elaboration, scope_, text, next);
+                : numElementsOf(elaboration, text, next);
         }
     }
     scope_.notImplemented(
@@ -133,7 +133,7 @@ private Meaning elementOf(Lookup)(
     const value = elaboration.valueOf(array);
     const type = elaboration.nextOf(value.type);
     const start = index * factsOf(elaboration, scope_, type).size;
-    return elaboration.ofValue(partOf(elaboration, scope_, value, type, start));
+    return elaboration.ofValue(partOf(elaboration, value, type, start));
 }
 
 

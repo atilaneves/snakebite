@@ -4,7 +4,9 @@ module snakebite.language.call.druntimehook;
 private:
 
 
+import object: TypeInfo_Class;
 import snakebite.ffi.argumentplan: Register;
+import snakebite.native.value: arrayPointerOffset;
 
 
 // A druntime hook either backend calls directly by linker symbol, with
@@ -34,7 +36,6 @@ public enum DruntimeHook {
     newArrayUninitialized,
     newArrayZeroed,
     newArrayInitialized,
-    newClass,
 }
 
 
@@ -80,8 +81,7 @@ private immutable Register[2] _fileLineRegisters = [
 
 // `_d_invariant(Object)`, `_d_callfinalizer(void*)` and
 // `_d_callinterfacefinalizer(void*)` all take one pointer-sized argument and
-// return nothing. `_d_newclass(const TypeInfo_Class)` takes one too, and
-// returns the object.
+// return nothing.
 private immutable Register[1] _pointerOnlyRegisters = [
     Register(Register.Kind.pointer, size_t.sizeof),
 ];
@@ -224,9 +224,6 @@ public DruntimeHookSpec specOf(in DruntimeHook hook) @safe @nogc nothrow pure {
             return newArraySpec("_d_newarrayT");
         case newArrayInitialized:
             return newArraySpec("_d_newarrayiT");
-        case newClass:
-            return DruntimeHookSpec(
-                "_d_newclass", _pointerOnlyRegisters, _gcMallocReturnRegister);
     }
 }
 
@@ -246,14 +243,149 @@ public const(imported!"snakebite.ffi.callplan".CallPlan)* planOf(
 }
 
 
-// Whether the linker symbol of the class or the interface `name` has no name of
-// a module in it: dmd keeps these names for itself (`dmangle`). `isInObject`
-// says whether the module `object` declares it.
-public bool hasReservedName(in char[] name, in bool isInObject)
+// What the flags of the class information of a class or an interface say of it,
+// as the frontend that compiles it knows it.
+public struct ClassFacts {
+    public bool isInterface;
+    public bool isCom;
+    public bool isCpp;
+    // Whether it has a constructor, its own or one that D makes.
+    public bool hasConstructor;
+    public bool isAbstract;
+    // Whether the end of an object runs a function, of the class or of a base.
+    public bool hasDestructor;
+    // Whether an object has a field that can refer to memory.
+    public bool hasPointers;
+}
+
+
+// The flags of such class information, as `glue/toobj.d` of dmd gives them: the
+// ones of a class and of an interface differ.
+public TypeInfo_Class.ClassFlags flagsOf(in ClassFacts facts)
     @safe @nogc nothrow pure
 {
-    import std.algorithm.searching: startsWith;
+    alias Flags = TypeInfo_Class.ClassFlags;
 
-    return name == "TypeInfo" || name.startsWith("TypeInfo_")
-        || (isInObject && (name == "Object" || name == "Exception"));
+    with (Flags) {
+        // Not `auto`: a sum of flags is no member of the enum.
+        uint flags = hasOffTi | hasTypeInfo | hasNameSig;
+        if (facts.isCom)
+            flags |= isCOMclass;
+        if (facts.hasDestructor)
+            flags |= hasDtor;
+        if (facts.isInterface)
+            return cast(Flags) flags;
+        flags |= hasGetMembers;
+        if (facts.isCpp)
+            flags |= isCPPclass;
+        if (facts.hasConstructor)
+            flags |= hasCtor;
+        if (facts.isAbstract)
+            flags |= isAbstract;
+        if (!facts.hasPointers)
+            flags |= noPointers;
+        return cast(Flags) flags;
+    }
 }
+
+
+// What a class of the program says in its class information.
+public struct ClassContent {
+    public ClassFacts facts;
+    public string name;
+    // How many classes there are from `Object` to it.
+    public size_t depth;
+    // See `collectorDataOf`.
+    public const(void)* collectorData;
+    // The class information of the base class.
+    public const(void)* base;
+    public ubyte[] initialImage;
+    public void*[] virtualTable;
+    public const(void)* defaultConstructor;
+    public const(void)* destructor;
+}
+
+
+// The class information of a new class before it has its content, and the
+// symbol of the virtual table that its first word refers to. The layout here
+// and below is the one of the druntime in this process: the functions that
+// read the information, such as the ones that cast or destroy an object, are
+// the compiled ones of that druntime.
+public const(ubyte)[] emptyClassInfo() @trusted @nogc nothrow pure {
+    return cast(const(ubyte)[]) TypeInfo_Class.classinfo.m_init;
+}
+
+
+public enum classInfoTableSymbol =
+    "_D" ~ TypeInfo_Class.mangleof[1 .. $] ~ "6__vtblZ";
+
+
+// Where class information has the address of the initial image of an object.
+public enum size_t initialImageOffset =
+    TypeInfo_Class.m_init.offsetof + arrayPointerOffset;
+
+
+// Gives the class information at `place`, which was a copy of
+// `emptyClassInfo`, its content: `ClassInfoToDt` in `glue/toobj.d` of dmd.
+public void writeClassInfo(void* place, ClassContent content) nothrow pure {
+    import snakebite.language.statics.namesignature: signatureOfName;
+
+    // `auto`: it gets its fields.
+    auto info = cast(TypeInfo_Class) place;
+    info.m_flags = flagsOf(content.facts);
+    info.name = content.name;
+    info.nameSig = signatureOfName(content.name);
+    info.depth = cast(ushort) content.depth;
+    info.m_RTInfo = cast(immutable(void)*) content.collectorData;
+    info.base = cast(TypeInfo_Class) content.base;
+    info.m_init = cast(byte[]) content.initialImage;
+    info.vtbl = content.virtualTable;
+    info.defaultConstructor =
+        cast(typeof(info.defaultConstructor)) content.defaultConstructor;
+    info.destructor = cast(void*) content.destructor;
+}
+
+
+// What a precise garbage collector gets for a type (`RTInfo` in `object`),
+// from the value of `__traits(getPointerBitmap)` for the type: the size of a
+// value, and a bit for each word that can refer to memory. Null when no word
+// can.
+public const(size_t)[] collectorDataOf(
+    return scope const(size_t)[] pointerBitmap,
+) @safe @nogc nothrow pure {
+    import std.algorithm.searching: any;
+
+    return pointerBitmap[1 .. $].any ? pointerBitmap : null;
+}
+
+
+// The attributes of the memory of an object of a class, for `gcMalloc`. These
+// are the ones of `_d_newclassT` in `core.lifetime`, which `new` is a call of
+// for dmd. That template has one compiled function for each class, and what it
+// does depends only on the class: it takes the memory and copies the initial
+// image to it. So a frontend that knows the class can write these two steps,
+// which gives the same object with no template instance for each class. The
+// template has a third result for a COM class and another one for an
+// `extern(C++)` class. It never says that the memory has no pointers: the
+// type of a reference to an object has one.
+public uint memoryAttributesOf(in bool hasDestructor)
+    @safe @nogc nothrow pure
+{
+    import core.memory: GC;
+
+    return hasDestructor ? GC.BlkAttr.FINALIZE : GC.BlkAttr.NONE;
+}
+
+
+// The declarations of the module `object` that a compiler asks for by name.
+public enum ObjectMember {
+    Object,
+    TypeInfo_Class,
+}
+
+
+// The classes besides `ObjectMember.Object` whose linker symbols have no name
+// of a module in them: dmd keeps these names for itself. The first one starts
+// a name in each module, and the other one is in the module `object`.
+public enum typeInfoName = "TypeInfo";
+public enum exceptionName = "Exception";

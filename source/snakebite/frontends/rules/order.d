@@ -44,7 +44,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.mixins: readPart, unmixed;
 import snakebite.frontends.rules.reading: CodeTurn;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable: hasMembers, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -417,7 +417,7 @@ private Nullable!Type partType(Reading)(
         : base.get;
     const name = reading.source.identifierAt(parts.name);
     const holderKind = elaboration.kindOf(holder);
-    if (holderKind.isAggregate) {
+    if (holderKind.hasMembers) {
         const member =
             memberOf(*elaboration, holder, name, reading.source, node);
         return member.isField

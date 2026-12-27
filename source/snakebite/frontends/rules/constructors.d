@@ -7,12 +7,11 @@ module snakebite.frontends.rules.constructors;
 private:
 
 
-import snakebite.frontends.rules.aggregates: Aggregate;
 import snakebite.frontends.rules.elaboration: Scope;
-import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.mixins: outsideMixins, unmixed;
 import snakebite.frontends.rules.reading: FieldsSet;
-import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -115,7 +114,7 @@ private bool addSet(Reading)(
     if (number >= FieldsSet.maxNumFields)
         reading.notImplemented(node, "a constructor of so many fields");
     const isSet = reading.fieldsSet.has(number);
-    const own = typeOfStruct(reading);
+    const own = typeOfMade(reading);
     const canBeSkipped = canBeAbsent(*elaboration, own, changed.field);
     if (changed.isPart && !isSet && !canBeSkipped)
         reading.notImplemented(
@@ -142,7 +141,7 @@ private bool addSet(Reading)(
 
 private uint numberOf(Reading)(ref Reading reading, in FieldIndex field) {
     return field.value
-        - reading.elaboration.aggregateOf(typeOfStruct(reading)).first.value;
+        - reading.elaboration.aggregateOf(typeOfMade(reading)).first.value;
 }
 
 
@@ -170,14 +169,14 @@ private void joinPathsOfConstructor(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     uint number;
-    foreach (index; elaboration.aggregateOf(typeOfStruct(reading)).indices) {
+    foreach (index; elaboration.aggregateOf(typeOfMade(reading)).indices) {
         const field = number++;
         if (field >= FieldsSet.maxNumFields
                 || !before.isSkippedWith(other, field))
             continue;
         const type = elaboration.field(index).type;
         if (hasContext(reading, type)
-                || !canBeAbsent(*elaboration, typeOfStruct(reading), index)) {
+                || !canBeAbsent(*elaboration, typeOfMade(reading), index)) {
             reading.invalid;
             return;
         }
@@ -200,8 +199,8 @@ package void joinRight(Reading)(
 }
 
 
-// The struct or the class that the constructor of the source is a member of.
-private Type typeOfStruct(Reading)(ref Reading reading) {
+// The type of what the constructor of the source makes: a struct or a class.
+private Type typeOfMade(Reading)(ref Reading reading) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const function_ = outsideMixins(*elaboration, reading.source.instance);
@@ -225,7 +224,7 @@ private FieldIndex fieldOfThis(Reading)(
         return FieldIndex.init;
     if (reading.node(node).isIdentifier) {
         const meaning = meaningOf(*reading.elaboration, reading.source, node);
-        const own = typeOfStruct(reading).unqualified;
+        const own = typeOfMade(reading).unqualified;
         // In a `with`, the name can be of a field of another struct.
         if (!meaning.isField
                 || !reading.elaboration.aggregateOf(own).has(meaning.field))
@@ -242,7 +241,7 @@ private FieldIndex fieldOfThis(Reading)(
     const parts = reading.parts!DotParts(node);
     if (!isThis(reading, parts.base))
         return FieldIndex.init;
-    const own = typeOfStruct(reading);
+    const own = typeOfMade(reading);
     const meaning = memberOf(
         *reading.elaboration,
         own,
@@ -347,9 +346,9 @@ package Meaning constructorOfThis(Reading)(
         return Meaning.unset;
     if (!reading.isOfConstructor)
         return refused(reading);
-    const own = typeOfStruct(reading);
-    const isClass = reading.elaboration.kindOf(own).isClass;
-    if (isClass && (reading.isInLoop || reading.callsConstructor))
+    const own = typeOfMade(reading);
+    const isObject = reading.elaboration.kindOf(own).isClassOrInterface;
+    if (isObject && (reading.isInLoop || reading.callsConstructor))
         return refused(reading);
     const isLate = reading.numBranches != 0 || reading.isConditional
         || reading.hasReturn
@@ -359,7 +358,7 @@ package Meaning constructorOfThis(Reading)(
             node,
             "a call of a constructor after a part of another one",
         );
-    if (isClass)
+    if (isObject)
         checkUnqualified(reading, own, node);
     reading.callsConstructor = true;
     if (isOfBase)
@@ -403,7 +402,7 @@ private Meaning constructorsOfBase(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (!elaboration.kindOf(own).isClass)
+    if (!elaboration.kindOf(own).isClassOrInterface)
         return refused(reading);
     const base = baseOf(*elaboration, own);
     if (base.isNull)
@@ -451,8 +450,8 @@ package void startWithBase(Reading, Position)(
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const own = typeOfStruct(reading);
-    if (!elaboration.kindOf(own).isClass)
+    const own = typeOfMade(reading);
+    if (!elaboration.kindOf(own).isClassOrInterface)
         return;
     const base = baseOf(*elaboration, own);
     if (base.isNull)
@@ -480,35 +479,30 @@ package void startWithBase(Reading, Position)(
 package alias HasArguments = Flag!"HasArguments";
 
 
+package enum fieldWithNoValue =
+    "a constructor that can leave a field with no value";
+
+
 // Stops at the constructor at `node` if a field has a type with no initial
 // value and the body does not give the field one.
 package void checkFieldsSet(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.aggregates: canBeAbsent, demandFields;
+    import snakebite.frontends.rules.aggregates: demandFields, needsConstructor;
     import snakebite.frontends.rules.contexts: hasContext;
 
     if (reading.isInvalid || !reading.isOfConstructor)
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const own = typeOfStruct(reading);
-    // D also refuses a class that leaves a `const` field with the initial value
-    // of its type.
-    const isOfClass = elaboration.kindOf(own).isClass;
-    const scope_ = elaboration.scopeOfMembers(own);
+    const own = typeOfMade(reading);
     uint number;
     foreach (index; demandFields(*elaboration, own).indices) {
         const field = number++;
         const type = elaboration.field(index).type;
         const needsValue = hasContext(reading, type)
-            || !canBeAbsent(*elaboration, own, index)
-            || (isOfClass && type.isFixed
-                && scope_.isAbsent(elaboration.field(index).initializer));
+            || needsConstructor(*elaboration, own, index);
         const isSet = field < FieldsSet.maxNumFields
             && reading.fieldsSet.has(field);
         if (needsValue && !isSet)
-            reading.notImplemented(
-                node,
-                "a constructor that can leave a field with no value",
-            );
+            reading.notImplemented(node, fieldWithNoValue);
     }
 }

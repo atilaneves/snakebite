@@ -9,7 +9,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.mixins: secondDeclaration;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
-import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, IsParts, Node, Operator, ParameterUse, Qualifiers,
@@ -401,7 +401,7 @@ private bool isOfKind(Lookup)(
             return kind == TypeTable.Kind.class_;
         // The name in the test gets the types that such a type derives from.
         case super_:
-            return kind.isClass;
+            return kind.isClassOrInterface;
         case interface_:
             return kind == TypeTable.Kind.interface_;
         case enum_:

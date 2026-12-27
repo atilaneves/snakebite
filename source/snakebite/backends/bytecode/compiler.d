@@ -5624,50 +5624,21 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const object = _destination;
         evalInto(expression.e1, object, size_t.sizeof);
 
-        const nullIndex =
-            _code.branch(/*jumpWhen*/ false, object, size_t.sizeof);
-
-        const objectInfo = reserveTemp(pointerFacts);
-        emit(&opLoadIndirect, objectInfo, object, size_t.sizeof);
-        emit(&opLoadIndirect, objectInfo, objectInfo, size_t.sizeof);
-        const targetInfo = reserveTemp(pointerFacts);
-        emitTypeInfoConstant(
-            _bytecode._staticWorld.types.unqualifiedClassInfo(expression.to),
-            targetInfo, size_t.sizeof);
-
-        // The `final` rule of druntime's `_d_cast`: no class derives from a
-        // `final` target, so `_d_paint_cast` compares the exact class of the
-        // object. The comparison is done here, with the same exception to
-        // the runtime rule as for `_d_isbaseof`.
-        if ((to.sym.storage_class & STC.final_) != 0) {
-            emit(&opEqual, objectInfo, targetInfo, size_t.sizeof);
-            const exactIndex =
-                _code.branch(/*jumpWhen*/ true, objectInfo, bool.sizeof);
-            emit(&opZero, object, 0, size_t.sizeof);
-            _code.instructions[nullIndex].source = _code.instructions.length;
-            _code.instructions[exactIndex].source = _code.instructions.length;
-            _finished = false;
-            return true;
-        }
-
-        enum resultWidth = int.sizeof;
-        const result = reserveTemp(pointerFacts);
-        auto plan = planOf(_bytecode._staticWorld.plans, DruntimeHook.isBaseOf);
-        _code.callNative(
-            plan,
-            [
-                Arg(objectInfo, /*calleeOffset*/ 0, size_t.sizeof),
-                Arg(targetInfo, /*calleeOffset*/ 0, size_t.sizeof),
-            ],
-            resultWidth,
-            result,
+        const CodeWriter.ClassTest test = {
+            object: object,
+            objectInfo: reserveTemp(pointerFacts),
+            targetInfo: reserveTemp(pointerFacts),
+            result: reserveTemp(pointerFacts),
+            target: _bytecode._staticWorld.data.addressOfData(
+                _bytecode._staticWorld.types
+                    .unqualifiedClassInfo(expression.to),
+            ),
+            isFinal: (to.sym.storage_class & STC.final_) != 0,
+        };
+        _code.castObject(
+            test,
+            planOf(_bytecode._staticWorld.plans, DruntimeHook.isBaseOf),
         );
-
-        const successIndex =
-            _code.branch(/*jumpWhen*/ true, result, resultWidth);
-        emit(&opZero, object, 0, size_t.sizeof);
-        _code.instructions[nullIndex].source = _code.instructions.length;
-        _code.instructions[successIndex].source = _code.instructions.length;
         _finished = false;
         return true;
     }

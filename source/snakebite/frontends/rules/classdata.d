@@ -7,13 +7,14 @@ module snakebite.frontends.rules.classdata;
 private:
 
 
-import object: TypeInfo_Class;
+import snakebite.frontends.rules.classes: classesOf;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.meanings: FunctionIndex;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: TemplateIndex, TextIndex;
+import snakebite.frontends.syntax.representation: BasicType;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 
@@ -38,9 +39,6 @@ private struct ClassData(Lookup) {
         import snakebite.frontends.rules.definitions: isDefinedElsewhere;
         import snakebite.frontends.rules.mangling: classInfoSymbol;
 
-        const known = _elaboration.classOf(type).info;
-        if (known != Address.init)
-            return known;
         const members = _elaboration.aggregateOf(type).members;
         if (!isDefinedElsewhere(*_elaboration, members))
             return newInfo(type);
@@ -50,62 +48,66 @@ private struct ClassData(Lookup) {
     }
 
     private Address newInfo(in Type type) {
-        import snakebite.frontends.rules.blake3: numSignedBytes, signatureOf;
         import snakebite.frontends.rules.classes: baseOf, firstMethod;
         import snakebite.frontends.rules.layouts: layoutOfObject;
+        import snakebite.frontends.rules.pointermaps: pointerBitmapOf;
         import snakebite.frontends.rules.typenames: prettyNameOf;
-        import snakebite.language.statics.classflags: flagsOf;
+        import snakebite.language.call.druntimehook:
+            ClassContent, collectorDataOf, writeClassInfo;
 
-        // `auto`: it gets its fields.
-        auto placed = newObject!TypeInfo_Class;
-        auto info = cast(TypeInfo_Class) cast(void*) placed.word;
+        const placed = emptyInfo;
         // A method can refer to the class, so the class has its information
         // before that is complete.
         _elaboration.classOf(type).info = placed;
-        info.m_flags = flagsOf(factsOf(type));
         const name = prettyNameOf(*_elaboration, type);
-        if (name.length > numSignedBytes)
-            stop(type, "a class with such a long name");
-        info.name = _elaboration.newText(name);
-        info.nameSig = signatureOf(name);
-        info.depth = cast(ushort) classesOf(type).length;
-        // dmd has here the address of a map of the pointers, which only a
-        // precise garbage collector reads, or whether there are any.
-        info.m_RTInfo =
-            cast(immutable(void)*) size_t(hasPointers(type));
-
-        const base = baseOf(*_elaboration, type);
-        info.base = cast(TypeInfo_Class) cast(void*) infoOf(base.get).word;
         const layout = layoutOfObject(*_elaboration, type);
         // `auto`: they get their words.
         auto image = cast(ubyte[]) reserve(
             cast(size_t) layout.size,
             layout.alignment,
         );
-        info.m_init = cast(byte[]) image;
         // `auto`: the loop needs it with each function in its place.
         auto methods = _elaboration.classOf(type).methods.dup;
         auto table = cast(void*[]) reserve(
             (firstMethod + methods.length) * size_t.sizeof,
             size_t.alignof,
         );
-        info.vtbl = table;
-        table[0] = cast(void*) info;
+        table[0] = cast(void*) placed.word;
         foreach (i, method; methods)
             table[firstMethod + i] = entryOf(method);
-        info.defaultConstructor = cast(typeof(info.defaultConstructor))
-            defaultConstructorOf(type);
-        info.destructor = destructorOf(type);
         *cast(void**) image.ptr = table.ptr;
         writeFieldsOf(type, image);
+        const base = baseOf(*_elaboration, type);
+        ClassContent content = {
+            facts: factsOf(type),
+            name: _elaboration.newText(name),
+            depth: classesOf(*_elaboration, type).length,
+            collectorData: addressOf(
+                collectorDataOf(pointerBitmapOf(*_elaboration, type)),
+            ),
+            base: cast(void*) _elaboration.classInfoOf(base.get).word,
+            initialImage: image,
+            virtualTable: table,
+            defaultConstructor: defaultConstructorOf(type),
+            destructor: destructorOf(type),
+        };
+        writeClassInfo(cast(void*) placed.word, content);
         return placed;
     }
 
+    // The address of `words` in the program, or null for none. The same words
+    // have the same address, as the ones that a template instance has.
+    private const(void)* addressOf(in size_t[] words) {
+        if (words.length == 0)
+            return null;
+        const text = _elaboration.ofText(cast(const(char)[]) words);
+        const type = Type(BasicType.void_);
+        return cast(void*)
+            _elaboration.addressOfText(Value.ofText(text, type)).word;
+    }
+
     private noreturn stop(in Type type, in string construct) {
-        _elaboration.scopeOfDeclared(type).notImplemented(
-            _elaboration.declaredType(type).node,
-            construct,
-        );
+        _elaboration.notImplementedAt(type, construct);
     }
 
     private void[] reserve(in size_t size, in uint alignment) {
@@ -116,39 +118,41 @@ private struct ClassData(Lookup) {
         return (cast(void*) address.word)[0 .. size];
     }
 
-    // A new object of the class `T` of druntime, with its initial fields.
-    private auto newObject(T)() {
-        enum table = "_D" ~ T.mangleof[1 .. $] ~ "6__vtblZ";
-        const initial = cast(const(ubyte)[]) T.classinfo.m_init;
+    // New class information with no content.
+    private Address emptyInfo() {
+        import snakebite.language.call.druntimehook:
+            classInfoTableSymbol, emptyClassInfo;
+
+        const initial = emptyClassInfo;
         return _elaboration.constantOf(
             TypeFacts(initial.length, size_t.alignof),
             (scope ubyte[] bytes) {
                 bytes[] = initial;
                 *cast(size_t*) bytes.ptr =
-                    _elaboration.addressOfSymbol(table).word;
+                    _elaboration.addressOfSymbol(classInfoTableSymbol).word;
             },
         );
     }
 
     private auto factsOf(in Type type) {
-        import snakebite.frontends.rules.classes: classWithConstructor;
-        import snakebite.language.statics.classflags: ClassFacts;
-        import std.algorithm.searching: any;
+        import snakebite.frontends.rules.classes:
+            classWithConstructor, hasDestructor;
+        import snakebite.language.call.druntimehook: ClassFacts;
 
         ClassFacts facts;
         facts.hasConstructor =
             !classWithConstructor(*_elaboration, type).isNull;
         facts.isAbstract = _elaboration.classOf(type).isAbstract;
         facts.hasPointers = hasPointers(type);
-        facts.hasDestructor = classesOf(type)
-            .any!(each => _elaboration.aggregateOf(each).hasDestructor);
+        facts.hasDestructor = hasDestructor(*_elaboration, type);
         return facts;
     }
 
     private bool hasPointers(in Type type) {
         import std.algorithm.searching: any;
 
-        return classesOf(type).any!(each => hasOwnPointers(each));
+        return classesOf(*_elaboration, type)
+            .any!(each => hasOwnPointers(each));
     }
 
     // Whether a field that the class `type` itself declares can refer to
@@ -160,22 +164,6 @@ private struct ClassData(Lookup) {
             if (hasPointers(*_elaboration, _elaboration.field(index).type))
                 return true;
         return false;
-    }
-
-    // The class `type` and each of its bases, whose fields all have their
-    // places.
-    private Type[] classesOf(in Type type) {
-        import snakebite.frontends.rules.classes: baseOf;
-        import snakebite.frontends.rules.layouts: layoutOfObject;
-        import std.typecons: Nullable;
-
-        layoutOfObject(*_elaboration, type);
-        Type[] classes;
-        // `auto`: it goes to each base.
-        auto each = Nullable!Type(type.unqualified);
-        for (; !each.isNull; each = baseOf(*_elaboration, each.get))
-            classes ~= each.get;
-        return classes;
     }
 
     // The address that calls the function `index`, as each reader of a virtual
@@ -301,12 +289,11 @@ private struct ClassData(Lookup) {
         import snakebite.frontends.rules.initials: writeFields;
         import snakebite.native.value: arrayPointerOffset;
 
-        foreach (each; classesOf(type)) {
+        foreach (each; classesOf(*_elaboration, type)) {
             const scope_ = _elaboration.scopeOfMembers(each);
-            writeFields(*_elaboration, scope_, each, image);
+            writeFields(*_elaboration, each, image);
             eachText(
                 *_elaboration,
-                scope_,
                 each,
                 image,
                 /*start*/ 0,

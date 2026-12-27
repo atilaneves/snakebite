@@ -11,7 +11,7 @@ private:
 import snakebite.backends.bytecode.guarded: Run;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: textOfBits, TypedValue;
-import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex, TextIndex;
 import snakebite.native.value:
     arrayLengthOffset, arrayPointerOffset, loadUnsigned;
@@ -28,11 +28,11 @@ package TypedValue valueOfBytes(Lookup)(
     in ubyte[] bytes,
 ) {
     if (type.isBasic)
-        return ofImage(elaboration, scope_, type, bytes);
+        return ofImage(elaboration, type, bytes);
     // `auto`: it gets its bytes.
     auto image = new ubyte[bytes.length];
     copyImage(elaboration, run, scope_, node, type, bytes, image);
-    return ofImage(elaboration, scope_, type, image);
+    return ofImage(elaboration, type, image);
 }
 
 
@@ -47,13 +47,23 @@ private void copyImage(Lookup)(
     in ubyte[] bytes,
     scope ubyte[] image,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: sizeOf;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             image[] = bytes;
             return;
-        case pointer:
+        case enum_:
+            return copyImage(
+                elaboration,
+                run,
+                scope_,
+                node,
+                elaboration.valuesOf(type),
+                bytes,
+                image,
+            );
+        case pointer, associativeArray, class_, interface_:
             if (loadUnsigned(bytes.ptr, size_t.sizeof) != 0)
                 scope_.notImplemented(
                     node,
@@ -72,7 +82,7 @@ private void copyImage(Lookup)(
             const length =
                 loadUnsigned(start + arrayLengthOffset, size_t.sizeof);
             const element = elaboration.nextOf(type);
-            const size = factsOf(elaboration, scope_, element).size;
+            const size = sizeOf(elaboration, element);
             const text = textOf(
                 elaboration,
                 run,
@@ -101,7 +111,7 @@ private void copyImage(Lookup)(
             foreach (index; elaboration.aggregateOf(type).indices) {
                 const field = elaboration.field(index);
                 const start = cast(size_t) field.offset;
-                const size = factsOf(elaboration, scope_, field.type).size;
+                const size = sizeOf(elaboration, field.type);
                 const end = start + size;
                 copyImage(
                     elaboration,
@@ -120,8 +130,7 @@ private void copyImage(Lookup)(
                 node,
                 "a `union` that a function gives at compile time",
             );
-        case associativeArray, enum_, class_, interface_, functionLiteral,
-                placeholder:
+        case functionLiteral, placeholder:
             import snakebite.failure.report: internalFailure;
 
             internalFailure(noValueOf(elaboration.kindOf(type)));
@@ -139,13 +148,12 @@ package string noValueOf(in TypeTable.Kind kind) @safe pure {
 // The number of elements of the type `element` in the array that `text` holds.
 package size_t numElementsOf(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
     in TextIndex text,
     in Type element,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: sizeOf;
 
-    const size = factsOf(elaboration, scope_, element).size;
+    const size = sizeOf(elaboration, element);
     return elaboration.textAt(text).length / size;
 }
 
@@ -168,13 +176,13 @@ private void writeElements(Lookup)(
     in ubyte[] bytes,
     scope ubyte[] image,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: sizeOf;
 
     if (element.isBasic) {
         image[] = bytes;
         return;
     }
-    const size = factsOf(elaboration, scope_, element).size;
+    const size = sizeOf(elaboration, element);
     for (size_t start = 0; start != bytes.length; start += size)
         copyImage(
             elaboration,
@@ -209,14 +217,13 @@ private TextIndex textOf(Lookup)(
 // The array of `type` whose elements have the images in `image`.
 package TypedValue ofElements(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
     in Type type,
     in ubyte[] image,
 ) {
     import snakebite.frontends.rules.meanings: bitsOf;
 
     if (elaboration.kindOf(type) == TypeTable.Kind.staticArray)
-        return ofImage(elaboration, scope_, type, image);
+        return ofImage(elaboration, type, image);
     // An empty literal is `null`.
     if (image.length == 0)
         return TypedValue(type);
@@ -228,7 +235,6 @@ package TypedValue ofElements(Lookup)(
 // The value of `type` whose image is `image`.
 private TypedValue ofImage(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
     in Type type,
     in ubyte[] image,
 ) {
@@ -241,7 +247,12 @@ private TypedValue ofImage(Lookup)(
             const word = loadUnsigned(image.ptr, image.length);
             return TypedValue(type, word.normalised(type.basic));
         }
-        case pointer, class_, interface_:
+        case enum_: {
+            const values = elaboration.valuesOf(type);
+            const value = ofImage(elaboration, values, image);
+            return TypedValue(type, value.bits);
+        }
+        case pointer, associativeArray, class_, interface_:
             return TypedValue(type);
         case dynamicArray: {
             const word =
@@ -250,12 +261,12 @@ private TypedValue ofImage(Lookup)(
         }
         case staticArray, struct_, union_: {
             // A value has only one form.
-            const text = isInitial(elaboration, scope_, type, image)
+            const text = isInitial(elaboration, type, image)
                 ? TextIndex.init
                 : elaboration.ofText(cast(const(char)[]) image);
             return TypedValue(type, bitsOf(text));
         }
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case functionLiteral, placeholder:
             internalFailure(noValueOf(elaboration.kindOf(type)));
             return TypedValue.init;
     }
@@ -264,7 +275,6 @@ private TypedValue ofImage(Lookup)(
 
 private bool isInitial(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
     in Type type,
     in ubyte[] image,
 ) {
@@ -272,7 +282,7 @@ private bool isInitial(Lookup)(
 
     // `auto`: it gets its bytes.
     auto initial = new ubyte[image.length];
-    writeInitial(elaboration, scope_, type, initial);
+    writeInitial(elaboration, type, initial);
     return image == initial;
 }
 
@@ -281,15 +291,14 @@ private bool isInitial(Lookup)(
 // byte `start`: a field or an element.
 package TypedValue partOf(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
     in TypedValue whole,
     in Type type,
     in size_t start,
 ) {
     import snakebite.frontends.rules.initials: writeImage;
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: sizeOf;
 
-    const end = start + factsOf(elaboration, scope_, type).size;
+    const end = start + sizeOf(elaboration, type);
     const isSlice =
         elaboration.kindOf(whole.type) == TypeTable.Kind.dynamicArray;
     if (isSlice) {
@@ -297,12 +306,12 @@ package TypedValue partOf(Lookup)(
             elaboration.textAt(textOfBits(whole.bits))[start .. end];
         // A new text can move the others.
         const own = type.isBasic ? image : image.dup;
-        return ofImage(elaboration, scope_, type, own);
+        return ofImage(elaboration, type, own);
     }
     // `auto`: it gets its bytes.
-    auto image = new ubyte[factsOf(elaboration, scope_, whole.type).size];
-    writeImage(elaboration, scope_, whole, image);
-    return ofImage(elaboration, scope_, type, image[start .. end]);
+    auto image = new ubyte[sizeOf(elaboration, whole.type)];
+    writeImage(elaboration, whole, image);
+    return ofImage(elaboration, type, image[start .. end]);
 }
 
 
@@ -319,7 +328,6 @@ package void storeTexts(Reading)(
 
     eachText(
         *reading.elaboration,
-        reading.source,
         type,
         image,
         /*start*/ 0,
@@ -338,13 +346,12 @@ package void storeTexts(Reading)(
 // image is `image`.
 package void eachText(Lookup, Visit)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
     in Type type,
     in ubyte[] image,
     in size_t start,
     scope Visit visit,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: canHoldAddress, sizeOf;
     import std.algorithm.searching: all;
 
     // An initial value has no text most of the time. `type` can refer to
@@ -355,24 +362,25 @@ package void eachText(Lookup, Visit)(
         return;
     const kind = elaboration.kindOf(type);
     void visitPart(in Type part, in size_t offset) {
-        if (part.isBasic || elaboration.kindOf(part).isClass)
+        if (part.isBasic || elaboration.kindOf(part).isClassOrInterface)
             return;
-        const facts = factsOf(elaboration, scope_, part);
-        if (!facts.isDynamicArray && !facts.canHoldAddress)
+        if (!canHoldAddress(elaboration, part))
             return;
+        const end = offset + sizeOf(elaboration, part);
         eachText(
             elaboration,
-            scope_,
             part,
-            image[offset .. offset + facts.size],
+            image[offset .. end],
             start + offset,
             visit,
         );
     }
     final switch (kind) with (TypeTable.Kind) {
-        case basic, pointer, associativeArray, enum_, interface_,
-                functionLiteral, placeholder:
+        case basic, pointer, associativeArray, interface_, functionLiteral,
+                placeholder:
             return;
+        case enum_:
+            return visitPart(elaboration.valuesOf(type), /*offset*/ 0);
         case dynamicArray: {
             const text = textOfBits(
                 loadUnsigned(image.ptr + arrayPointerOffset, size_t.sizeof),
@@ -383,7 +391,7 @@ package void eachText(Lookup, Visit)(
         }
         case staticArray: {
             const element = elaboration.nextOf(type);
-            const size = factsOf(elaboration, scope_, element).size;
+            const size = sizeOf(elaboration, element);
             foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
                 visitPart(element, i * size);
             return;

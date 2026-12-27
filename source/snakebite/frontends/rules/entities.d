@@ -15,7 +15,7 @@ import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.properties: isOfType, isTextOf;
 import snakebite.frontends.rules.reading: Code, CodeTurn;
 import snakebite.frontends.rules.typetable:
-    hasMembers, isAggregate, isClass, Type, TypeTable;
+    hasMembers, isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value:
     Access, Addressable, Assignment, Owner, Path, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -915,7 +915,7 @@ private Entity memberAt(Reading)(
     if (!isRuntime(reading, base, name)) {
         const isOfClass = name == Identifiers.WellKnown.classinfo_
             && base.meaning.isType
-            && elaboration.kindOf(base.meaning.type).isClass
+            && elaboration.kindOf(base.meaning.type).isClassOrInterface
             && memberIn(reading, base.meaning.type, name, node)
                 == Meaning.unset;
         if (isOfClass)
@@ -1008,8 +1008,8 @@ private void checkNoBase(Reading)(
 ) {
     // `auto`: the elaboration gives no `const` access to it.
     auto elaboration = reading.elaboration;
-    if (member.isType && elaboration.kindOf(member.type).isClass
-            && elaboration.kindOf(value.type).isClass)
+    if (member.isType && elaboration.kindOf(member.type).isClassOrInterface
+            && elaboration.kindOf(value.type).isClassOrInterface)
         reading.notImplemented(node, "a class that is named after an object");
 }
 
@@ -1061,7 +1061,7 @@ private Value fieldValue(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (elaboration.kindOf(value.type).isClass)
+    if (elaboration.kindOf(value.type).isClassOrInterface)
         return fieldOfObject(reading, value, index, node);
     if (value.isConstant && hasLifetime(reading, value.type))
         reading.notImplemented(node, "a field of an initial value");
@@ -1202,7 +1202,6 @@ private Value partOfConstant(Reading)(
         reading.notImplemented(node, "this part of a constant");
     const part = elaboration.ofValue(partOf(
         *elaboration,
-        reading.source,
         TypedValue(whole.type, whole.constant),
         type,
         start,
@@ -1364,7 +1363,7 @@ private bool isProperty(Reading)(
         case init_.value, sizeof_.value, alignof_.value:
             return true;
         case classinfo_.value:
-            return kind.isClass;
+            return kind.isClassOrInterface;
         case dup_.value, idup_.value, tupleof_.value, stringof_.value,
                 mangleof_.value, offsetof_.value,
                 keys_.value, values_.value, min_.value, max_.value:
@@ -1439,8 +1438,8 @@ private Entity property(Reading)(
 }
 
 
-// The value `a` when the expression at `written` is `a.tupleof`, the fields of
-// a value of a struct, or null.
+// The value `a` when the expression at `written` is `a.tupleof`, the fields that
+// the declaration of its type has, or null.
 private Nullable!Value valueOfTupleof(Reading)(
     ref Reading reading,
     in NodeIndex written,
@@ -1466,11 +1465,11 @@ private Nullable!Value valueOfTupleof(Reading)(
     if (reading.isInvalid)
         return Nullable!Value(value);
     // dmd has the context of a value as a field here.
-    const isKnown = reading.elaboration.kindOf(value.type).isAggregate
+    const isKnown = reading.elaboration.kindOf(value.type).hasMembers
         && demandFields(*reading.elaboration, value.type)
             .contextFunction.isNone;
     if (!isKnown)
-        reading.notImplemented(node, "`.tupleof` of what is no plain struct");
+        reading.notImplemented(node, "`.tupleof` of a value with no fields");
     return Nullable!Value(value);
 }
 

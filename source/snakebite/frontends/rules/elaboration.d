@@ -422,6 +422,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return classInfoOf(this, type);
     }
 
+    // Stops at the declaration of the enum or the type with members `type`: this
+    // frontend does not have `construct`.
+    package noreturn notImplementedAt(in Type type, in string construct) {
+        scopeOfDeclared(type)
+            .notImplemented(declaredType(type).node, construct);
+    }
+
+    // The parameter for `this` of `function_`, which has one: it comes before
+    // the ones in the source.
+    package auto thisParameterOf(in DeclaredFunction function_)
+    in (function_.hasThis)
+    {
+        return parametersOf(function_)[0];
+    }
+
     // The address of what the linker symbol `symbol` of another object names.
     package Address addressOfSymbol(in char[] symbol) {
         return _lookup.addressOfSymbol(symbol);
@@ -478,7 +493,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
                 else
                     writeImage(
                         this,
-                        scope_,
                         TypedValue(value.type, value.constant),
                         bytes,
                     );

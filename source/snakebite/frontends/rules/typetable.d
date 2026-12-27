@@ -110,14 +110,16 @@ package bool isAggregate(in TypeTable.Kind kind) @safe @nogc nothrow pure {
 
 
 // Whether a type of `kind` is a class or an interface.
-package bool isClass(in TypeTable.Kind kind) @safe @nogc nothrow pure {
+package bool isClassOrInterface(in TypeTable.Kind kind)
+    @safe @nogc nothrow pure
+{
     return kind == TypeTable.Kind.class_ || kind == TypeTable.Kind.interface_;
 }
 
 
 // Whether a type of `kind` has members that its declaration gives it.
 package bool hasMembers(in TypeTable.Kind kind) @safe @nogc nothrow pure {
-    return kind.isAggregate || kind.isClass;
+    return kind.isAggregate || kind.isClassOrInterface;
 }
 
 

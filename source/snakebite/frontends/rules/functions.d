@@ -213,9 +213,9 @@ package bool isThisRef(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.rules.typetable: isClass;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
 
-    return !elaboration.kindOf(type).isClass;
+    return !elaboration.kindOf(type).isClassOrInterface;
 }
 
 

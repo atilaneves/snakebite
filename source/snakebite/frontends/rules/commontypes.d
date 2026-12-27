@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typeconversions:
     conversionOf, isArithmetic, Match;
 import snakebite.frontends.rules.typetable:
-    hasMembers, isAggregate, isClass, Type, TypeTable;
+    hasMembers, isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
@@ -158,7 +158,7 @@ private Nullable!Type merged(Lookup)(
             const both = mergedQualifiers(left, right);
             return elaboration.qualified(left.unqualified, both).found;
         }
-        if (leftKind.isClass || rightKind.isClass) {
+        if (leftKind.isClassOrInterface || rightKind.isClassOrInterface) {
             const common = ofConversion(elaboration, left, right);
             if (common.isNull)
                 scope_.notImplemented(node, "a `?:` with this class as an arm");

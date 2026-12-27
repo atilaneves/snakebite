@@ -9,7 +9,7 @@ import snakebite.frontends.rules.conditions: branchOn, ConditionOf;
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
-import snakebite.frontends.rules.expressions: converted, expression;
+import snakebite.frontends.rules.expressions: expression;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     addEndOfResult, begin, beginExpression, construct, endExpression,
@@ -20,7 +20,7 @@ import snakebite.frontends.rules.reading: Loop, Wanted;
 import snakebite.frontends.rules.returns:
     isReturnedInMemory, isReturnedVariable, returnStatement;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.value: Owner, Truth, Value;
+import snakebite.frontends.rules.value: Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, Node,
@@ -622,9 +622,11 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.arrays:
         ArrayTarget, IsInitial, storeArray, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions:
+        anyOperand, implicitlyConverted;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
     import snakebite.frontends.rules.layouts: hasPointers, innermost;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     const start = reading.mark;
     const startOfCode = reading.position;
@@ -660,6 +662,18 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "`{ a: b }` with no type");
         value = anyOperand(reading, parts.initializer);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
+        // D converts the value to the type with the qualifiers.
+        const converts = value.isUsable && !value.isConstant
+            && qualifiers.get != Qualifiers.none
+            && conversionOf(*reading.elaboration, value.type, type)
+                == Match.none;
+        if (converts)
+            value = implicitlyConverted(
+                reading,
+                value,
+                type,
+                parts.initializer,
+            );
         value = value.isUsable ? value.reinterpreted(type) : value;
     } else if (isBraced)
         value = bracedValue(reading, parts.initializer, type);
@@ -897,7 +911,7 @@ private Value initialOf(Reading)(ref Reading reading, in Type type) {
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.pointers: asCondition;
-    import snakebite.frontends.rules.typetable: isClass;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssertParts(node);
@@ -905,7 +919,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     beginExpression(reading);
     const condition = anyOperand(reading, parts.condition);
     // D also checks the invariant of an object.
-    if (reading.elaboration.kindOf(condition.type).isClass)
+    if (reading.elaboration.kindOf(condition.type).isClassOrInterface)
         reading.notImplemented(node, "an `assert` of an object");
     const value =
         reading.settled(asCondition(reading, condition, parts.condition));

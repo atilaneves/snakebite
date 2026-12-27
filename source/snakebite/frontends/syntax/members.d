@@ -15,7 +15,7 @@ import std.typecons: Nullable;
 
 
 // Whether the members are those of a class or an interface.
-package enum IsClass : bool {
+package enum IsClassOrInterface : bool {
     no,
     yes,
 }
@@ -27,7 +27,7 @@ package enum IsClass : bool {
 // gets no scope. `attributes` are those of the declaration.
 package void members(
     ref Parser parser,
-    in IsClass isClass,
+    in IsClassOrInterface isClassOrInterface,
     in FunctionAttributes attributes,
 ) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
@@ -40,12 +40,12 @@ package void members(
     parser.memberVisibility = Visibility.public_;
     scope(exit) parser.memberVisibility = visibility;
     const outer = parser.templatePosition;
-    auto scope_ = MembersScope(isClass, attributes, parser.nextNode);
+    auto scope_ = MembersScope(isClassOrInterface, attributes, parser.nextNode);
     parser.absent;
     const body_ = parser.open(Node.Kind.compound);
-    if (isClass)
+    if (isClassOrInterface)
         scope_.start(parser);
-    const isEnd = !isClass && plainFields(parser, scope_);
+    const isEnd = !isClassOrInterface && plainFields(parser, scope_);
     if (!isEnd)
         declarationsUntilClose(parser);
     parser.close(body_);
@@ -63,7 +63,7 @@ package void members(
 // The scope of the members of a type, a `Template` of the form `members` or
 // `classMembers`, which the parser can make after it read some of the fields.
 private struct MembersScope {
-    private IsClass _isClass;
+    private IsClassOrInterface _isClass;
     // Those of the declaration of the type.
     private FunctionAttributes _attributes;
     // The node of the record of the scope, before the one of the members. It is
@@ -202,7 +202,7 @@ private bool isLiteral(ref Parser parser) @safe {
 }
 
 
-// One declaration of a struct or a union.
+// One declaration of a struct, a union or a class.
 package void memberDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.declarations:
         commonDeclaration, declarationsUntilClose;
@@ -231,13 +231,13 @@ package void memberDeclaration(ref Parser parser) @safe {
         functionOrFields(parser, visibility);
     const own = visibility.get(parser.memberVisibility);
     if (own != Visibility.public_ && !parser.isInvalid)
-        makePrivate(parser, first);
+        restrictUse(parser, first);
 }
 
 
 // Makes the members whose nodes start at `first` ones that not each module can
 // use.
-private void makePrivate(ref Parser parser, in NodeIndex first) @safe {
+private void restrictUse(ref Parser parser, in NodeIndex first) @safe {
     // Not `auto`, which is `const` here: it goes over the members.
     NodeIndex index = first;
     for (; index != parser.nextNode; index = parser.after(index)) {
@@ -484,6 +484,14 @@ private void lifetimeFunction(
         : head.isPostblit && parser.isInClassMembers;
     if (isRefused)
         return parser.fail;
+    const isConstructor = !isDestructor && !head.isPostblit;
+    // dmd takes the object for the result, which is not in a place that a
+    // reference could have the address of.
+    if (isConstructor && head.attributes.isRef && parser.isInClassMembers)
+        parser.missing("a `ref` constructor of a class");
+    // It says nothing of a constructor, and D accepts it.
+    if (isConstructor)
+        head.attributes.isAuto = false;
     head.result = FunctionHead.Result.nothing;
     const identifier = isDestructor
         ? WellKnown.__dtor_

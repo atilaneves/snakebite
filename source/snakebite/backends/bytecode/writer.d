@@ -1077,6 +1077,76 @@ package(snakebite) struct CodeWriter {
         ];
     }
 
+    // Writes the address of the class information of the object that the
+    // reference in the frame at `object` refers to into the frame at
+    // `destination`.
+    package(snakebite) void loadClassInfo(
+        in size_t destination,
+        in size_t object,
+    ) {
+        // The first word of an object has the address of its virtual table, and
+        // the first word of the table the one of the class information.
+        emit(&opLoadIndirect, destination, object, size_t.sizeof);
+        emit(&opLoadIndirect, destination, destination, size_t.sizeof);
+    }
+
+    // The test of the class of an object that a cast to a derived class does.
+    package(snakebite) static struct ClassTest {
+        // The places in the frame of the reference to the object, and of what
+        // only the test uses: the class information of the object and the one
+        // of the class, and the answer. Each has one word.
+        package(snakebite) size_t object;
+        package(snakebite) size_t objectInfo;
+        package(snakebite) size_t targetInfo;
+        package(snakebite) size_t result;
+        // The class information of the class.
+        package(snakebite) Address target;
+        // Whether no class derives from the class.
+        package(snakebite) bool isFinal;
+    }
+
+    // Makes the reference of `test` null when its object is not of the class.
+    // `isBaseOf` is the plan of that hook of druntime.
+    package(snakebite) void castObject(
+        in ClassTest test,
+        const(CallPlan)* isBaseOf,
+    ) {
+        PendingJumps isDone;
+        addPending(
+            isDone,
+            branch(/*jumpWhen*/ false, test.object, size_t.sizeof),
+        );
+        loadClassInfo(test.objectInfo, test.object);
+        loadFixedAddress(test.targetInfo, test.target);
+        // The `final` rule of druntime's `_d_cast`: no class derives from a
+        // `final` target, so `_d_paint_cast` compares the exact class of the
+        // object.
+        if (test.isFinal) {
+            emit(&opEqual, test.objectInfo, test.targetInfo, size_t.sizeof);
+            addPending(
+                isDone,
+                branch(/*jumpWhen*/ true, test.objectInfo, bool.sizeof),
+            );
+        } else {
+            enum resultWidth = int.sizeof;
+            callNative(
+                isBaseOf,
+                [
+                    Arg(test.objectInfo, /*calleeOffset*/ 0, size_t.sizeof),
+                    Arg(test.targetInfo, /*calleeOffset*/ 0, size_t.sizeof),
+                ],
+                resultWidth,
+                test.result,
+            );
+            addPending(
+                isDone,
+                branch(/*jumpWhen*/ true, test.result, resultWidth),
+            );
+        }
+        emit(&opZero, test.object, 0, size_t.sizeof);
+        resolveHere(isDone);
+    }
+
     // Calls a druntime hook, which has the call plan `plan`.
     package(snakebite) void callHook(
         const(CallPlan)* plan,

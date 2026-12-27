@@ -195,7 +195,6 @@ private struct Compilation {
 
     package(snakebite.frontends) string newText(in char[] text) {
         import std.exception: assumeUnique;
-        import std.string: representation;
 
         // `auto`: it gets the bytes, with a zero after them.
         auto copy = cast(char[]) _program.store.newString(text.length + 1);

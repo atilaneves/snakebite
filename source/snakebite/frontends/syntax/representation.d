@@ -66,6 +66,28 @@ package(snakebite.frontends) enum Qualifiers : ubyte {
 }
 
 
+// The member of the enum `To` for the keyword of a declaration of an aggregate
+// that `from` is the member for. Each of these enums gives it the same name.
+package(snakebite.frontends) To aggregateAs(To, From)(in From from)
+    @safe @nogc nothrow pure
+{
+    import snakebite.failure.report: internalFailure;
+
+    enum isOfAggregate(string name) = name == "struct_" || name == "union_"
+        || name == "class_" || name == "interface_";
+
+    final switch (from) {
+        static foreach (name; __traits(allMembers, From)) {
+            case __traits(getMember, From, name):
+                static if (isOfAggregate!name)
+                    return __traits(getMember, To, name);
+                else
+                    internalFailure(name ~ " declares no aggregate");
+        }
+    }
+}
+
+
 // What `is()` can ask of a type besides a comparison with another type.
 package(snakebite.frontends) enum TypeKeyword : ubyte {
     struct_,
@@ -1298,6 +1320,11 @@ package(snakebite.frontends) struct FunctionAttributes {
         return result;
     }
 
+    // Whether one of them is for a class or for a member of one.
+    package bool isOfClass() const @safe @nogc nothrow pure {
+        return isOverride || isFinal || isAbstract;
+    }
+
     // Those that the text around a struct or a class gives the members of it.
     package FunctionAttributes ofMembers() const @safe @nogc nothrow pure {
         const FunctionAttributes result = {
@@ -1342,8 +1369,8 @@ package(snakebite.frontends) struct Template {
         // instance.
         mixedStatements,
         mixedDeclarations,
-        // The scope of the members of a struct or a union: the body has their
-        // declarations. No name refers to it.
+        // The scope of the members of a struct, a union or a class: the body
+        // has their declarations. No name refers to it.
         members,
         // The same for a class or an interface. A name in it can be one of a
         // base class.
@@ -1394,9 +1421,8 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) MemberSlot thisSlot;
     // Of the forms `constant` and `alias_`.
     package(snakebite.frontends) NodeIndex value;
-    // Of the form `block`, of a struct or a union, or the body of a function.
-    // None for a function with
-    // no body.
+    // Of the form `block`, of a struct, a union or a class, or the body of a
+    // function. None for a function with no body.
     package(snakebite.frontends) BlockIndex block;
     package(snakebite.frontends) uint numSlots;
     // Whether the text of the block, which is none of a function, declares a
@@ -1436,11 +1462,12 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) bool isAggregate() const
         @safe @nogc nothrow pure
     {
-        return form == Form.struct_ || form == Form.union_ || isClass;
+        return form == Form.struct_ || form == Form.union_
+            || isClassOrInterface;
     }
 
     // Whether its instances are classes or interfaces.
-    package(snakebite.frontends) bool isClass() const
+    package(snakebite.frontends) bool isClassOrInterface() const
         @safe @nogc nothrow pure
     {
         return form == Form.class_ || form == Form.interface_;

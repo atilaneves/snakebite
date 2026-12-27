@@ -33,10 +33,10 @@ package bool isPointerOrNull(Reading)(ref Reading reading, in Value value) {
 // Whether `value` is the address of something: a pointer, a reference to an
 // object, or `null`.
 package bool isAddress(Reading)(ref Reading reading, in Value value) {
-    import snakebite.frontends.rules.typetable: isClass;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
 
     return isPointerOrNull(reading, value) || (value.isUsable
-        && reading.elaboration.kindOf(value.type).isClass);
+        && reading.elaboration.kindOf(value.type).isClassOrInterface);
 }
 
 

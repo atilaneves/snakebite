@@ -65,7 +65,7 @@ package Meaning arrayMeaningAs(Lookup)(
     import snakebite.frontends.rules.checking: convertedMeaningAt;
     import snakebite.frontends.rules.images: ofElements;
     import snakebite.frontends.rules.initials: writeImage;
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: layoutOf;
     import std.range: walkLength;
 
     const length = scope_.children(node).walkLength;
@@ -76,7 +76,8 @@ package Meaning arrayMeaningAs(Lookup)(
             "an array literal with another length than its static array",
         );
     const element = elaboration.nextOf(type);
-    const size = factsOf(elaboration, scope_, element).size;
+    const size =
+        cast(size_t) layoutOf(elaboration, scope_, node, element).size;
     // `auto`: it gets its bytes.
     auto image = new ubyte[length * size];
     size_t start;
@@ -86,13 +87,8 @@ package Meaning arrayMeaningAs(Lookup)(
         if (!meaning.isValue)
             return Meaning.invalid;
         const value = elaboration.valueOf(meaning);
-        writeImage(
-            elaboration,
-            scope_,
-            value,
-            image[start .. start + size],
-        );
+        writeImage(elaboration, value, image[start .. start + size]);
         start += size;
     }
-    return elaboration.ofValue(ofElements(elaboration, scope_, type, image));
+    return elaboration.ofValue(ofElements(elaboration, type, image));
 }

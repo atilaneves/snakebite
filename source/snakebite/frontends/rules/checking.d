@@ -4,7 +4,7 @@ module snakebite.frontends.rules.checking;
 private:
 
 
-import snakebite.frontends.rules.compiletime: fieldAlone;
+import snakebite.frontends.rules.compiletime: fieldAlone, floatingConstant;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.nocode: NoCode;
@@ -105,14 +105,11 @@ package Meaning convertedMeaning(Lookup)(
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    const value = implicitlyConverted(
-        reading,
-        knownValue(elaboration, scope_, meaning, node),
-        type,
-        node,
-    );
+    const known = knownValue(elaboration, scope_, meaning, node);
+    const value = implicitlyConverted(reading, known, type, node);
     if (reading.isInvalid)
         return Meaning.invalid;
+    stopAtNumber(scope_, known.type, type, node);
     if (!value.isConstant)
         scope_.notImplemented(
             node,
@@ -175,9 +172,27 @@ package Meaning convertedMeaningAt(Lookup)(
         return convertedMeaning(elaboration, scope_, result, type, node);
     }
     const constant = implicitlyConverted(reading, value, type, node);
-    return reading.isInvalid
-        ? Meaning.invalid
-        : ofValue(elaboration, constant);
+    if (reading.isInvalid)
+        return Meaning.invalid;
+    stopAtNumber(scope_, value.type, type, node);
+    return ofValue(elaboration, constant);
+}
+
+
+// Stops when the value at `node`, which is of the type `from` and which D
+// converts to `to`, becomes a floating point number. The rules know only the
+// initial value of such a type.
+package void stopAtNumber(
+    in Scope scope_,
+    in Type from,
+    in Type to,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.typeconversions: isFloating;
+
+    if (to.isBasic && to.basic.isFloating
+            && !(from.isBasic && from.basic.isFloating))
+        scope_.notImplemented(node, floatingConstant);
 }
 
 

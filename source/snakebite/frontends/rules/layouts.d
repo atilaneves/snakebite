@@ -10,7 +10,7 @@ import snakebite.frontends.rules.aggregates:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.typetable:
-    isAggregate, isClass, Type, TypeTable;
+    isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
@@ -63,6 +63,19 @@ package Layout layoutOf(Lookup)(
         case functionLiteral, placeholder:
             scope_.notImplemented(node, "the layout of this type");
     }
+}
+
+
+// The number of bytes of a value of `type`, whose layout the rules know, also
+// of a type that no function has values of.
+package size_t sizeOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    // The layout is known, so nothing stops at this node.
+    const scope_ = Scope.init;
+    const layout = layoutOf(elaboration, scope_, NodeIndex.init, type);
+    return cast(size_t) layout.size;
 }
 
 
@@ -125,7 +138,7 @@ package Aggregate.LayoutState measure(Lookup)(
     // The condition of a `static if` can say what the aggregate declares, and
     // it can need the layout itself.
     // `auto`: the fields change it.
-    auto isOfFunctions = elaboration.kindOf(type).isClass
+    auto isOfFunctions = elaboration.kindOf(type).isClassOrInterface
         || !hasCopyOrMoveConstructor(elaboration, type);
     // `auto`: the fields change it.
     auto hasDestructor =
@@ -141,8 +154,8 @@ package Aggregate.LayoutState measure(Lookup)(
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
     const node = elaboration.declaredType(type).node;
     const scope_ = elaboration.scopeOfDeclared(type);
-    const isClass = elaboration.kindOf(type).isClass;
-    const start = isClass
+    const isObject = elaboration.kindOf(type).isClassOrInterface;
+    const start = isObject
         ? layoutOfBase(elaboration, type)
         : Layout(/*size*/ 0, /*alignment*/ 1);
     // Not `auto`, which is `const` here: the fields change both.
@@ -197,7 +210,7 @@ package Aggregate.LayoutState measure(Lookup)(
         isOfFunctions = isOfFunctions && .isOfFunctions(elaboration, field);
         hasFixedField = hasFixedField || (field.qualifiers & fixed)
             || .hasFixedField(elaboration, field);
-        canHoldAddress = canHoldAddress || .canHoldAddress(elaboration, inner);
+        canHoldAddress = canHoldAddress || .canHoldAddress(elaboration, field);
     }
     // `auto`: it gets what was found.
     auto aggregate = &elaboration.aggregateOf(type);
@@ -210,7 +223,7 @@ package Aggregate.LayoutState measure(Lookup)(
     aggregate.hasContext = hasContext;
     // A struct with no fields has one byte. The fields of a derived class come
     // directly after those of its base class.
-    const size = isClass ? end : offsetAfter(max(end, 1), alignment);
+    const size = isObject ? end : offsetAfter(max(end, 1), alignment);
     aggregate.layout = Layout(size, alignment);
     // Nothing says which field of a union to copy or to destroy.
     aggregate.isOfFunctions =
@@ -327,8 +340,14 @@ package(snakebite.frontends) bool canHoldAddress(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return type.basic == BasicType.null_;
-        case enum_, staticArray:
+        case enum_:
             return canHoldAddress(elaboration, elaboration.nextOf(type));
+        case staticArray: {
+            // An array of `void` can have data of each type.
+            const next = elaboration.nextOf(type);
+            return next.isAny(BasicType.void_)
+                || canHoldAddress(elaboration, next);
+        }
         case struct_, union_:
             return elaboration.aggregateOf(type).canHoldAddress;
         case pointer, dynamicArray, associativeArray, class_, interface_,
@@ -343,13 +362,10 @@ package bool hasPointers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    const kind = elaboration.kindOf(type);
-    if (kind == TypeTable.Kind.staticArray)
-        return elaboration.lengthOf(type) != 0
-            && hasPointers(elaboration, elaboration.nextOf(type));
-    if (kind.isAggregate) {
-        demandFields(elaboration, type);
-        measure(elaboration, type);
+    const inner = innermost(elaboration.types, type);
+    if (elaboration.kindOf(inner).isAggregate) {
+        demandFields(elaboration, inner);
+        measure(elaboration, inner);
     }
     return canHoldAddress(elaboration, type);
 }

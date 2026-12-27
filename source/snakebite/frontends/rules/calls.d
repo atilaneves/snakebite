@@ -20,7 +20,7 @@ import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
-import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Owner, Path, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
@@ -116,7 +116,7 @@ package Value callValue(Reading)(
     if (isInstance && callee.hasReceiver)
         reading.notImplemented(node, callOfTemplate);
     // D makes an object with `new` only.
-    if (named.isType && elaboration.kindOf(named.type).isClass)
+    if (named.isType && elaboration.kindOf(named.type).isClassOrInterface)
         reading.notImplemented(node, "a call of a class");
     const called = callee.with_(named);
     const firstExplicit = isInstance ? elaboration.numHeld : firstHeld;
@@ -500,8 +500,8 @@ private bool hasMembersOf(Lookup)(
 
     if (type.unqualified == owner)
         return true;
-    return elaboration.kindOf(type).isClass
-        && elaboration.kindOf(owner).isClass
+    return elaboration.kindOf(type).isClassOrInterface
+        && elaboration.kindOf(owner).isClassOrInterface
         && isSameOrBase(elaboration, owner, type);
 }
 
@@ -774,12 +774,12 @@ private void keepBefore(Reading)(
     const argument = &elaboration.callArguments[index];
     // The function takes the place of the value that it is called on, or a copy
     // of the reference to an object.
-    const isReceiver = callee.hasReceiver && index == firstCalled
-        && !elaboration.kindOf(argument.value.type).isClass;
-    const isObject = callee.hasReceiver && index == firstCalled && !isReceiver;
+    const isOfPlace = callee.hasReceiver && index == firstCalled
+        && !elaboration.kindOf(argument.value.type).isClassOrInterface;
+    const isObject = callee.hasReceiver && index == firstCalled && !isOfPlace;
     const number = index - firstCalled - callee.hasReceiver;
     const ofReceiver = isObject ? Taken.value : Taken.place;
-    const taken = isReceiver || isObject
+    const taken = isOfPlace || isObject
         ? ofReceiver
         : takenBy(*elaboration, callee.meaning, number, argument.value);
     if (taken != Taken.place && hasLifetime(reading, argument.value.type)) {
@@ -884,14 +884,14 @@ package Value callWithoutParentheses(Reading)(
     in NodeIndex node,
     in Meaning callee,
     in Nullable!Value first = Nullable!Value.init,
-    in HasReceiver isReceiver = HasReceiver.no,
+    in HasReceiver hasReceiver = HasReceiver.no,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
     const truncated = elaboration.startCallArguments;
     // `auto`: `this` can take the place of a missing value.
-    auto called = Callee(callee, isReceiver);
+    auto called = Callee(callee, hasReceiver);
     if (first.isNull)
         called = ofThis(reading, callee, node);
     else {
@@ -1126,7 +1126,10 @@ private Value invoked(Reading)(
     );
     if (function_.isCompiled)
         stopNext(reading, node, StoppedOperation.compiledFunction);
-    const slot = tableSlotFor(reading, node, callee);
+    // Most functions are not of a class.
+    const slot = function_.hasObject
+        ? tableSlotFor(reading, node, callee)
+        : Nullable!uint.init;
     // `auto`: it gets the owner of what it refers to.
     auto result = resultOfCall(reading, index, slot, type, given);
     if (type.isAny(BasicType.void_))
@@ -1143,29 +1146,27 @@ private Value invoked(Reading)(
 
 
 // The word of the virtual table that has the function which the call at `node`
-// of `callee` calls, or null for a call of the function itself.
+// of `callee`, one of an object of a class, calls. Null for a call of the
+// function itself.
 private Nullable!uint tableSlotFor(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Callee callee,
 ) {
-    import snakebite.frontends.rules.classes: readsTable;
+    import snakebite.frontends.rules.classes: tableSlotOf;
     import snakebite.frontends.rules.functions: isWithoutBody;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const index = callee.meaning.function_;
-    const function_ = elaboration.functionAt(index);
-    const isOfClass = function_.hasThis
-        && !elaboration.parametersOf(function_)[0].isRef;
-    if (!isOfClass)
-        return Nullable!uint.init;
     // Nothing makes an object at compile time yet.
     stopNext(reading, node, StoppedOperation.objectMember);
-    uint slot;
-    if (!callee.isOfNamedClass && readsTable(*elaboration, index, slot))
-        return slot.nullable;
-    if (isWithoutBody(*elaboration, function_))
+    const slot = callee.isOfNamedClass
+        ? Nullable!uint.init
+        : tableSlotOf(*elaboration, index);
+    if (!slot.isNull)
+        return slot;
+    if (isWithoutBody(*elaboration, elaboration.functionAt(index)))
         reading.notImplemented(
             node,
             "a direct call of an `abstract` function with no body",
@@ -1520,15 +1521,19 @@ private size_t writeCall(Reading)(
             arguments[i] = Arg(operand, parameter.offset, width);
         }
         // `auto`: the code that is written keeps it.
-        auto site = slot.isNull
-            ? CallSite.guest(function_.code, arguments, facts.size)
-            : siteOfTable(
+        CallSite site;
+        if (slot.isNull)
+            site = CallSite.guest(function_.code, arguments, facts.size);
+        else {
+            const object = elaboration.thisParameterOf(function_).offset;
+            site = siteOfTable(
                 reading,
                 index,
                 slot.get,
-                inWindow(window, elaboration.parametersOf(function_)[0].offset),
+                inWindow(window, object),
                 CallArguments(arguments, facts.size),
             );
+        }
         if (!returnsPlace) {
             if (isVoid)
                 reading.callInWindow(
@@ -1794,7 +1799,11 @@ package Nullable!Match matchOf(Lookup)(
             : Nullable!Match(min(match.get, Match.qualifies));
     }
     const match = conversionOf(elaboration, from, to);
-    if (isRef && from.unqualified == to.unqualified)
+    // The place of a reference to an object can be read as one to a base class.
+    const canBeOther = isRef && from.unqualified != to.unqualified
+        && elaboration.kindOf(from).isClassOrInterface
+        && elaboration.kindOf(to).isClassOrInterface;
+    if (canBeOther || (isRef && from.unqualified == to.unqualified))
         return conversionOf(
             elaboration,
             elaboration.pointerTo(from),

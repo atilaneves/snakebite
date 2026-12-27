@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     AggregateParts, FunctionAttributes, Node, ParameterUse, SlotUse, Template,
-    TemplateName, TypeKeyword;
+    aggregateAs, TemplateName, TypeKeyword;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased, checkQualifiers;
 
@@ -506,11 +506,8 @@ package TemplateIndex templateDeclaration(
         parser.absent;
     }
     record.type = parser.nextNode;
-    if (record.isClass) {
-        const keyword = form == Template.Form.class_
-            ? TypeKeyword.class_
-            : TypeKeyword.interface_;
-        bases(parser, keyword);
+    if (record.isClassOrInterface) {
+        bases(parser, form.aggregateAs!TypeKeyword);
         if (parser.token == Keyword.if_)
             parser.missing("a constraint after the bases of a class");
     } else if (typeStart.isNull)

@@ -150,9 +150,10 @@ public struct RuntimeTypes {
     private Linked!TypeInfo_Class classRuntimeInfo(
         ClassDeclaration declaration,
     ) {
-        import snakebite.frontend.ast: blake3, STC;
+        import snakebite.frontend.ast: STC;
         import snakebite.frontend.dmd.functions: prettyNameOf;
-        import snakebite.language.statics.classflags: flagsOf;
+        import snakebite.language.call.druntimehook: flagsOf;
+        import snakebite.language.statics.namesignature: signatureOfName;
 
         if (auto cached = declaration in _classRuntime)
             return *cached;
@@ -174,9 +175,7 @@ public struct RuntimeTypes {
         const isInterface = declaration.isInterfaceDeclaration !is null;
         info.m_flags = flagsOf(factsOf(declaration));
         data.storeString(&info.name, prettyNameOf(declaration));
-        info.nameSig = *cast(uint[4]*) blake3(
-            cast(const(ubyte)[]) info.name,
-        )[0 .. 16].ptr;
+        info.nameSig = signatureOfName(info.name);
         if (!isInterface)
             for (auto parent = declaration; parent !is null;
                     parent = parent.baseClass)
@@ -275,7 +274,7 @@ public struct RuntimeTypes {
 
     private static auto factsOf(ClassDeclaration declaration) {
         import snakebite.frontend.ast: hasPointers, isAbstract;
-        import snakebite.language.statics.classflags: ClassFacts;
+        import snakebite.language.call.druntimehook: ClassFacts;
 
         ClassFacts facts;
         facts.isInterface = declaration.isInterfaceDeclaration !is null;
