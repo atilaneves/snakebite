@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, lastNumber, valueOperand;
+    anyOperand, castRange, castTo, isOf, lastNumber, valueOperand;
 import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
     floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
@@ -211,9 +211,15 @@ private Operands convertedTo(Reading)(
     auto ref in Operands operands,
     in BasicType type,
 ) {
-    Operands result;
-    result.left = reading.settled(castTo(reading, operands.left, type));
-    result.right = reading.settled(castTo(reading, operands.right, type));
+    // Most operands have the type already, so one copy of them is enough.
+    // Not `auto`, which is `const` here: the others get a new value.
+    Operands result = operands;
+    void convert(ref Value operand) {
+        if (!operand.isOf(type) || operand.isResult)
+            operand = reading.settled(castTo(reading, operand, type));
+    }
+    convert(result.left);
+    convert(result.right);
     return result;
 }
 

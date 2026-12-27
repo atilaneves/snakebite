@@ -636,19 +636,39 @@ private bool canHaveEnum(in Node item) @safe pure {
 }
 
 
-// The value `value` as one of `type`, which is not `void`.
+// The value `value` as one of `type`, which is not `void`. Most values have the
+// type already, so there is no call for them.
+pragma(inline, true)
 package Value castTo(Reading)(
     ref Reading reading,
     auto ref in Value value,
     in BasicType type,
 ) {
+    return !value.isUsable || value.isOf(type)
+        ? value
+        : castToOther(reading, value, type);
+}
+
+
+// Whether `type` is the type of `value`, with no enum around it.
+package bool isOf(in ref Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return value.basic == type && value.type.isBasic;
+}
+
+
+// As `castTo`, for a value that does not have the type.
+private Value castToOther(Reading)(
+    ref Reading reading,
+    in ref Value value,
+    in BasicType type,
+) {
     import snakebite.language.operators.integral: integralCast;
     import snakebite.native.value: CastKind;
 
-    if (!value.isUsable)
-        return value;
     if (value.basic == type)
-        return value.type.isBasic ? value : withoutType(value);
+        return withoutType(value);
     if (value.basic.isFloating || type.isFloating)
         return floatingCast(reading, value, type);
     if (value.isConstant) {
