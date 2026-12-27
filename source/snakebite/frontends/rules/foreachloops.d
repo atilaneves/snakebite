@@ -17,7 +17,7 @@ import snakebite.frontends.rules.lifetimes:
 import snakebite.frontends.rules.operators: Operands, writeArithmetic;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.statements:
-    Flow, flowSince, overSequence, qualifiersOfInferred, statement;
+    exitsOfLoop, Flow, flowSince, overSequence, qualifiersOfInferred, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -100,11 +100,13 @@ private Flow counted(Reading, Declare)(
 
     const outer = reading.visible;
     const firstLive = reading.numLives;
+    const beforeVariables = reading.mark;
     declareVariables();
     if (reading.isInvalid)
         return Flow.init;
     // `auto`: the end of the loop changes it.
-    auto inside = statement(reading, body_);
+    auto inside = flowSince(reading, beforeVariables);
+    inside.follow(statement(reading, body_));
     inside.endScope(reading, firstLive);
     endBlock(reading, outer);
     const isContinued = resolveContinues(reading, target);
@@ -116,8 +118,8 @@ private Flow counted(Reading, Declare)(
     reading.resolveHere(toEnd);
     inside.possible.breaks = endTarget(reading, target);
     flow.follow(Flow(
-        inside.possible.ofLoop(Truth.unknown),
-        inside.assumed.ofLoop(Truth.unknown),
+        exitsOfLoop(inside.possible, Truth.unknown),
+        exitsOfLoop(inside.assumed, Truth.unknown),
     ));
     return flow;
 }

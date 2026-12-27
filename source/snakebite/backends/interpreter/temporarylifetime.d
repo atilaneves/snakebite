@@ -21,6 +21,7 @@ import snakebite.native.value: TypeFacts;
 public struct TemporaryLifetime {
     private alias Action = void delegate();
     private alias Destroy = extern(C++) void delegate(Expression);
+    private alias EndsTemporaries = bool delegate(Expression);
     private alias Initialize = extern(C++) void delegate(
         StructLiteralExp,
         TypeFacts,
@@ -35,6 +36,7 @@ public struct TemporaryLifetime {
     }
 
     private struct ExpressionState {
+        Expression root;
         size_t mark;
         size_t stackMark;
         size_t floor;
@@ -72,15 +74,19 @@ public struct TemporaryLifetime {
     private CStack!ExpressionState _expressionStates;
     private size_t _expressionDepth;
     private Destroy _destroy;
+    private EndsTemporaries _endsTemporaries;
     private CStack!Slot _slots;
     private size_t _slotBase;
     private Retained _retained;
 
     @disable this(this);
 
-    public this(Destroy destroy) {
+    // `endsTemporaries` says whether an exception in a full expression runs the
+    // destructors of what the expression made.
+    public this(Destroy destroy, EndsTemporaries endsTemporaries) {
         _frames = FrameStack(defaultFrameCapacity);
         _destroy = destroy;
+        _endsTemporaries = endsTemporaries;
     }
 
     public bool opens(in FullExpressionScope.Position position)
@@ -121,8 +127,19 @@ public struct TemporaryLifetime {
         Expression root,
         scope Action action,
     ) {
-        _expressions.run(position, cast(const(void)*) root,
-            { beginExpression; }, action, { endExpression; });
+        const opens = _expressions.opens(position);
+        _expressions.run(
+            position,
+            cast(const(void)*) root,
+            { beginExpression(root); },
+            {
+                scope(failure)
+                    if (opens)
+                        selectAtThrow;
+                action();
+            },
+            { endExpression; },
+        );
     }
 
     // The slots of one guest call: given back, with their bytes, when the
@@ -317,15 +334,30 @@ public struct TemporaryLifetime {
         return (address + mask) & ~mask;
     }
 
-    private void beginExpression() {
+    private void beginExpression(Expression root) {
         if (_expressionDepth == _expressionStates.length)
             _expressionStates.push(ExpressionState.init);
 
         auto state = &_expressionStates[_expressionDepth++];
+        state.root = root;
         state.mark = _temporaries.length;
         state.stackMark = _stack.mark;
         state.floor = _floor;
         _floor = _temporaries.length;
+    }
+
+    // An exception ends the innermost full expression. Forgets the values that
+    // it does not destroy.
+    private void selectAtThrow() {
+        // `auto`: dmd takes the root as mutable.
+        auto state = &_expressionStates[_expressionDepth - 1];
+        const hasSome = _stack.mark > state.stackMark;
+        if (!hasSome)
+            return;
+        if (_endsTemporaries(state.root))
+            _stack.selectAtThrow(state.stackMark);
+        else
+            _stack.finish(state.stackMark, (in size_t payload) {});
     }
 
     private void endExpression() {

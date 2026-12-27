@@ -66,18 +66,13 @@ package struct Arguments {
     ) const {
         const held = elaboration
             .heldFrom(first)[numArguments + 1 + hasReceiver + index];
-        if (!held.isValue) {
-            const enum_ = elaboration.enumTargetOf(held);
-            // dmd folds an argument before it looks for the function.
-            return enum_.isFolded
-                ? Called(enum_.type)
-                : Called(
-                    elaboration.runtimeTypeOf(held),
-                    held.isRuntime && held.hasAddress,
-                    Nullable!TypedValue.init,
-                    enum_,
-                );
-        }
+        if (!held.isValue)
+            return Called(
+                elaboration.runtimeTypeOf(held),
+                held.isRuntime && held.hasAddress,
+                Nullable!TypedValue.init,
+                elaboration.enumTargetOf(held),
+            );
         const constant = elaboration.valueOf(held);
         return Called(
             constant.type,
@@ -346,6 +341,14 @@ package InstanceIndex choose(Lookup)(
                     module_.positionOf(record.calledWith),
                     twoMatches,
                 );
+            if (order == 0 && isCall)
+                order = orderOfConstructors(
+                    elaboration,
+                    module_,
+                    template_,
+                    old,
+                    arguments,
+                );
         }
         if (order <= 0) {
             // dmd keeps the ambiguity of two functions before a worse one.
@@ -463,6 +466,27 @@ private int orderOfFunctions(Lookup)(
 ) {
     return asSpecialFunction(elaboration, function_, other, arguments)
         - asSpecialFunction(elaboration, other, function_, arguments);
+}
+
+
+// Says which of `own` and `other`, which match the call as well, D prefers when
+// they are constructors, in the way of `orderOfFunctions`: the one that has the
+// qualifiers of the value to make.
+private int orderOfConstructors(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex own,
+    in TemplateIndex other,
+    in Arguments arguments,
+) {
+    import snakebite.frontends.rules.constructors: isConstructor;
+
+    if (!isConstructor(scope_, own) || !arguments.hasReceiver)
+        return 0;
+    const made = arguments.receiver(elaboration).runtimeType.qualifiers;
+    const isOwn = scope_.template_(own).attributes.qualifiers == made;
+    const isOther = scope_.template_(other).attributes.qualifiers == made;
+    return isOwn - isOther;
 }
 
 
@@ -1080,6 +1104,7 @@ private Match matchedThis(Lookup)(
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.constructors: isConstructor;
     import snakebite.frontends.rules.functions: declareThis, typeOfThis;
+    import snakebite.frontends.syntax.representation: Qualifiers;
 
     const template_ = &scope_.template_(index);
     const type = typeOfThis(elaboration, scope_.instance);
@@ -1090,6 +1115,13 @@ private Match matchedThis(Lookup)(
     // A constructor gives the value its type, and another function takes a
     // value.
     const isGiven = isConstructor(scope_, index);
+    // An `inout` constructor makes a value with any other qualifiers.
+    const makesEach = isGiven
+        && (template_.attributes.qualifiers & Qualifiers.inout_)
+        && (template_.attributes.qualifiers & Qualifiers.shared_)
+            == (receiver.qualifiers & Qualifiers.shared_);
+    if (makesEach)
+        return Match.exact;
     const from = isGiven ? type : receiver;
     const to = isGiven ? receiver : type;
     const match = matchOf(elaboration, from, to, /*isRef*/ true);
@@ -1455,7 +1487,8 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     continueTo, goto_, gotoDefault, gotoCase, switch_,
                     finalSwitch, case_, caseRange, default_, label, foreach_,
                     successor, staticVariable, lateName, mixedPart, expansion,
-                    templateMixin, typeid_, fileName, lineNumber, new_:
+                    templateMixin, scopeGuard, tryFinally, typeid_, fileName,
+                    lineNumber, new_:
                 return false;
         }
     return true;

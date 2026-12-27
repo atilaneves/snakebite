@@ -201,7 +201,7 @@ private Meaning anyMeaningOf(Lookup)(
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
-                message, expansion, templateMixin:
+                message, expansion, templateMixin, scopeGuard, tryFinally:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -386,8 +386,7 @@ package Nullable!Type typeAt(Lookup)(
 ) {
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isType) {
-        // Nearly each type is a basic one, which refers to no enum.
-        if (!meaning.type.isBasic)
+        if (elaboration.hasOpaqueEnum)
             checkValues(elaboration, scope_, node, meaning.type);
         return meaning.type.nullable;
     }

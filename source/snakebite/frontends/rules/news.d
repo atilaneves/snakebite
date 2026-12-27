@@ -141,7 +141,8 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, staticVariable, alias_, enumConstant,
                 enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, expansion, templateMixin:
+                staticAssert, assert_, expansion, templateMixin, scopeGuard,
+                tryFinally:
         case Node.Kind.expression:
             return false;
     }

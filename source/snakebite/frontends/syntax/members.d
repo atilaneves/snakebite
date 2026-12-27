@@ -258,7 +258,8 @@ private void functionOrFields(
         commonDeclaration, missingInstead;
     import snakebite.frontends.syntax.attributes: passUserAttribute;
     import snakebite.frontends.syntax.functions:
-        applyToOthers, isKnownAttribute, hasOnlyUserAttributes, readAttributesOfMember,
+        applyToOthers, hasOnlyUserAttributes, isKnownAttribute,
+        readAttributesOfMember,
         startFunction, startsGroup, startsNamedDeclaration,
         startsStartFunction;
     import snakebite.frontends.syntax.templates: declaredSlot;

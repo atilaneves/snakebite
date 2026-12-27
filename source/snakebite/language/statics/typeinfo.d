@@ -87,15 +87,13 @@ public struct RuntimeTypes {
         NativeData* data,
     ) {
         _whereDefined = whereDefined;
-        enum throwable = "_D" ~ Throwable.mangleof[1 .. $] ~ "7__ClassZ";
         _methodAddress = methodAddress;
         _classBuilt = classBuilt;
         _data = data;
         // A `TypeInfo` or a class information that another object holds is
         // the name of its symbol (`snakebite.ffi.names`): the compile reads
         // no memory there.
-        _throwableInfo = Linked!TypeInfo_Class.named(
-            plans.names.named(throwable));
+        _throwableInfo = plans.names.throwableInfo;
     }
 
     public Linked!(const(void)[]) initializer(

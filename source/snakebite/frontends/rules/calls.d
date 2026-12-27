@@ -218,7 +218,8 @@ private Value constructedWith(Reading, PutArguments)(
     scope PutArguments putArguments,
 ) {
     import snakebite.frontends.rules.contexts: giveContexts;
-    import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
+    import snakebite.frontends.rules.lifetimes:
+        checkEnd, IsComplete, StoredValue;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
     // `auto`: the rules change it.
@@ -230,7 +231,7 @@ private Value constructedWith(Reading, PutArguments)(
     giveContexts(reading, StoredValue(type, place, node));
     // `auto`: it gets the owner of what the arguments refer to.
     auto result = Value.ofNew(place, type);
-    addUnowned(reading, result, node);
+    addUnowned(reading, result, node, IsComplete.no);
     const firstCalled = elaboration.callArguments.length;
     const called = Callee(constructor, HasReceiver.yes);
     const truncated = elaboration.startCallArguments;
@@ -245,6 +246,7 @@ private Value constructedWith(Reading, PutArguments)(
     if (!wanted.isOfVariable)
         reading.guardTemporary(result);
     callOf(reading, node, called, elaboration.numHeld, firstCalled);
+    reading.startProtection(result);
     // dmd gives the value a variable before it calls the constructor, and
     // checks the destructor of that also when something takes the value.
     checkEnd(reading, StoredValue(type, place, node));
@@ -713,15 +715,21 @@ private bool readArguments(Reading)(
             reading.notImplemented(argument, "this argument of a call");
         // An array can become a slice of itself, which is no copy.
         const isInPrefix =
-            hasDestroyed && canThrowSince(reading, before, value);
+            hasDestroyed && canThrowSince(reading, before, value, argument);
         const isCopied = value.isShared
             && elaboration.kindOf(value.type).isAggregate
             && hasLifetime(reading, value.type)
             && takenBy(*elaboration, callee.meaning, number, value)
                 == Taken.value;
-        hasDestroyed = hasDestroyed
-            || isDestroyedByCall(reading, callee.meaning, number, value);
+        const isDestroyed =
+            isDestroyedByCall(reading, callee.meaning, number, value);
+        hasDestroyed = hasDestroyed || isDestroyed;
         ++number;
+        // An exception in a later argument destroys it in its place.
+        if (isDestroyed && value.isConstant) {
+            value = reading.owned(value);
+            addUnowned(reading, value, argument);
+        }
         // D copies it before it evaluates the next one.
         if (isCopied) {
             value = argumentOf(reading, value, argument);
@@ -737,12 +745,14 @@ private bool readArguments(Reading)(
         foreach (i; firstArgument .. elaboration.callArguments.length - 1) {
             const earlier = elaboration.callArguments[i];
             const index = i - firstArgument;
-            if (isDestroyedByCall(
+            if (!isDestroyedByCall(
                     reading, callee.meaning, index, earlier.value))
-                checkEnd(
-                    reading,
-                    StoredValue(earlier.value.type, /*place*/ 0, argument),
-                );
+                continue;
+            reading.protectUntilHere(earlier.value);
+            checkEnd(
+                reading,
+                StoredValue(earlier.value.type, /*place*/ 0, argument),
+            );
         }
         if (!codeBefore.isNull)
             codeBefore.get.moveToEnd(reading, node, firstCalled);
@@ -809,25 +819,29 @@ private bool isDestroyedByCall(Reading)(
 }
 
 
-// Whether dmd takes `argument`, whose code came since `before`, as one that can
-// throw. dmd gives a value with a destructor a variable, whose end can throw
-// too, but not a value that something takes, and not an argument that is itself
-// a literal or the result of a function (`addDtorHook` in `expressionsem.d`).
+// Whether dmd takes `argument`, at `node`, whose code came since `before`, as
+// one that can throw. dmd gives a value with a destructor a variable, whose end
+// can throw too, but not a value that something takes, and not an argument that
+// is itself a literal or the result of a function (`addDtorHook` in
+// `expressionsem.d`).
 private bool canThrowSince(Reading)(
     ref Reading reading,
     in Reading.Mark before,
     in Value argument,
+    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.lifetimes: canEndThrow, Live;
+    import snakebite.frontends.rules.functions: isBroken;
+    import snakebite.frontends.rules.lifetimes: Live, throwingOfEnd;
 
-    if (reading.canThrowSince(before))
+    if (isBroken(reading, node, reading.throwingSince(before)))
         return true;
     const hasNoVariable = argument.isLiteral || argument.isResult;
     foreach (i; reading.numLivesAt(before) .. reading.numLives) {
         const live = reading.live(i);
         const isCounted = live.state != Live.State.moved
             && !(hasNoVariable && live.isNewOne(argument));
-        if (isCounted && canEndThrow(reading, live.value))
+        if (isCounted
+                && isBroken(reading, node, throwingOfEnd(reading, live.value)))
             return true;
     }
     return false;
@@ -1330,7 +1344,7 @@ private Value invoked(Reading)(
     // dmd takes a call of a function in its own body as one that cannot throw.
     if (function_.findings.nothrow_ != Finding.kept
             && index != reading.function_)
-        reading.addThrow;
+        addThrowOf(reading, index);
 
     const type = withActual(*elaboration, function_.returnType, actual);
     const given = GivenArguments(
@@ -1358,6 +1372,25 @@ private Value invoked(Reading)(
 }
 
 
+// The code gets a call of the function `index`, which is not `nothrow` as far
+// as the rules know.
+private void addThrowOf(Reading)(ref Reading reading, in FunctionIndex index) {
+    import snakebite.frontends.rules.functions: isInferred;
+
+    // `auto`: a question to it can change it.
+    auto elaboration = reading.elaboration;
+    const function_ = elaboration.functionAt(index);
+    const isKnown = function_.state == DeclaredFunction.State.valid
+        || !isInferred(*elaboration, index);
+    if (isKnown)
+        reading.addThrow(function_.findings.nothrow_);
+    else if (function_.state == DeclaredFunction.State.inProgress)
+        reading.addThrow(Finding.unknown);
+    else
+        reading.addOpenCall(index);
+}
+
+
 // The value of a call through `pointer`, where `index` is the function that has
 // what its type says. The arguments are as for `callOf`.
 private Value invokedThrough(Reading)(
@@ -1380,7 +1413,7 @@ private Value invokedThrough(Reading)(
     reading.addEffect;
     reading.addStackStore;
     if (function_.findings.nothrow_ != Finding.kept)
-        reading.addThrow;
+        reading.addThrow(function_.findings.nothrow_);
     const type = function_.returnType;
     const through = Nullable!FunctionPointer(pointer);
     // The next code gives the function its arguments, or calls it.
@@ -2187,7 +2220,7 @@ private Value callOfLiteral(Reading)(
     reading.addPureCall(node);
     reading.addStackStore;
     if (called.findings.nothrow_ != Finding.kept)
-        reading.addThrow;
+        reading.addThrow(called.findings.nothrow_);
     if (called.type.isAny(BasicType.void_))
         return Value.init;
     return called.returnsPlace

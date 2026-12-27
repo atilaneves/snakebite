@@ -568,7 +568,9 @@ package TemplateIndex functionAfterName(
     SeenKeywords seen = head.seen;
     readAttributes(parser, record.attributes, seen, place);
     // They can use the parameters of the template, unlike those before it.
-    if (isTemplate && record.attributes.lastUserAttribute != head.attributes.lastUserAttribute)
+    const isAfter = record.attributes.lastUserAttribute
+        != head.attributes.lastUserAttribute;
+    if (isTemplate && isAfter)
         parser.missing("an attribute after the parameters of a template");
     if (parser.outerAttributes.qualifiers != Qualifiers.none)
         parser.missing("a qualifier for more than one function");

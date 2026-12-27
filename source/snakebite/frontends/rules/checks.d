@@ -786,7 +786,8 @@ private bool isValidNow(Lookup)(
                     enumMember, successor, field, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     attribute, fullImport, message, lateName, mixedPart,
-                    expansion, typeid_, fileName, lineNumber, new_:
+                    expansion, scopeGuard, tryFinally, typeid_, fileName,
+                    lineNumber, new_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -869,8 +870,8 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
     const user = elaboration.scopeOf(set.module_);
     const template_ = user.template_(set.template_);
     if (!template_.nextOverload.isNone)
-        user.notImplemented(
-            template_.calledWith,
+        user.notImplementedAt(
+            user.positionOf(template_.parameters),
             "two declarations with the name `main`",
         );
     // `int main()() {}` is a template and no entry point.

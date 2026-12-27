@@ -35,8 +35,10 @@ unittest {
     size_t[2] order;
     size_t count;
 
-    // The receiver starts before its argument, but it completes after it.
+    // The receiver gets its initial value before its argument, so it starts
+    // first, but it completes after the argument.
     stack.registerCleanup(1, outer.base);
+    stack.armCleanup(outer.base);
     stack.suspendCleanup(outer.base);
     stack.registerCleanup(2, inner.base);
     stack.armCleanup(inner.base);
@@ -267,6 +269,7 @@ unittest {
     size_t[3] order;
     size_t count;
     stack.registerCleanup(1, storage.base);
+    stack.armCleanup(storage.base);
     stack.suspendCleanup(storage.base);
     stack.registerCleanup(2, storage.base + 1);
     stack.armCleanup(storage.base + 1);

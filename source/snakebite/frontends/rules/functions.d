@@ -621,6 +621,38 @@ package Findings certainFindings(Lookup)(
 }
 
 
+// Whether D infers that the function, which the code calls, is `nothrow`. The
+// rules read its body now if nothing did before.
+package Finding nothrowOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    // An error in the body stops the compile when its turn comes.
+    readNow(elaboration, index);
+    const function_ = elaboration.functionAt(index);
+    return function_.state == DeclaredFunction.State.inProgress
+        ? Finding.unknown
+        : function_.findings.nothrow_;
+}
+
+
+// Whether `throwing`, what the rules find for the expression at `node`, says
+// that it can throw. It stops when they cannot tell.
+package bool isBroken(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Finding throwing,
+) {
+    if (throwing == Finding.unknown)
+        reading.notImplemented(
+            node,
+            "a value to destroy in an expression that calls a function whose"
+                ~ " attributes are not certain",
+        );
+    return throwing == Finding.broken;
+}
+
+
 // Whether what the rules know of the function comes from its body. D infers
 // nothing for a function that has none.
 package bool isInferred(Lookup)(
@@ -796,6 +828,7 @@ private void compileWith(Lookup, Writer)(
     auto reading = readingOf(elaboration, scope_, writer);
     reading.beginFrame(elaboration.functionAt(index).frame);
     const isValid = readBody(reading, index);
+    reading.endUnwinding;
 
     // `auto`: it gets what was found.
     auto function_ = &elaboration.functionAt(index);
@@ -871,8 +904,8 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     import snakebite.frontends.rules.constructors:
         checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
-    import snakebite.frontends.rules.lifetimes: begin, leave, StoredValue;
     import snakebite.frontends.rules.jumps: endJumps;
+    import snakebite.frontends.rules.lifetimes: begin, StoredValue;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.native.value: TypeFacts;
 
@@ -909,9 +942,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
                 reading,
                 StoredValue(parameter.type, placeOf(parameter), start),
             );
-    // The caller gets what the end of a parameter throws, whatever the body
-    // does.
-    const canEndThrow = reading.findings.nothrow_ != Finding.kept;
+    const ends = ParameterEnds.of(reading);
     beginOut(reading, function_);
     if (elaboration.hasDip1000)
         noteScope(reading, function_);
@@ -939,14 +970,139 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             elaboration.fileNameOf(reading.source, name),
             elaboration.lineOf(reading.source, name),
         );
-    } else if (flow.possible.falls) {
-        leave(reading, reading.firstLive);
-        reading.returnVoid;
+        flow.possible.falls = false;
     }
-    if (canEndThrow)
+    const throwing = throwingOfBody(reading, flow);
+    checkCopies(reading, reading.body_, throwing, ends);
+    // dmd decides from the body without the end of the parameters.
+    const exits = flow.assumed;
+    flow.endParameters(reading, reading.firstLive);
+    if (flow.possible.falls)
+        reading.returnVoid;
+    if (reading.hasUnwinding)
+        finishUnwinding(reading, exits, throwing, ends);
+    // The caller gets what the end of a parameter throws, whatever the body
+    // does.
+    if (ends.throwing != Finding.kept)
         flow.addThrow;
     settleNothrow(reading, flow);
     return !reading.isInvalid;
+}
+
+
+// The ends of the parameters that a function destroys.
+private struct ParameterEnds {
+    // Whether one of them can throw.
+    private Finding throwing;
+    // Whether that of the first parameter can: dmd looks at it first.
+    private Finding throwingOfFirst;
+    private bool isAny;
+
+    // The code up to now has only the parameters to destroy.
+    private static ParameterEnds of(Reading)(ref Reading reading) {
+        import snakebite.frontends.rules.lifetimes: throwingOfEnd;
+        import std.algorithm.comparison: max;
+
+        ParameterEnds result;
+        // The first parameter is the last one there.
+        foreach (i; reading.firstLive .. reading.numLives) {
+            result.isAny = true;
+            result.throwingOfFirst =
+                throwingOfEnd(reading, reading.live(i).value);
+            result.throwing = max(result.throwing, result.throwingOfFirst);
+        }
+        return result;
+    }
+}
+
+
+// Whether dmd finds that the body, whose flow is `flow`, can throw. The flow
+// then agrees. Most functions have nothing to end for an exception, and there
+// the answer can be that of the flow, which takes each open call as one that
+// throws.
+private Finding throwingOfBody(Reading)(
+    ref Reading reading,
+    ref imported!"snakebite.frontends.rules.statements".Flow flow,
+) {
+    if (!flow.assumed.throws)
+        return Finding.kept;
+    const needsAnswer =
+        reading.hasUnwinding || reading.numLives != reading.firstLive;
+    if (!needsAnswer || reading.isInvalid)
+        return Finding.broken;
+    const result = reading.throwing;
+    if (result == Finding.kept)
+        flow.assumed.throws = false;
+    return result;
+}
+
+
+// dmd looks at the body again for each parameter that it destroys, after it
+// made the copies of the results. When the function is `nothrow` without them,
+// a copy that can throw is then an error. `throwing` is of the body, at
+// `body_`.
+private void checkCopies(Reading)(
+    ref Reading reading,
+    in NodeIndex body_,
+    in Finding throwing,
+    in ParameterEnds ends,
+) {
+    import std.algorithm.comparison: max;
+
+    if (!ends.isAny || reading.throwingOfCopies == Finding.kept)
+        return;
+    // D infers the attributes of a function literal.
+    const isNothrow = reading.promises.isNothrow || reading.function_.isNone
+        || isInferred(*reading.elaboration, reading.function_);
+    if (!isNothrow || throwing == Finding.broken
+            || ends.throwingOfFirst == Finding.broken)
+        return;
+    const isKnown = max(
+        throwing,
+        ends.throwingOfFirst,
+        reading.throwingOfCopies,
+    ) != Finding.unknown;
+    if (!isKnown)
+        reading.notImplemented(body_, uncertainCalls);
+    reading.invalid;
+}
+
+
+private enum uncertainCalls = "a value to destroy in a function that calls one"
+    ~ " whose attributes are not certain";
+
+
+// Writes the code that exceptions run in the function. Its body has the exits
+// `body_` and throws what `throwing` says.
+private void finishUnwinding(Reading)(
+    ref Reading reading,
+    imported!"snakebite.language.control.protection".StatementExits body_,
+    in Finding throwing,
+    in ParameterEnds ends,
+) {
+    import snakebite.frontends.rules.constructors: hasCatchForFields;
+    import snakebite.language.control.protection: FunctionFacts, runsCleanups;
+
+    if (reading.isInvalid || reading.unwinding.numHandlers == 0)
+        return;
+    // The exact answer replaces that of the flow.
+    body_.throws = throwing == Finding.broken;
+    const facts = FunctionFacts(
+        body_,
+        hasCatch: reading.unwinding.hasCatch || hasCatchForFields(reading),
+        canParameterEndThrow: ends.throwing == Finding.broken,
+    );
+    const canRun = runsCleanups(facts);
+    // What the body throws also decides how a parameter ends.
+    const isBodyOpen = throwing == Finding.unknown && (!canRun || ends.isAny);
+    if (isBodyOpen || (ends.throwing == Finding.unknown && !canRun))
+        reading.notImplemented(reading.body_, uncertainCalls);
+    if (!canRun && reading.unwinding.hasTrap)
+        reading.notImplemented(
+            reading.body_,
+            "a scope that ends after a `do` that dmd takes for one with no end",
+        );
+    reading.unwinding.finish(reading, canRun);
 }
 
 
@@ -1095,10 +1251,10 @@ private void settleNothrow(Reading)(
     ref Reading reading,
     in imported!"snakebite.frontends.rules.statements".Flow flow,
 ) {
-    if (reading.findings.nothrow_ != Finding.broken || flow.assumed.canThrow)
+    if (reading.findings.nothrow_ != Finding.broken || flow.assumed.throws)
         return;
     reading.findings.nothrow_ =
-        reading.canThrow ? Finding.unknown : Finding.kept;
+        reading.hasThrow ? Finding.unknown : Finding.kept;
 }
 
 
@@ -1231,6 +1387,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     in Nullable!uint numArguments = Nullable!uint.init,
 ) {
     import snakebite.frontends.rules.calls: takesArgument;
+    import snakebite.frontends.rules.lifetimes: begin, isDestroyed, StoredValue;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
@@ -1265,6 +1422,8 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     const firstArgument =
         elaboration.callArguments.length - numArguments.get(0);
     uint numDone;
+    // The parameters to destroy.
+    StoredValue[] owned;
     foreach (parameterNode; scope_.calledWith(template_)) {
         // `auto`: it can become a `ref` one.
         auto parameter = parameterAt(elaboration, inner, parameterNode);
@@ -1284,17 +1443,36 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
         ))
             return Result.init;
         bindParameter(elaboration, inner, parameter.get);
+        const isOwned = !parameter.get.isRef
+            && isDestroyed(reading, parameter.get.type);
+        if (isOwned)
+            owned ~=
+                StoredValue(parameter.get.type, /*place*/ 0, parameterNode);
     }
+    scope(exit) {
+        reading.dropLives(reading.firstLive);
+        reading.endUnwinding;
+    }
+    // The first parameter ends first.
+    foreach_reverse (value; owned)
+        begin(reading, value);
+    const ends = ParameterEnds.of(reading);
 
-    const flow = statement(reading, inner.bodyOf(template_));
+    const bodyNode = inner.bodyOf(template_);
+    // `auto`: the end of the parameters can throw.
+    auto flow = statement(reading, bodyNode);
     endJumps(reading);
-    reading.endFunction;
     const isVoid = reading.findings.returnType.isNull;
     if (!isVoid && flow.assumed.falls
             && !reading.findings.returnType.get.isAny(BasicType.void_))
         reading.invalid;
     if (reading.isInvalid)
         return Result.init;
+    checkCopies(reading, bodyNode, throwingOfBody(reading, flow), ends);
+    if (reading.isInvalid)
+        return Result.init;
+    if (ends.throwing != Finding.kept)
+        flow.addThrow;
     settleNothrow(reading, flow);
     if (!reading.findings.keeps(attributes))
         scope_.notImplemented(

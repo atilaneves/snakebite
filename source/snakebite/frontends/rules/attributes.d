@@ -269,7 +269,7 @@ private bool isKnownWithNoRun(Lookup)(
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
-                message, expansion, templateMixin:
+                message, expansion, templateMixin, scopeGuard, tryFinally:
             internalFailure("this node is no argument of an attribute");
     }
 }
@@ -510,7 +510,7 @@ private bool canNameNothing(in Node.Kind kind) @safe @nogc nothrow pure {
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
-                message, expansion, templateMixin:
+                message, expansion, templateMixin, scopeGuard, tryFinally:
             return false;
     }
 }
@@ -638,7 +638,8 @@ private Nullable!AttributeOwner ownerOf(Lookup)(
                     node,
                     "the attributes of a method of a template in a struct",
                 );
-            return AttributeOwner(own, template_.attributes.lastUserAttribute).nullable;
+            const last = template_.attributes.lastUserAttribute;
+            return AttributeOwner(own, last).nullable;
         }
         // The attributes around a template are of the template.
         case container:

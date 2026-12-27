@@ -328,6 +328,18 @@ private template doorFunction(string name, Args...) {
     alias doorFunction = functions[0];
 }
 
+// Whether dmd finds that `expression`, a part of `function_`, can throw. dmd
+// notes in the function which call can.
+public bool canThrow(
+    imported!"dmd.expression".Expression expression,
+    imported!"dmd.func".FuncDeclaration function_,
+) {
+    import dmd.canthrow: CT, dmdCanThrow = canThrow;
+
+    return compiler.inside(
+        () => dmdCanThrow(expression, function_, /*eSink*/ null) != CT.none);
+}
+
 // The target query can create TypeTuple nodes while it classifies a return.
 public bool returnsOnStack(
     imported!"dmd.func".FuncDeclaration function_,
