@@ -187,7 +187,8 @@ private void readReturns(Reading)(
         // Nothing of these is a statement with another one in it.
         case missing, absent, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
-                template_, aggregate, staticAssert, staticForeach, foreachForm:
+                template_, aggregate, staticAssert, staticForeach, fullImport,
+                message, foreachForm:
         case Node.Kind.expression:
         // The condition of a statement.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,

@@ -105,6 +105,8 @@ package(snakebite.frontends) struct Scope {
 //   `importedModule(module_, import_)`: the module that an import names;
 //   `hasImported(module_, import_)`: whether there is such a module;
 //   `objectModule`: the module that each module imports;
+//   `onMessage`: called for a `pragma(msg)`, prints what dmd prints for the
+//   program;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
 //   `spellingOf(identifier)`: the text of an identifier;
@@ -698,6 +700,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         in ImportIndex import_,
     ) {
         return _lookup.importedModule(module_, import_);
+    }
+
+    // The analysis of dmd prints the message of the `pragma(msg)` at `node`.
+    package void noteMessage(in Scope scope_, in NodeIndex node) {
+        // An error in an argument can be the answer of the test.
+        if (numTests != 0)
+            scope_.notImplemented(node, "`pragma(msg)` in a test");
+        _lookup.onMessage;
     }
 
     package bool hasImported(in ModuleIndex module_, in ImportIndex import_) {

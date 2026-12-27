@@ -497,6 +497,8 @@ package(snakebite.frontends) struct Parser {
     // Reads one statement. It adds one node, or more for `int a, b;` in a
     // block.
     private void statement(in Place place) {
+        import snakebite.frontends.syntax.declarations: isMessage;
+
         if (token == Token.Kind.semicolon) {
             if (place == Place.inStatement)
                 return fail;
@@ -532,6 +534,10 @@ package(snakebite.frontends) struct Parser {
                 return declarationIn(place);
             case alias_, enum_, template_, static_, struct_, union_:
                 return declarationIn(place);
+            case pragma_:
+                if (isMessage(this))
+                    return declarationIn(place);
+                break;
             case auto_, const_, immutable_, inout_, shared_:
                 return variablesIn(place);
             // `typeof(a);` is an expression with no effect.
