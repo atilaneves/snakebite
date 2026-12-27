@@ -156,6 +156,15 @@ package void moduleDeclaration(
         parser.outerAttributes = outer;
         return;
     }
+    if (of == AttributesOf.nextDeclaration) {
+        if (parser.sourceAttributes.length != 0)
+            parser.missing("a mixin with an attribute of the source");
+        // What the mixin declares gets the attributes too.
+        const aroundMixin = parser.outerVisibility.setUntilEnd(visibility);
+        moduleDeclaration(parser);
+        parser.outerAttributes = outer;
+        return;
+    }
     if (parser.sourceAttributes.length != 0 && !parser.isInvalid) {
         const next = parser.token.start;
         foreach (attribute; parser.sourceAttributes.items)
@@ -305,7 +314,8 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
     const of = functionOrVariables(parser);
     if (of != AttributesOf.nextDeclaration)
         return of;
-    namedDeclaration(parser);
+    if (!namedDeclaration(parser))
+        return AttributesOf.nextDeclaration;
     parser.outerAttributes = outer;
     return AttributesOf.oneDeclaration;
 }
