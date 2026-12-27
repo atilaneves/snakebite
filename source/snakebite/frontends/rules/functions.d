@@ -195,7 +195,8 @@ package(snakebite.frontends) struct DeclaredFunction {
 }
 
 
-// The type of `this` in the function `instance` of a struct, a union or a class.
+// The type of `this` in the function `instance` of a struct, a union or a
+// class.
 package Type typeOfThis(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
@@ -207,8 +208,8 @@ package Type typeOfThis(Lookup)(
 }
 
 
-// Whether a function of `type` gets the place of the value that it is called on:
-// a value of a class is a reference already.
+// Whether a function of `type` gets the place of the value that it is called
+// on: a value of a class is a reference already.
 package bool isThisRef(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
@@ -261,7 +262,8 @@ package Meaning functionMeaning(Lookup)(
         elaboration.instance(instance).template_,
     );
     // `new` calls such a constructor of a class.
-    if (isForbidden && isThisRef(elaboration, typeOfThis(elaboration, instance)))
+    if (isForbidden
+            && isThisRef(elaboration, typeOfThis(elaboration, instance)))
         return Meaning.invalid;
     const attributes = template_.attributes;
     DeclaredFunction result = {

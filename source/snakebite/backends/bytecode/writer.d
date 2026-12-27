@@ -1530,7 +1530,8 @@ package(snakebite) struct CodeWriter {
         placeResultThere(instruction, destination);
     }
 
-    // Whether `instruction` is a call in a window whose result has no place yet.
+    // Whether `instruction` is a call in a window whose result has no place
+    // yet.
     private static bool isWaitingCall(in Instruction instruction)
         @safe @nogc nothrow pure
     {

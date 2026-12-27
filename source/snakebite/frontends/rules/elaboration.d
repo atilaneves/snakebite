@@ -422,8 +422,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return classInfoOf(this, type);
     }
 
-    // Stops at the declaration of the enum or the type with members `type`: this
-    // frontend does not have `construct`.
+    // Stops at the declaration of the enum or the type with members `type`:
+    // this frontend does not have `construct`.
     package noreturn notImplementedAt(in Type type, in string construct) {
         scopeOfDeclared(type)
             .notImplemented(declaredType(type).node, construct);

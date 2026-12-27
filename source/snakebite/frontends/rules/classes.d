@@ -736,20 +736,21 @@ private bool canBeMade(Lookup)(
     if (declares(elaboration, type, Identifiers.WellKnown.__ctor_))
         return true;
     const maker = classWithConstructor(elaboration, type);
-    if (maker.isNull)
-        return true;
-    checkFieldsLeft(elaboration, type);
-    return hasSimpleConstructor(elaboration, maker.get);
+    checkFieldsLeft(elaboration, type, /*hasConstructor*/ !maker.isNull);
+    return maker.isNull || hasSimpleConstructor(elaboration, maker.get);
 }
 
 
-// Stops when the constructor that D makes for the class `type`, whose fields
-// are known, leaves a field with no value that must have one.
+// Stops when the class `type`, whose fields are known and whose text has no
+// constructor, leaves a field with no value that must have one.
+// `hasConstructor` says if D makes a constructor for the class. With none, D
+// lets a `const` field have the initial value of its type.
 private void checkFieldsLeft(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
+    in bool hasConstructor,
 ) {
-    import snakebite.frontends.rules.aggregates: needsConstructor;
+    import snakebite.frontends.rules.aggregates: canBeAbsent, needsConstructor;
     import snakebite.frontends.rules.constructors: fieldWithNoValue;
     import snakebite.frontends.rules.layouts: aggregateIn;
 
@@ -757,7 +758,10 @@ private void checkFieldsLeft(Lookup)(
         const inner =
             aggregateIn(elaboration, elaboration.field(index).type);
         const hasContext = inner !is null && inner.hasContext;
-        if (hasContext || needsConstructor(elaboration, type, index))
+        const isLeft = hasConstructor
+            ? hasContext || needsConstructor(elaboration, type, index)
+            : !canBeAbsent(elaboration, type, index);
+        if (isLeft)
             elaboration.notImplementedAt(type, fieldWithNoValue);
     }
 }

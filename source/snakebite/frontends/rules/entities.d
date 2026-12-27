@@ -1438,8 +1438,8 @@ private Entity property(Reading)(
 }
 
 
-// The value `a` when the expression at `written` is `a.tupleof`, the fields that
-// the declaration of its type has, or null.
+// The value `a` when the expression at `written` is `a.tupleof`, the fields
+// that the declaration of its type has, or null.
 private Nullable!Value valueOfTupleof(Reading)(
     ref Reading reading,
     in NodeIndex written,

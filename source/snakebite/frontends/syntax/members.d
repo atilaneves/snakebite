@@ -22,9 +22,9 @@ package enum IsClassOrInterface : bool {
 
 
 // The members of a type, up to its `}` and that `}`. A use of a name can come
-// before its declaration, so the members have a scope of their own. Most structs
-// of C have fields only and use none of their names in the text: such a struct
-// gets no scope. `attributes` are those of the declaration.
+// before its declaration, so the members have a scope of their own. Most
+// structs of C have fields only and use none of their names in the text: such a
+// struct gets no scope. `attributes` are those of the declaration.
 package void members(
     ref Parser parser,
     in IsClassOrInterface isClassOrInterface,
@@ -369,8 +369,8 @@ private void functionOrFields(
 }
 
 
-// Whether the type at the position, before the name of a member, is the one of a
-// function pointer or of a delegate.
+// Whether the type at the position, before the name of a member, is the one of
+// a function pointer or of a delegate.
 private bool isFunctionType(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: basicTypeOf;
 

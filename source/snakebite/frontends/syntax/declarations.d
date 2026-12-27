@@ -863,7 +863,8 @@ package void aggregate(
         // The members of an instance get the attributes from the record.
         const outer = parser.outerAttributes;
         parser.outerAttributes = attributes.within(outer);
-        templateAfterName(parser, keyword.aggregateAs!(Template.Form), aggregate, name);
+        const form = keyword.aggregateAs!(Template.Form);
+        templateAfterName(parser, form, aggregate, name);
         parser.outerAttributes = outer;
         return;
     }

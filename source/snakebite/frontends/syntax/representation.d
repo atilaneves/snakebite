@@ -1405,8 +1405,8 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) NodeIndex parametersEnd;
     package(snakebite.frontends) uint numParameters;
     package(snakebite.frontends) NodeIndex constraint; // can be absent
-    // Of the form `constant`, or what a function returns. It can be absent. Of a
-    // class, its `bases`.
+    // Of the form `constant`, or what a function returns. It can be absent. Of
+    // a class, its `bases`.
     package(snakebite.frontends) NodeIndex type;
     // Of a function: the first parameter that a call gives an argument. The
     // others follow it up to `calledWithEnd`.
