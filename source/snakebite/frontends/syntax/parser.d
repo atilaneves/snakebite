@@ -52,6 +52,18 @@ private void checkEncoding(ref const Representation syntax) @safe {
 }
 
 
+// The first branch of a `static if` of a function, whose text is before the
+// position.
+private struct FirstBranch {
+    // That of the function.
+    private uint level;
+    // The slots from `firstSlot` to `endSlot` are of the names that the branch
+    // declares.
+    private uint firstSlot;
+    private uint endSlot;
+}
+
+
 // Reads the text of one module.
 package(snakebite.frontends) struct Parser {
     @safe:
@@ -84,6 +96,10 @@ package(snakebite.frontends) struct Parser {
     // It is 0 when the text is in neither, or in a block of a function in the
     // branch.
     private uint _conditionalLevel;
+
+    // The first branches of the `static if`s of functions that the text is in
+    // the `else` of.
+    private Column!FirstBranch _firstBranches;
 
     // Whether the text is in the first branch of a condition whose `else` could
     // come next, with no `{` between them.
@@ -276,6 +292,17 @@ package(snakebite.frontends) struct Parser {
 
     package bool isInInnermostBlock(in IdentifierNumber identifier) const {
         return _templates.isInBlock(identifier);
+    }
+
+    // Whether an instance of the function with the text at the position has no
+    // `slot`: a `static if` has one of the two.
+    package bool isAlternative(in MemberSlot slot) const {
+        foreach (branch; _firstBranches.items)
+            if (branch.level == templatePosition.level
+                    && slot.value >= branch.firstSlot
+                    && slot.value < branch.endSlot)
+                return true;
+        return false;
     }
 
     package bool isInTrial() const {
@@ -604,6 +631,25 @@ package(snakebite.frontends) struct Parser {
     package void branchOfStaticIf() {
         const outer = enterConditional;
         unscopedStatements;
+    }
+
+    // As `branches`, for a `static if` that starts at `position`.
+    package bool branchesOfStaticIf(
+        in TemplateScope.Position position,
+        scope void delegate() @safe read,
+    ) {
+        const numBranches = _firstBranches.length;
+        const hasElse = branches((in isElse) {
+            if (isElse && position.isFunction) {
+                const endSlot = templatePosition.numSlots;
+                _firstBranches.put(
+                    FirstBranch(position.level, position.numSlots, endSlot),
+                );
+            }
+            read();
+        });
+        _firstBranches.truncate(numBranches);
+        return hasElse;
     }
 
     // `{ ... }` or one statement, as one node. The text after it can use the

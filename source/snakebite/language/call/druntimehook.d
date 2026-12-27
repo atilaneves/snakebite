@@ -53,6 +53,7 @@ public enum ObjectMember {
     _d_newarraymTX,
     _d_newitemT,
     TypeInfo,
+    Object,
 }
 
 

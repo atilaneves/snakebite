@@ -138,10 +138,19 @@ package bool isBaseOf(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.names: objectMeaning;
+    import snakebite.language.call.druntimehook: ObjectMember;
 
     const scope_ = elaboration.scopeOfDeclared(type);
     const node = elaboration.declaredType(type).node;
-    foreach (each; scope_.children(scope_.parts!AggregateParts(node).members)) {
+    // `auto`: a loop goes over it.
+    auto bases =
+        scope_.children(scope_.parts!AggregateParts(node).members);
+    if (bases.empty) {
+        const object = objectMeaning(elaboration, ObjectMember.Object);
+        return object.isType && object.type.unqualified == base.unqualified;
+    }
+    foreach (each; bases) {
         const own = typeAt(elaboration, scope_, each);
         if (own.isNull || elaboration.kindOf(own.get) != TypeTable.Kind.class_)
             scope_.notImplemented(each, "this base of a class");

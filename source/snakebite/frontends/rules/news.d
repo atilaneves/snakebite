@@ -177,8 +177,10 @@ private Value newArray(Reading)(
     in NodeIndex lengthNode,
 ) {
     import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.expressions: checkRunnable, converted;
 
+    stopNext(reading, node, StoppedOperation.druntimeFunction);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(type);

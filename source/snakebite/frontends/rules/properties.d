@@ -242,6 +242,9 @@ package Meaning ofType(Lookup)(
         return Meaning.invalid;
     }
 
+    if (kind == TypeTable.Kind.class_ && !isOfEachType(name))
+        scope_.notImplemented(node, "a member of a class");
+
     // The names of the source are not a closed set.
     if (isOfType(name))
         countSize(elaboration, scope_, node, type);

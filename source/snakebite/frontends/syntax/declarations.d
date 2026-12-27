@@ -632,7 +632,8 @@ package NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
-    const hasElse = parser.branches((in isElse) {
+    const position = parser.templatePosition;
+    const hasElse = parser.branchesOfStaticIf(position, {
         const outer = parser.enterConditional;
         blockOrDeclaration(parser);
     });

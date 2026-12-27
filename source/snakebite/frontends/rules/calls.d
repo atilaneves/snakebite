@@ -1756,6 +1756,7 @@ private CallArgument defaultArgument(Reading)(
 ) {
     import snakebite.frontends.rules.checking: valueOfTyped;
     import snakebite.frontends.rules.compiletime: placeMeaning;
+    import snakebite.frontends.rules.expressions: checkConstant;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -1779,6 +1780,8 @@ private CallArgument defaultArgument(Reading)(
             parameter.default_,
             "a default argument that is known only when the program runs",
         );
+    // A new array for each call.
+    checkConstant(reading, value, node);
     return CallArgument(value, node);
 }
 

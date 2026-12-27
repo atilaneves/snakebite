@@ -85,13 +85,11 @@ package Meaning traitsMeaning(Lookup)(
                 arguments,
             );
         case isAbstractClass_.value, isFinalClass_.value:
-            // No type that the rules have is a class.
-            return each!((ref const types, in type) => false)(
-                elaboration,
-                scope_,
-                node,
-                arguments,
-            );
+            return each!((ref const types, in type) {
+                if (types.kindOf(type) == TypeTable.Kind.class_)
+                    scope_.notImplemented(node, "this trait of a class");
+                return false;
+            })(elaboration, scope_, node, arguments);
         // No function that the rules have is a member of a class.
         case isAbstractFunction_.value, isFinalFunction_.value,
                 isOverrideFunction_.value, isVirtualFunction_.value,
