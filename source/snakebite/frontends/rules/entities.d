@@ -1303,9 +1303,9 @@ private Entity memberAt(Reading)(
 }
 
 
-// The length of `array`, the value at `node`, when D takes it for a constant,
-// or null when the type or the text of the array says it. `named` is the same expression in the source, which
-// can be a mixin.
+// The length of `array`, the value at `node`, when D takes it for a constant, or
+// null when the type or the text of the array says it. `named` is the same
+// expression in the source, which can be a mixin.
 private Nullable!size_t constantLength(Reading)(
     ref Reading reading,
     in Value array,
