@@ -149,6 +149,7 @@ package void declareThis(Lookup)(
 
 // The function that the instance is. `refs` has a bit for each `auto ref`
 // parameter whose argument has an address.
+pragma(inline, true)
 package Meaning functionMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
@@ -304,6 +305,7 @@ private bool holdsAddress(Lookup)(
 
 // The parameter at `node`, with no place yet, or null when it has no valid
 // type.
+pragma(inline, true)
 private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -621,7 +623,10 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     if (returnsValue && flow.assumed.falls)
         reading.invalid;
     else if (returnsValue && flow.possible.falls) {
-        const name = reading.source.template_(template_).nameNode;
+        const record = reading.source.template_(template_);
+        // A function literal has no name.
+        const name =
+            record.nameNode.isNone ? record.calledWith : record.nameNode;
         reading.trapAtEnd(
             elaboration.fileNameOf(reading.source),
             elaboration.lineOf(reading.source, name),
@@ -661,7 +666,10 @@ private void bindParameter(Lookup)(
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
-    const local = Local(parameter.type, placeOf(parameter), parameter.isRef);
+    // `auto`: it gets what the parameter is.
+    auto local = Local(parameter.type, placeOf(parameter), parameter.isRef);
+    const thisSlot = elaboration.templateOf(scope_.instance).thisSlot;
+    local.isThis = parameter.isRef && parameter.slot == thisSlot;
     elaboration.addLocal(scope_, parameter.slot, local);
 }
 
@@ -676,6 +684,42 @@ private size_t placeOf(in DeclaredFunction.Parameter parameter)
     return parameter.isInCaller
         ? CodeWriter.placeBehind(parameter.offset)
         : parameter.offset;
+}
+
+
+// A new instance for a use of the function literal at `node`.
+private InstanceIndex literalInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
+
+    const template_ = scope_.node(node).template_;
+    elaboration.demandBody(scope_.module_, template_);
+    const Instance made = {
+        module_: scope_.module_,
+        template_: template_,
+        outer: scope_.instance,
+    };
+    const origin = originAround(elaboration, scope_.instance);
+    const numSlots = scope_.template_(template_).numSlots;
+    return elaboration.addInstance(made, numSlots, origin);
+}
+
+
+// The function that the literal at `node` is, for a call of it that runs.
+pragma(inline, false)
+package Meaning literalFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    elaboration.checkStack(scope_, node);
+    const instance = literalInstance(elaboration, scope_, node);
+    // A `ref` parameter of a literal says so itself.
+    return functionMeaning(elaboration, instance, /*refs*/ 0);
 }
 
 
@@ -698,8 +742,6 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     in Nullable!uint numArguments = Nullable!uint.init,
 ) {
     import snakebite.frontends.rules.calls: takesArgument;
-    import snakebite.frontends.rules.instances: Instance;
-    import snakebite.frontends.rules.nesting: originAround;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -707,18 +749,11 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     alias Result = Nullable!LiteralResult;
 
     elaboration.checkStack(scope_, node);
-    const template_ = scope_.node(node).template_;
-    elaboration.demandBody(scope_.module_, template_);
-    const Instance made = {
-        module_: scope_.module_,
-        template_: template_,
-        outer: scope_.instance,
-    };
-    const record = scope_.template_(template_);
-    const origin = originAround(elaboration, scope_.instance);
-    const instance = elaboration.addInstance(made, record.numSlots, origin);
-    const own = elaboration.scopeOf(instance).inCode;
+    const own = elaboration
+        .scopeOf(literalInstance(elaboration, scope_, node)).inCode;
     const inner = scope_.isDetached ? own.detached : own;
+    const template_ = scope_.node(node).template_;
+    const record = scope_.template_(template_);
     // Not `auto`, which is `const` here: it gets what the function around the
     // literal says.
     FunctionAttributes attributes = record.attributes;

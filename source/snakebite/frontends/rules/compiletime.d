@@ -53,6 +53,7 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
+    import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import snakebite.frontends.rules.withs: memberOfWith;
     import std.conv: text;
@@ -159,7 +160,7 @@ private Meaning anyMeaningOf(Lookup)(
         case namedArgument:
             scope_.notImplemented(node, "a named argument");
         case arrayLiteral:
-            scope_.notImplemented(node, "an array literal at compile time");
+            return arrayMeaning(elaboration, scope_, node);
         case comma:
             scope_.notImplemented(node, "a `,` at compile time");
         case missing:
@@ -203,37 +204,94 @@ private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
 
 
 // What the node at `node` means where D needs one thing. A sequence of one
-// item is not that item: D permits it in some of these places only.
+// item is not that item: D permits it in some of these places only. `wanted` is
+// as for `evaluated`.
 package Meaning oneMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
 ) {
+    import snakebite.frontends.rules.evaluation: evaluated;
+
+    if (scope_.node(node).kind == Node.Kind.call)
+        return evaluated(elaboration, scope_, node, wanted);
     const meaning = meaningOf(elaboration, scope_, node);
-    return asOneMeaning(elaboration, scope_, meaning, node);
+    return asOneMeaning(elaboration, scope_, meaning, node, wanted);
 }
 
 
-// As `oneMeaningOf`, where `meaning` is what the node at `node` means.
+// As `oneMeaningOf`, where `meaning` is what the node at `node`, which is no
+// call, means.
 private Meaning asOneMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Meaning meaning,
     in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
+) {
+
+    // Most are one of these.
+    if (meaning.isType || meaning.isValue)
+        return meaning;
+    return otherMeaningOf(elaboration, scope_, meaning, node, wanted);
+}
+
+
+// As above, for the expression at `node` that means `meaning`, which is no type
+// and no value.
+pragma(inline, false)
+private Meaning otherMeaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+    in Nullable!Type wanted,
 ) {
     import snakebite.frontends.rules.checking: ofLocal;
-
+    import snakebite.frontends.rules.evaluation: withValue;
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
         scope_.notImplemented(node, fieldAlone);
-    if (meaning.isRuntime)
-        scope_.notImplemented(
-            node,
-            valueOfFunction,
-        );
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
+        : withValue(elaboration, scope_, meaning, node, wanted);
+}
+
+
+// As `oneMeaningOf`, where D needs a value: one of `wanted`, if that is not
+// null. A function that needs no argument gives one.
+package Meaning valueMeaningOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Nullable!Type wanted = Nullable!Type.init,
+) {
+    const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
+    return meaning.isValue
+        ? meaning
+        : calledMeaning(elaboration, scope_, meaning, node, wanted);
+}
+
+
+// What the function that the expression at `node` means, `meaning`, gives, or
+// `meaning` if it is none.
+pragma(inline, false)
+private Meaning calledMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+    in Nullable!Type wanted,
+) {
+    import snakebite.frontends.rules.evaluation: evaluated;
+    import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
+
+    const isFunction =
+        meaning.isFunction || isFunctionSymbol(elaboration, meaning);
+    return isFunction
+        ? evaluated(elaboration, scope_, node, wanted)
         : meaning;
 }
 
@@ -250,8 +308,18 @@ package Nullable!Type typeAt(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const meaning = oneMeaningOf(elaboration, scope_, node);
-    return meaning.isType ? meaning.type.nullable : Nullable!Type.init;
+    const meaning = meaningOf(elaboration, scope_, node);
+    if (meaning.isType)
+        return meaning.type.nullable;
+    if (!meaning.isValue)
+        otherMeaningOf(
+            elaboration,
+            scope_,
+            meaning,
+            node,
+            Nullable!Type.init,
+        );
+    return Nullable!Type.init;
 }
 
 
@@ -262,10 +330,7 @@ package Nullable!bool truthOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.checking: stopAtFunction;
-
-    const meaning = oneMeaningOf(elaboration, scope_, node);
-    stopAtFunction(elaboration, scope_, meaning, node);
+    const meaning = valueMeaningOf(elaboration, scope_, node);
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
@@ -580,6 +645,7 @@ package Meaning indexed(Lookup)(
     in NodeIndex node,
     in Meaning base,
 ) {
+    import snakebite.frontends.rules.evaluation: withValue;
     import snakebite.frontends.rules.checking: stopAtFunction;
     import std.range.primitives: empty;
 
@@ -610,7 +676,8 @@ package Meaning indexed(Lookup)(
         return Meaning.invalid;
     checkBrackets(elaboration, scope_, base.type, node);
 
-    const index = meaningOf(elaboration, scope_, parts.index);
+    const meaning = meaningOf(elaboration, scope_, parts.index);
+    const index = withValue(elaboration, scope_, meaning, parts.index);
     // D has no table whose keys are a sequence.
     if (index.isSequence)
         return Meaning.invalid;

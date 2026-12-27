@@ -96,8 +96,16 @@ package Nullable!Value convertedText(Reading)(
             || elaboration.kindOf(value.type) != TypeTable.Kind.dynamicArray)
         return Nullable!Value.init;
     const element = elaboration.nextOf(type);
-    if (!element.isCharacter)
+    if (!element.isCharacter) {
+        const isOfArray = kind == TypeTable.Kind.staticArray
+            && !elaboration.nextOf(value.type).isCharacter;
+        if (isOfArray)
+            reading.notImplemented(
+                node,
+                "this array constant as a static array",
+            );
         return Nullable!Value.init;
+    }
 
     const isArray = kind == TypeTable.Kind.staticArray;
     const canChange = (element.qualifiers
@@ -150,26 +158,4 @@ private Value pointerTo(Reading)(
         reading
             .loadFixedAddress(place, reading.elaboration.addressOfText(text));
     return Value.ofPlace(place, type);
-}
-
-
-// The character `index` of the string constant `text`, which has it.
-package Value characterOf(Reading)(
-    ref Reading reading,
-    in Value text,
-    in ulong index,
-) {
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const type = elaboration.nextOf(text.type);
-    const size = reading.factsOf(type).size;
-    const start = cast(size_t) index * size;
-    ulong bits;
-    enum bitsPerByte = 8;
-    foreach (i, unit; elaboration.textAt(text.text)[start .. start + size])
-        bits |= ulong(unit) << i * bitsPerByte;
-    // `auto`: it gets the qualifiers.
-    auto character = Value.ofConstant(bits, type.basic);
-    character.type = type;
-    return character;
 }

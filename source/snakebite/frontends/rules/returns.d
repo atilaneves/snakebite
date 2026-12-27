@@ -8,6 +8,7 @@ module snakebite.frontends.rules.returns;
 private:
 
 
+import snakebite.frontends.rules.arrays: noteReturnedArray;
 import snakebite.frontends.rules.lifetimes:
     construct, endExpression, isCopied, isDestroyed, leave, resultAtEnd;
 import snakebite.frontends.rules.reading: Wanted;
@@ -245,18 +246,18 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
             node,
             converted(reading, operand, returned.get),
         );
-    const value = expression(reading, operand);
+    // `auto`: it gets the type of the function.
+    auto value = expression(reading, operand);
     if (reading.isInvalid)
         return;
+    if (!returned.isNull && value.type != returned.get)
+        value = asReturned(reading, node, value, returned.get);
     const type = value.type;
     if (returned.isNull) {
         reading.infersType = true;
         returned = type;
         reading.findings.returnType = returned;
     }
-    // D can find one type for two others.
-    if (type != returned.get)
-        reading.notImplemented(node, "results with different types");
     if (type.isAny(BasicType.void_)) {
         returnNothing(reading, node);
         return;
@@ -285,22 +286,27 @@ private void returnValue(Reading)(
 ) {
     if (reading.isInvalid)
         return;
-    const kind = reading.elaboration.kindOf(value.type);
-    if (value.points == Owner.function_
-            && kind == TypeTable.Kind.dynamicArray) {
-        reading.invalid;
-        return;
+    final switch (value.points) with (Owner) {
+        case function_:
+            reading.invalid;
+            return;
+        case unknown:
+            reading.notImplemented(
+                node,
+                "a function that returns the address of what a call gives",
+            );
+        case caller:
+            if (reading.isWrittenSafe) {
+                reading.invalid;
+                return;
+            }
+            // D infers that the parameter is a `return` one, so the function
+            // can still be `@safe`.
+            reading.findings.givesAddress = true;
+            break;
+        case other:
+            break;
     }
-    // A pointer to what the caller has can go back to it.
-    const isOfCaller =
-        value.points == Owner.caller && kind == TypeTable.Kind.pointer;
-    if (isOfCaller)
-        reading.findings.givesAddress = true;
-    if (value.points != Owner.other && !isOfCaller)
-        reading.notImplemented(
-            node,
-            "a result with the address of a parameter or a variable",
-        );
     if (isReturnedInMemory(reading, value.type))
         return returnInMemory(reading, node, value);
     const result = resultAtEnd(
@@ -313,7 +319,37 @@ private void returnValue(Reading)(
     const canChange = reading.numLives != reading.firstLive;
     const returned = canChange ? reading.owned(result) : result;
     leave(reading, reading.firstLive);
+    if (isStaticArray(reading, returned.type))
+        noteReturnedArray(reading, returned, reading.firstChild(node));
     reading.returnValue(returned);
+}
+
+
+private bool isStaticArray(Reading)(ref Reading reading, in Type type) {
+    return !type.isBasic
+        && reading.elaboration.kindOf(type) == TypeTable.Kind.staticArray;
+}
+
+
+// `value`, which the `return` at `node` has, as one of `returned`: the type
+// that the `return` statements before it gave the function.
+private Value asReturned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+    in Type returned,
+) {
+    import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    const isKept = value.type.isNumber && returned.isNumber
+        && conversionOf(*reading.elaboration, value.type, returned)
+            != Match.none;
+    // D can give the function the type of the later value: the code before this
+    // has the first type.
+    if (!isKept)
+        reading.notImplemented(node, "results with different types");
+    return implicitlyConverted(reading, value, returned, node);
 }
 
 
@@ -339,6 +375,8 @@ private void returnInMemory(Reading)(
         construct(reading, result, reading.returnPlace, node);
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
+    if (isStaticArray(reading, value.type))
+        noteReturnedArray(reading, value, operandNode);
     reading.returnVoid;
 }
 
@@ -372,5 +410,6 @@ private void returnPlace(Reading)(
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
+    reading.noteReturned(value);
     reading.returnLast(address, TypeFacts.pointer.size);
 }
