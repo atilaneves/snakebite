@@ -1045,9 +1045,14 @@ private Value partOfConstant(Reading)(
         type,
         start,
     ));
-    const value = knownValue(*elaboration, reading.source, part, node);
+    // `auto`: it gets what D knows of the address.
+    auto value = knownValue(*elaboration, reading.source, part, node);
     checkRunnable(reading, value, node);
     checkConstant(reading, value, node);
+    // For dmd an element of a slice is a variable, also when the slice is a
+    // constant. The rules have no storage for it.
+    if (isSliceValue(reading, whole))
+        value.addressable = Addressable.unknown;
     return value;
 }
 

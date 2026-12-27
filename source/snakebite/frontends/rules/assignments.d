@@ -95,7 +95,11 @@ private Value targetOf(Reading)(
                 );
             if (isFirst)
                 return target;
-            if (!target.hasAddress || !canChange(reading, target.type, node))
+            if (!canChange(reading, target.type, node))
+                break;
+            if (target.isAddressUnknown)
+                reading.notImplemented(node, "an assignment to this place");
+            if (!target.hasAddress)
                 break;
             return target;
         }

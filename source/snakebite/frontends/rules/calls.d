@@ -469,7 +469,10 @@ private bool readArguments(Reading)(
         );
         if (reading.isInvalid)
             return false;
-        if (value.isAddressUnknown)
+        const canNeedAddress = value.isAddressUnknown
+            && takenBy(*elaboration, callee.meaning, number, value)
+                != Taken.value;
+        if (canNeedAddress)
             reading.notImplemented(argument, "this argument of a call");
         // An array can become a slice of itself, which is no copy.
         const isInPrefix =
@@ -713,7 +716,9 @@ private Taken takenBy(Lookup)(
             continue;
         const passedAs =
             scope_.node(parameters.dropExactly(index).front).passedAs;
-        const isRef = passedAs.isRefFor(argument.hasAddress);
+        const canHaveAddress =
+            argument.hasAddress || argument.isAddressUnknown;
+        const isRef = passedAs.isRefFor(canHaveAddress);
         canBePlace = canBePlace || isRef || isArray;
         canBeValue = canBeValue || !isRef;
     }
