@@ -1141,6 +1141,11 @@ private Entity memberAt(Reading)(
         }
     }
     reading.fieldOfLiteral = FieldOfLiteral(named.base, name);
+    // It says something of the function, which does not run.
+    const isMangledMember = name == Identifiers.WellKnown.mangleof_
+        && functionOf(reading, named.base) != Meaning.unset;
+    if (isMangledMember)
+        reading.notImplemented(node, "`.mangleof` of a member of a value");
     // Not `auto`, which is `const` here: it can become an item of itself.
     Entity base = entityOf(reading, named.base);
     if (reading.isInvalid)

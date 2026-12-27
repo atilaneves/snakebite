@@ -1965,6 +1965,9 @@ package(snakebite.frontends) struct Parser {
             case parenClose, comma, semicolon, bracketClose, assign, equal,
                 notEqual, colon, andAnd, orOr:
                 return true;
+            // The text of a mixin ends there.
+            case end:
+                return true;
             // See `PossibleType._canBeProduct`.
             case bracketOpen:
                 return true;

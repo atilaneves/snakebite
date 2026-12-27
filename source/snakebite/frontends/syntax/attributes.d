@@ -142,6 +142,21 @@ package bool hasPassedName(alias isSearched)(
 }
 
 
+// Whether an attribute that the parser went past since there were `numBefore`
+// of them is a literal, as `@8`.
+package bool hasPassedLiteral(ref Parser parser, in uint numBefore) @safe {
+    foreach (i; numBefore .. parser.numPassedAttributes) {
+        // `auto`: `next` moves it.
+        auto lexer = parser.lexerAfterToken;
+        lexer.moveTo(parser.passedAttribute(i)._start);
+        const token = lexer.next;
+        if (!token.isName && token != Token.Kind.parenOpen)
+            return true;
+    }
+    return false;
+}
+
+
 // Reads the attributes that the parser went past since there were `numBefore`
 // of them, as nodes at the end, and goes back to the position.
 package void readPassedAttributes(ref Parser parser, in uint numBefore) @safe {

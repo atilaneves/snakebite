@@ -566,10 +566,13 @@ package TemplateIndex functionAfterName(
     const place = isMember ? Place.afterMember : Place.after;
     // Not `auto`, which is `const` here: it gets the keywords after the name.
     SeenKeywords seen = head.seen;
+    const numPassed = parser.numPassedAttributes;
     readAttributes(parser, record.attributes, seen, place);
     // They can use the parameters of the template, unlike those before it.
     const isAfter = record.attributes.lastUserAttribute
         != head.attributes.lastUserAttribute;
+    if (isAfter && isAttributeRefused(parser, head, numPassed))
+        parser.fail;
     if (isTemplate && isAfter)
         parser.missing("an attribute after the parameters of a template");
     if (parser.outerAttributes.qualifiers != Qualifiers.none)
@@ -602,6 +605,29 @@ package TemplateIndex functionAfterName(
     finish(parser);
     parser.leaveTemplate(outer);
     return template_;
+}
+
+
+// Whether D refuses an attribute of the source after the parameters of the
+// function that `head` starts. The parser went past these attributes since there
+// were `numBefore` of them.
+private bool isAttributeRefused(
+    ref Parser parser,
+    in FunctionHead head,
+    in uint numBefore,
+) @safe {
+    import snakebite.frontends.syntax.attributes: hasPassedLiteral;
+
+    // dmd: "user-defined attributes cannot appear as postfixes".
+    if (!head.startRole.isNull) {
+        const role = head.startRole.get;
+        return role == StartRole.threadConstructor
+            || role == StartRole.sharedConstructor;
+    }
+    // dmd looks for the body to find a function with no type, and goes past no
+    // attribute such as `@8` (`skipAttributes` of `parse.d`).
+    return head.result == FunctionHead.Result.inferred
+        && hasPassedLiteral(parser, numBefore);
 }
 
 
