@@ -1277,6 +1277,8 @@ private Value invoked(Reading)(
         elaboration.addCallArgument(default_);
     }
 
+    if (function_.hasContext && !canGetContext(reading, node, index))
+        return reading.invalid;
     const owners = passArguments(reading, function_, actual, firstCalled);
     foreach (i; function_.numParameters .. numGiven) {
         if (reading.isInvalid)
@@ -1308,7 +1310,7 @@ private Value invoked(Reading)(
     if (function_.isCompiled)
         stopNext(reading, node, StoppedOperation.compiledFunction);
     // `auto`: it gets the owner of what it refers to.
-    auto result = resultOfCall(reading, index, type, given);
+    auto result = resultOfCall(reading, node, index, type, given);
     if (type.isAny(BasicType.void_))
         return Value.init;
     if (isLeaving) {
@@ -1323,6 +1325,26 @@ private Value invoked(Reading)(
         result.points = ownerOfResult(reading, index, owners);
     addUnowned(reading, result, node);
     return result;
+}
+
+
+// Whether the function `index`, which gets a context, can get it at the call at
+// `node`.
+private bool canGetContext(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.closures: hasFrame, reachesCallee;
+
+    if (hasFrame(reading))
+        return reachesCallee(reading, index);
+    if (Reading.hasCode)
+        reading.notImplemented(
+            node,
+            "a function in a function that runs while the program compiles",
+        );
+    return true;
 }
 
 
@@ -1353,7 +1375,7 @@ private Value invokedThrough(Reading)(
     const through = Nullable!FunctionPointer(pointer);
     // The next code gives the function its arguments, or calls it.
     stopNext(reading, node, StoppedOperation.pointerCall);
-    const place = writeCall(reading, index, type, firstCalled, through);
+    const place = writeCall(reading, node, index, type, firstCalled, through);
     if (type.isAny(BasicType.void_))
         return Value.init;
     const result = Value.ofNew(place, type);
@@ -1367,6 +1389,7 @@ private Value invokedThrough(Reading)(
 // function returns.
 private Value resultOfCall(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in FunctionIndex index,
     in Type type,
     in GivenArguments given,
@@ -1378,7 +1401,7 @@ private Value resultOfCall(Reading)(
     static if (Reading.hasCode)
         if (function_.isCompiled)
             return writeNativeCall(reading, index, type, given);
-    const place = writeCall(reading, index, type, given.first);
+    const place = writeCall(reading, node, index, type, given.first);
     return function_.returnsPlace
         ? Value.ofStorage(place, type)
         : reading.lastResult(type);
@@ -1658,6 +1681,7 @@ private Value inCaller(Reading)(
 // and the call gives the place of its result.
 private size_t writeCall(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in FunctionIndex index,
     in Type type,
     in uint firstCalled,
@@ -1669,6 +1693,7 @@ private size_t writeCall(Reading)(
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.arrays: ArrayTarget, storeArray;
+        import snakebite.frontends.rules.closures: scopeAround, storeContext;
         import snakebite.frontends.rules.nativecalls: planOfType;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
@@ -1725,6 +1750,12 @@ private size_t writeCall(Reading)(
                 result,
             );
             return result;
+        }
+        if (function_.hasContext) {
+            const operand = inWindow(window, CodeWriter.firstWord);
+            const around =
+                scopeAround(*elaboration, function_.instance);
+            storeContext(reading, around, operand, node);
         }
         // `auto`: the code that is written keeps it.
         auto site = CallSite.guest(function_.code, arguments, facts.size);

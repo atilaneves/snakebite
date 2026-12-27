@@ -30,18 +30,11 @@ package Meaning slotMeaning(Lookup)(
 ) {
     const use = scope_.node(node).slotUse;
     const meaning = elaboration.meaningOfUse(scope_, use);
-    // The function around a struct is not there when a function of the struct
-    // runs.
-    if (meaning.isLocal && use.depth != 0) {
-        const owner = elaboration.ownerOf(scope_, use);
-        if (isInStruct(elaboration, scope_, owner))
-            scope_.notImplemented(node, variableInStruct);
-    }
     if (meaning.isValid)
         return meaning;
     if (meaning == Meaning.inProgress)
         scope_.notImplemented(node, orderOfAnalysis);
-    // The rules read the functions of a struct after the function around it.
+    // Something asked for a template of a struct after the function around it.
     if (meaning == Meaning.ended)
         scope_.notImplemented(node, variableInStruct);
     return meaning == Meaning.unset
@@ -127,10 +120,6 @@ private Meaning meaningOutside(Lookup)(
             position,
         );
         if (meaning != Meaning.unset) {
-            const isOutside = meaning.isLocal
-                && isInStruct(elaboration, scope_, place.instance);
-            if (isOutside)
-                scope_.notImplemented(node, variableInStruct);
             if (!isReadLater(elaboration, scope_, node, innermost, outer))
                 checkOrder(elaboration, outer, identifier, position);
             if (elaboration.templateOf(place.instance).hasMembers)

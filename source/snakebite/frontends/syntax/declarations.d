@@ -472,7 +472,7 @@ private void withoutPassed(ref Parser parser) @safe {
         templateMixin(parser);
         return;
     }
-    if (!isInFunction && startsFunction(parser))
+    if (startsFunction(parser))
         return memberFunction(parser);
     // The mixin can be in a function.
     if (parser.templatePosition.mixinLevel != 0 && !isInFunction
@@ -509,8 +509,8 @@ private void someDeclaration(ref Parser parser) @safe {
 }
 
 
-// A function in the block of a template.
-private void memberFunction(ref Parser parser) @safe {
+// A function in the block of a template or in a function.
+package void memberFunction(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionOrVariables;
 
     const node = parser.nextNode;
@@ -520,8 +520,17 @@ private void memberFunction(ref Parser parser) @safe {
         return;
     const template_ =
         parser.node(parser.parts!TemplateParts(node).record).template_;
-    setSlot(parser, node, parser.template_(template_).name);
-    parser.chainToLast(template_);
+    const record = parser.template_(template_);
+    setSlot(parser, node, record.name);
+    if (parser.isInvalid)
+        return;
+    if (!parser.templatePosition.isFunction)
+        return parser.chainToLast(template_);
+    // The function can call itself.
+    parser.showSlot(
+        parser.node(node).memberSlot,
+        parser.positionOf(record.nameNode),
+    );
 }
 
 

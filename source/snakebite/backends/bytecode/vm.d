@@ -4801,6 +4801,8 @@ package(snakebite) enum AddressOf : ubyte {
     // The value that the function calls another one on, when that value is no
     // variable. The called function can take the address of it.
     receiver,
+    // All of the frame, for a function in this one.
+    wholeFrame,
 }
 
 // The frame slot of the index of `instruction`, or `size_t.max` when it is not

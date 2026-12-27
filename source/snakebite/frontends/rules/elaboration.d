@@ -14,6 +14,7 @@ import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 import snakebite.frontends.rules.arrayliterals: HeldNumber;
+import snakebite.frontends.rules.closures: OuterUse, SiblingCall;
 import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
@@ -305,6 +306,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Column!Switch switches;
     package Column!Case cases;
     package Column!CaseJump caseJumps;
+    // How the functions that the rules are reading use the ones around them.
+    package Column!OuterUse outerUses;
+    package Column!SiblingCall siblingCalls;
     // The `with` statements that the rules are reading, the innermost last.
     package Column!With withs;
 

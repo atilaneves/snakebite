@@ -126,6 +126,14 @@ package(snakebite.frontends) struct DeclaredFunction {
     // Whether the first parameter is `this`: the place of the value that a
     // member of a struct is called on.
     package bool hasThis;
+    // Whether the frame starts with the context of the function: where what the
+    // function around it has is. It is no parameter.
+    package bool hasContext;
+    // How many times the program takes the address of the function, as dmd
+    // counts them (`tookAddressOf`).
+    package uint numAddresses;
+    // Whether a function in this one uses its context to get further out.
+    package bool isPassed;
     // The place of the first parameter in those of all functions: see
     // `Elaboration.parametersOf`.
     package uint firstParameter;
@@ -161,6 +169,12 @@ package(snakebite.frontends) struct DeclaredFunction {
         @safe @nogc nothrow pure
     {
         return findings.returnType.get;
+    }
+
+    // Whether the function can run after the one around it returns, for dmd: it
+    // is one of a struct, or the program has its address.
+    package bool canLeave() const @safe @nogc nothrow pure {
+        return hasThis || numAddresses != 0;
     }
 }
 
@@ -200,6 +214,7 @@ package Meaning functionMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: hasFixedField;
     import snakebite.frontends.rules.attributes: hasValidAttributes;
+    import snakebite.frontends.rules.closures: isNested;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
@@ -208,11 +223,6 @@ package Meaning functionMeaning(Lookup)(
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
-    if (!template_.outer.isNone && isInFunction(elaboration, instance))
-        scope_.notImplementedAt(
-            scope_.positionOf(template_.calledWith),
-            "a function in a function",
-        );
     if (isForbiddenDefault(scope_, elaboration.instance(instance).template_))
         return Meaning.invalid;
     const attributes = template_.attributes;
@@ -249,6 +259,9 @@ package Meaning functionMeaning(Lookup)(
     result.findings.nogc = declaredFinding(attributes.isNogc);
 
     result.hasThis = !template_.thisSlot.isNone;
+    result.hasContext = isNested(elaboration, instance);
+    if (result.hasContext)
+        result.frame.reserve(TypeFacts.pointer);
     result.firstParameter = elaboration
         .addParameters(template_.numCalledWith + result.hasThis);
     bool hasInoutParameter;
@@ -347,25 +360,6 @@ package Meaning functionMeaning(Lookup)(
             "a function that returns `ref` and has no type",
         );
     return Meaning(elaboration.addFunction(result));
-}
-
-
-// Whether the function `instance` is in another one: a mixin can be in it.
-private bool isInFunction(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in InstanceIndex instance,
-) {
-    // Not `auto`, which is `const` here: it goes out.
-    InstanceIndex around = elaboration.instance(instance).outer;
-    for (; !around.isNone; around = elaboration.instance(around).outer) {
-        const template_ = elaboration.templateOf(around);
-        // It is a function of the struct.
-        if (template_.hasMembers)
-            return false;
-        if (template_.isFunction)
-            return true;
-    }
-    return false;
 }
 
 
@@ -565,12 +559,14 @@ private bool hasInoutParameter(Lookup)(
 
 
 // Something asks for the body of a function. D reads the body at once when an
-// error is an answer, and otherwise after what asks. False when the body is
-// known not to be valid.
+// error is an answer or when the function is in another one, and otherwise after
+// what asks. False when the body is known not to be valid.
 package bool demandBody(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.closures: isInFunction;
+
     // `auto`: its state changes.
     auto function_ = &elaboration.functionAt(index);
     if (function_.isCompiled)
@@ -578,7 +574,9 @@ package bool demandBody(Lookup)(
     const isUnread = function_.state == DeclaredFunction.State.unread;
     if (isUnread && !function_.isQueued)
         function_.nesting = elaboration.nesting;
-    if (elaboration.numTests == 0 && isUnread) {
+    const isReadLater = isUnread && elaboration.numTests == 0
+        && !isInFunction(elaboration, function_.instance);
+    if (isReadLater) {
         if (!function_.isQueued)
             elaboration.enqueue(index);
         function_.isQueued = true;
@@ -868,6 +866,7 @@ private auto readingOf(Lookup, Writer)(
 // Reads the body of the function `index`, whose instance is the source of
 // `reading`. The result says whether it is valid.
 private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
+    import snakebite.frontends.rules.closures: markUses, settleClosure;
     import snakebite.frontends.rules.constructors:
         checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
@@ -893,6 +892,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     );
 
     const truncated = elaboration.startLocals;
+    const uses = markUses(*elaboration);
     reading.firstOwn = elaboration.locals.next;
     foreach (parameter; elaboration.parametersOf(function_))
         bindParameter(*elaboration, reading.source, parameter);
@@ -946,6 +946,8 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     if (canEndThrow)
         flow.addThrow;
     settleNothrow(reading, flow);
+    if (!reading.isInvalid)
+        settleClosure(reading, uses);
     return !reading.isInvalid;
 }
 

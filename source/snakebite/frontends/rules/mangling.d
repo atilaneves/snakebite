@@ -473,7 +473,7 @@ private struct Mangler(Lookup) {
         const template_ = &_elaboration.templateOf(function_.instance);
         const scope_ = _elaboration.scopeOf(function_.instance);
         const attributes = template_.attributes;
-        if (function_.hasThis || isNested(function_.instance))
+        if (function_.hasThis || function_.hasContext)
             output.put('M');
         qualifiers(attributes.qualifiers);
         output.put(letterOf(attributes.linkage));
@@ -518,11 +518,6 @@ private struct Mangler(Lookup) {
         output.put(endOf(template_.extraArguments));
         if (withResult)
             type(result, Qualifiers.none);
-    }
-
-    private bool isNested(in InstanceIndex instance) {
-        const outer = _elaboration.instance(instance).outer;
-        return !outer.isNone && _elaboration.templateOf(outer).isFunction;
     }
 
     private void functionAttributes(

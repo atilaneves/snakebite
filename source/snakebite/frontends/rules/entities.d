@@ -392,10 +392,10 @@ package Nullable!Value thisValue(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    // `auto`: it goes out of the function literals and the mixins.
+    // `auto`: it goes out of the mixins and of the functions that have no
+    // `this` of their own.
     auto instance = outsideMixins(*elaboration, reading.source.instance);
-    while (!instance.isNone && elaboration.templateOf(instance).form
-            == Template.Form.literal)
+    while (!instance.isNone && isThisOutside(reading, instance))
         instance = outsideMixins(
             *elaboration,
             elaboration.instance(instance).outer,
@@ -412,6 +412,23 @@ package Nullable!Value thisValue(Reading)(
 }
 
 
+// Whether `this` in the function `instance` is the one of what is around it.
+private bool isThisOutside(Reading)(
+    ref Reading reading,
+    in imported!"snakebite.frontends.rules.meanings".InstanceIndex instance,
+) {
+    import snakebite.frontends.rules.closures: isNested;
+    import snakebite.frontends.syntax.representation: Template;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const template_ = &elaboration.templateOf(instance);
+    return template_.form == Template.Form.literal
+        || (template_.isFunction && template_.thisSlot.isNone
+            && isNested(*elaboration, instance));
+}
+
+
 // The value of the variable or the parameter that `meaning` is, which `node`
 // names. It is the value of most operands, so there is no call for it.
 pragma(inline, true)
@@ -421,6 +438,7 @@ private Value localValue(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.closures: hasFrame, usesOuter;
     import snakebite.frontends.rules.meanings: TypedValue;
 
     const local = &reading.elaboration.locals[meaning.local];
@@ -429,6 +447,9 @@ private Value localValue(Reading)(
     const ownerOfOwn = local.isRef ? Owner.caller : Owner.function_;
     const owner = reading.isOwn(meaning.local) ? ownerOfOwn : Owner.other;
     if (!local.constant.isNull) {
+        if (owner == Owner.other && hasFrame(reading)
+                && !usesOuter(reading, *local, node))
+            return reading.invalid;
         // `auto`: it gets what D knows of the variable.
         auto constant =
             valueOfTyped(TypedValue(local.type, local.constant.get));
@@ -436,9 +457,11 @@ private Value localValue(Reading)(
         constant.owner = owner;
         return constant;
     }
+    const isOuter = !reading.isOwn(meaning.local);
+    if (isOuter && hasFrame(reading))
+        return outerValue(reading, meaning, node);
     // Only the type of a part that D drops counts.
-    if (Reading.hasCode && !reading.isOwn(meaning.local)
-            && !reading.isDropped) {
+    if (Reading.hasCode && isOuter && !reading.isDropped) {
         if (!local.initializer.isNone) {
             import snakebite.frontends.rules.checking: knownValue, ofLocal;
 
@@ -465,6 +488,39 @@ private Value localValue(Reading)(
     const place = local.isRef
         ? CodeWriter.placeBehind(local.place)
         : local.place;
+    return valueAt(*local, place, owner);
+}
+
+
+// The value of `meaning`, a variable or a parameter of a function around the
+// one of `reading`.
+pragma(inline, false)
+private Value outerValue(Reading)(
+    ref Reading reading,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.closures: placeOfOuter, usesOuter;
+    import snakebite.frontends.rules.elaboration: Local;
+
+    // Not `auto`, which is a reference to an item that can move.
+    const Local local = reading.elaboration.locals[meaning.local];
+    if (!usesOuter(reading, local, node))
+        return reading.invalid;
+    const place = placeOfOuter(reading, local, node);
+    // `auto`: a function around this one can have a null pointer.
+    auto value = valueAt(local, place, Owner.other);
+    value.access = Access.behindPointer;
+    return value;
+}
+
+
+// The value of `local`, whose storage is at `place` and has the owner `owner`.
+private Value valueAt(
+    in imported!"snakebite.frontends.rules.elaboration".Local local,
+    in size_t place,
+    in Owner owner,
+) @safe @nogc nothrow pure {
     // `auto`: it gets what D knows of the variable.
     auto value = Value.ofStorage(place, local.type);
     value.owner = owner;

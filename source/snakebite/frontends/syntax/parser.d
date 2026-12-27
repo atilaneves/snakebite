@@ -277,7 +277,12 @@ package(snakebite.frontends) struct Parser {
     // Lets the text from the position on use the name with `slot`, which was
     // hidden.
     package void showSlot(in MemberSlot slot) {
-        _templates.show(slot, token.start);
+        showSlot(slot, token.start);
+    }
+
+    // As above, from the byte `start` on.
+    package void showSlot(in MemberSlot slot, in uint start) {
+        _templates.show(slot, start);
     }
 
     // The token declares `identifier`, a name of the template, again.
@@ -708,6 +713,7 @@ package(snakebite.frontends) struct Parser {
     // block.
     private void statement(in Place place) {
         import snakebite.frontends.syntax.declarations: isMessage;
+        import snakebite.frontends.syntax.functions: startsFunction;
 
         if (token == Token.Kind.semicolon) {
             if (place != Place.inBlock)
@@ -722,7 +728,9 @@ package(snakebite.frontends) struct Parser {
         if (token == Token.Kind.ampersand || token == Token.Kind.dollar)
             return fail;
         if (token == Token.Kind.at_)
-            return declarationWithAttributes(place);
+            return startsFunction(this)
+                ? functionIn(place)
+                : declarationWithAttributes(place);
         if (!token.isKeyword)
             return startsVariable
                 ? variablesIn(place)
@@ -749,8 +757,16 @@ package(snakebite.frontends) struct Parser {
             case foreach_, foreach_reverse_: return foreachStatement(this);
             case assert_: return assertStatement;
             case version_, debug_: return versionStatement(place);
-            case true_, false_, cast_, is_, null_, __traits_, ref_, this_,
-                    typeid_, new_:
+            case ref_:
+                return startsFunction(this)
+                    ? functionIn(place)
+                    : expressionStatement(place);
+            case pure_, nothrow_, extern_:
+                if (startsFunction(this))
+                    return functionIn(place);
+                break;
+            case true_, false_, cast_, is_, null_, __traits_, this_, typeid_,
+                    new_:
                 return expressionStatement(place);
             case import_:
                 if (peek == Token.Kind.parenOpen)
@@ -892,6 +908,14 @@ package(snakebite.frontends) struct Parser {
 
         const node = openFor(place);
         declaration(this);
+        closeFor(node);
+    }
+
+    private void functionIn(in Place place) {
+        import snakebite.frontends.syntax.declarations: memberFunction;
+
+        const node = openFor(place);
+        memberFunction(this);
         closeFor(node);
     }
 
@@ -1047,29 +1071,47 @@ package(snakebite.frontends) struct Parser {
         _nodes.close(compound);
     }
 
-    // `int a, b = 2;`
+    // `int a, b = 2;`, or a function.
     package void variables() {
-        variableDeclaration(IsLast.no);
-        expect(Token.Kind.semicolon);
+        import snakebite.frontends.syntax.declarations: memberFunction;
+
+        const start = token;
+        const first = _nodes.next;
+        if (variableDeclaration(IsLast.no) == Declared.variables)
+            return expect(Token.Kind.semicolon);
+        takeBack(first);
+        backTo(start);
+        memberFunction(this);
+    }
+
+    // What the text of a declaration of variables turns out to declare.
+    private enum Declared {
+        variables,
+        // The position is somewhere in its text.
+        function_,
     }
 
     // Whether nothing can follow the first variable of a declaration.
     private alias IsLast = Flag!"IsLast";
 
     // As `variables`, with no `;`.
-    private void variableDeclaration(in IsLast isFirstLast) {
+    private Declared variableDeclaration(in IsLast isFirstLast) {
         const start = token.start;
         // How the type of the variables is known: from the text, or from the
         // values, which then get the qualifier.
         const isAuto = accept(Keyword.auto_);
-        if (isAuto && token == Keyword.auto_)
-            return fail;
+        if (isAuto && token == Keyword.auto_) {
+            fail;
+            return Declared.variables;
+        }
+        if (isAuto && token.isName && peek == Token.Kind.parenOpen)
+            return Declared.function_;
         if (isAuto && (!token.isName || peek != Token.Kind.assign))
             missing("this form of a variable with `auto`");
         stopAtTwoQualifiers(this);
         const isQualified = !isAuto && isQualifiedName(Token.Kind.assign);
         if (!isAuto && isQualifiedName(Token.Kind.parenOpen))
-            missing("a function in a function");
+            return Declared.function_;
         const hasNoType = isAuto || isQualified;
         const hasAttributes = !outerAttributes.lastUser.isNone;
         // `auto`: it goes after the qualifier.
@@ -1090,11 +1132,14 @@ package(snakebite.frontends) struct Parser {
             else
                 typeAt(start);
             const needsValue = hasNoType || isFirstLast;
+            if (token.isName && peek == Token.Kind.parenOpen)
+                return Declared.function_;
             variableAfterType(variable, needsValue);
             // dmd: such names are not visible.
             if (hasNoType && hasAttributes && token == Token.Kind.comma)
                 missing("two variables with an attribute and with no type");
         } while (!isFirstLast && accept(Token.Kind.comma));
+        return Declared.variables;
     }
 
     // Whether the text is as `const x =`, when `next` is the token after the
@@ -1113,8 +1158,6 @@ package(snakebite.frontends) struct Parser {
 
         const isNamed = token != Token.Kind.colon;
         const number = isNamed ? identifier : IdentifierNumber.init;
-        if (token == Token.Kind.parenOpen)
-            missing("a function in a function");
         if (token == Token.Kind.colon)
             missing(bitField);
         // The initializer does not see the variable.
@@ -1262,7 +1305,9 @@ package(snakebite.frontends) struct Parser {
             missing("a `scope` variable in a condition");
         const conditionalLevel = _conditionalLevel.setUntilEnd(0);
         const first = nextNode;
-        variableDeclaration(IsLast.yes);
+        // dmd: "`=` expected".
+        if (variableDeclaration(IsLast.yes) == Declared.function_)
+            fail;
         if (isInvalid)
             return IdentifierNumber.init;
         const value = _syntax.parts!VariableParts(first).initializer;
