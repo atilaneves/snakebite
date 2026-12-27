@@ -82,12 +82,12 @@ package struct Parameters {
             // The deduction stops at the ones that it does not know.
             case slot, basicType, name, moduleScope, dot, typeof_, parameter,
                     absent, break_, continue_, plainName, obsoleteType,
-                    typeKeyword, templateRecord, importedName, foreachForm,
-                    missing, variable, uninitialized, if_, while_, do_, for_,
-                    with_, return_, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert,
-                    assert_:
+                    typeKeyword, templateRecord, importedName, fullImport,
+                    message, foreachForm, missing, variable, uninitialized,
+                    if_, while_, do_, for_, with_, return_, alias_,
+                    enumConstant, enumType, enumMember, aggregate, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_:
                 return areInFrom(first, node);
         }
     }
@@ -393,14 +393,15 @@ private Match deduced(Lookup)(
             return ofParts(elaboration, parameters, node, outer, type);
         case parameter, integer, boolean, absent, break_, continue_, plainName,
                 null_, otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                with_, orOr, binary, unary, not, prefixStep, postfixStep, cast_,
-                call, addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                namedArgument, enumConstant, enumType, enumMember, aggregate,
-                field, template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                templateRecord, importedName, functionLiteral, fullImport,
+                message, foreachForm, missing, variable, uninitialized,
+                compound, expression, if_, while_, do_, for_, return_, comma,
+                assign, conditional, andAnd, with_, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");

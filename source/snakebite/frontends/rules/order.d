@@ -138,10 +138,10 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                typeKeyword, templateRecord, importedName, fullImport, message,
+                foreachForm, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
     }
@@ -200,10 +200,10 @@ private bool canStop(Reading)(
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                typeKeyword, templateRecord, importedName, fullImport, message,
+                foreachForm, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_:
         case Node.Kind.expression:
             return true;
     }

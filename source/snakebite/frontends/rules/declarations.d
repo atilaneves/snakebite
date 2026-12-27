@@ -37,14 +37,14 @@ package Meaning moduleDeclaration(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                with_, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, namedArgument, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                functionLiteral, fullImport, message, foreachForm, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                return_, comma, assign, with_, conditional, andAnd, orOr,
+                binary, unary, not, prefixStep, postfixStep, cast_, call,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, qualified, pointer, namedArgument, typeof_,
+                vector, is_, traits, enumMember, field, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -95,14 +95,15 @@ private Meaning declared(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, foreachForm, namedArgument, with_, missing,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, return_, comma, assign, conditional, andAnd, orOr, binary,
-                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_:
+                functionLiteral, fullImport, message, foreachForm,
+                namedArgument, with_, missing, variable, uninitialized,
+                compound, expression, if_, while_, do_, for_, return_, comma,
+                assign, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral,
+                qualified, pointer, typeof_, vector, is_, traits, enumMember,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -188,6 +189,10 @@ private bool declare(Lookup)(
     in NodeIndex body_,
     in IsConditional isConditional,
 ) {
+    // The declarations before an import see its names too.
+    foreach (node; scope_.children(body_))
+        if (scope_.node(node).kind == Node.Kind.fullImport)
+            importInto(elaboration, scope_, node);
     foreach (node; scope_.children(body_))
         if (!declareOne(elaboration, scope_, node, isConditional))
             return false;
@@ -261,6 +266,11 @@ package bool declareOne(Lookup)(
                 staticCondition(elaboration, scope_.detached, condition);
             return !truth.isNull && truth.get;
         }
+        case fullImport:
+            importInto(elaboration, scope_, node);
+        case message:
+            elaboration.noteMessage(scope_, node);
+            return true;
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -299,6 +309,19 @@ private bool hasValidBody(Lookup)(
     const symbol =
         elaboration.meaningIn(scope_, scope_.node(node).memberSlot);
     return demandPlain(elaboration, scope_, symbol, template_).isValid;
+}
+
+
+// Imports the module of the import at `node`, which is in what `scope_` has,
+// also when nothing uses it: dmd reads each module that an instance imports,
+// and reports the errors in it.
+private noreturn importInto(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    elaboration.importedModule(scope_.module_, scope_.node(node).import_);
+    scope_.notImplemented(node, "an import of a full module in a template");
 }
 
 
