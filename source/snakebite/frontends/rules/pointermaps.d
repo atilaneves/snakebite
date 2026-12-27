@@ -4,7 +4,7 @@ module snakebite.frontends.rules.pointermaps;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.representation: BasicType;
 
@@ -30,8 +30,10 @@ package size_t[] pointerBitmapOf(Lookup)(
     bitmap[0] = size;
     // `auto`: it changes the bits.
     auto marker = Marker!Lookup(&elaboration, bitmap[1 .. $]);
-    foreach (each; classesOf(elaboration, type))
+    foreach (each; classesOf(elaboration, type)) {
+        marker._scope = elaboration.scopeOfMembers(each);
         marker.markFields(each, /*start*/ 0);
+    }
     return bitmap;
 }
 
@@ -48,6 +50,8 @@ private size_t numPartsOf(in size_t num, in size_t size)
 private struct Marker(Lookup) {
     private Elaboration!Lookup* _elaboration;
     private size_t[] _bits;
+    // Of the members of the class whose fields it reads.
+    private Scope _scope;
 
     // Those of the fields that the declaration of `type` itself has. What has
     // the fields is at the byte `start`.
@@ -83,12 +87,12 @@ private struct Marker(Lookup) {
     }
 
     private void markElements(in Type type, in size_t start) {
-        import snakebite.frontends.rules.layouts: hasPointers, sizeOf;
+        import snakebite.frontends.rules.layouts: factsOf, hasPointers;
 
         if (!hasPointers(*_elaboration, type))
             return;
         const element = _elaboration.nextOf(type);
-        const size = sizeOf(*_elaboration, element);
+        const size = factsOf(*_elaboration, _scope, element).size;
         foreach (i; 0 .. cast(size_t) _elaboration.lengthOf(type))
             markValue(element, start + i * size);
     }

@@ -132,10 +132,10 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
-                successor, aggregate, bases, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                successor, aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, fullImport, message,
+                expansion, templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

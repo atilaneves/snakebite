@@ -66,19 +66,6 @@ package Layout layoutOf(Lookup)(
 }
 
 
-// The number of bytes of a value of `type`, whose layout the rules know, also
-// of a type that no function has values of.
-package size_t sizeOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    // The layout is known, so nothing stops at this node.
-    const scope_ = Scope.init;
-    const layout = layoutOf(elaboration, scope_, NodeIndex.init, type);
-    return cast(size_t) layout.size;
-}
-
-
 private Layout ofBasic(in BasicType type) @safe @nogc nothrow pure {
     import snakebite.frontends.rules.types: factsOf;
 
@@ -471,7 +458,7 @@ private imported!"snakebite.native.value".TypeFacts factsOfOther(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return type.basic.factsOf;
-        case pointer, class_, interface_:
+        case pointer, associativeArray, class_, interface_:
             return TypeFacts.pointer;
         case dynamicArray: {
             const element =
@@ -506,8 +493,7 @@ private imported!"snakebite.native.value".TypeFacts factsOfOther(Lookup)(
         }
         case enum_:
             return .factsOf(elaboration, scope_, elaboration.nextOf(type));
-        case associativeArray, functionLiteral, function_, parameter,
-                placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             stopAtValue(elaboration, scope_);
     }
 }
