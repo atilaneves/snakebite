@@ -84,7 +84,7 @@ package struct Parameters {
                     parameterType, parameter, absent, break_, continue_,
                     breakTo, continueTo, goto_, gotoDefault, gotoCase,
                     plainName, obsoleteType, typeKeyword, templateRecord,
-                    importedName, fullImport, message, foreachForm,
+                    importedName, attribute, fullImport, message, foreachForm,
                     variableRecord, missing, variable, uninitialized, if_,
                     while_, do_, for_, switch_, finalSwitch, case_, caseRange,
                     default_, label, foreach_, with_, return_, alias_,
@@ -413,8 +413,8 @@ private Match deduced(Lookup)(
                 arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
                 enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, fullImport, message,
-                lateName, mixedPart, expansion, templateMixin:
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, lateName, mixedPart, expansion, templateMixin:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");

@@ -79,6 +79,10 @@ package Meaning declaredVariable(Lookup)(
     const type = typeOf(elaboration, scope_, parts, initial);
     if (type.isNull)
         return Meaning.invalid;
+    const record = scope_.variableAt(parts.record);
+    // dmd: "cannot use template to add field to aggregate".
+    if (record.isLikeField && type.get.qualifiers != Qualifiers.none)
+        return Meaning.invalid;
     if (elaboration.hasInout(type.get))
         scope_.notImplemented(node, "an `inout` variable of a module");
     // `auto`: it gets what follows from the declaration.
@@ -88,7 +92,7 @@ package Meaning declaredVariable(Lookup)(
         instance: scope_.instance,
         node: node,
         name: scope_.identifierAt(parts.name),
-        record: scope_.variableAt(parts.record),
+        record: record,
         state: initial == Meaning.unset
             ? DeclaredVariable.State.unread
             : DeclaredVariable.State.valid,

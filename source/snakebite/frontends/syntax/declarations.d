@@ -29,6 +29,8 @@ package(snakebite.frontends) Validity parseDeclaration(
     ref Parser parser,
     in DeclarationIndex index,
 ) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
+
     const start = parser.declaration(index).start;
     parser.outerAttributes =
         attributesOf(parser, parser.declaration(index).group);
@@ -48,6 +50,7 @@ package(snakebite.frontends) Validity parseDeclaration(
             parser.missingAt(node);
         parser.setNode(each, node);
     }
+    readPassedAttributes(parser, /*numBefore*/ 0);
     return parser.validity;
 }
 
@@ -57,6 +60,7 @@ private FunctionAttributes attributesOf(
     ref Parser parser,
     in GroupIndex group,
 ) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
     import snakebite.frontends.syntax.functions: attributesOfGroup;
 
     if (group.isNone)
@@ -64,9 +68,10 @@ private FunctionAttributes attributesOf(
     const known = parser.group(group);
     if (!known.attributes.isNull)
         return known.attributes.get;
-    const outer = attributesOf(parser, known.outer);
+    parser.outerAttributes = attributesOf(parser, known.outer);
     parser.moveTo(known.start);
-    const attributes = attributesOfGroup(parser).within(outer);
+    const attributes = attributesOfGroup(parser).within(parser.outerAttributes);
+    readPassedAttributes(parser, /*numBefore*/ 0);
     parser.setAttributes(group, attributes);
     return attributes;
 }
@@ -105,7 +110,7 @@ package void moduleDeclaration(
     ref Parser parser,
     in IsBranch isBranch = IsBranch.no,
 ) @safe {
-    import snakebite.frontends.syntax.functions: sourceAttribute;
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
     import snakebite.frontends.syntax.mixins:
         readsMixedText, templateMixin;
     import snakebite.frontends.syntax.moduleblocks:
@@ -139,7 +144,7 @@ package void moduleDeclaration(
     }
     const outer = parser.outerAttributes;
     parser.ownVisibility.nullify;
-    parser.sourceAttributes.truncate(0);
+    const numPassed = parser.pendingAttributes.length;
     const of = moduleMember(parser);
     const visibility = parser.ownVisibility.isNull
         ? parser.outerVisibility
@@ -157,22 +162,11 @@ package void moduleDeclaration(
         return;
     }
     if (of == AttributesOf.nextDeclaration) {
-        if (parser.sourceAttributes.length != 0)
-            parser.missing("a mixin with an attribute of the source");
         // What the mixin declares gets the attributes too.
         const aroundMixin = parser.outerVisibility.setUntilEnd(visibility);
         moduleDeclaration(parser);
         parser.outerAttributes = outer;
-        return;
-    }
-    if (parser.sourceAttributes.length != 0 && !parser.isInvalid) {
-        const next = parser.token.start;
-        foreach (attribute; parser.sourceAttributes.items)
-            sourceAttribute(parser, attribute);
-        if (!parser.isInvalid)
-            parser.moveTo(next);
-        // Only a `unittest` has them.
-        return;
+        return readPassedAttributes(parser, numPassed);
     }
     if (parser.isInvalid)
         return;
@@ -185,6 +179,7 @@ package void moduleDeclaration(
                 declared,
                 visibility,
             );
+    readPassedAttributes(parser, numPassed);
 }
 
 
@@ -400,8 +395,19 @@ package void declarationsUntilEnd(ref Parser parser) @safe {
 }
 
 
-// One declaration of a template, of a function or of a struct.
+// One declaration of a template, of a function or of a struct, with its
+// attributes after it.
 package void declaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
+
+    const numPassed = parser.pendingAttributes.length;
+    withoutPassed(parser);
+    readPassedAttributes(parser, numPassed);
+}
+
+
+// As `declaration`, without the attributes that the parser only goes past.
+private void withoutPassed(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions:
         functionOrVariables, startsFunction;
     import snakebite.frontends.syntax.members: memberDeclaration;
@@ -442,7 +448,18 @@ package void declaration(ref Parser parser) @safe {
             && parser.startsVariables)
         return parser.variables;
 
-    functionOrVariables(parser);
+    const outer = parser.outerAttributes;
+    const firstSlot = parser.templatePosition.numSlots;
+    const aroundThis =
+        parser.ownVisibility.setUntilEnd(Nullable!Visibility.init);
+    if (functionOrVariables(parser) == AttributesOf.nextDeclaration) {
+        if (!commonDeclaration(parser))
+            parser.missing("this declaration with an attribute");
+        parser.outerAttributes = outer;
+    }
+    // The rules stop when another module uses the name.
+    if (parser.hasLimitedVisibility)
+        parser.makePrivate(firstSlot);
 }
 
 
@@ -859,8 +876,19 @@ private void blockTemplate(ref Parser parser) @safe {
 }
 
 
+// Adds a parent for the declaration at the position, which gets the attributes
+// around it.
+private NodeIndex openWithAttributes(ref Parser parser, in Node.Kind kind)
+    @safe
+{
+    const node = parser.open(kind);
+    parser.syntax.setAttributes(node, parser.outerAttributes.lastUser);
+    return node;
+}
+
+
 // Whether the `enum` at the position is a type and not a constant.
-private bool startsEnumType(ref Parser parser) @safe {
+package bool startsEnumType(ref Parser parser) @safe {
     // `auto`: `next` moves it.
     auto lexer = parser.lexerAfterToken;
     const first = lexer.next;
@@ -877,7 +905,7 @@ private void enumDeclaration(ref Parser parser) @safe {
 
     if (startsEnumType(parser))
         return enumType(parser);
-    const enum_ = parser.open(Node.Kind.enumConstant);
+    const enum_ = openWithAttributes(parser, Node.Kind.enumConstant);
     parser.advance;
     // dmd permits some of them only, by rules for each combination.
     if (hasBareQualifier(parser) || parser.token == Token.Kind.at_)
@@ -922,7 +950,7 @@ private void enumType(ref Parser parser) @safe {
 
     if (!parser.peek.isName)
         return enumWithNoName(parser);
-    const enum_ = parser.open(Node.Kind.enumType);
+    const enum_ = openWithAttributes(parser, Node.Kind.enumType);
     parser.advance;
     const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
@@ -932,9 +960,15 @@ private void enumType(ref Parser parser) @safe {
         parser.wholeType;
     } else
         parser.absent;
-    if (parser.token == Token.Kind.semicolon)
-        parser.missing(emptyEnum);
+    if (parser.token == Token.Kind.semicolon) {
+        setSlot(parser, enum_, name);
+        parser.close(enum_);
+        return parser.advance;
+    }
     parser.expect(Token.Kind.braceOpen);
+    // dmd refuses it, but not in a template that nothing asks for.
+    if (parser.token == Token.Kind.braceClose)
+        parser.missing("an enum with no member in its braces");
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
     parser.expect(Token.Kind.braceClose);
@@ -943,13 +977,11 @@ private void enumType(ref Parser parser) @safe {
 }
 
 
-package(snakebite.frontends) enum emptyEnum = "an enum with no members";
-
-
 // `enum { a, b }`: each member is a constant of its own.
 private void enumWithNoName(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
+    const numPassed = parser.pendingAttributes.length;
     const first = parser.open(Node.Kind.enumConstant);
     parser.advance;
     const hasBase = parser.accept(Token.Kind.colon);
@@ -961,6 +993,7 @@ private void enumWithNoName(ref Parser parser) @safe {
         parser.wholeType;
     }
     parser.expect(Token.Kind.braceOpen);
+    attributesOfMember(parser, first);
     const isTyped = startsWithType(parser);
     if (hasBase && isTyped)
         parser.missing("a type of the first member of an enum with a type");
@@ -984,6 +1017,31 @@ private void enumWithNoName(ref Parser parser) @safe {
     parser.expect(Token.Kind.braceClose);
     if (parser.templatePosition.isFunction && usesLaterName(parser, first))
         parser.missing("an enum member in the value of one before it");
+    if (parser.pendingAttributes.length != numPassed)
+        checkAttributes(parser, first, numPassed);
+}
+
+
+// Stops when an attribute of a member of the enum whose first one is at `first`
+// names a member of it: dmd refuses that in most cases, as a circular
+// reference. The parser went past `numPassed` attributes before the enum.
+private void checkAttributes(
+    ref Parser parser,
+    in NodeIndex first,
+    in uint numPassed,
+) @safe {
+    import snakebite.frontends.syntax.attributes: hasPassedName;
+
+    if (parser.isInvalid)
+        return;
+    bool isMember(in IdentifierNumber name) {
+        foreach (member; parser.nodesFrom(first))
+            if (parser.identifierOf(nameAt(parser, member)) == name)
+                return true;
+        return false;
+    }
+    if (hasPassedName(parser, numPassed, &isMember))
+        parser.missing("an enum member in the attribute of one");
 }
 
 
@@ -996,6 +1054,7 @@ private IdentifierNumber laterMember(
     in IdentifierNumber base,
 ) @safe {
     const member = parser.open(Node.Kind.enumConstant);
+    attributesOfMember(parser, member);
     const position = parser.token.start;
     const isTyped = startsWithType(parser);
     const hasValue = isTyped || parser.peek == Token.Kind.assign;
@@ -1018,10 +1077,34 @@ private IdentifierNumber laterMember(
 }
 
 
+// Goes past the attributes at the position, of the member at `member` of an enum
+// with no name.
+private void attributesOfMember(ref Parser parser, in NodeIndex member) @safe {
+    import snakebite.frontends.syntax.attributes: passUserAttribute;
+
+    FunctionAttributes own;
+    while (startsUserAttribute(parser)) {
+        parser.advance;
+        passUserAttribute(parser, own, Node.AttributeForm.ofEnumMember);
+    }
+    const all = own.within(parser.outerAttributes);
+    parser.syntax.setAttributes(member, all.lastUser);
+}
+
+
+private bool startsUserAttribute(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: isKnownAttribute;
+
+    if (parser.token != Token.Kind.at_)
+        return false;
+    if (isKnownAttribute(parser.peek))
+        parser.missing("this attribute of an enum member");
+    return true;
+}
+
+
 // Whether the member of an enum at the position has a type of its own.
 private bool startsWithType(ref Parser parser) @safe {
-    if (parser.token == Token.Kind.at_)
-        parser.missing("an attribute of an enum member");
     const next = parser.peek;
     return !parser.token.isName || (next != Token.Kind.assign
         && next != Token.Kind.comma && next != Token.Kind.braceClose);
@@ -1091,7 +1174,13 @@ private bool usesLaterName(ref Parser parser, in NodeIndex first) @safe {
 
 
 private void enumMember(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.attributes:
+        passOwnAttributes, readPassedAttributes;
+
     const member = parser.open(Node.Kind.enumMember);
+    const numPassed = parser.pendingAttributes.length;
+    if (startsUserAttribute(parser))
+        passOwnAttributes(parser, Node.AttributeForm.ofEnumMember);
     if (!parser.token.isName)
         parser.missing("this form of an enum member");
     parser.plainName;
@@ -1099,6 +1188,7 @@ private void enumMember(ref Parser parser) @safe {
         parser.wholeAssignment;
     else
         parser.absent;
+    readPassedAttributes(parser, numPassed);
     parser.close(member);
     if (parser.token != Token.Kind.braceClose)
         parser.expect(Token.Kind.comma);
@@ -1106,7 +1196,7 @@ private void enumMember(ref Parser parser) @safe {
 
 
 private void aggregate(ref Parser parser, in IsStatic isStatic) @safe {
-    const aggregate = parser.open(Node.Kind.aggregate);
+    const aggregate = openWithAttributes(parser, Node.Kind.aggregate);
     const keyword = parser.token == Keyword.union_
         ? TypeKeyword.union_
         : TypeKeyword.struct_;
@@ -1143,7 +1233,7 @@ package void aggregateOfTemplate(
     in Template template_,
 ) @safe {
     const position = parser.token.start;
-    const aggregate = parser.open(Node.Kind.aggregate);
+    const aggregate = openWithAttributes(parser, Node.Kind.aggregate);
     parser.add(Node.ofPlainName(template_.name), position);
     const keyword = template_.form == Template.Form.union_
         ? TypeKeyword.union_

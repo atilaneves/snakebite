@@ -132,8 +132,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -146,6 +146,7 @@ private Discarded discardedValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.attributes: checkAttributesOfType;
     import snakebite.frontends.rules.lifetimes: isDestroyed, kept;
 
     const start = reading.mark;
@@ -157,6 +158,13 @@ private Discarded discardedValue(Reading)(
     // dmd gives a new value with a destructor a variable, and that has an
     // effect.
     const isVariable = isNew && isDestroyed(reading, value.type);
+    // Such as `@mustuse`.
+    checkAttributesOfType(
+        *reading.elaboration,
+        reading.source,
+        node,
+        value.type,
+    );
     reading.drop(kept(reading, value, node));
     if (isVariable)
         return Discarded(unused, Use.effect);

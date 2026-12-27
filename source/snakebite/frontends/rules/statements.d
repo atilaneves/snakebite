@@ -227,8 +227,9 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return staticIfStatement(reading, node);
         case staticForeach:
             return staticForeachStatement(reading, node);
-        case alias_, enumConstant, enumType, importedName, fullImport, message,
-                template_, aggregate, staticVariable, staticAssert, aliasAssign:
+        case alias_, enumConstant, enumType, importedName, attribute,
+                fullImport, message, template_, aggregate, staticVariable,
+                staticAssert, aliasAssign:
             // The block of a mixin of a template has an order in a function
             // too.
             if (reading.elaboration.isInnermost(reading.source.instance))
@@ -749,11 +750,11 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
         case template_:
             return Visible.template_;
         // The next element checks the names that its text declares.
-        case expansion, templateMixin, compound, expression, if_, while_, do_, for_, foreach_, switch_,
-                finalSwitch, case_, caseRange, default_, label, return_, break_,
-                continue_, breakTo, continueTo, goto_, gotoCase, gotoDefault,
-                assert_, staticAssert, importedName, fullImport, message, with_,
-                missing:
+        case expansion, templateMixin, compound, expression, if_, while_, do_,
+                for_, foreach_, switch_, finalSwitch, case_, caseRange,
+                default_, label, return_, break_, continue_, breakTo,
+                continueTo, goto_, gotoCase, gotoDefault, assert_, staticAssert,
+                importedName, attribute, fullImport, message, with_, missing:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
@@ -885,6 +886,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     declared.declaration = CodeWriter.Part(startOfCode, reading.position);
+    declared.node = node;
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
     if (value.isNumber && (type.qualifiers & fixed)
             && item.kind != Node.Kind.uninitialized) {

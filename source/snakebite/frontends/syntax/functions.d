@@ -67,8 +67,9 @@ package enum AttributesOf {
 // when they are before an alias, a type or a template, which the token starts
 // then.
 //
-// Of these, a template or a function has only the variables here. A template
-// also has a function that `startsFunction` knows: `isKnownFunction` says so.
+// Of these, a template or a function has only the variables here, and an alias,
+// a type or a template after attributes of the source. A template also has a
+// function that `startsFunction` knows: `isKnownFunction` says so.
 package AttributesOf functionOrVariables(
     ref Parser parser,
     in bool isKnownFunction = false,
@@ -76,6 +77,7 @@ package AttributesOf functionOrVariables(
     import snakebite.frontends.syntax.types: startsType;
     import snakebite.frontends.syntax.variables: variables;
 
+    const numPassed = parser.pendingAttributes.length;
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionHead head;
@@ -86,15 +88,20 @@ package AttributesOf functionOrVariables(
     );
     const isGroup = parser.token == Token.Kind.colon
         || parser.token == Token.Kind.braceOpen;
-    const canStart = parser.token.isName || startsType(parser.token);
+    if (hasAttributes && parser.token == Keyword.module_)
+        parser.missing("an attribute of a module");
+    const isNamed = hasAttributes && startsNamedDeclaration(parser);
+    // A template can have such a declaration with no other attribute.
+    const canStart = parser.token.isName || startsType(parser.token)
+        || (isNamed && isOnlyUser(head.attributes));
     if (parser.isInTemplate && (isGroup || !canStart)) {
         missingInTemplate(parser, node);
         return AttributesOf.oneDeclaration;
     }
-    if (hasAttributes && startsGroup(parser, node, head.attributes))
+    if (hasAttributes
+            && startsGroup(parser, node, head.attributes, numPassed))
         return AttributesOf.manyDeclarations;
-    if (hasAttributes && !parser.isInTemplate
-            && startsNamedDeclaration(parser.token)) {
+    if (isNamed) {
         applyToOthers(parser, node, head.attributes);
         return AttributesOf.nextDeclaration;
     }
@@ -105,6 +112,10 @@ package AttributesOf functionOrVariables(
     }
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign) {
+        if (last != Attribute.storageClass) {
+            parser.fail;
+            return AttributesOf.oneDeclaration;
+        }
         variables(parser, node, head.attributes, position);
         return AttributesOf.oneDeclaration;
     }
@@ -184,7 +195,7 @@ private Attribute readAttributesBefore(
 
     // Not `auto`, which is `const` here: the loop changes it.
     Attribute last;
-    while (!startsStartFunction(parser)) {
+    while (!startsStartFunction(parser) && !startsStaticAggregate(parser)) {
         // `auto`: a qualifier changes it.
         auto next = Attribute.storageClass;
         if (hasBareQualifier(parser))
@@ -201,23 +212,28 @@ private Attribute readAttributesBefore(
 
 // Whether the `attributes` before the position are for more than one
 // declaration: a `:` or a `{` is there. Then `outerAttributes` gets them, and
-// the node at `node`, which was for one declaration, goes.
+// the node at `node`, which was for one declaration, goes. The parser went past
+// `numPassed` attributes of the source before them.
 package bool startsGroup(
     ref Parser parser,
     in NodeIndex node,
     in FunctionAttributes attributes,
+    in uint numPassed,
 ) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
+
     if (parser.token != Token.Kind.colon
             && parser.token != Token.Kind.braceOpen)
         return false;
     applyToOthers(parser, node, attributes);
+    readPassedAttributes(parser, numPassed);
     return true;
 }
 
 
 // The `attributes` before the position are not for a function or a variable
 // alone: `outerAttributes` gets them, and the node at `node` goes.
-private void applyToOthers(
+package void applyToOthers(
     ref Parser parser,
     in NodeIndex node,
     in FunctionAttributes attributes,
@@ -231,9 +247,23 @@ private void applyToOthers(
 }
 
 
+// Whether there is an attribute of the source, and no other one.
+package bool isOnlyUser(in FunctionAttributes attributes)
+    @safe @nogc nothrow pure
+{
+    return !attributes.lastUser.isNone
+        && attributes.withoutUser == FunctionAttributes.init;
+}
+
+
 // Whether an alias, an enum, a struct, a template or another declaration that
-// has a keyword before its name starts with `token`.
-private bool startsNamedDeclaration(in Token token) @safe @nogc nothrow pure {
+// has a keyword before its name is at the position.
+package bool startsNamedDeclaration(ref Parser parser) @safe {
+    return isBeforeName(parser.token) || startsStaticAggregate(parser);
+}
+
+
+private bool isBeforeName(in Token token) @safe @nogc nothrow pure {
     if (!token.isKeyword)
         return false;
     with (Keyword) switch (token.keyword) {
@@ -243,6 +273,16 @@ private bool startsNamedDeclaration(in Token token) @safe @nogc nothrow pure {
         default:
             return false;
     }
+}
+
+
+// Whether a `static struct`, or a union in this form, is at the position, in a
+// place where the `static` is no attribute.
+private bool startsStaticAggregate(ref Parser parser) @safe {
+    if (parser.token != Keyword.static_ || !parser.isInTemplate)
+        return false;
+    const next = parser.peek;
+    return next == Keyword.struct_ || next == Keyword.union_;
 }
 
 
@@ -277,19 +317,25 @@ private bool isNotBeforeName(in Token.Kind kind) @safe @nogc nothrow pure {
 // Whether a function that `functionOrVariables` reads starts at the position. A
 // template can have other declarations, which only an instance demands.
 package bool startsFunction(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.attributes: skipAttribute;
+
     // `auto`: the loops move it.
     auto lexer = parser.lexerAfterToken;
     // Not `auto`, which is `const` here: it goes from token to token.
     Token token = parser.token;
     // The name is the first identifier with a parenthesis after it.
     while (true) {
+        if (token == Token.Kind.at_) {
+            token = lexer.next;
+            if (!skipAttribute(lexer, token))
+                return false;
+            continue;
+        }
         const isName = token.isName;
         const next = lexer.next;
         if (isName && next == Token.Kind.parenOpen)
             break;
-        const isOtherAttribute = token == Token.Kind.at_
-            && !isNamedAttribute(next);
-        if (isOtherAttribute || token.kind.isNotBeforeName)
+        if (token.kind.isNotBeforeName || isBeforeName(token))
             return false;
         const isGroup = next == Token.Kind.parenOpen
             || next == Token.Kind.bracketOpen;
@@ -306,9 +352,13 @@ package bool startsFunction(ref Parser parser) @safe {
         token = lexer.next;
     }
     while (token != Token.Kind.braceOpen) {
-        const isKnown = token == Token.Kind.at_
-            ? isNamedAttribute(lexer.next)
-            : token == Keyword.pure_ || token == Keyword.nothrow_;
+        if (token == Token.Kind.at_) {
+            token = lexer.next;
+            if (!skipAttribute(lexer, token))
+                return false;
+            continue;
+        }
+        const isKnown = token == Keyword.pure_ || token == Keyword.nothrow_;
         const isConstraint = token == Keyword.if_
             && lexer.next == Token.Kind.parenOpen && lexer.skipGroup;
         if (!isKnown && !isConstraint)
@@ -330,8 +380,7 @@ private bool hasKnownParameters(
         return false;
     while (inside.position != lexer.position) {
         const token = inside.next;
-        const isUnknown = token == Token.Kind.at_
-            || token == Token.Kind.ellipsis || token == Keyword.in_
+        const isUnknown = token == Token.Kind.ellipsis || token == Keyword.in_
             || token == Keyword.out_ || token == Keyword.lazy_
             || token == Keyword.final_ || token == Keyword.static_;
         if (isUnknown)
@@ -520,6 +569,9 @@ package TemplateIndex functionAfterName(
     // Not `auto`, which is `const` here: it gets the keywords after the name.
     SeenKeywords seen = head.seen;
     readAttributes(parser, record.attributes, seen, place);
+    // They can use the parameters of the template, unlike those before it.
+    if (isTemplate && record.attributes.lastUser != head.attributes.lastUser)
+        parser.missing("an attribute after the parameters of a template");
     if (parser.outerAttributes.qualifiers != Qualifiers.none)
         parser.missing("a qualifier for more than one function");
     record.attributes = record.attributes.within(parser.outerAttributes);
@@ -573,7 +625,8 @@ private BlockIndex functionBlock(ref Parser parser) @safe {
         case semicolon:
             parser.advance;
             return BlockIndex.init;
-        case identifier, foreignIdentifier, arrow, at_, parenOpen:
+        // dmd takes what is after a `=`, also with nothing that can use it.
+        case identifier, foreignIdentifier, arrow, at_, parenOpen, assign:
             parser.missingAtToken("this body of a function");
         default:
             parser.fail;
@@ -606,13 +659,12 @@ package bool readAttributesOfMember(
 ) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
-    while (!startsStartFunction(parser)) {
+    while (!startsStartFunction(parser) && !startsStaticAggregate(parser)) {
         if (hasBareQualifier(parser))
             readQualifier(parser, attributes, seen);
         else if (readVisibility(parser, visibility))
             start = parser.token.start;
-        else if (parser.token == Token.Kind.at_
-                && !isNamedAttribute(parser.peek))
+        else if (parser.token == Token.Kind.at_ && isLive(parser.peek))
             return false;
         else {
             const read =
@@ -674,6 +726,17 @@ private bool canBeTogether(in Qualifiers one, in Qualifiers other)
 }
 
 
+// Whether `@` and `name` are an attribute of D, and not of a source.
+package bool isKnownAttribute(in Token name) @safe @nogc nothrow pure {
+    return isNamedAttribute(name) || isLive(name);
+}
+
+
+private bool isLive(in Token name) @safe @nogc nothrow pure {
+    return name.isName && name.identifier == Identifiers.WellKnown.live_;
+}
+
+
 // Whether `@` and `name` are an attribute that this frontend has.
 private bool isNamedAttribute(in Token name) @safe @nogc nothrow pure {
     with (Identifiers.WellKnown) switch (name.identifier.value) {
@@ -725,6 +788,9 @@ package struct SeenKeywords {
             : parser.token.keyword;
         // `auto`: it changes.
         auto isSeen = &_isSeen[keyword];
+        // dmd permits one with a message and one with none.
+        if (*isSeen && keyword == Keyword.deprecated_)
+            parser.missing("two `deprecated` for one declaration");
         if (*isSeen)
             return parser.fail;
         *isSeen = true;
@@ -850,8 +916,9 @@ private Attribute readAttributeWithArgument(
             if (parser.isInvalid)
                 return Attribute.none;
             if (isVisibility)
-                parser.ownVisibility = Visibility.package_;
-            readUnusedArgument(parser);
+                readPackage(parser);
+            else
+                readDeprecated(parser);
             break;
         default:
             return Attribute.none;
@@ -862,26 +929,33 @@ private Attribute readAttributeWithArgument(
 }
 
 
-// Reads the `package` or the `deprecated` at the position. The skimmer has the
-// visibility, and dmd only prints a message for a use of what is `deprecated`.
-private void readUnusedArgument(ref Parser parser) @safe {
-    const isDeprecated = parser.token == Keyword.deprecated_;
+// Reads the `package` at the position.
+private void readPackage(ref Parser parser) @safe {
+    parser.advance;
+    parser.ownVisibility = Visibility.package_;
+    if (parser.token != Token.Kind.parenOpen)
+        return;
+    // The skimmer has the visibility of a declaration of an imported module.
+    if (parser.isImported)
+        return parser.skipGroup;
+    parser.ownVisibility = parser.readNamedPackage;
+    // dmd: "does not bind to one of ancestor packages".
+    if (parser.ownVisibility.isNull)
+        parser.fail;
+}
+
+
+// Reads the `deprecated` at the position. dmd only prints a message for a use
+// of what has it.
+private void readDeprecated(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.attributes: passMessage;
+
     parser.advance;
     if (parser.token != Token.Kind.parenOpen)
         return;
-    if (parser.isImported) {
-        parser.skipGroup;
-        return;
-    }
-    // D refuses a message that is no text, and a package that the module is
-    // not in.
-    parser.advance;
-    const isText = parser.token == Token.Kind.string_
-        && parser.peek == Token.Kind.parenClose;
-    if (!isDeprecated || !isText)
-        parser.missing("this argument of an attribute");
-    parser.advance;
-    parser.expect(Token.Kind.parenClose);
+    if (parser.isImported)
+        return parser.skipGroup;
+    passMessage(parser);
 }
 
 
@@ -1032,6 +1106,8 @@ private Attribute readNamedAttribute(
     ref Parser parser,
     ref FunctionAttributes attributes,
 ) @safe {
+    import snakebite.frontends.syntax.attributes: passUserAttribute;
+
     parser.advance;
     with (Identifiers.WellKnown) switch (parser.token.identifier.value) {
         case safe_.value:
@@ -1056,101 +1132,11 @@ private Attribute readNamedAttribute(
             addAttribute(parser, attributes.isLive);
             break;
         default:
-            // Only `__traits(getAttributes)` can see such an attribute, and
-            // this frontend stops at that trait. When it reads the trait, it
-            // must not go past the attributes of an imported module here.
-            if (!parser.isImported) {
-                if (parser.isInTemplate || !isBeforeUnitTest(parser))
-                    parser.missing("this attribute of a function");
-                parser.sourceAttributes.put(parser.token.start);
-            }
-            skipSourceAttribute(parser);
+            passUserAttribute(parser, attributes);
             return Attribute.storageClass;
     }
     parser.advance;
     return Attribute.storageClass;
-}
-
-
-// Whether only attributes are between the `@` before the position and a
-// `unittest`.
-private bool isBeforeUnitTest(ref Parser parser) @safe {
-    // `auto`: `next` moves it.
-    auto lexer = parser.lexerAfterToken;
-    // Not `auto`, which is `const` here: it goes over the attributes.
-    Token next = parser.token;
-    // What is after a `@`, up to the next attribute.
-    bool skipAttribute() {
-        if (next.isName)
-            next = lexer.next;
-        if (next == Token.Kind.bang) {
-            next = lexer.next;
-            if (next != Token.Kind.parenOpen)
-                next = lexer.next;
-        }
-        if (next != Token.Kind.parenOpen)
-            return true;
-        if (!lexer.skipGroup)
-            return false;
-        next = lexer.next;
-        return true;
-    }
-    if (!skipAttribute)
-        return false;
-    while (true) {
-        if (next == Keyword.unittest_)
-            return true;
-        const isPlain = next == Keyword.pure_ || next == Keyword.nothrow_;
-        if (!isPlain && next != Token.Kind.at_)
-            return false;
-        next = lexer.next;
-        if (!isPlain && !skipAttribute)
-            return false;
-    }
-}
-
-
-// Reads the attribute of a `unittest` whose text after the `@` is at the byte
-// `start`. D evaluates it also when nothing asks for it.
-package void sourceAttribute(ref Parser parser, in uint start) @safe {
-    parser.moveTo(start);
-    const isList = parser.token == Token.Kind.parenOpen;
-    if (!isList)
-        return addSourceAttribute(parser);
-    parser.advance;
-    if (parser.token == Token.Kind.parenClose)
-        return parser.fail;
-    while (!parser.isInvalid && parser.token != Token.Kind.parenClose) {
-        addSourceAttribute(parser);
-        if (parser.token != Token.Kind.parenClose)
-            parser.expect(Token.Kind.comma);
-    }
-}
-
-
-private void addSourceAttribute(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.representation: ConditionalNode;
-
-    const node = parser.nextNode;
-    parser.wholeAssignment;
-    if (!parser.isInvalid && !parser.isDiscarded)
-        parser.addSourceAttribute(
-            ConditionalNode(node, parser.moduleCondition),
-        );
-}
-
-
-// Goes past an attribute that a source declares, from what is after its `@`.
-private void skipSourceAttribute(ref Parser parser) @safe {
-    if (parser.token.isName)
-        parser.advance;
-    while (parser.accept(Token.Kind.dot))
-        parser.advance;
-    if (parser.accept(Token.Kind.bang)
-            && parser.token != Token.Kind.parenOpen)
-        parser.advance;
-    while (parser.token == Token.Kind.parenOpen)
-        parser.skipGroup;
 }
 
 
@@ -1261,9 +1247,11 @@ private bool isOfUntyped(in Keyword keyword) @safe @nogc nothrow pure {
 
 // One parameter. Returns whether there is a `...` after it.
 private bool parameter(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
     import snakebite.frontends.syntax.representation: TemplateName;
 
     PassedAs passedAs;
+    const numPassed = parser.pendingAttributes.length;
     const parameter = parser.open(Node.Kind.parameter);
     ParameterStorage storage;
     typeOfParameter(parser, passedAs, storage, isInLiteral(parser));
@@ -1276,6 +1264,10 @@ private bool parameter(ref Parser parser) @safe {
         parser.typeOrAssignment;
     else
         parser.absent;
+    // dmd: "user-defined attributes cannot appear as postfixes".
+    if (parser.token == Token.Kind.at_)
+        parser.fail;
+    readPassedAttributes(parser, numPassed);
     parser.close(parameter);
     const isTyped = parser.accept(Token.Kind.ellipsis);
     if (isTyped && (passedAs.isRef || storage.isOut))
@@ -1304,13 +1296,15 @@ private void typeOfParameter(
     ref ParameterStorage storage,
     in bool canBeName,
 ) @safe {
+    import snakebite.frontends.syntax.attributes: passOwnAttributes;
     import snakebite.frontends.syntax.types: stopAtTwoQualifiers;
 
     SeenKeywords seen;
     // Those that are before a storage class: `const scope int* a`.
     Qualifiers qualifiers;
     while (readStorage(parser, passedAs, storage, seen)
-        || readQualifier(parser, qualifiers)) {}
+        || readQualifier(parser, qualifiers)
+        || passOwnAttributes(parser, Node.AttributeForm.user)) {}
     if (!canQualify(parser, qualifiers, storage.isIn))
         parser.fail;
     // An `in` parameter is a `const` one.
@@ -1334,7 +1328,7 @@ private void typeOfParameter(
             parser.close(outer);
     } else if (parser.token == Token.Kind.foreignIdentifier
             || parser.token == Token.Kind.ellipsis
-            || parser.token == Token.Kind.at_ || parser.token == Token.Kind.dot)
+            || parser.token == Token.Kind.dot)
         parser.missingAtToken(otherParameter);
     else
         parser.fail;
@@ -1347,7 +1341,8 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     const known = parser.typeAttributes;
     // D gives them to a type of a function in this declaration too.
-    if (known.isNull && parser.outerAttributes != FunctionAttributes.init)
+    const around = parser.outerAttributes.withoutUser;
+    if (known.isNull && around != FunctionAttributes.init)
         parser.missing("the type of a function in this declaration");
     const outer = known.get(FunctionAttributes.init);
     const FunctionAttributes ofParts = { linkage: outer.linkage };
@@ -1366,6 +1361,9 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
     FunctionAttributes own;
     SeenKeywords seen;
     readAttributes(parser, own, seen, Place.after);
+    // dmd: "user-defined attributes cannot appear as postfixes".
+    if (!own.lastUser.isNone)
+        return parser.fail;
     const all = own.within(outer);
     const isOther = all.isRef || all.isAuto || all.isProperty || all.isLive
         || all.isScope || all.isReturn || all.isDisabled;
@@ -1403,9 +1401,12 @@ private void parameterOfType(ref Parser parser) @safe {
         parser.missing("a type of a variadic function");
     PassedAs passedAs;
     ParameterStorage storage;
+    const numPassed = parser.pendingAttributes.length;
     const parameter =
         parser.open(Node.ofParameterType(Passing.byValue));
     typeOfParameter(parser, passedAs, storage, /*canBeName*/ false);
+    if (parser.pendingAttributes.length != numPassed)
+        parser.missing("a type of a function whose parameter has an attribute");
     if (passedAs.isAuto)
         return parser.fail;
     if (storage.isLazy || storage.isScope || storage.isReturn)
@@ -1610,6 +1611,8 @@ package void functionLiteral(ref Parser parser) @safe {
         FunctionAttributes attributes;
         SeenKeywords seen;
         readAttributes(parser, attributes, seen, Place.after);
+        if (!attributes.lastUser.isNone)
+            return parser.fail;
         if (qualifierOf(parser.token) != Qualifiers.none)
             parser.missing(functionQualifier);
     } else if (parser.token.isName)

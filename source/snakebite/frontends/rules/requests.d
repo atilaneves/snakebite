@@ -512,8 +512,7 @@ package Meaning holdArguments(Lookup)(
         const meaning = argumentMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
-        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
-                || meaning.isField)
+        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
             scope_.notImplemented(
                 argument,
                 "an argument of a template that is a part of a function",
@@ -529,7 +528,8 @@ package Meaning holdArguments(Lookup)(
 
 // What the argument at `node` of a template means. D runs an expression that
 // makes a new value; another one can stand for a variable.
-private Meaning argumentMeaning(Lookup)(
+pragma(inline, true)
+package Meaning argumentMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex written,

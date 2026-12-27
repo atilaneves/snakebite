@@ -208,7 +208,7 @@ private void readReturns(Reading)(
                 template_, aggregate, staticAssert, staticForeach, foreachForm,
                 variableRecord, breakTo, continueTo, goto_, gotoDefault,
                 switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, staticVariable, fullImport, message,
+                label, foreach_, staticVariable, attribute, fullImport, message,
                 templateMixin:
         case Node.Kind.expression:
         // The condition of a statement.

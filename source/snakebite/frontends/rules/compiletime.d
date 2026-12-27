@@ -189,8 +189,8 @@ private Meaning anyMeaningOf(Lookup)(
                 gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, fullImport, message,
-                expansion, templateMixin:
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, expansion, templateMixin:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -343,8 +343,11 @@ package Nullable!Type typeAt(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = meaningOf(elaboration, scope_, node);
-    if (meaning.isType)
+    if (meaning.isType) {
+        if (elaboration.hasOpaqueEnum)
+            checkValues(elaboration, scope_, node, meaning.type);
         return meaning.type.nullable;
+    }
     if (!meaning.isValue)
         otherMeaningOf(
             elaboration,
@@ -354,6 +357,32 @@ package Nullable!Type typeAt(Lookup)(
             Nullable!Type.init,
         );
     return Nullable!Type.init;
+}
+
+
+// Stops when `type`, which the source at `node` uses for values, is an enum with
+// no members or refers to one. dmd refuses only some of these values.
+private void checkValues(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    Type type,
+) {
+    import snakebite.frontends.rules.enums: isOpaque;
+
+    // `typeAt` stays small without its code.
+    pragma(inline, false);
+
+    // `auto`: the loop goes to the innermost type.
+    auto kind = elaboration.kindOf(type);
+    while (kind == TypeTable.Kind.pointer
+            || kind == TypeTable.Kind.dynamicArray
+            || kind == TypeTable.Kind.staticArray) {
+        type = elaboration.nextOf(type);
+        kind = elaboration.kindOf(type);
+    }
+    if (kind == TypeTable.Kind.enum_ && isOpaque(elaboration, type))
+        scope_.notImplemented(node, "a value of an enum with no members");
 }
 
 

@@ -21,6 +21,7 @@ package Meaning traitsMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.attributes: attributesMeaning;
     import snakebite.frontends.rules.membertraits:
         declaredName, memberNames, parentOf;
     import snakebite.frontends.rules.checking: readMeaning;
@@ -171,7 +172,7 @@ package Meaning traitsMeaning(Lookup)(
                 Lifetime.destruction,
             );
         case getAttributes_.value:
-            return attributes(elaboration, scope_, node, arguments);
+            return attributesMeaning(elaboration, scope_, node, arguments);
         case isZeroInit_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)
@@ -431,34 +432,6 @@ private void checkIsNoDelegate(Lookup)(
         if (elaboration.templateOf(around).isFunction)
             scope_.notImplemented(node, "this trait of a function literal");
         around = elaboration.instance(around).outer;
-    }
-}
-
-
-private Meaning attributes(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Children arguments,
-) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import std.range: walkLength;
-
-    if (arguments.save.walkLength != 1)
-        return Meaning.invalid;
-    const meaning = meaningOf(elaboration, scope_, arguments.front);
-    final switch (meaning.kind) with (Meaning.Kind) {
-        case type, symbol, function_, local, container, field, variable:
-            // The parser stops at each attribute of the program.
-            return elaboration.ofSequence(/*items*/ null);
-        case value, runtime, runtimeOfEnum:
-            scope_.notImplemented(node, "the attributes of a value");
-        case sequence:
-            scope_.notImplemented(node, "the attributes of a sequence");
-        case module_:
-            scope_.notImplemented(node, "the attributes of a module");
-        case none:
-            return Meaning.invalid;
     }
 }
 

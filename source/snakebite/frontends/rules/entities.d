@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.elaboration: Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.meanings: FieldIndex, FunctionIndex, Meaning;
@@ -134,8 +134,8 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -151,9 +151,9 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // The source `a.b`, or `__traits(getMember, a, "b")`.
-private struct NamedMember {
-    private NodeIndex base;
-    private IdentifierNumber name;
+package struct NamedMember {
+    package NodeIndex base;
+    package IdentifierNumber name;
     // The node of the name, or none when a string has it.
     private NodeIndex nameNode;
 }
@@ -187,6 +187,20 @@ private Nullable!NamedMember namedAt(Reading)(
     return reading.node(node).kind == Node.Kind.dot
         ? Nullable!NamedMember(memberAtDot(reading, node))
         : namedByTrait(reading, node);
+}
+
+
+// As above, for a source that nothing runs.
+package Nullable!NamedMember memberAsked(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    return namedAt(reading, node);
 }
 
 

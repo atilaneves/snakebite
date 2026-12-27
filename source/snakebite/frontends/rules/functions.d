@@ -190,6 +190,7 @@ package Meaning functionMeaning(Lookup)(
     in ulong refs,
 ) {
     import snakebite.frontends.rules.aggregates: hasFixedField;
+    import snakebite.frontends.rules.attributes: hasValidAttributes;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
@@ -262,7 +263,7 @@ package Meaning functionMeaning(Lookup)(
     )) {
         // `auto`: it gets its place.
         auto parameter = parameterAt(elaboration, scope_, node);
-        if (parameter.isNull)
+        if (parameter.isNull || !hasValidAttributes(elaboration, scope_, node))
             return Meaning.invalid;
         const number = numDone++;
         const place = result.firstParameter + result.numParameters++;

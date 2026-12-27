@@ -54,7 +54,7 @@ private enum variableInStruct = "a variable of a function in a struct";
 
 // Whether a struct is between the instance of `scope_` and `outer`, an instance
 // around it.
-private bool isInStruct(Lookup)(
+package bool isInStruct(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in InstanceIndex outer,
@@ -1202,7 +1202,7 @@ private bool isVisible(Lookup)(
         return true;
     const scope_ = elaboration.scopeOf(from);
     const declaration = scope_.declaration(index);
-    final switch (declaration.visibility) with (Visibility) {
+    final switch (declaration.visibility.kind) with (Visibility.Kind) {
         case public_:
             return true;
         case private_, protected_:
@@ -1210,9 +1210,10 @@ private bool isVisible(Lookup)(
         case package_:
             return elaboration.isInPackageOf(user, from);
         case namedPackage:
-            scope_.notImplementedAt(
-                declaration.start,
-                "a declaration that is visible in a named package",
+            return elaboration.isInPackageOf(
+                user,
+                from,
+                declaration.visibility.numNameParts,
             );
     }
 }

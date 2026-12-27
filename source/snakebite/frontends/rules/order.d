@@ -306,8 +306,8 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
                 label, foreach_, staticVariable, alias_, enumConstant, enumType,
                 enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin:
         case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
     }
@@ -379,8 +379,8 @@ private bool canStop(Reading)(
                 label, foreach_, staticVariable, alias_, enumConstant, enumType,
                 enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin:
         case Node.Kind.expression:
             return true;
     }

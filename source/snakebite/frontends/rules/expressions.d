@@ -101,8 +101,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -553,8 +553,8 @@ private bool canHaveEnum(in Node item) @safe pure {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

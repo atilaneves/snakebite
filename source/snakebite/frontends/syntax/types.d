@@ -334,7 +334,7 @@ package void dotSuffix(ref Parser parser, in NodeIndex first) @safe {
 
 // Whether `token` is all of an argument of a template that has no parentheses
 // around it. `__vector(T)` is one too.
-private bool canBeSingleArgument(in Token token) @safe @nogc nothrow pure {
+package bool canBeSingleArgument(in Token token) @safe @nogc nothrow pure {
     if (!basicTypeOf(token).isNull || token.isObsolete)
         return true;
     if (!token.isKeyword)

@@ -136,39 +136,21 @@ private NodeIndex takenBranch(in Scope scope_, in NodeIndex node) @safe {
 }
 
 
-// Whether D accepts the attributes that the source gives the `unittest` blocks
-// of the module.
+// Whether D accepts the attributes of the module that are in no template.
 private bool areAttributesValid(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
+    import snakebite.frontends.rules.attributes: isValidAttribute;
     import snakebite.frontends.rules.names: isActive;
 
-    foreach (attribute; scope_.sourceAttributes)
-        if (isActive(elaboration, scope_, attribute.condition)
-                && !isAttribute(elaboration, scope_, attribute.node))
+    foreach (attribute; scope_.userAttributes) {
+        const isRead = !attribute.node.isNone && attribute.template_.isNone
+            && isActive(elaboration, scope_, attribute.condition);
+        if (isRead && !isValidAttribute(elaboration, scope_, attribute.node))
             return false;
+    }
     return true;
-}
-
-
-// Whether the expression at `node` can be an attribute: D wants its value at
-// compile time when it has one.
-private bool isAttribute(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.checking: stopAtRuntime;
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.variables: ofVariable;
-
-    const meaning = meaningOf(elaboration, scope_, node);
-    if (meaning.isRuntime)
-        stopAtRuntime(scope_, node);
-    return meaning.isVariable
-        ? ofVariable(elaboration, scope_, meaning.variable, node).isValid
-        : meaning.isValid;
 }
 
 
@@ -573,6 +555,7 @@ private bool checkStart(Lookup)(
     in Scope scope_,
     in TemplateIndex template_,
 ) {
+    import snakebite.frontends.rules.attributes: checkAttributes;
     import snakebite.frontends.rules.functions: readNow;
     import snakebite.frontends.rules.meanings: Symbol;
     import snakebite.frontends.rules.requests: plainFunction;
@@ -587,6 +570,13 @@ private bool checkStart(Lookup)(
     );
     if (!meaning.isValid || !readNow(elaboration, meaning.function_))
         return false;
+    // Such as `@standalone`.
+    checkAttributes(
+        elaboration,
+        scope_,
+        record.calledWith,
+        record.attributes.lastUser,
+    );
     elaboration.addStart(
         scope_.module_,
         record.startRole.get,
@@ -800,7 +790,8 @@ private bool isValidNow(Lookup)(
                     functionType, parameterType, typeof_, vector, is_, traits,
                     enumMember, successor, field, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    fullImport, message, lateName, mixedPart, expansion:
+                    attribute, fullImport, message, lateName, mixedPart,
+                    expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }

@@ -6,9 +6,11 @@ private:
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.lexer: Lexer;
+import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.parser: Validity;
-import snakebite.frontends.syntax.representation: Representation;
+import snakebite.frontends.syntax.representation: Representation, Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import std.typecons: Nullable;
 
 
 // Reads the text of a representation token by token, up to its end or the
@@ -113,6 +115,46 @@ package struct TokenReader {
         if (!_token.isName)
             return fail;
         advance;
+    }
+
+    // Reads the `(name)` after a `package`. Returns the visibility, or null when
+    // the module is not in the package.
+    package Nullable!Visibility readNamedPackage() {
+        import snakebite.frontends.syntax.source: isPackageFile;
+        import std.conv: to;
+        import std.typecons: nullable;
+
+        const moduleName = _syntax.moduleName;
+        // Not `const`: they change with each part.
+        size_t numParts;
+        bool isAround = true;
+        IdentifierNumber last;
+        expect(Token.Kind.parenOpen);
+        do {
+            last = _token.identifier;
+            isAround = isAround && numParts < moduleName.length
+                && moduleName[numParts] == last;
+            ++numParts;
+            expectName;
+        } while (accept(Token.Kind.dot));
+        expect(Token.Kind.parenClose);
+        if (isInvalid)
+            return Nullable!Visibility.init;
+        // dmd compares only this part with the name of the module.
+        const isUnknown = !isAround && moduleName.length != 0
+            && last == moduleName[$ - 1];
+        if (isUnknown)
+            _syntax.notImplementedAt(
+                previousEnd,
+                "a package with the last name of the module",
+            );
+        // The module can name itself only when it is the one of a package.
+        const isIn = isAround && (numParts < moduleName.length
+            || _syntax.fileName.isPackageFile);
+        return isIn
+            ? Visibility(Visibility.Kind.namedPackage, numParts.to!ubyte)
+                .nullable
+            : Nullable!Visibility.init;
     }
 
     // Reads the declaration of the name of the module, when the token starts

@@ -135,6 +135,8 @@ private struct Skimmer {
         // Whether the declaration itself has an attribute that is not a
         // visibility.
         private bool _hasAttributes;
+        // Whether it has one that starts with `@`.
+        private bool _hasNamedAttributes;
 
         // That of the names that an import binds.
         private Visibility importVisibility() const @nogc nothrow pure {
@@ -231,7 +233,10 @@ private struct Skimmer {
             case alias_:
                 return aliasDeclaration(own);
             case enum_:
-                return enumDeclaration(own);
+                // Only `__traits(getAttributes)` can ask for its attributes.
+                return enumDeclaration(own._hasNamedAttributes
+                    ? grouped(own, functionStart)
+                    : own);
             case mixin_:
                 advance;
                 if (token == template_)
@@ -259,6 +264,7 @@ private struct Skimmer {
         if (own._hasAttributes && !_isDiscarded && !isInvalid)
             own._group = addGroup(AttributeGroup(start, own._group));
         own._hasAttributes = false;
+        own._hasNamedAttributes = false;
         return own;
     }
 
@@ -268,19 +274,31 @@ private struct Skimmer {
             hasHiddenNames = true;
     }
 
+    // Moves after `@name`, `@name(...)`, `@name!(...)(...)`, `@(...)` or an
+    // attribute with one other token.
+    private void skipNamedAttribute() {
+        advance;
+        if (token != Token.Kind.parenOpen) {
+            const canHaveArguments = token.isName;
+            advance;
+            if (!canHaveArguments)
+                return;
+            if (accept(Token.Kind.bang)) {
+                if (token == Token.Kind.parenOpen)
+                    skipParentheses;
+                else
+                    advance;
+            }
+        }
+        skipOptionalParentheses;
+    }
+
     // Accepts an attribute, which is not the start of a type.
     private bool acceptAttribute(ref Context context) {
-        if (accept(Token.Kind.at_)) {
-            // `@name`, `@name(...)`, `@name!(...)(...)` or `@(...)`.
-            if (token.kind == Token.Kind.identifier)
-                advance;
-            while (accept(Token.Kind.dot))
-                advance;
-            if (accept(Token.Kind.bang) && token != Token.Kind.parenOpen)
-                advance;
-            while (token == Token.Kind.parenOpen)
-                skipParentheses;
+        if (token == Token.Kind.at_) {
+            skipNamedAttribute;
             context._hasAttributes = true;
+            context._hasNamedAttributes = true;
             return true;
         }
         if (!token.isKeyword)
@@ -288,12 +306,13 @@ private struct Skimmer {
         const visibility = visibilityOf(token);
         if (!visibility.isNull) {
             context._visibility = visibility;
+            const start = token.start;
             advance;
-            // `package(name)`.
             if (token == Token.Kind.parenOpen
                     && visibility.get == Visibility.package_) {
-                context._visibility = Visibility.namedPackage;
-                skipParentheses;
+                context._visibility = readNamedPackage;
+                if (context._visibility.isNull && !isInvalid)
+                    notImplementedAt(start, "a package that is not around");
             }
             return true;
         }
@@ -558,6 +577,10 @@ private struct Skimmer {
         auto isName = true;
         advance;
         while (token != Token.Kind.braceClose || depth != 0) {
+            if (isName && token == Token.Kind.at_) {
+                skipNamedAttribute;
+                continue;
+            }
             with (Token.Kind) switch (token.kind) {
                 case end:
                     return fail;

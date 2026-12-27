@@ -6,11 +6,13 @@ private:
 
 import snakebite.frontends.syntax.functions: FunctionHead;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    AttributeIndex, IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, FieldParts, FunctionAttributes, Node, Qualifiers, Template,
     Visibility;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import std.typecons: Nullable;
 
@@ -29,7 +31,6 @@ package enum IsStatic : bool {
 // text: such a struct gets no scope.
 package void members(ref Parser parser, in IsStatic isStatic) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
-    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.syntax.templates: bindLaterNames, finish;
 
     const outerAttributes = parser.outerAttributes;
@@ -162,7 +163,13 @@ private bool plainFields(ref Parser parser, ref MembersScope scope_) @safe {
             parser.open(Node.Kind.field);
             parser.wholeType;
             if (parser.numTemplates == numTemplates && startsField(parser)) {
-                fieldsAfterType(parser, field, start, scope_);
+                fieldsAfterType(
+                    parser,
+                    field,
+                    TypeOfFields(start),
+                    parser.outerAttributes.lastUser,
+                    scope_,
+                );
                 if (scope_.isStarted)
                     return false;
                 continue;
@@ -211,12 +218,19 @@ package void memberDeclaration(ref Parser parser) @safe {
     if (parser.accept(Token.Kind.semicolon))
         return;
     const first = parser.nextNode;
+    const aroundThis =
+        parser.ownVisibility.setUntilEnd(Nullable!Visibility.init);
     const isCommon = commonDeclaration(parser);
     if (!isCommon)
         functionOrFields(parser, visibility);
-    const isPrivate = visibility.isNull
-        ? parser.areMembersPrivate
+    // dmd: "conflicting visibility attribute".
+    if (!visibility.isNull && !parser.ownVisibility.isNull)
+        return parser.fail;
+    const isLimited = visibility.isNull
+        ? parser.areMembersPrivate && parser.ownVisibility.isNull
         : visibility.get == Visibility.private_;
+    // The rules stop when another module uses the name.
+    const isPrivate = isLimited || parser.hasLimitedVisibility;
     if (isPrivate && !parser.isInvalid)
         makePrivate(parser, first);
 }
@@ -240,18 +254,28 @@ private void functionOrFields(
     ref Parser parser,
     ref Nullable!Visibility visibility,
 ) @safe {
-    import snakebite.frontends.syntax.declarations: missingInstead;
+    import snakebite.frontends.syntax.declarations:
+        commonDeclaration, missingInstead;
+    import snakebite.frontends.syntax.attributes: passUserAttribute;
     import snakebite.frontends.syntax.functions:
-        readAttributesOfMember, startFunction, startsGroup, startsStartFunction;
+        applyToOthers, isKnownAttribute, isOnlyUser, readAttributesOfMember,
+        startFunction, startsGroup, startsNamedDeclaration,
+        startsStartFunction;
     import snakebite.frontends.syntax.templates: declaredSlot;
     import snakebite.frontends.syntax.types: startsType;
     import snakebite.frontends.syntax.variables: variables;
 
+    const numPassed = parser.pendingAttributes.length;
+    const node = parser.open(Node.Kind.template_);
+    FunctionHead head;
+    while (parser.token == Token.Kind.at_ && !isKnownAttribute(parser.peek)) {
+        parser.advance;
+        passUserAttribute(parser, head.attributes);
+    }
     const start = parser.token.start;
     // Not `auto`, which is `const` here: it can move.
     uint declarationStart = start;
-    const node = parser.open(Node.Kind.template_);
-    FunctionHead head;
+    const firstUser = head.attributes.lastUser;
     const isKnown = readAttributesOfMember(
         parser,
         head.attributes,
@@ -263,8 +287,15 @@ private void functionOrFields(
         return missingInstead(parser, node, "an attribute of a member");
     if (head.attributes != FunctionAttributes.init) {
         const outer = parser.outerAttributes;
-        if (startsGroup(parser, node, head.attributes))
+        if (startsGroup(parser, node, head.attributes, numPassed))
             return group(parser, outer, visibility);
+        if (isOnlyUser(head.attributes)
+                && startsNamedDeclaration(parser)) {
+            applyToOthers(parser, node, head.attributes);
+            commonDeclaration(parser);
+            parser.outerAttributes = outer;
+            return;
+        }
     }
     if (startsStartFunction(parser)) {
         startFunction(parser, head);
@@ -292,8 +323,14 @@ private void functionOrFields(
     head.typeStart = parser.token.start;
     const isStatic = head.attributes.isStatic || head.attributes.isGshared
         || parser.outerAttributes.isStatic || parser.outerAttributes.isGshared;
-    if (isStatic && parser.token.isName && parser.peek == Token.Kind.assign)
-        return variables(parser, node, head.attributes, start);
+    if (isStatic && parser.token.isName && parser.peek == Token.Kind.assign) {
+        // One has to be directly before the name.
+        const hasStorageClass = declarationStart != parser.token.start
+            || (declarationStart == start && !firstUser.isNone);
+        return hasStorageClass
+            ? variables(parser, node, head.attributes, start)
+            : parser.fail;
+    }
     const hasNoType =
         parser.token.isName && parser.peek == Token.Kind.parenOpen;
     if (!hasNoType) {
@@ -315,28 +352,25 @@ private void functionOrFields(
             const FunctionAttributes onlyQualified = {
                 qualifiers: head.attributes.qualifiers,
             };
-            const isInGroup =
-                parser.outerAttributes.qualifiers != Qualifiers.none;
-            if (head.attributes != onlyQualified || declarationStart != start
-                    || isInGroup)
+            const all = head.attributes.within(parser.outerAttributes);
+            if (head.attributes.withoutUser != onlyQualified
+                    || parser.outerAttributes.qualifiers != Qualifiers.none)
                 return missingInstead(
                     parser,
                     node,
                     "a field with an attribute",
                 );
-            if (head.typeStart == start)
-                return fieldsAfterType(parser, node, start);
-            // The qualifiers are a part of the type.
+            const TypeOfFields typeOfFields = {
+                start: head.typeStart,
+                qualifiers: all.qualifiers,
+            };
             parser.takeBack(node);
-            parser.moveTo(start);
-            const field = parser.open(Node.Kind.field);
-            parser.wholeType;
-            return fieldsAfterType(parser, field, start);
+            return fieldsAfterType(parser, typeOfFields, all.lastUser);
         }
         // The parameters are after the type, and it can use them.
         parser.takeBack(type);
         head.result = FunctionHead.Result.typed;
-    } else if (head.typeStart == declarationStart)
+    } else if (head.typeStart == declarationStart && firstUser.isNone)
         // Neither a type nor an attribute is before the name.
         return parser.fail;
 
@@ -446,18 +480,42 @@ private void member(
 }
 
 
-// As `fieldsAfterType`, in a scope that is started.
+// The type that the fields of one declaration share.
+private struct TypeOfFields {
+    // The byte that it starts at.
+    private uint start;
+    // Those before it in the text: they are for all of it.
+    private Qualifiers qualifiers;
+
+    // Adds the nodes of the type, from its text.
+    private void add(ref Parser parser) const @safe {
+        const isQualified = qualifiers != Qualifiers.none;
+        const outer = isQualified
+            ? parser.open(Node.ofQualified(qualifiers))
+            : NodeIndex.init;
+        parser.typeAt(start);
+        if (isQualified && !parser.isInvalid)
+            parser.close(outer);
+    }
+}
+
+
+// As below, in a scope that is started, before the nodes of the first field.
 private void fieldsAfterType(
     ref Parser parser,
-    in NodeIndex first,
-    in uint start,
+    in TypeOfFields type,
+    in AttributeIndex attributes,
 ) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
 
+    const first = parser.open(Node.Kind.field);
+    type.add(parser);
+    if (parser.isInvalid)
+        return;
     if (!startsField(parser))
         return missingInstead(parser, first, formOfField);
     auto scope_ = MembersScope.started;
-    fieldsAfterType(parser, first, start, scope_);
+    fieldsAfterType(parser, first, type, attributes, scope_);
 }
 
 
@@ -465,14 +523,15 @@ private enum formOfField = "a field that is no name with a plain type";
 
 
 // The names and the values of fields of one type, as in `int a, b = 2;`, up to
-// one that this frontend does not have. The type starts at the byte `start`,
-// and the parser made its nodes in the node `first`. The position is at the
-// first name. What is not a field with
-// at most a literal as its value starts `scope_`.
+// one that this frontend does not have. The parser made the nodes of the type in
+// the node `first`. The position is at the
+// first name. Each field gets `attributes`, the last one of them, or none. What
+// is not a field with at most a literal as its value starts `scope_`.
 private void fieldsAfterType(
     ref Parser parser,
     in NodeIndex first,
-    in uint start,
+    in TypeOfFields type,
+    in AttributeIndex attributes,
     ref MembersScope scope_,
 ) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
@@ -501,12 +560,13 @@ private void fieldsAfterType(
         if (parser.isInvalid)
             return;
         parser.close(field);
+        parser.syntax.setAttributes(field, attributes);
         if (scope_.isStarted)
             parser.setMemberSlot(field, declaredSlot(parser, identifier));
         if (!parser.accept(Token.Kind.comma))
             return endOfDeclaration(parser);
         field = parser.open(Node.Kind.field);
-        parser.typeAt(start);
+        type.add(parser);
         if (!startsField(parser)) {
             scope_.start(parser, field);
             return missingInstead(parser, field, formOfField);

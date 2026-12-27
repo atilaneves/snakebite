@@ -223,3 +223,13 @@ private noreturn endWith(in string message) @trusted {
     stderr.flush;
     _Exit(EXIT_FAILURE);
 }
+
+
+// Whether `fileName` is the one of the module of a package.
+package(snakebite.frontends) bool isPackageFile(in string fileName)
+    @safe nothrow pure
+{
+    import std.path: baseName, stripExtension;
+
+    return fileName.baseName.stripExtension == "package";
+}

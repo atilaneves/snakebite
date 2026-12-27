@@ -4,7 +4,7 @@ module snakebite.frontends.syntax.variables;
 private:
 
 
-import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Node, Qualifiers, VariableRecord;
@@ -34,15 +34,31 @@ package void variables(
         || (attributes.isAuto && !typeStart.isNull);
     if (isOther)
         parser.missing("this attribute of a variable");
-    // The attributes around a function are not for what is in it.
-    const outer = parser.isInTemplate && parser.templatePosition.isFunction
-        ? FunctionAttributes.init
-        : parser.outerAttributes;
-    const all = attributes.within(outer);
+    const isAlone = !typeStart.isNull && typeStart.get == start
+        && parser.outerAttributes == FunctionAttributes.init;
+    const all = attributes.within(parser.outerAttributes);
+    const isLikeField = !all.isStatic && isInTemplateOfStruct(parser);
+    if (isLikeField && !isAlone)
+        parser.missing("an attribute of a variable of a template in a struct");
     do
-        variable(parser, all, start, typeStart);
+        variable(parser, all, start, typeStart, isLikeField);
     while (!parser.isInvalid && parser.accept(Token.Kind.comma));
     parser.expect(Token.Kind.semicolon);
+}
+
+
+// Whether the text is directly in a template that is in a struct. dmd permits a
+// variable there that is not `static`, but not with each attribute: "cannot use
+// template to add field to aggregate".
+private bool isInTemplateOfStruct(ref Parser parser) @safe {
+    if (!parser.isInTemplate || parser.isInMembers
+            || parser.templatePosition.isFunction)
+        return false;
+    // Not `auto`, which is `const` here: it goes out.
+    TemplateIndex template_ = parser.ownTemplate.outer;
+    while (!template_.isNone && !parser.template_(template_).hasMembers)
+        template_ = parser.template_(template_).outer;
+    return !template_.isNone;
 }
 
 
@@ -52,11 +68,13 @@ private void variable(
     in FunctionAttributes attributes,
     in uint start,
     in Nullable!uint typeStart,
+    in bool isLikeField,
 ) @safe {
     import snakebite.frontends.syntax.templates: declaredSlot;
 
     const variable =
         parser.add(Node.ofKind(Node.Kind.staticVariable), start);
+    parser.syntax.setAttributes(variable, attributes.lastUser);
     const isQualified = attributes.qualifiers != Qualifiers.none;
     const outer = isQualified
         ? parser.open(Node.ofQualified(attributes.qualifiers))
@@ -75,6 +93,7 @@ private void variable(
     const VariableRecord record = {
         isGshared: attributes.isGshared,
         isExtern: attributes.isExtern,
+        isLikeField: isLikeField,
         linkage: attributes.linkage,
         symbolName: attributes.symbolName,
     };

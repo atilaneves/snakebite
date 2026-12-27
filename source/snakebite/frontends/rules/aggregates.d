@@ -666,7 +666,7 @@ package void holdNames(Lookup, NameMeaning)(
 
 
 // The constructors of the aggregate `type` that its source declares.
-private imported!"snakebite.frontends.rules.elaboration".Overloads
+package imported!"snakebite.frontends.rules.elaboration".Overloads
 constructors(Lookup)(ref Elaboration!Lookup elaboration, in Type type) {
     import snakebite.frontends.rules.elaboration: Overloads;
     import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -1006,6 +1006,7 @@ private bool demandMember(Lookup)(
     in Meaning symbol,
     in TemplateIndex template_,
 ) {
+    import snakebite.frontends.rules.attributes: checkAttributes;
     import snakebite.frontends.rules.requests: demandPlain;
 
     const function_ = demandPlain(elaboration, scope_, symbol, template_);
@@ -1019,6 +1020,12 @@ private bool demandMember(Lookup)(
             record.calledWith,
             "this function in a struct of a template or of a function",
         );
+    checkAttributes(
+        elaboration,
+        scope_,
+        record.calledWith,
+        record.attributes.lastUser,
+    );
     elaboration.addStart(
         scope_.module_,
         record.startRole.get,

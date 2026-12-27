@@ -172,6 +172,8 @@ package(snakebite.frontends) struct Scope {
 //   program;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
+//   `isInPackageOf(user, module_, numNameParts)`: as above, for the package
+//   around `module_` that has this number of parts in its name;
 //   `isPackage(module_)`: whether the module is the `package.d` of a package;
 //   `spellingOf(identifier)`: the text of an identifier;
 //   `nameOf(module_)`: the identifiers of the name of a module;
@@ -248,6 +250,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(Field, FieldIndex) _fields;
     // Those of each enum follow each other.
     private Column!EnumMember _enumMembers;
+    // Whether an enum of the program has no members: nearly no program needs
+    // the checks for one.
+    private bool _hasOpaqueEnum;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `knownFunctionOf`. The key is the number of the type.
@@ -1286,6 +1291,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         foreach (member; members)
             _enumMembers.put(member);
         _declaredTypes[index].endOfEnumMembers = _enumMembers.next;
+        _hasOpaqueEnum |= _declaredTypes[index].firstEnumMember
+            == _declaredTypes[index].endOfEnumMembers;
+    }
+
+    package bool hasOpaqueEnum() const @safe @nogc nothrow pure {
+        return _hasOpaqueEnum;
     }
 
     package uint numEnumMembersOf(in Type enum_) const
@@ -1480,6 +1491,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const
     {
         return _lookup.isInPackageOf(user, module_);
+    }
+
+    package bool isInPackageOf(
+        in ModuleIndex user,
+        in ModuleIndex module_,
+        in uint numNameParts,
+    ) const {
+        return _lookup.isInPackageOf(user, module_, numNameParts);
     }
 
     package bool isPackage(in ModuleIndex module_) const {
@@ -1696,9 +1715,20 @@ package struct Local {
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;
+    // The declaration of a variable, or none for a parameter or a variable that
+    // can have no attribute.
+    package NodeIndex node;
     // The slot that means it.
     private InstanceIndex _instance;
     private MemberSlot _slot;
+
+    package InstanceIndex function_() const @safe @nogc nothrow pure {
+        return _instance;
+    }
+
+    package MemberSlot slot() const @safe @nogc nothrow pure {
+        return _slot;
+    }
 }
 
 

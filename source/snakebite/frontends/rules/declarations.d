@@ -52,8 +52,8 @@ package Meaning moduleDeclaration(Lookup)(
                     functionType, parameterType, namedArgument, typeof_, vector,
                     is_, traits, enumMember, successor, field,
                     templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion:
+                    staticAssert, assert_, attribute, fullImport, message,
+                    lateName, mixedPart, expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -133,8 +133,8 @@ private Meaning declared(Lookup)(
                     qualified, pointer, functionType, parameterType, typeof_,
                     vector, is_, traits, enumMember, successor, field,
                     templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, templateMixin:
+                    staticAssert, assert_, attribute, fullImport, message,
+                    lateName, mixedPart, expansion, templateMixin:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -268,6 +268,7 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.attributes: isValidAttribute;
     import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.mixins:
@@ -349,6 +350,8 @@ package bool declareOne(Lookup)(
         case message:
             elaboration.noteMessage(scope_, node);
             return true;
+        case attribute:
+            return isValidAttribute(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case variable, uninitialized:
