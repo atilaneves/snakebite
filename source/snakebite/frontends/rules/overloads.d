@@ -98,6 +98,10 @@ private struct Matches {
     private Match ofCall = Match.exact;
     // Whether an argument does not convert to such a type.
     private bool isRefused;
+    // Whether an argument can be a string constant that dmd takes as an exact
+    // match: the type of the parameter has other qualifiers than `string` only
+    // around the slice (`visitString` in `dcast.d`).
+    private bool dependsOnText;
 
     private static Matches none() {
         return Matches(Match.none, Match.none, Match.none);
@@ -255,6 +259,12 @@ package InstanceIndex choose(Lookup)(
                 module_.positionOf(record.calledWith),
                 twoMatches,
             );
+        const isTextOpen = match.get.dependsOnText || bestMatch.dependsOnText;
+        if (isTextOpen && isPlain && !best.isNone)
+            module_.notImplementedAt(
+                module_.positionOf(record.calledWith),
+                qualifiedText,
+            );
         // Not `auto`, which is `const` here: each step can change it.
         int order = match.get.ofTemplate - bestMatch.ofTemplate;
         if (order == 0)
@@ -264,6 +274,11 @@ package InstanceIndex choose(Lookup)(
                 - asSpecial(elaboration, symbol, module_, old, template_);
         const areFunctions = order == 0 && record.isFunction;
         if (areFunctions) {
+            if (isTextOpen)
+                module_.notImplementedAt(
+                    module_.positionOf(record.calledWith),
+                    qualifiedText,
+                );
             order = match.get.ofCall - bestMatch.ofCall;
             if (order == 0 && isCall)
                 order =
@@ -363,6 +378,9 @@ private enum dependsOnValue =
 
 
 private enum twoMatches = "the choice between two functions that both match";
+
+private enum qualifiedText =
+    "the choice of a function with a `string` that has qualifiers";
 
 private enum choiceWithOut =
     "the choice of a function with this `out` parameter";
@@ -862,8 +880,8 @@ private Nullable!Matches matchedCall(Lookup)(
         // With one function, a conversion with no answer is an error of the
         // call and not of the choice.
         if (isGiven && hasOthers) {
-            const from =
-                arguments.calledAt(elaboration, number).runtimeType;
+            const argument = arguments.calledAt(elaboration, number);
+            const from = argument.runtimeType;
             const match = matchOf(elaboration, from, type.get, isRef);
             if (match.isNull && isRef)
                 scope_.notImplemented(node, dependsOnValue);
@@ -871,6 +889,9 @@ private Nullable!Matches matchedCall(Lookup)(
                 match.get(matchIfItFits(elaboration, from, type.get));
             result.ofCall = min(result.ofCall, known);
             result.isRefused |= known == Match.none;
+            result.dependsOnText |= known == Match.qualifies
+                && !argument.hasAddress && isText(elaboration, from)
+                && from.unqualified == type.get.unqualified;
             if (!parameters.areInFrom(firstDeduced, parts.type)) {
                 const pattern = template_.form == Template.Form.functionTemplate
                     ? matchOfPattern(elaboration, from, type.get)
@@ -930,6 +951,18 @@ private Match matchOfPattern(Lookup)(
     }
     return matchOf(elaboration, from, to, /*isRef*/ false)
         .get(matchIfItFits(elaboration, from, to));
+}
+
+
+private bool isText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+) {
+    import snakebite.frontends.rules.strings: isCharacter;
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    return elaboration.kindOf(type) == TypeTable.Kind.dynamicArray
+        && elaboration.nextOf(type).isCharacter;
 }
 
 
