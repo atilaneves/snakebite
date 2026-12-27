@@ -1628,9 +1628,18 @@ private bool isReady(Reading)(
     in NodeIndex node,
     in FunctionIndex index,
 ) {
+    import snakebite.frontends.rules.functions: isInferred;
+
     if (!isKnown(reading, node, index, reading.needsAttributes))
         return false;
-    reading.findings.addCall(reading.elaboration.functionAt(index).findings);
+    // `auto`: the test of the inference does not take a `const` one.
+    auto elaboration = reading.elaboration;
+    const called = elaboration.functionAt(index);
+    // Its findings are those of a part of its body: `isKnown` did what D does.
+    const isPart = called.state == DeclaredFunction.State.inProgress
+        && isInferred(*elaboration, index);
+    if (!isPart)
+        reading.findings.addCall(called.findings);
     return true;
 }
 
