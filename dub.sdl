@@ -143,9 +143,7 @@ configuration "sb" {
     lflags "--export-dynamic-symbol=rt_options" "--version-script=$PACKAGE_DIR/build/host-exports.map" platform="linux"
 
     mainSourceFile "source/snakebite/driver/main.d"
-    // `sb-repl` has the REPL. Without it, `sb` does not need readline, which
-    // costs time at each start of a process.
-    excludedSourceFiles "source/snakebite/repl/*.d"
+    dependency "readline" version="0.3.0"
 }
 
 // The interactive REPL: the Reggae build produces `bin/sb-repl`.
