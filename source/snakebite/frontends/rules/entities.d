@@ -124,15 +124,15 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                     qualified, pointer, functionType, parameterType, typeof_,
                     vector, namedArgument:
         // The meaning at compile time stops at each of these.
-            case parameter, absent, break_, continue_, breakTo, continueTo,
-                    goto_, gotoDefault, variable, uninitialized, compound, if_,
-                    while_, do_, for_, switch_, finalSwitch, case_, caseRange,
-                    default_, gotoCase, label, foreach_, return_, with_,
-                    plainName, typeKeyword, templateRecord, importedName,
-                    foreachForm, variableRecord, alias_, enumConstant, enumType,
-                    enumMember, successor, aggregate, field, template_,
-                    templateParameter, aliasAssign, staticVariable, staticIf,
-                    staticForeach, staticAssert, assert_, fullImport, message:
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, return_, with_, plainName,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);

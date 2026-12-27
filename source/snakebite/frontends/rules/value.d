@@ -9,6 +9,7 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
+import std.bitmanip: bitfields;
 
 
 private struct TypeSet {
@@ -436,17 +437,20 @@ package(snakebite.frontends) struct Value {
     package bool isVariable;
     package Origin origin;
     package Unused unused;
-    // What the constant arms of a `?:` lose when code stores them as a number.
-    // It is here because a value with it still has only 64 bytes.
+    // What the constant arms of a `?:` lose when code stores them as a number,
+    // in one byte: see `maxSize`.
     package static struct Rounded {
         // The smallest floating point type that has the value of each arm.
         package enum Needed : ubyte { float_, double_, real_ }
 
-        package Needed needed;
-        // Whether a `float` made of the `double` is not the nearest one.
-        package bool isTwiceRounded;
-        // Whether a cast to another integer type can have changed an arm.
-        package bool isCast;
+        mixin(bitfields!(
+            Needed, "needed", 2,
+            // Whether a `float` made of the `double` is not the nearest one.
+            bool, "isTwiceRounded", 1,
+            // Whether a cast to another integer type can have changed an arm.
+            bool, "isCast", 1,
+            uint, "", 4,
+        ));
 
         package bool isKnown() const @safe @nogc nothrow pure {
             return needed != Needed.float_ || isTwiceRounded;
@@ -466,8 +470,6 @@ package(snakebite.frontends) struct Value {
     // Whether native code can have more bits of this `float` or `double` than
     // the type: see `snakebite.language.operators.floating.keepsExcess`.
     package bool hasExcess;
-    // It is here, and not at the end, so that the value has 64 bytes. The rules
-    // copy a value often.
     package Path path;
     // The values that an integer can have, or the lengths that a slice can
     // have. For the address of a constant text, the length of that text.
@@ -481,6 +483,11 @@ package(snakebite.frontends) struct Value {
     package bool isOfCall;
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
+
+    // The rules copy a value often, and a copy of this size is a few
+    // instructions and no call.
+    private enum maxSize = 64;
+    static assert(Value.sizeof <= maxSize);
 
     // Whether the value is a cast of a constant. dmd does not fold it before a
     // conversion to a floating point type, and its type is enough there.

@@ -63,6 +63,7 @@ package Meaning calledMeaning(Lookup)(
     in uint firstCalled,
     in HasReceiver hasReceiver,
 ) {
+    import snakebite.frontends.rules.floating: canBeInteger;
     import snakebite.frontends.rules.plainfunctions: isOneFunction, isPlain;
     import snakebite.frontends.rules.value: Conversions;
 
@@ -128,6 +129,12 @@ package Meaning calledMeaning(Lookup)(
             scope_.notImplemented(
                 argument.node,
                 "the choice of a function for a cast of an integer",
+            );
+        if (hasOthers && value.isConstant
+                && canBeInteger(elaboration, value.type, value.constant))
+            scope_.notImplemented(
+                argument.node,
+                "the choice of a function for a zero of an enum",
             );
         const enum_ = value.conversions.enum_;
         const isOfEnum = !enum_.isNone

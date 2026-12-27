@@ -108,15 +108,15 @@ private Value targetOf(Reading)(
                 break;
             return target;
         }
-            case parameter, absent, break_, continue_, breakTo, continueTo,
-                    goto_, gotoDefault, variable, uninitialized, compound, if_,
-                    while_, do_, for_, switch_, finalSwitch, case_, caseRange,
-                    default_, gotoCase, label, foreach_, return_, plainName,
-                    with_, typeKeyword, templateRecord, importedName,
-                    foreachForm, variableRecord, alias_, enumConstant, enumType,
-                    enumMember, successor, aggregate, field, template_,
-                    templateParameter, aliasAssign, staticVariable, staticIf,
-                    staticForeach, staticAssert, assert_, fullImport, message:
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, return_, plainName, with_,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

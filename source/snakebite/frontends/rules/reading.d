@@ -661,9 +661,10 @@ package struct Reading(Lookup, Writer) {
     }
 
     // Writes `code` again for the call that reports a bad index. dmd gives the
-    // length to it as the same expression, also when that has an effect.
+    // length to it as the same expression, also when that has an effect. While
+    // the program compiles, no function gets it.
     package void repeatForReport(in CodeWriter.Part code) {
-        writer.repeat(code);
+        writer.repeatWhenRun(code);
     }
 
     // Whether the code since `mark` is an expression that `el_same` of dmd

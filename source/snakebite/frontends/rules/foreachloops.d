@@ -505,7 +505,9 @@ private void declareElement(Reading)(
     in Value slice,
     in Value index,
 ) {
+    import snakebite.frontends.rules.arrays: hasStructs;
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
     import snakebite.frontends.rules.functions: checkType;
     import snakebite.frontends.rules.types: isCharacter;
@@ -568,6 +570,11 @@ private void declareElement(Reading)(
     if (reading.isInvalid)
         return;
     const place = reading.reserveVariable(reading.factsOf(type));
+    // While dmd compiles, the variable and the element are one array.
+    const isShared = elaboration.kindOf(type) == TypeTable.Kind.staticArray
+        && !hasStructs(elaboration.types, type);
+    if (isShared)
+        stopNext(reading, node, StoppedOperation.sharedArray);
     construct(reading, value, place, node);
     endExpression(reading, reading.firstTemporary, node);
     begin(reading, StoredValue(type, place, node));

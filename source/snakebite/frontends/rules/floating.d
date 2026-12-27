@@ -46,6 +46,23 @@ package real realOf(Lookup)(
 }
 
 
+// Whether dmd can have an integer for the constant of `type` with the bits
+// `bits`, so that it converts to an integer type. It has one for the first
+// member of an enum when the source gives that member no value, also when the
+// values are floating point numbers.
+package bool canBeInteger(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in ulong bits,
+) {
+    import snakebite.frontends.rules.meanings: isZeroOfBits;
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    return elaboration.kindOf(type) == TypeTable.Kind.enum_
+        && type.basicOfValues.isFloating && isZeroOfBits(bits);
+}
+
+
 // The number `value` as one of `type`, where one of the two types is a floating
 // point one and the types are not the same.
 package Value floatingCast(Reading)(
@@ -199,8 +216,9 @@ package Value.Rounded roundedArms(Reading)(
             ? roundedConstant(*reading.elaboration, arm)
             : arm.rounded;
         result.needed = max(result.needed, rounded.needed);
-        result.isTwiceRounded |= rounded.isTwiceRounded;
-        result.isCast |= rounded.isCast;
+        result.isTwiceRounded =
+            result.isTwiceRounded || rounded.isTwiceRounded;
+        result.isCast = result.isCast || rounded.isCast;
     }
     add(first);
     add(second);

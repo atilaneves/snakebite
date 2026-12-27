@@ -12,7 +12,8 @@ import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
-import snakebite.frontends.rules.floating: floatingCast, isLossless;
+import snakebite.frontends.rules.floating:
+    canBeInteger, floatingCast, isLossless;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.operators:
@@ -88,15 +89,15 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 functionType, parameterType, typeof_, vector:
             return knownAt(reading, node);
 
-            case parameter, absent, break_, continue_, breakTo, continueTo,
-                    goto_, gotoDefault, variable, uninitialized, compound, if_,
-                    while_, do_, for_, switch_, finalSwitch, case_, caseRange,
-                    default_, gotoCase, label, foreach_, return_, plainName,
-                    with_, typeKeyword, templateRecord, importedName,
-                    foreachForm, variableRecord, alias_, enumConstant, enumType,
-                    enumMember, successor, aggregate, field, template_,
-                    templateParameter, aliasAssign, staticVariable, staticIf,
-                    staticForeach, staticAssert, assert_, fullImport, message:
+        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
+                gotoDefault, variable, uninitialized, compound, if_, while_,
+                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, return_, plainName, with_,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -399,6 +400,9 @@ private Value otherConverted(Reading)(
         return implicitlyConverted(reading, plain, type, node);
     }
     if (match == Match.none && value.isFloating && isPlainInteger(type)) {
+        if (value.isConstant
+                && canBeInteger(*elaboration, value.type, value.constant))
+            reading.notImplemented(node, "a zero of an enum as an integer");
         // D looks through a cast, as in `int i = cast(float) 7;`.
         final switch (value.conversions.asWritten.answerFor(type.basic))
                 with (Targets.Answer) {
