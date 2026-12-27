@@ -108,7 +108,7 @@ package bool canBeSeen(Reading)(ref Reading reading, in NodeIndex node) {
 
 // Whether a node of the kind `kind` is a name that can be a variable of the
 // function.
-private bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
+package bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
     return kind == Node.Kind.slot || kind == Node.Kind.lateName;
 }
 

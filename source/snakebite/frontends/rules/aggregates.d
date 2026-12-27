@@ -789,13 +789,59 @@ package Meaning memberOf(Lookup)(
     const own = ownMemberOf(elaboration, type, name, scope_, node);
     if (own != Meaning.unset || !elaboration.kindOf(type).isClassOrInterface)
         return own;
-    // A class has its own functions that make and destroy an object.
-    if (Identifiers.isOfLifetime(name))
-        return own;
+    if (Identifiers.isMadeInObject(name))
+        scope_.notImplemented(node, "a member that dmd makes in each object");
     const base = baseOf(elaboration, type);
-    return base.isNull
-        ? own
-        : memberOf(elaboration, base.get, name, scope_, node);
+    if (base.isNull)
+        return own;
+    const inherited = memberOf(elaboration, base.get, name, scope_, node);
+    if (inherited != Meaning.unset && Identifiers.isOfLifetime(name))
+        scope_.notImplemented(
+            node,
+            "the constructor or destructor of a base class as a member",
+        );
+    if (inherited != Meaning.unset)
+        checkVisibleFrom(elaboration, type, name, scope_, node);
+    return inherited;
+}
+
+
+// Checks that the class `type` sees the member `name` of a base class. dmd
+// looks for it from the module of the class too, and not only from the one of
+// the use: a class of another module hides a private member of its base.
+private void checkVisibleFrom(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.classes: baseOf;
+    import snakebite.frontends.rules.declarations: memberAt;
+
+    const module_ = elaboration.declaredType(type).module_;
+    // `auto`: it goes to each base class.
+    auto each = baseOf(elaboration, type);
+    for (; !each.isNull; each = baseOf(elaboration, each.get)) {
+        const isSame = elaboration.declaredType(each.get).module_ == module_;
+        // With no scope there is no visibility either.
+        if (elaboration.aggregateOf(each.get).members.isNone)
+            continue;
+        const own = elaboration.scopeOfMembers(each.get);
+        const template_ = elaboration.instance(own.instance).template_;
+        const slot = own.slotOf(template_, name);
+        if (slot.isNone)
+            continue;
+        const declaration = memberAt(elaboration, own, slot);
+        const isHidden = !isSame
+            && (declaration.isNone || own.node(declaration).isPrivate);
+        if (isHidden)
+            scope_.notImplemented(
+                node,
+                "a member that is not public, of a class of another module",
+            );
+        return;
+    }
 }
 
 

@@ -1436,6 +1436,8 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
     );
     parser.wrap(first, Node.ofFunctionType(use));
     parser.wrap(first, Node.Kind.pointer);
+    if (parser.token == Token.Kind.dot)
+        parser.missing("a property of the type of a function");
 }
 
 

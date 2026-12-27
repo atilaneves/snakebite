@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.downcasts: Downcast;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
 import snakebite.frontends.rules.jumps: Visible;
@@ -270,6 +271,8 @@ package struct Reading(Lookup, Writer) {
     private Nullable!uint _firstUnreached;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
+    // The casts to a derived class that the code has.
+    package Downcast[] downcasts;
     // The first parameter or variable of the function in `Elaboration.lives`.
     package uint firstLive;
     // The first one there that ends with the full expression.
@@ -692,6 +695,15 @@ package struct Reading(Lookup, Writer) {
             || _numPureCalls != mark._numPureCalls
             || _numHidden != mark._numHidden
             || _numThreadAddresses != mark._numThreadAddresses;
+    }
+
+    // As above, but false where dmd can know that the call has no effect or
+    // where the call is the one of `__tls_get_addr`.
+    package bool certainlyRunsOnceSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return runsOnceSince(mark) && _numPureCalls == mark._numPureCalls
+            && _numThreadAddresses == mark._numThreadAddresses;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {

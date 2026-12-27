@@ -488,10 +488,7 @@ package Nullable!Operands wordsOf(Reading)(
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
     if (!arePointers)
-        return Operands(
-            reading.settled(operands.left).asWord,
-            reading.settled(operands.right).asWord,
-        ).nullable;
+        return objectWords(reading, node, operands).nullable;
     if (!operands.left.isConstant && !operands.right.isConstant)
         reading.addComparison(
             node,
@@ -517,6 +514,36 @@ package Nullable!Operands wordsOf(Reading)(
     const second = reading.settled(operands.right);
     guardPointers(reading, first, second);
     return Operands(first.asWord, second.asWord).nullable;
+}
+
+
+// As `wordsOf`, for two operands of which one is an object. D converts the one
+// of a derived class to the class of the other one.
+private Operands objectWords(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
+    import snakebite.frontends.rules.downcasts: asObjectOf;
+    import snakebite.frontends.rules.pointers: asWord;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    Value wordOf(in Value value, in Type other) {
+        const isOfDerived = elaboration.kindOf(value.type).isClassOrInterface
+            && elaboration.kindOf(other).isClassOrInterface
+            && isSameOrBase(*elaboration, other, value.type);
+        const object = isOfDerived
+            ? asObjectOf(reading, value, other, node)
+            : value;
+        return reading.settled(object).asWord;
+    }
+    return Operands(
+        wordOf(operands.left, operands.right.type),
+        wordOf(operands.right, operands.left.type),
+    );
 }
 
 

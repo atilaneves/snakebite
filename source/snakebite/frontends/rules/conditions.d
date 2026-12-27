@@ -597,6 +597,7 @@ package Value conditionalValue(Reading)(
     in Wanted wanted,
 ) {
     import snakebite.frontends.rules.constructors: joinPaths;
+    import snakebite.frontends.rules.downcasts: IsDowncast;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
@@ -690,6 +691,9 @@ package Value conditionalValue(Reading)(
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
+        const isDowncast = first.isDowncast != IsDowncast.no
+            || second.isDowncast != IsDowncast.no;
+        value.isDowncast = isDowncast ? IsDowncast.inArm : IsDowncast.no;
         value.rounded =
             roundedArms(reading, first, second, first.basic, node);
         value.hasExcess = first.hasExcess || second.hasExcess;

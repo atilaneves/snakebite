@@ -67,7 +67,12 @@ private struct Marker(Lookup) {
                 if (type.isAny(BasicType.void_))
                     mark(start);
                 return;
-            case pointer, associativeArray, class_, interface_:
+            case pointer:
+                // The collector owns no code.
+                if (!_elaboration.isFunctionPointer(type))
+                    mark(start);
+                return;
+            case associativeArray, class_, interface_:
                 return mark(start);
             case dynamicArray:
                 return mark(start + arrayPointerOffset);

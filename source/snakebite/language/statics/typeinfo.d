@@ -796,7 +796,7 @@ public struct RuntimeTypes {
         if (type.mod == 0)
             return base;
         const qualifier =
-            namedQualifier(type.isShared, type.isImmutable, type.isWild);
+            namedQualifier(type.isShared, type.isConst, type.isImmutable);
         return Linked!TypeInfo.held(qualifiedInfo(*_data, qualifier, base));
     }
 

@@ -6,7 +6,6 @@ private:
 
 import object: TypeInfo_Class;
 import snakebite.ffi.argumentplan: Register;
-import snakebite.native.value: arrayPointerOffset;
 
 
 // A druntime hook either backend calls directly by linker symbol, with
@@ -53,9 +52,22 @@ public enum ObjectMember {
     _d_newarrayT,
     _d_newarrayU,
     _d_newarraymTX,
+    _d_newclassT,
     _d_newitemT,
     TypeInfo,
+    TypeInfo_Array,
+    TypeInfo_AssociativeArray,
     TypeInfo_Class,
+    TypeInfo_Const,
+    TypeInfo_Enum,
+    TypeInfo_Function,
+    TypeInfo_Inout,
+    TypeInfo_Interface,
+    TypeInfo_Invariant,
+    TypeInfo_Pointer,
+    TypeInfo_Shared,
+    TypeInfo_StaticArray,
+    TypeInfo_Struct,
     Object,
 }
 
@@ -384,9 +396,8 @@ public enum classInfoTableSymbol =
     "_D" ~ TypeInfo_Class.mangleof[1 .. $] ~ "6__vtblZ";
 
 
-// Where class information has the address of the initial image of an object.
-public enum size_t initialImageOffset =
-    TypeInfo_Class.m_init.offsetof + arrayPointerOffset;
+// Where class information has the slice of the initial image of an object.
+public enum size_t initialImageOffset = TypeInfo_Class.m_init.offsetof;
 
 
 // Gives the class information at `place`, which was a copy of
@@ -420,24 +431,6 @@ public const(size_t)[] collectorDataOf(
     import std.algorithm.searching: any;
 
     return pointerBitmap[1 .. $].any ? pointerBitmap : null;
-}
-
-
-// The attributes of the memory of an object of a class, for `gcMalloc`. These
-// are the ones of `_d_newclassT` in `core.lifetime`, which `new` is a call of
-// for dmd. That template has one compiled function for each class, and what it
-// does depends only on the class: it takes the memory and copies the initial
-// image to it. So a frontend that knows the class can write these two steps,
-// which gives the same object with no template instance for each class. The
-// template has a third result for a COM class and another one for an
-// `extern(C++)` class. It never says that the memory has no pointers: the
-// type of a reference to an object has one.
-public uint memoryAttributesOf(in bool hasDestructor)
-    @safe @nogc nothrow pure
-{
-    import core.memory: GC;
-
-    return hasDestructor ? GC.BlkAttr.FINALIZE : GC.BlkAttr.NONE;
 }
 
 

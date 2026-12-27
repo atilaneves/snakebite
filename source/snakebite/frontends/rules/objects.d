@@ -14,7 +14,7 @@ import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
-import snakebite.language.call.druntimehook: DruntimeHook;
+import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 
 
 // The value of the `new` at `node`, whose type, at `typeNode`, is the class
@@ -26,7 +26,8 @@ package Value newObject(Reading)(
     in Type type,
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
-    import snakebite.frontends.rules.calls: construct, typeOfConstructed;
+    import snakebite.frontends.rules.calls:
+        callOfObject, construct, typeOfConstructed;
     import snakebite.frontends.rules.classes: classWithConstructor, isAbstract;
     import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.frontends.rules.constructors: HasArguments;
@@ -44,9 +45,15 @@ package Value newObject(Reading)(
     if (hasArguments && !isOwn)
         return reading.invalid;
 
-    const place = reading.temporary(type);
     stopNext(reading, node, StoppedOperation.newObject);
-    writeNewObject(reading, type, place);
+    // dmd makes one instance for a class with and without qualifiers.
+    const Type[1] types = [type.unqualified];
+    const Value[0] none;
+    const object =
+        callOfObject(reading, node, ObjectMember._d_newclassT, types, none);
+    if (reading.isInvalid)
+        return Value.init;
+    const place = reading.owned(object).place;
     reading.findings.nogc = Finding.broken;
     if (!maker.isNull) {
         const constructors = memberOf(
@@ -68,55 +75,6 @@ package Value newObject(Reading)(
     }
     reading.addEffect;
     return reading.isInvalid ? Value.init : Value.ofPlace(place, type);
-}
-
-
-// Writes the code that makes an object of the class `type` with the initial
-// value of each field. The frame gets the reference at `place`.
-private void writeNewObject(Reading)(
-    ref Reading reading,
-    in Type type,
-    in size_t place,
-) {
-    static if (Reading.hasCode) {
-        import snakebite.backends.bytecode.vm: Arg;
-        import snakebite.frontends.rules.classes: hasDestructor;
-        import snakebite.frontends.rules.layouts: layoutOfObject;
-        import snakebite.language.call.druntimehook:
-            initialImageOffset, memoryAttributesOf;
-        import snakebite.native.value: TypeFacts;
-
-        // `auto`: the rules change it.
-        auto elaboration = reading.elaboration;
-        const layout = layoutOfObject(*elaboration, type);
-        const size = reading.reserveTemporary(TypeFacts.pointer);
-        reading.loadWord(size, layout.size);
-        const attributes = reading.reserveTemporary(TypeFacts.pointer);
-        const isDestroyed = hasDestructor(*elaboration, type);
-        reading.loadWord(attributes, memoryAttributesOf(isDestroyed));
-        const info = reading.reserveTemporary(TypeFacts.pointer);
-        reading.loadFixedAddress(info, elaboration.classInfoOf(type));
-        enum numArguments = 3;
-        // `auto`: the code keeps it.
-        auto arguments = elaboration.arguments(numArguments);
-        arguments[0] = Arg(size, /*calleeOffset*/ 0, size_t.sizeof);
-        arguments[1] = Arg(attributes, /*calleeOffset*/ 0, uint.sizeof);
-        arguments[2] = Arg(info, /*calleeOffset*/ 0, size_t.sizeof);
-        reading.callNative(
-            elaboration.planOf(DruntimeHook.gcMalloc),
-            arguments,
-            size_t.sizeof,
-            place,
-        );
-        const imageAddress = CodeWriter
-            .placeAfter(CodeWriter.placeBehind(info), initialImageOffset);
-        reading.copyValue(info, imageAddress, size_t.sizeof);
-        reading.copyValue(
-            CodeWriter.placeBehind(place),
-            CodeWriter.placeBehind(info),
-            cast(size_t) layout.size,
-        );
-    }
 }
 
 
@@ -172,9 +130,12 @@ package Value classOfObject(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.classes: stopAtInterface;
+    import snakebite.frontends.rules.downcasts: IsDowncast;
 
     if (reading.elaboration.kindOf(object.type) == TypeTable.Kind.interface_)
         stopAtInterface(*reading.elaboration, object.type);
+    if (object.isDowncast == IsDowncast.removed)
+        reading.notImplemented(node, "the class of an object after two casts");
     const type = typeOfInfo(reading, node);
     const place = reading.temporary(type);
     stopNext(reading, node, StoppedOperation.objectMember);
@@ -211,6 +172,7 @@ package Value classCast(Reading)(
     in Type type,
 ) {
     import snakebite.frontends.rules.classes: isSameOrBase, stopAtInterface;
+    import snakebite.frontends.rules.downcasts: asObjectOf;
     import snakebite.frontends.rules.typeconversions:
         canQualify, conversionOf, isArithmetic, Match;
 
@@ -237,11 +199,11 @@ package Value classCast(Reading)(
         return value.reinterpreted(type);
     }
     if (conversionOf(*elaboration, value.type, type) != Match.none)
-        return value.reinterpreted(type);
+        return asObjectOf(reading, value, type, node);
     if (!canQualify(value.type.qualifiers, type.qualifiers))
         reading.findings.safe = Finding.broken;
     if (isSameOrBase(*elaboration, type, value.type))
-        return value.reinterpreted(type);
+        return asObjectOf(reading, value, type, node);
     if (!isSameOrBase(*elaboration, value.type, type))
         reading.notImplemented(node, "a cast between classes that share none");
     stopNext(reading, node, StoppedOperation.objectMember);
@@ -260,12 +222,14 @@ private Value checkedCast(Reading)(
         return Value.ofPlace(reading.temporary(type), type);
     else {
         import snakebite.frontends.rules.classes: isFinalClass;
+        import snakebite.frontends.rules.downcasts: Downcast, IsDowncast;
         import snakebite.native.value: TypeFacts;
 
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
+        const operand = reading.owned(value);
         const place = reading.temporary(type);
-        reading.store(value, place);
+        reading.store(operand, place);
         const CodeWriter.ClassTest test = {
             object: place,
             objectInfo: reading.reserveTemporary(TypeFacts.pointer),
@@ -275,6 +239,10 @@ private Value checkedCast(Reading)(
             isFinal: isFinalClass(*elaboration, type),
         };
         reading.castObject(test, elaboration.planOf(DruntimeHook.isBaseOf));
-        return Value.ofPlace(place, type);
+        reading.downcasts ~= Downcast(place, operand);
+        // `auto`: it gets what the rules know of it.
+        auto result = Value.ofPlace(place, type);
+        result.isDowncast = IsDowncast.yes;
+        return result;
     }
 }

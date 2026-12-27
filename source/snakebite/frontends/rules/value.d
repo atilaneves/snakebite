@@ -4,6 +4,7 @@ module snakebite.frontends.rules.value;
 private:
 
 
+import snakebite.frontends.rules.downcasts: IsDowncast;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
@@ -485,7 +486,10 @@ package(snakebite.frontends) struct Value {
         // `snakebite.language.operators.floating.keepsExcess`.
         bool, "hasExcess", 1,
         Computed, "computed", 2,
-        uint, "", 5,
+        // A conversion of such a value to a base class can use the operand of
+        // the cast.
+        IsDowncast, "isDowncast", 2,
+        uint, "", 3,
     ));
     package Path path;
     // The values that an integer can have, or the lengths that a slice can
@@ -721,6 +725,7 @@ package(snakebite.frontends) struct Value {
         value.access = Access.direct;
         value.origin = Origin.other;
         value.isOfCall = false;
+        value.isDowncast = IsDowncast.no;
         value.dropAddress;
         value.owner = Owner.other;
         return value;

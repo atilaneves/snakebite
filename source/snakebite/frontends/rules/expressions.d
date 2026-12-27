@@ -400,6 +400,7 @@ private Value otherConverted(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.classes: isSameOrBase;
+    import snakebite.frontends.rules.downcasts: asObjectOf;
     import snakebite.frontends.rules.pointers: sliceOfBytes;
     import snakebite.frontends.rules.strings: convertedText;
     import snakebite.frontends.rules.value: Conversions, Targets;
@@ -521,7 +522,9 @@ private Value otherConverted(Reading)(
         return sliceOfBytes(reading, value, type, node);
     if (from != to)
         reading.notImplemented(node, otherConversion);
-    return value.reinterpreted(type);
+    return from.isClassOrInterface
+        ? asObjectOf(reading, value, type, node)
+        : value.reinterpreted(type);
 }
 
 

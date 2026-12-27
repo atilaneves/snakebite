@@ -7,7 +7,6 @@ private:
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.token: keywords;
-import snakebite.language.call.druntimehook: ObjectMember;
 
 
 private alias ObjectMember =
@@ -29,10 +28,12 @@ package(snakebite) struct Identifiers {
         "stringof", "tupleof", "values",
         "allMembers", "classInstanceSize", "compiles", "derivedMembers",
         "getAliasThis",
-        "getAttributes", "getMember", "hasCopyConstructor", "hasMember",
+        "getAttributes", "getLinkage", "getMember", "hasCopyConstructor",
+        "hasMember",
         "hasPostblit", "identifier", "initSymbol", "isAbstractClass",
         "isAbstractFunction", "isArithmetic", "isAssociativeArray",
-        "isCopyable", "isDisabled", "isFinalClass", "isFinalFunction",
+        "isCOMClass", "isCopyable", "isDisabled", "isFinalClass",
+        "isFinalFunction",
         "isFloating", "isIntegral", "isLazy", "isNested", "isOut",
         "isOverrideFunction", "isPOD", "isRef", "isSame", "isScalar",
         "isStaticArray", "isStaticFunction", "isTemplate", "isUnsigned",
@@ -106,6 +107,15 @@ package(snakebite) struct Identifiers {
     ) @safe @nogc nothrow pure {
         return identifier == WellKnown.__ctor_
             || identifier == WellKnown.__dtor_;
+    }
+
+    // Whether dmd gives this name to a member that each object of a class has.
+    package(snakebite.frontends) static bool isMadeInObject(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
+        return identifier == WellKnown.__vptr_
+            || identifier == WellKnown.__monitor_
+            || identifier == WellKnown.__xdtor_;
     }
 
     @disable this(this);

@@ -12,7 +12,7 @@ import snakebite.frontends.syntax.representation:
     Block, FieldParts, FunctionAttributes, Node, Qualifiers, Template,
     Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
-import std.typecons: Nullable;
+import std.typecons: nullable, Nullable;
 
 
 // Whether the members are those of a class or an interface.
@@ -261,6 +261,7 @@ private void functionOrFields(
         aggregate, missingInstead, startsAggregate;
     import snakebite.frontends.syntax.functions:
         readAttributesOfMember, startFunction, startsGroup, startsStartFunction;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.syntax.templates: declaredSlot;
     import snakebite.frontends.syntax.types: functionTypeMessage, startsType;
     import snakebite.frontends.syntax.variables: variables;
@@ -322,6 +323,9 @@ private void functionOrFields(
     if (!hasNoType) {
         if (!parser.token.isName && !startsType(parser.token))
             return missingInstead(parser, node, missingAt(parser.token));
+        const outerOfType = parser.typeAttributes.setUntilEnd(
+            head.attributes.within(parser.outerAttributes).nullable,
+        );
         const type = parser.nextNode;
         if (isBeforeFunction(parser))
             // Most types have one token.

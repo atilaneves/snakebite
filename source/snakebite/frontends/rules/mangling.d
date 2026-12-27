@@ -185,7 +185,7 @@ private const(char)[] mangledFunction(Lookup)(
 ) {
     import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.rules.functions:
-        demandInherited, isInferred, readNow;
+        canBeReplaced, demandInherited, isInferred, readNow;
 
     if (!function_.isFunction)
         return null;
@@ -201,7 +201,8 @@ private const(char)[] mangledFunction(Lookup)(
     if (isInferred(elaboration, index)) {
         if (!readNow(elaboration, index))
             return null;
-    } else if (isInTemplate(elaboration, instance))
+    } else if (isInTemplate(elaboration, instance)
+            && !canBeReplaced(elaboration, instance))
         scope_.notImplemented(
             node,
             "the symbol of a function in an instance of a template",
@@ -591,10 +592,13 @@ private struct Mangler(Lookup) {
             output.put("Nd");
         if (findings.nogc == Finding.kept)
             output.put("Ni");
-        // `scope` says nothing of a value that refers to nothing.
-        const isScope = attributes.isScope && (!function_.hasThis
+        // `scope` says nothing of a value that refers to nothing. A destructor
+        // of a class has it with no word in the source (`DtorDeclaration` in
+        // `dsymbolsem.d` of dmd).
+        const isScope = isClassDestructor(function_)
+            || (attributes.isScope && (!function_.hasThis
             || hasPointers(_elaboration
-                .thisParameterOf(function_).type));
+                .thisParameterOf(function_).type)));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
         const isReturn = attributes.isReturn
@@ -614,6 +618,15 @@ private struct Mangler(Lookup) {
             output.put("Ne");
         else if (findings.safe == Finding.kept)
             output.put("Nf");
+    }
+
+    private bool isClassDestructor(in DeclaredFunction function_) {
+        const instance = function_.instance;
+        const name = _elaboration.templateOf(instance).name;
+        const isDestructor = !name.isNone
+            && _elaboration.scopeOf(instance).identifierOf(name)
+                == Identifiers.WellKnown.__dtor_;
+        return function_.hasObject && isDestructor;
     }
 
     private void storageOf(in ParameterStorage storage, in bool isRef) {

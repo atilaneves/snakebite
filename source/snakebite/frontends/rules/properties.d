@@ -50,6 +50,10 @@ package Meaning memberNamed(Lookup)(
                     "a member of a value at compile time",
                 );
             const type = elaboration.valueOf(base).type;
+            const isOfValue = name == WellKnown.length_
+                && elaboration.kindOf(type) != TypeTable.Kind.staticArray;
+            if (isOfValue)
+                scope_.notImplemented(node, "a length at compile time");
             return ofType(elaboration, scope_, node, type, name);
         }
         case symbol:
@@ -232,6 +236,8 @@ package Meaning ofType(Lookup)(
     }
     if (kind.hasMembers) {
         const member = memberOf(elaboration, type, name, scope_, node);
+        if (member.isField)
+            return Meaning(member.field, type.qualifiers);
         if (member != Meaning.unset)
             return member;
         if (kind.isAggregate)

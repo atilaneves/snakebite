@@ -423,14 +423,14 @@ package void checkOperand(
 
 // Stops when dmd can refuse `type`, which the `[]` or `[a]` at `node` makes,
 // because it reads the text as an expression: it then looks for an operator of
-// the `struct` in it.
+// the type with members in it.
 private void checkBrackets(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
     in NodeIndex node,
 ) {
-    if (scope_.node(node).isInExpression && isOfAggregates(elaboration, type))
+    if (scope_.node(node).isInExpression && isOfMembers(elaboration, type))
         scope_.notImplemented(node, "an array type in an expression");
     // D has no array of functions, but it has one of pointers to them.
     if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
@@ -438,19 +438,18 @@ private void checkBrackets(Lookup)(
 }
 
 
-// Whether `type` is a `struct` or a `union`, or is made of one without a
+// Whether `type` has members, or is made of a type that has them without a
 // pointer.
-private bool isOfAggregates(Lookup)(
+private bool isOfMembers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case struct_, union_:
+        case struct_, union_, class_, interface_:
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
-            return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, class_, interface_, functionLiteral, function_,
-                parameter, placeholder:
+            return isOfMembers(elaboration, elaboration.nextOf(type));
+        case basic, pointer, functionLiteral, function_, parameter, placeholder:
             return false;
     }
 }

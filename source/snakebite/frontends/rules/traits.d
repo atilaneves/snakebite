@@ -98,6 +98,18 @@ package Meaning traitsMeaning(Lookup)(
                 node,
                 arguments,
             );
+        case getLinkage_.value: {
+            import snakebite.frontends.rules.strings: textMeaning;
+
+            demandClass(elaboration, scope_, node, arguments);
+            // `canBeOfAggregate` stops at a class of another linkage.
+            return textMeaning(elaboration, "D");
+        }
+        case isCOMClass_.value:
+            // Only an interface makes a class one of COM, and here no class
+            // has an interface.
+            demandClass(elaboration, scope_, node, arguments);
+            return Meaning.ofBool(false);
         case classInstanceSize_.value:
             return instanceSize(elaboration, scope_, arguments);
         case isAbstractFunction_.value:
@@ -384,6 +396,19 @@ private bool isDisabled(Lookup)(
         .template_(symbol.template_);
     return template_.form == Template.Form.function_
         && template_.attributes.isDisabled;
+}
+
+
+// Stops when the one argument of the trait at `node` is not a class.
+private void demandClass(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Children arguments,
+) {
+    const type = onlyTypeOf(elaboration, scope_, arguments);
+    if (type.isNull || elaboration.kindOf(type.get) != TypeTable.Kind.class_)
+        scope_.notImplemented(node, "this trait of what is not a class");
 }
 
 

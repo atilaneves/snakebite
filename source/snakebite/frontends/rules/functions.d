@@ -569,6 +569,7 @@ private Nullable!Value defaultValue(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.layouts: canHoldAddress;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     if (parameter.isRef)
@@ -577,6 +578,15 @@ private Nullable!Value defaultValue(Lookup)(
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const type = elaboration.withoutInout(parameter.type, Qualifiers.none);
+    // dmd converts the value to the type with `inout`, which refuses more.
+    const canBeRefused = type != parameter.type
+        && canHoldAddress(elaboration, type)
+        && scope_.node(parameter.default_).kind != Node.Kind.null_;
+    if (canBeRefused)
+        scope_.notImplemented(
+            parameter.default_,
+            "a default argument of an `inout` parameter",
+        );
     const value = converted(reading, parameter.default_, type);
     return reading.isInvalid ? Nullable!Value.init : Nullable!Value(value);
 }
@@ -798,9 +808,13 @@ private bool infersFromOutside(Lookup)(
             return true;
         case mixinTemplate:
             return isInTemplate(elaboration, outer);
-        case members, classMembers:
+        case members:
             return isInTemplate(elaboration, outer)
                 || isInSafe(elaboration, outer);
+        case classMembers:
+            return !canBeReplaced(elaboration, instance)
+                && (isInTemplate(elaboration, outer)
+                    || isInSafe(elaboration, outer));
         // Only the function that a use of the template stands for.
         case block:
             return hasNameOfTemplate(elaboration, instance);
@@ -810,6 +824,26 @@ private bool infersFromOutside(Lookup)(
             internalFailure("the text of a mixin is not around a function");
             return false;
     }
+}
+
+
+// Whether the function that `instance` stands for is a member of a class that D
+// takes as one that a class can replace: `isVirtualMethod` in `funcsem.d` of
+// dmd. A `final` one that replaces another one is that too.
+package bool canBeReplaced(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import snakebite.frontends.rules.classes: isFinal, isVirtual;
+    import snakebite.frontends.syntax.representation: Template;
+
+    const outer = outsideTexts(elaboration, instance);
+    const template_ = elaboration.instance(instance).template_;
+    return !outer.isNone
+        && elaboration.templateOf(outer).form == Template.Form.classMembers
+        && isVirtual(elaboration.scopeOf(instance), template_)
+        && (elaboration.templateOf(instance).attributes.isOverride
+            || !isFinal(elaboration, instance));
 }
 
 

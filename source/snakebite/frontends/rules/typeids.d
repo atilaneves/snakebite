@@ -9,6 +9,8 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+import snakebite.language.call.druntimehook: ObjectMember;
+import snakebite.language.statics.typedata: Qualifier;
 
 
 // `typeid(a)` at `node`.
@@ -17,7 +19,6 @@ package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.names: objectMeaning;
     import snakebite.frontends.rules.objects: classOfObject, infoOfClass;
-    import snakebite.language.call.druntimehook: ObjectMember;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -36,7 +37,13 @@ package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
     const type = entity.meaning.type;
     if (isPlainClass(*elaboration, type))
         return infoOfClass(reading, type, node);
-    const described = objectMeaning(*elaboration, ObjectMember.TypeInfo);
+    const described =
+        objectMeaning(*elaboration, infoClassOf(*elaboration, type));
+    if (!described.isType)
+        reading.notImplemented(
+            node,
+            "`typeid` when the module `object` has no class for it",
+        );
     const place = reading.temporary(described.type);
     stopNext(reading, node, StoppedOperation.typeInformation);
     static if (Reading.hasCode)
@@ -45,6 +52,60 @@ package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
             typeInfoOf(*elaboration, reading.source, node, type),
         );
     return Value.ofPlace(place, described.type);
+}
+
+
+// The class of the type information of `type`: `getTypeInfoType` in
+// `typinf.d` of dmd.
+private ObjectMember infoClassOf(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    if (type.qualifiers != Qualifiers.none)
+        final switch (type.qualifiers.named) with (Qualifier) {
+            case shared_:
+                return ObjectMember.TypeInfo_Shared;
+            case const_:
+                return ObjectMember.TypeInfo_Const;
+            case immutable_:
+                return ObjectMember.TypeInfo_Invariant;
+            case inout_:
+                return ObjectMember.TypeInfo_Inout;
+        }
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic, functionLiteral, parameter, placeholder:
+            return ObjectMember.TypeInfo;
+        case pointer:
+            return ObjectMember.TypeInfo_Pointer;
+        case dynamicArray:
+            return ObjectMember.TypeInfo_Array;
+        case staticArray:
+            return ObjectMember.TypeInfo_StaticArray;
+        case associativeArray:
+            return ObjectMember.TypeInfo_AssociativeArray;
+        case enum_:
+            return ObjectMember.TypeInfo_Enum;
+        case struct_, union_:
+            return ObjectMember.TypeInfo_Struct;
+        case class_:
+            return ObjectMember.TypeInfo_Class;
+        case interface_:
+            return ObjectMember.TypeInfo_Interface;
+        case function_:
+            return ObjectMember.TypeInfo_Function;
+    }
+}
+
+
+// The one of `qualifiers` that the type information of a type with them names.
+private Qualifier named(in Qualifiers qualifiers) @safe @nogc nothrow pure {
+    import snakebite.language.statics.typedata: namedQualifier;
+
+    return namedQualifier(
+        (qualifiers & Qualifiers.shared_) != 0,
+        (qualifiers & Qualifiers.const_) != 0,
+        (qualifiers & Qualifiers.immutable_) != 0,
+    );
 }
 
 
@@ -123,8 +184,8 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.structinfos: structInfo;
-    import snakebite.language.statics.typedata: arrayInfo, namedQualifier,
-        pointerInfo, qualifiedInfo, staticArrayInfo;
+    import snakebite.language.statics.typedata: arrayInfo, pointerInfo,
+        qualifiedInfo, staticArrayInfo;
 
     // `auto`: a type table has no copy, and each use of it changes nothing.
     auto infoOf(in Type inner) {
@@ -140,36 +201,35 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
 
     if (type.qualifiers != Qualifiers.none) {
         const own = type.qualifiers;
-        const isShared = (own & Qualifiers.shared_) != 0;
         const others = cast(Qualifiers) (own & ~Qualifiers.shared_);
-        const base = isShared
+        const base = own.named == Qualifier.shared_
             ? elaboration.qualified(type.unqualified, others)
             : type.unqualified;
-        const qualifier = namedQualifier(
-            isShared,
-            (own & Qualifiers.immutable_) != 0,
-            (own & Qualifiers.inout_) != 0,
-        );
         const info = infoOf(base);
-        return made(qualifiedInfo(data, qualifier, info));
+        return made(qualifiedInfo(data, own.named, info));
     }
-    const kind = elaboration.kindOf(type);
-    if (kind == TypeTable.Kind.basic)
-        return made(data.newObject!TypeInfo);
-    if (kind == TypeTable.Kind.enum_)
-        return enumInfo(elaboration, scope_, node, type, symbol);
-    if (kind.isAggregate)
-        return structInfo(elaboration, scope_, node, type, symbol);
-    const next = infoOf(elaboration.nextOf(type));
-    if (kind == TypeTable.Kind.pointer)
-        return made(pointerInfo(data, next));
-    if (kind == TypeTable.Kind.dynamicArray)
-        return made(arrayInfo(data, next));
-    if (kind == TypeTable.Kind.staticArray) {
-        const length = cast(size_t) elaboration.lengthOf(type);
-        return made(staticArrayInfo(data, next, length));
+    auto nextInfo() {
+        return infoOf(elaboration.nextOf(type));
     }
-    internalFailure("a type has type information that no rule makes");
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return made(data.newObject!TypeInfo);
+        case enum_:
+            return enumInfo(elaboration, scope_, node, type, symbol);
+        case struct_, union_:
+            return structInfo(elaboration, scope_, node, type, symbol);
+        case pointer:
+            return made(pointerInfo(data, nextInfo));
+        case dynamicArray:
+            return made(arrayInfo(data, nextInfo));
+        case staticArray: {
+            const length = cast(size_t) elaboration.lengthOf(type);
+            return made(staticArrayInfo(data, nextInfo, length));
+        }
+        case class_, interface_, associativeArray, function_, functionLiteral,
+                parameter, placeholder:
+            internalFailure("a type has type information that no rule makes");
+    }
 }
 
 

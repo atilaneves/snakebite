@@ -118,15 +118,17 @@ package Value initialSymbol(Reading)(ref Reading reading, in NodeIndex node) {
     if (type.isNull)
         return reading.invalid;
     const kind = elaboration.kindOf(type.get);
-    if (kind == TypeTable.Kind.class_)
-        reading.notImplemented(node, "the initial value of a class");
-    if (!kind.isAggregate)
+    if (!kind.isAggregate && kind != TypeTable.Kind.class_)
         return reading.invalid;
     const bytesType = elaboration.qualified(
         elaboration.arrayOf(Type(BasicType.void_)),
         Qualifiers.const_,
     );
     const place = reading.temporary(bytesType);
+    if (kind == TypeTable.Kind.class_) {
+        writeImageOfObject(reading, type.get, place);
+        return Value.ofPlace(place, bytesType);
+    }
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.writer: CodeWriter;
         import snakebite.native.address: Address, Target;
@@ -144,6 +146,30 @@ package Value initialSymbol(Reading)(ref Reading reading, in NodeIndex node) {
         );
     }
     return Value.ofPlace(place, bytesType);
+}
+
+
+// The frame gets the slice of the initial image of an object of the class
+// `type` at `place`. The class information has it.
+private void writeImageOfObject(Reading)(
+    ref Reading reading,
+    in Type type,
+    in size_t place,
+) {
+    static if (Reading.hasCode) {
+        import snakebite.backends.bytecode.writer: CodeWriter;
+        import snakebite.language.call.druntimehook: initialImageOffset;
+        import snakebite.native.value: TypeFacts;
+
+        const info = reading.reserveTemporary(TypeFacts.pointer);
+        reading.loadFixedAddress(info, reading.elaboration.classInfoOf(type));
+        reading.copyValue(
+            place,
+            CodeWriter
+                .placeAfter(CodeWriter.placeBehind(info), initialImageOffset),
+            (void[]).sizeof,
+        );
+    }
 }
 
 

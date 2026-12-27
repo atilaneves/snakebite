@@ -724,6 +724,7 @@ private bool readArguments(Reading)(
             /*number*/ 0,
             elaboration.callArguments[firstCalled].value,
         );
+    const objectRead = readOfObject(reading, callee, firstCalled, start);
     const calleeNode = reading.firstChild(node);
     foreach (written; reading.source.childrenAfter(node, calleeNode)) {
         const argument = unmixed(reading, written);
@@ -737,7 +738,14 @@ private bool readArguments(Reading)(
             const earlier = &elaboration.callArguments[i].value;
             const isAffected = canChange || earlier.access != Access.direct;
             if (earlier.isShared && isAffected)
-                keepBefore(reading, callee, firstCalled, i, argument);
+                keepBefore(
+                    reading,
+                    callee,
+                    firstCalled,
+                    i,
+                    objectRead,
+                    argument,
+                );
         }
         const parameter =
             parameterForLiteral(reading, callee, number, argument);
@@ -933,13 +941,55 @@ private struct CodeBefore {
 }
 
 
+// When a call reads the reference to the object that it is of. dmd reads it
+// after the arguments, but an expression with an effect runs before them
+// (`callfunc` of `e2ir.d`).
+private enum ObjectRead {
+    beforeArguments,
+    afterArguments,
+    unknown,
+}
+
+
+// That of the call of `callee`, whose first argument, the one at `firstCalled`
+// in `Elaboration.callArguments`, has its code since `start`.
+private ObjectRead readOfObject(Reading)(
+    ref Reading reading,
+    in Callee callee,
+    in uint firstCalled,
+    in Reading.Mark start,
+) {
+    import snakebite.frontends.rules.order: isOwnName;
+
+    if (!callee.hasReceiver)
+        return ObjectRead.beforeArguments;
+    // `auto`: the elaboration gives no `const` access to it.
+    auto elaboration = reading.elaboration;
+    const object = &elaboration.callArguments[firstCalled];
+    if (!object.value.isShared
+            || !elaboration.kindOf(object.value.type).isClassOrInterface)
+        return ObjectRead.beforeArguments;
+    const node = unmixed(reading, object.node);
+    const kind = reading.node(node).kind;
+    const isName = (kind.isOwnName || kind == Node.Kind.name)
+        && !object.value.isOfCall;
+    if (isName || !reading.codeSince(start).hasCode)
+        return ObjectRead.afterArguments;
+    return reading.certainlyRunsOnceSince(start)
+        ? ObjectRead.beforeArguments
+        : ObjectRead.unknown;
+}
+
+
 // Makes the argument `index` of a call of `callee`, whose arguments start at
 // `firstCalled`, one that the code of the argument at `later` cannot change.
+// `objectRead` says when the call reads the object that it is of.
 private void keepBefore(Reading)(
     ref Reading reading,
     in Callee callee,
     in uint firstCalled,
     in uint index,
+    in ObjectRead objectRead,
     in NodeIndex later,
 ) {
     import snakebite.frontends.rules.order:
@@ -953,6 +1003,14 @@ private void keepBefore(Reading)(
     const isOfPlace = callee.hasReceiver && index == firstCalled
         && !elaboration.kindOf(argument.value.type).isClassOrInterface;
     const isObject = callee.hasReceiver && index == firstCalled && !isOfPlace;
+    if (isObject && objectRead == ObjectRead.afterArguments)
+        return;
+    if (isObject && objectRead == ObjectRead.unknown
+            && canAssign(reading, later))
+        reading.notImplemented(
+            later,
+            "an argument that can change the object of the call",
+        );
     const number = index - firstCalled - callee.hasReceiver;
     const ofReceiver = isObject ? Taken.value : Taken.place;
     const taken = isOfPlace || isObject

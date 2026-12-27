@@ -314,7 +314,15 @@ private bool isFinal(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    const instance = elaboration.functionAt(index).instance;
+    return isFinal(elaboration, elaboration.functionAt(index).instance);
+}
+
+
+// As above, for the function that `instance` stands for.
+package bool isFinal(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.meanings".InstanceIndex instance,
+) {
     const outer = elaboration.instance(instance).outer;
     return elaboration.templateOf(instance).attributes.isFinal
         || elaboration.templateOf(outer).attributes.isFinal;

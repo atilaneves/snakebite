@@ -1929,8 +1929,10 @@ package(snakebite.frontends) struct Parser {
                         missing("the type of a delegate");
                     if (token != Keyword.function_)
                         return;
-                    noteType(first);
+                    // First, because it stops where a property of the type
+                    // follows, which makes it an expression.
                     functionSuffix(this, first);
+                    noteType(first);
                     break;
             }
             isInParentheses = false;
