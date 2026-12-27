@@ -35,17 +35,20 @@ package struct CompiledVariables {
             elaboration.bind(scope_, index, ofSize(elaboration, position));
     }
 
-    // What the body declared for one element is not there for the next one.
-    package void forgetBody(Lookup)(
+    // What the body declared for one element is not there for the next one,
+    // but for the slots that `isKept` says yes to.
+    package void forgetBody(Lookup, IsKept)(
         ref Elaboration!Lookup elaboration,
         in Scope scope_,
+        scope IsKept isKept,
     ) const {
         import std.algorithm.comparison: max;
 
         const last =
             index.isNone ? element.value : max(element.value, index.value);
         foreach (slot; last + 1 .. slotsEnd)
-            elaboration.bind(scope_, MemberSlot(slot), Meaning.unset);
+            if (!isKept(MemberSlot(slot)))
+                elaboration.bind(scope_, MemberSlot(slot), Meaning.unset);
     }
 }
 

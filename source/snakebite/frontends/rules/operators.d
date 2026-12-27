@@ -92,6 +92,9 @@ private Operands operandsAfter(Reading)(
     in Value left,
     in NodeIndex node,
 ) {
+    // Each expression with an operator comes here.
+    pragma(inline, true);
+
     import snakebite.frontends.rules.order: Division, heldBefore;
 
     const right = reading.parts!OperandParts(node).right;
@@ -304,6 +307,9 @@ package Value resultOf(Reading)(
     in Operator operator,
     in Operands operands,
 ) {
+    // Each expression with an operator comes here.
+    pragma(inline, true);
+
     import snakebite.failure.report: internalFailure;
 
     final switch (operator.familyOf) with (Family) {

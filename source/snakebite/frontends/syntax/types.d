@@ -69,6 +69,8 @@ package Qualifiers qualifierOf(in Token token) @safe @nogc nothrow pure {
 
 // A type, with each suffix. `Parser.wholeType` calls it.
 package void type(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.mixins: mixedPart;
+
     const first = parser.nextNode;
     if (hasBareQualifier(parser)) {
         const qualifier = qualifierOf(parser.token);
@@ -80,7 +82,10 @@ package void type(ref Parser parser) @safe {
 
     const isName = parser.token.isName || parser.token == Token.Kind.dot;
     const isTypeof = parser.token == Keyword.typeof_;
-    if (isName || parser.token == Keyword.__traits_)
+    const isMixin = parser.token == Keyword.mixin_;
+    if (isMixin)
+        mixedPart(parser, /*canBeType*/ true);
+    else if (isName || parser.token == Keyword.__traits_)
         parser.primaryOfType;
     else if (startsType(parser.token))
         basicPart(parser);
@@ -89,7 +94,7 @@ package void type(ref Parser parser) @safe {
         parser.missingAtToken("a type");
     else
         parser.fail;
-    suffixes(parser, first, isName || isTypeof);
+    suffixes(parser, first, isName || isTypeof || isMixin);
 }
 
 

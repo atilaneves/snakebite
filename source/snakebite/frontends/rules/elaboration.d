@@ -18,6 +18,9 @@ import snakebite.frontends.rules.instances:
 import snakebite.frontends.rules.meanings:
     DefaultIndex, FieldIndex, FunctionIndex, InstanceIndex, LocalIndex,
     Meaning, Meanings, Symbol, TypedValue, VariableIndex;
+import snakebite.frontends.rules.mixins: MixedTexts;
+import snakebite.frontends.rules.namelists:
+    DeclaredNodes, MixedNames, NotedUses;
 import snakebite.frontends.rules.nesting: Nesting, Origin;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
@@ -29,7 +32,7 @@ import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    FunctionAttributes, Representation, SlotUse, Template;
+    Condition, FunctionAttributes, Representation, SlotUse, Template;
 import snakebite.language.call.druntimehook: DruntimeHook;
 import snakebite.native.address: Address;
 import std.bitmanip: bitfields;
@@ -172,6 +175,8 @@ package(snakebite.frontends) struct Scope {
 //     did before;
 //   `chainOverload(module_, template_, next)`: makes `next` the overload after
 //     `template_`;
+//   `readMixed(module_, mixin_, around, text)`: what the text of the mixin at
+//     `mixin_` is; the mixin is in the template `around`;
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
 // It has also what the code of the functions needs:
@@ -193,8 +198,9 @@ package(snakebite.frontends) struct Scope {
 //   `planOf(hook)`: how to call a hook of druntime;
 //   `planOf(signature, symbol, declaredBy)`: how to call the compiled function
 //     that the linker knows as `symbol`; `declaredBy` is for a message;
-//   `fileNameOf(module_)`: the name of a source file as the program sees it;
-//   `fileNameAddress(module_)`: the address of that name;
+//   `fileNameOf(module_, position)`: the name of the source file of a byte as
+//     the program sees it;
+//   `fileNameAddress(module_)`: the address of the name of a source file;
 //   `lineOf(module_, position)`: the line of a byte of a source file.
 //
 // It is a template because the rules do not know which frontend asks them.
@@ -204,6 +210,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package(snakebite.frontends) Meanings meanings;
     alias meanings this;
     private Instances _instances;
+    private MixedTexts _mixedTexts;
+    // The names that the mixins declare.
+    private MixedNames _mixedNames;
+    private DeclaredNodes _declaredNodes;
+    private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
     private Column!Meaning _held;
@@ -267,6 +278,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // only a test reads has to keep them, but not in a `typeof`.
     package FunctionAttributes promises;
     package bool isInTypeof;
+    // Whether the rules read an operand of `typeof` or of a trait: see
+    // `stopAtLaterName`.
+    package bool isInOperand;
     // The linker symbol that a rule is writing.
     package MangledName mangledName;
     // Whether the rules are reading a default argument of a function, or what
@@ -279,11 +293,23 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The last expression that is not valid because it is a template, a module
     // or a package that stands alone: see `stopAtTemplate`.
     package NodeIndex loneTemplate;
+    // How many mixins of templates at the level of a module the rules read now.
+    package uint numModuleMixinsInProgress;
+    // The blocks of declarations that the rules read now, the innermost last.
+    private Column!OpenBlock _openBlocks;
+    // How many of them were open when the rules started to read what they read
+    // now: see `readLater`.
+    private size_t _numBlocksOutside;
+    // See `noteUse`.
+    private NotedUses _notedUses;
     // What dmd is reading.
     package Nesting nesting;
     // How many functions that are no templates the rules are reading, each of
     // them for the one before it.
     package uint numFunctionsRead;
+    // How many mixins of templates the rules are reading, each of them for the
+    // one before it.
+    package uint numMixinsRead;
     // The most sizes that dmd can be reading for each other in the aggregate
     // whose declaration the rules are reading: see `countSize`.
     package uint numSizes;
@@ -334,11 +360,17 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         // Estimates for a program that imports a module of traits.
         enum numExpectedTypes = 1024;
         enum numExpectedInstances = 4096;
+        // Most programs have none.
+        enum numExpectedMixins = 16;
 
         _lookup = lookup;
         _stackStart = stackAddress;
         meanings = Meanings(numExpectedTypes);
         _instances = Instances(numExpectedInstances);
+        _mixedTexts = MixedTexts(numExpectedMixins);
+        _mixedNames = MixedNames(numExpectedMixins);
+        _notedUses = NotedUses(numExpectedMixins);
+        _declaredNodes = DeclaredNodes(numExpectedMixins);
     }
 
     // What the code of the functions needs.
@@ -426,12 +458,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.signatureOf(this, scope_, function_);
     }
 
-    package auto fileNameAddress(in ModuleIndex module_) {
-        return _lookup.fileNameAddress(module_);
+    package auto fileNameAddress(in Scope scope_, in NodeIndex node) {
+        if (!scope_.source.isMixed(scope_.positionOf(node)))
+            return _lookup.fileNameAddress(scope_.module_);
+        const name = fileNameOf(scope_, node);
+        return _lookup.textAddress(ofText(name), name);
     }
 
-    package string fileNameOf(in Scope scope_) {
-        return _lookup.fileNameOf(scope_.module_);
+    package string fileNameOf(in Scope scope_, in NodeIndex node) {
+        return _lookup.fileNameOf(scope_.module_, scope_.positionOf(node));
     }
 
     package size_t lineOf(in Scope scope_, in NodeIndex node) {
@@ -727,6 +762,284 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _instances.setOrigin(instance, origin);
     }
 
+    package auto addMixin(
+        in imported!"snakebite.frontends.rules.instances".Mixin mixin_,
+    ) @safe nothrow pure {
+        return _instances.addMixin(mixin_);
+    }
+
+    // Whether something made an instance for a mixin.
+    package bool hasMixins() const @safe @nogc nothrow pure {
+        return _instances.hasMixins;
+    }
+
+    // What the rules know of `index`, an instance that a mixin made.
+    package auto mixinOf(in InstanceIndex index) const
+        @safe @nogc nothrow pure
+    {
+        return _instances.mixinOf(index);
+    }
+
+    // The names of the instance of `scope_` that are `identifier`, the last one
+    // first.
+    package auto namesWith(in Scope scope_, in IdentifierNumber identifier) {
+        return _lookup
+            .syntaxOf(scope_.module_)
+            .namesWith(instance(scope_.instance).template_, identifier);
+    }
+
+    // Adds a name that a mixin gives to the instance `outer`, or to the level
+    // of `module_` when that is none.
+    package void addMixedName(
+        in ModuleIndex module_,
+        in InstanceIndex outer,
+        in IdentifierNumber identifier,
+        in MixedNames.Place place,
+    ) @safe nothrow pure {
+        _mixedNames.add(module_, outer, identifier, place);
+    }
+
+    // The mixins that give `identifier` to the instance `outer`, or to the
+    // level of `module_` when that is none, the last one first.
+    package auto mixinsWith(
+        in ModuleIndex module_,
+        in InstanceIndex outer,
+        in IdentifierNumber identifier,
+    ) const return @safe @nogc nothrow pure {
+        return _mixedNames.of(module_, outer, identifier);
+    }
+
+    // What the text of a mixin at `place` is, or null when nothing read it.
+    package auto mixedTextAt(in MixedTexts.Place place) const return
+        @safe @nogc nothrow pure
+    {
+        return _mixedTexts.find(place);
+    }
+
+    package void addMixedText(
+        in MixedTexts.Place place,
+        in imported!"snakebite.frontends.syntax.mixins".MixedText text,
+    ) @safe nothrow pure {
+        _mixedTexts.add(place, text);
+    }
+
+    // Says that the rules came to the declaration at `node`, which has `slot`
+    // in the instance of `scope_`. Returns the last one before it with this
+    // slot, or none.
+    package NodeIndex declareNode(
+        in Scope scope_,
+        in MemberSlot slot,
+        in NodeIndex node,
+    ) @safe nothrow pure {
+        return _declaredNodes.add(scope_.instance, slot, node);
+    }
+
+    // The rules read the declarations in the block of the instance of `scope_`,
+    // or the ones of its module, in the order of the text until the result
+    // goes: D reads them at the same time.
+    package auto openBlock(in Scope scope_) return @safe nothrow pure {
+        // `auto`: such a guard cannot be a copy.
+        auto open = _openBlocks.truncatedAtEnd;
+        _openBlocks.put(OpenBlock(scope_.instance));
+        return open;
+    }
+
+    // Until the result goes, the rules read something that D reads after the
+    // declarations around it, such as the body of a function.
+    package auto readLater() return @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return _numBlocksOutside.setUntilEnd(_openBlocks.length);
+    }
+
+    // The rules came to the declaration at `node` of the innermost open block.
+    package void reach(in NodeIndex node) @safe @nogc nothrow pure {
+        _openBlocks.items[$ - 1].reached = node;
+    }
+
+    // Whether D reads the block of `instance`, or the declarations of the module
+    // when it is none, at the same time as the rules read something in it.
+    // Something that does not say so is not in order.
+    package bool readsInOrder(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
+    {
+        const index = instance.isNone ? 0 : openIndex(instance);
+        return _openBlocks.length > _numBlocksOutside
+            && index >= _numBlocksOutside;
+    }
+
+    // Whether the innermost open block is that of `instance`.
+    package bool isInnermost(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
+    {
+        return _openBlocks.length != 0
+            && _openBlocks.items[$ - 1].instance == instance;
+    }
+
+    // Whether the rules read the block of `instance` now.
+    package bool isOpen(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
+    {
+        return openIndex(instance) != _openBlocks.length;
+    }
+
+    // Whether the rules read the block of the instance of `scope_` now, and the
+    // byte `position` is in the declaration that they came to, or after it.
+    package bool isReached(in Scope scope_, in uint position) const
+        @safe @nogc nothrow pure
+    {
+        const index = openIndex(scope_.instance);
+        return index != _openBlocks.length
+            && scope_.positionOf(_openBlocks.items[index].reached) <= position;
+    }
+
+    // Whether the rules read the block of the instance of `scope_` now, and the
+    // block has a mixin, a `static if` or a `static foreach` after the
+    // declaration that they came to.
+    package bool hasLaterBlock(in Scope scope_) @safe @nogc nothrow pure {
+        const index = openIndex(scope_.instance);
+        if (index == _openBlocks.length)
+            return false;
+        // `auto`: it keeps the answer of the search.
+        auto block = &_openBlocks.items[index];
+        if (block.lastAdding.isNull)
+            block.lastAdding = lastAdding(
+                scope_,
+                scope_.bodyOf(instance(scope_.instance).template_),
+                block.reached,
+            );
+        const last = block.lastAdding.get;
+        return !last.isNone && block.reached.value <= last.value;
+    }
+
+    // The place of the open block of `instance`, or the number of the open
+    // blocks.
+    private size_t openIndex(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
+    {
+        // The names of a module have another record.
+        if (!instance.isNone)
+            foreach_reverse (index, block; _openBlocks.items)
+                if (block.instance == instance)
+                    return index;
+        return _openBlocks.length;
+    }
+
+    // The last node in the block `body_`, from `reached` on, that can declare
+    // names when the rules come to it, or none.
+    private static NodeIndex lastAdding(
+        in Scope scope_,
+        in NodeIndex body_,
+        in NodeIndex reached,
+    ) @safe @nogc nothrow pure {
+        import std.algorithm.comparison: max;
+
+        const end = body_.value + cast(uint) scope_.tree(body_).length;
+        foreach_reverse (value; max(body_.value, reached.value) .. end)
+            if (scope_.node(NodeIndex(value)).addsNames)
+                return NodeIndex(value);
+        return NodeIndex.init;
+    }
+
+    // A use of `identifier` that is not in order went out of the open block of
+    // the instance of `scope_`, which has no such name yet.
+    package void noteUse(in Scope scope_, in IdentifierNumber identifier)
+        @safe nothrow pure
+    {
+        _notedUses.add(scope_.instance, identifier);
+    }
+
+    package bool hasNotedUses() const @safe @nogc nothrow pure {
+        return !_notedUses.empty;
+    }
+
+    package bool isNoted(
+        in InstanceIndex instance,
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        return _notedUses.has(instance, identifier);
+    }
+
+    // The mixins of templates at the level of the module.
+    package const(InstanceIndex)[] moduleMixins() const
+        @safe @nogc nothrow pure
+    {
+        return _moduleMixins.items;
+    }
+
+    // The parts of a module that can declare names and that the rules did not
+    // come to: see `Representation.startWaiting`.
+
+    package void startWaiting(in ModuleIndex module_, in bool isMixin) {
+        _lookup.syntaxOf(module_).startWaiting(isMixin);
+    }
+
+    package void endWaiting(in ModuleIndex module_, in bool isMixin) {
+        _lookup.syntaxOf(module_).endWaiting(isMixin);
+    }
+
+    // The condition of the `static if` whose first branch has the condition
+    // `first` is `truth`.
+    package void decide(
+        in ModuleIndex module_,
+        in ConditionIndex first,
+        in bool truth,
+    ) {
+        _lookup.syntaxOf(module_).setTruth(first, truth);
+    }
+
+    // As `decide`, for one branch in a module that was skimmed.
+    package void setState(
+        in ModuleIndex module_,
+        in ConditionIndex condition,
+        in Condition.State state,
+    ) {
+        _lookup.syntaxOf(module_).setState(condition, state);
+    }
+
+    // The first declaration of `name` that the module of `scope_` has, or none.
+    package DeclarationIndex firstDeclaration(
+        in Scope scope_,
+        in NameIndex name,
+    ) {
+        return activeFrom(scope_, scope_.declarationOf(name));
+    }
+
+    // The first declaration that the module has of `index`, which can be none,
+    // and the ones of the same name after it, or none.
+    package DeclarationIndex activeFrom(
+        in Scope scope_,
+        DeclarationIndex index,
+    ) {
+        import snakebite.frontends.rules.names: isActive;
+
+        while (!index.isNone && !isActive(
+            this,
+            scope_,
+            scope_.declaration(index).condition,
+        ))
+            index = scope_.declaration(index).next;
+        return index;
+    }
+
+    // Adds `index`, what a mixin of a template or a `static foreach` at the
+    // level of its module made.
+    package void addModuleMixin(in InstanceIndex index) {
+        _moduleMixins.put(index);
+    }
+
+    // The name `identifier` in the module, which gets it when it is new.
+    package NameIndex nameIn(
+        in ModuleIndex module_,
+        in IdentifierNumber identifier,
+    ) {
+        return _lookup.syntaxOf(module_).nameOf(identifier);
+    }
+
+    package bool isRequested(in Meaning symbol) @safe nothrow pure {
+        return _instances.isRequested(symbol);
+    }
+
     package void extend(in InstanceIndex index, in uint numSlots)
         @safe nothrow pure
     {
@@ -882,7 +1195,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     private void dropLocals(in uint first) @safe @nogc nothrow pure {
         foreach (ref local; locals.items[first .. $])
-            _instances.bind(local._instance, local._slot, Meaning.unset);
+            _instances.bind(local._instance, local._slot, Meaning.ended);
         locals.truncate(first);
     }
 
@@ -1123,6 +1436,17 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.readBody(module_, template_);
     }
 
+    // What `text`, that of the mixin at `mixin_`, is. The mixin is in the
+    // template `around`.
+    package auto readMixed(
+        in Scope scope_,
+        in NodeIndex mixin_,
+        in TemplateIndex around,
+        in char[] text,
+    ) {
+        return _lookup.readMixed(scope_.module_, mixin_, around, text);
+    }
+
     // Records that `next` is the overload after `template_`.
     package void chainOverload(
         in ModuleIndex module_,
@@ -1166,6 +1490,17 @@ package struct Overloads {
 }
 
 
+// A block of declarations that the rules read.
+private struct OpenBlock {
+    // None for the declarations of a module.
+    package InstanceIndex instance;
+    // The declaration that the rules came to.
+    package NodeIndex reached;
+    // See `Elaboration.lastAdding`. Null until something asks.
+    package Nullable!NodeIndex lastAdding;
+}
+
+
 // The declaration of an enum, a struct or a union, or a function literal.
 package struct DeclaredType {
     package ModuleIndex module_;
@@ -1195,8 +1530,10 @@ package struct Local {
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
-    // The expression that gives such a variable another value, or none.
+    // The expression that gives such a variable another value, or none, and
+    // the instance that the expression is in.
     package NodeIndex initializer;
+    package InstanceIndex instance;
     // The code that gives a variable its first value, or null for a parameter.
     package Nullable!(CodeWriter.Part) declaration;
     // What D knows of the value of a variable that cannot change, for an

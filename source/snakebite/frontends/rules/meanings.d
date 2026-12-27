@@ -78,6 +78,7 @@ package(snakebite.frontends) struct Meaning {
         invalid,
         open,
         inProgress,
+        ended,
     }
 
     private enum uint numIndexBits = 28;
@@ -101,6 +102,8 @@ package(snakebite.frontends) struct Meaning {
     package enum Meaning open = Meaning(Kind.none, Absence.open);
     // The meaning is not known before something that asks for it ends.
     package enum Meaning inProgress = Meaning(Kind.none, Absence.inProgress);
+    // A parameter or a variable of a function that the rules read before.
+    package enum Meaning ended = Meaning(Kind.none, Absence.ended);
 
     package this(in Type type) @safe @nogc nothrow pure {
         this(Kind.type, type.number);

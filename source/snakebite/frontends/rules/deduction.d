@@ -77,7 +77,7 @@ package struct Parameters {
                     functionLiteral, compound, expression, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
-                    arrayLiteral, is_, traits, namedArgument:
+                    arrayLiteral, is_, traits, namedArgument, mixedPart:
                 return false;
             // The deduction stops at the ones that it does not know.
             case slot, basicType, name, moduleScope, dot, typeof_, functionType,
@@ -91,7 +91,7 @@ package struct Parameters {
                     enumConstant, enumType, enumMember, successor, aggregate,
                     field, template_, templateParameter, aliasAssign,
                     staticVariable, staticIf, staticForeach, staticAssert,
-                    assert_:
+                    assert_, lateName, expansion, templateMixin:
                 return areInFrom(first, node);
         }
     }
@@ -401,20 +401,20 @@ private Match deduced(Lookup)(
         // dmd never reads an instance in a pattern as a type.
         case instance, pointer, Node.Kind.slice, index, vector:
             return ofParts(elaboration, parameters, node, outer, type);
-            case parameter, integer, boolean, absent, break_, continue_,
-                    breakTo, continueTo, goto_, gotoDefault, plainName, null_,
-                    floating_, string_, dollar, obsoleteType, typeKeyword,
-                    templateRecord, importedName, functionLiteral, foreachForm,
-                    variableRecord, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, switch_, finalSwitch,
-                    case_, caseRange, default_, gotoCase, label, foreach_,
-                    return_, comma, assign, conditional, andAnd, with_, orOr,
-                    binary, unary, not, prefixStep, postfixStep, cast_, call,
-                    addressOf, dereference, arrayLiteral, is_, traits, alias_,
-                    namedArgument, enumConstant, enumType, enumMember,
-                    successor, aggregate, field, template_, templateParameter,
-                    aliasAssign, staticVariable, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message:
+        case parameter, integer, boolean, absent, break_, continue_, breakTo,
+                continueTo, goto_, gotoDefault, plainName, null_, floating_,
+                string_, dollar, obsoleteType, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, variableRecord,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, return_, comma, assign,
+                conditional, andAnd, with_, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
+                enumType, enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, fullImport, message,
+                lateName, mixedPart, expansion, templateMixin:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");

@@ -13,16 +13,20 @@ import snakebite.frontends.syntax.representation: Node;
 import std.typecons: Nullable;
 
 
-// What the node at `node`, which an `alias` gives a name to, means. It can be a
-// value only when it is a name of one: `alias a = b.sizeof;` is an error.
+// What the node at `written`, which an `alias` gives a name to, means. It can
+// be a value only when it is a name of one: `alias a = b.sizeof;` is an error.
 package Meaning aliasedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in NodeIndex written,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
 
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.dot)
         return aliasedMember(elaboration, scope_, node);
@@ -37,7 +41,7 @@ package Meaning aliasedMeaning(Lookup)(
     // know of an item if it was a name.
     if (kind == Node.Kind.index)
         scope_.notImplemented(node, "an alias of a value in a sequence");
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
+    const isName = scope_.node(node).isIdentifier
         || (kind == Node.Kind.moduleScope
             && propertyOfModule(elaboration, scope_, node) == Meaning.unset)
         || kind == Node.Kind.instance

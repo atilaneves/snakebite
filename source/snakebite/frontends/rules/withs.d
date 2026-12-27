@@ -122,8 +122,7 @@ package Meaning memberOfWith(Lookup)(
 ) {
     if (!elaboration.isInWith)
         return Meaning.unset;
-    const kind = scope_.node(node).kind;
-    return kind == Node.Kind.slot || kind == Node.Kind.name
+    return scope_.node(node).isIdentifier
         ? memberOfSubject(elaboration, scope_, node)
         : Meaning.unset;
 }
@@ -159,6 +158,12 @@ private Meaning memberOfSubject(Lookup)(
             scope_.notImplemented(
                 node,
                 "a member of the subject of a `with` in another function",
+            );
+        // The declaration can be one in the body.
+        if (scope_.node(node).kind == Node.Kind.lateName)
+            scope_.notImplemented(
+                node,
+                "a member with a name that a mixin in a `with` can declare",
             );
         if (isOfFunction) {
             // D refuses a member that has the name of a variable.
@@ -255,8 +260,7 @@ package Nullable!Value subjectFor(Reading, IsOwner)(
     in NodeIndex node,
     scope IsOwner isOwner,
 ) {
-    const kind = reading.node(node).kind;
-    if (kind != Node.Kind.slot && kind != Node.Kind.name)
+    if (!reading.node(node).isIdentifier)
         return Nullable!Value.init;
     // `auto`: the loop goes over it.
     auto index = reading.elaboration.withs.length;

@@ -4,11 +4,11 @@ module snakebite.frontends.rules.istests;
 private:
 
 
-import snakebite.frontends.rules.declarations: secondDeclaration;
 import snakebite.frontends.rules.deduction: deduced, Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functiontypes: hasFunction;
 import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.mixins: secondDeclaration;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;

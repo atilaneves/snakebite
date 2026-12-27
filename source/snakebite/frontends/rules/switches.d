@@ -289,12 +289,12 @@ private void failSwitch(Reading)(ref Reading reading, in NodeIndex node) {
         const length = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadWord(
             length,
-            elaboration.fileNameOf(reading.source).length,
+            elaboration.fileNameOf(reading.source, node).length,
         );
         const fileName = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadFixedAddress(
             fileName,
-            elaboration.fileNameAddress(reading.source.module_),
+            elaboration.fileNameAddress(reading.source, node),
         );
         const line = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadWord(line, elaboration.lineOf(reading.source, node));

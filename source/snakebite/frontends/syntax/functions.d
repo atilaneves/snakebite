@@ -89,6 +89,8 @@ package AttributesOf functionOrVariables(
         variables(parser, node, head.attributes, position);
         return AttributesOf.oneDeclaration;
     }
+    if (hasAttributes && parser.token == Keyword.mixin_)
+        parser.missing("a `mixin` after an attribute");
     head.typeStart = parser.token.start;
     const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {

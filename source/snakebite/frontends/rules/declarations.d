@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.aliases: aliasedMeaning;
 import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
-import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
 import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
@@ -33,6 +34,8 @@ package Meaning moduleDeclaration(Lookup)(
         case alias_, enumConstant, template_, aggregate, enumType,
                 staticVariable:
             return declared(elaboration, scope_, node);
+        case templateMixin:
+            return namedMixin(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -49,9 +52,25 @@ package Meaning moduleDeclaration(Lookup)(
                     functionType, parameterType, namedArgument, typeof_, vector,
                     is_, traits, enumMember, successor, field,
                     templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message:
+                    staticAssert, assert_, fullImport, message, lateName,
+                    mixedPart, expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
+}
+
+
+// The names of the mixin at `node`, a mixin of the module that has a name.
+private Meaning namedMixin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    foreach (index; elaboration.moduleMixins) {
+        const mixin_ = elaboration.mixinOf(index);
+        if (mixin_.module_ == scope_.module_ && mixin_.node == node)
+            return Meaning(index);
+    }
+    scope_.notImplemented(node, orderOfAnalysis);
 }
 
 
@@ -114,7 +133,8 @@ private Meaning declared(Lookup)(
                     qualified, pointer, functionType, parameterType, typeof_,
                     vector, is_, traits, enumMember, successor, field,
                     templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message:
+                    staticAssert, assert_, fullImport, message, lateName,
+                    mixedPart, expansion, templateMixin:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -133,11 +153,15 @@ package Meaning constantMeaning(Lookup)(
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
     import snakebite.frontends.rules.enums: firstOfType;
+    import snakebite.frontends.rules.mixins: unmixed;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = valueMeaningOf(elaboration, inside, valueNode);
-        const item = scope_.node(valueNode);
+        const part = unmixed(elaboration, scope_, valueNode);
+        if (part.isNone)
+            return Meaning.invalid;
+        const item = scope_.node(part);
         // Nothing asks for a constant of a function before the function does.
         const isCallOutside = item.kind == Node.Kind.call
             && (scope_.instance.isNone
@@ -206,13 +230,18 @@ private bool declare(Lookup)(
     in NodeIndex body_,
     in IsConditional isConditional,
 ) {
+    // Each instance with a block and each `static if` comes here.
+    pragma(inline, true);
+
     // The declarations before an import see its names too.
     foreach (node; scope_.children(body_))
         if (scope_.node(node).kind == Node.Kind.fullImport)
             importInto(elaboration, scope_, node);
-    foreach (node; scope_.children(body_))
+    foreach (node; scope_.children(body_)) {
+        elaboration.reach(node);
         if (!declareOne(elaboration, scope_, node, isConditional))
             return false;
+    }
     return true;
 }
 
@@ -229,11 +258,15 @@ package bool declareOne(Lookup)(
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.mixins:
+        declareMixed, isSecondDeclaration;
     import snakebite.frontends.rules.nesting: nestingAfterBlock;
     import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.rules.variables: isValidVariable;
     import std.conv: text;
 
+    if (isSecondDeclaration(elaboration, scope_, node))
+        return false;
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
         case alias_, enumConstant, importedName:
@@ -280,6 +313,7 @@ package bool declareOne(Lookup)(
         case staticForeach:
             return declareEach(elaboration, scope_, node);
         case staticAssert: {
+            const later = elaboration.readLater;
             const condition = scope_.firstChild(node);
             const outer = scope_.isInCode
                 ? elaboration.nesting
@@ -288,8 +322,16 @@ package bool declareOne(Lookup)(
             scope pause = pauseDeclaration(elaboration, scope_.instance);
             const truth =
                 staticCondition(elaboration, scope_.detached, condition);
-            return !truth.isNull && truth.get;
+            const isTrue = !truth.isNull && truth.get;
+            if (!isTrue && elaboration.hasLaterBlock(scope_))
+                scope_.notImplemented(
+                    node,
+                    "a `static assert` that a later mixin can change",
+                );
+            return isTrue;
         }
+        case expansion, templateMixin:
+            return declareMixed(elaboration, scope_, node);
         case fullImport:
             importInto(elaboration, scope_, node);
         case message:
@@ -297,19 +339,21 @@ package bool declareOne(Lookup)(
             return true;
         case missing:
             elaboration.stopAt(scope_, node);
+        case variable, uninitialized:
+            scope_.notImplemented(node, "a variable in a mixin of this scope");
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, breakTo, continueTo, goto_, gotoDefault, slot,
                 plainName, null_, floating_, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
-                variableRecord, variable, uninitialized, compound, expression,
-                if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
-                default_, gotoCase, label, foreach_, return_, comma, assign,
+                variableRecord, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, return_, comma, assign,
                 with_, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, functionType, parameterType, namedArgument,
                 typeof_, vector, is_, traits, enumMember, successor,
-                templateParameter, assert_:
+                templateParameter, assert_, lateName, mixedPart:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
@@ -360,6 +404,7 @@ private bool declareMember(Lookup)(
     in NodeIndex node,
     in IsConditional isConditional,
 ) {
+    import snakebite.frontends.rules.mixins: checkUses, secondDeclaration;
     import snakebite.frontends.rules.names: checkMissingName;
 
     const item = scope_.node(node);
@@ -379,7 +424,14 @@ private bool declareMember(Lookup)(
         ? memberAt(elaboration, scope_, item.memberSlot)
         : node;
     const isSecond = isConditional ? isKnown || !first.isNone : first != node;
+    // The names of a module are not noted, and only a mixin adds to them.
+    const canBeUsed = elaboration.hasNotedUses
+        || (isConditional && elaboration.hasMixins);
+    if (canBeUsed)
+        checkUses(elaboration, scope_, node);
     if (!isSecond) {
+        if (isKnown && !known.isValid)
+            scope_.notImplemented(node, errorBefore);
         const isValid = isKnown || declareName(
             elaboration,
             scope_,
@@ -398,14 +450,50 @@ private bool declareMember(Lookup)(
     if (isTemplate && !first.isNone
             && scope_.node(first).kind == Node.Kind.template_)
         return true;
+    // The one for each element of a loop is an overload too.
+    if (isTemplate)
+        scope_.notImplemented(node, "overloads that a loop declares");
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
         scope_.notImplemented(node, secondDeclaration);
-    return false;
+    return item.kind == Node.Kind.alias_
+        && isSameAlias(elaboration, scope_, node, first);
 }
 
 
-package enum secondDeclaration = "a second declaration of this name";
+// An error is no error of the program for dmd when a test found it before.
+package enum errorBefore =
+    "an error in a declaration that something used before it";
+
+
+// Whether D permits the alias at `node` after another declaration of its name,
+// which is at `first`, or none for one in a `static if` or a loop. For D, an
+// alias of a function or of a template adds that to the ones with the name, so
+// it can add the same one again. An alias of another thing adds nothing.
+private bool isSameAlias(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in NodeIndex first,
+) {
+    const slot = scope_.node(node).memberSlot;
+    const bound = elaboration.meaningIn(scope_, slot);
+    // The first one can be after the `static if` that this one is in.
+    const known = bound == Meaning.unset
+        ? demandMember(elaboration, scope_, slot)
+        : bound;
+    if (!known.isSymbol)
+        return false;
+    const value = scope_.parts!AliasParts(node).value;
+    const meaning = aliasedMeaning(elaboration, scope_, value);
+    if (!meaning.isSymbol)
+        return false;
+    const isOfAlias =
+        first.isNone || scope_.node(first).kind == Node.Kind.alias_;
+    if (meaning != known || !isOfAlias)
+        scope_.notImplemented(node, "overloads that an alias declares");
+    return true;
+}
 
 
 // Stops when an instance can be without one of the overloads of the template
@@ -492,8 +580,12 @@ private bool isValidParameter(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.mixins: checkNoMixin;
+
     const scope_ = parameters.scope_;
     const parts = scope_.parts!TemplateParameterParts(node);
+    checkNoMixin(scope_, parts.type);
+    checkNoMixin(scope_, parts.specialisation);
     final switch (scope_.node(node).parameterUse.kind)
             with (ParameterUse.Kind) {
         case type:
@@ -568,6 +660,7 @@ private Meaning declareName(Lookup)(
         aggregateOfMembers, demandFields;
     import snakebite.frontends.rules.completeness: startDeclaration;
     import snakebite.frontends.rules.names: boundMeaning;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const item = scope_.node(node);
     elaboration.checkStack(scope_, node);
@@ -579,6 +672,8 @@ private Meaning declareName(Lookup)(
         return elaboration.meaningIn(scope_, item.memberSlot);
     }
     scope declaration = startDeclaration(elaboration, scope_.instance);
+    // The declaration is no part of the operand that asks for it.
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     elaboration.bind(scope_, item.memberSlot, Meaning.inProgress);
     const meaning = item.kind == Node.Kind.importedName
         ? boundMeaning(
@@ -604,8 +699,11 @@ package Meaning demandMember(Lookup)(
         aggregateOfMembers, readDeclarations, readFields;
 
     const node = memberAt(elaboration, scope_, slot);
-    if (!node.isNone)
+    if (!node.isNone) {
+        if (scope_.node(node).kind == Node.Kind.templateMixin)
+            scope_.notImplemented(node, orderOfAnalysis);
         return declareName(elaboration, scope_, node);
+    }
     const aggregate = aggregateOfMembers(elaboration, scope_.instance);
     // It can be in a `static if`.
     if (aggregate.isNull)
@@ -640,7 +738,10 @@ package NodeIndex memberAt(Lookup)(
         return NodeIndex.init;
     foreach (node; scope_.children(body_)) {
         const item = scope_.node(node);
-        if (item.declaresMember && item.memberSlot == slot)
+        const isOwn = (item.declaresMember
+            || item.kind == Node.Kind.templateMixin)
+            && item.memberSlot == slot;
+        if (isOwn)
             return node;
     }
     return NodeIndex.init;

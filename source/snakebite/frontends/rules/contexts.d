@@ -77,12 +77,14 @@ private Nullable!size_t contextFor(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.entities: thisValue;
+    import snakebite.frontends.rules.mixins: outsideMixins;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
     const this_ = thisValue(reading, node);
-    if (reading.source.instance == aggregate.contextFunction)
+    if (outsideMixins(*elaboration, reading.source.instance)
+            == aggregate.contextFunction)
         return this_.isNull
             ? Nullable!size_t.init
             : reading.addressOf(this_.get.place).nullable;

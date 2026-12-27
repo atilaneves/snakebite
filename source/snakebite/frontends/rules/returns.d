@@ -14,6 +14,7 @@ import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     addEndOfResult, construct, endExpression, isCopied, isDestroyed, leave,
     resultAtEnd, StoredValue;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Value;
@@ -110,6 +111,8 @@ package struct Returns {
     private bool _hasOther;
     // Whether a `static if` can drop one of them.
     private bool _isInStaticIf;
+    // Whether a mixin can have a `return`, or the name that one returns.
+    private bool _canHaveMixin;
 
     private void add(in MemberSlot slot, in bool canBeDropped)
         @safe @nogc nothrow pure
@@ -151,6 +154,12 @@ package bool isReturnedVariable(Reading)(
             node,
             "a struct in a function with a `return` in a `static if`",
         );
+    const isDecided = returns._hasReturn && !returns.isOnly(slot);
+    if (returns._canHaveMixin && !isDecided)
+        reading.notImplemented(
+            node,
+            "a struct in a function with a mixin that can return it",
+        );
     return returns.isOnly(slot);
 }
 
@@ -170,6 +179,10 @@ private void readReturns(Reading)(
     final switch (kind) with (Node.Kind) {
         case return_: {
             const operand = reading.node(reading.firstChild(node));
+            if (operand.kind == lateName || operand.kind == mixedPart) {
+                returns._canHaveMixin = true;
+                break;
+            }
             const isOwn = operand.kind == slot && operand.slotUse.depth == 0;
             returns.add(
                 isOwn ? operand.slotUse.slot : MemberSlot.init,
@@ -186,13 +199,17 @@ private void readReturns(Reading)(
                     returns,
                 );
             break;
+        case expansion:
+            returns._canHaveMixin = true;
+            break;
         // Nothing of these is a statement with another one in it.
         case missing, absent, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
                 template_, aggregate, staticAssert, staticForeach, foreachForm,
                 variableRecord, breakTo, continueTo, goto_, gotoDefault,
                 switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, staticVariable, fullImport, message:
+                label, foreach_, staticVariable, fullImport, message,
+                templateMixin:
         case Node.Kind.expression:
         // The condition of a statement.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,
@@ -200,7 +217,8 @@ private void readReturns(Reading)(
                 null_, floating_, string_, dollar, functionLiteral, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
-                pointer, functionType, parameterType, typeof_, vector:
+                pointer, functionType, parameterType, typeof_, vector, lateName,
+                mixedPart:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
                 successor, field, templateParameter, aliasAssign, namedArgument:
@@ -234,7 +252,8 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         // A function that returns nothing can return an expression that gives
         // nothing. The value of a comma expression is used here, and D does
         // not permit that.
-        const isComma = reading.node(operand).kind == Node.Kind.comma;
+        const isComma = reading.node(unmixed(reading, operand)).kind
+            == Node.Kind.comma;
         const type = discarded(reading, operand).value.type;
         if (isComma || !type.isAny(BasicType.void_))
             reading.invalid;
@@ -410,14 +429,16 @@ private bool givesEachPlace(Reading)(ref Reading reading) {
     bool canGive(in bool isReturn, in bool isReturnScope) {
         return isReturn ? !isReturnScope : canInfer;
     }
+    // A mixin around the statement can be in another module.
+    const scope_ = elaboration.scopeOf(function_.instance);
     const template_ = elaboration.instance(function_.instance).template_;
-    const attributes = &reading.source.template_(template_).attributes;
+    const attributes = &scope_.template_(template_).attributes;
     if (function_.hasThis
             && !canGive(attributes.isReturn, attributes.isReturnScope))
         return false;
-    return reading.source.calledWith(template_).all!((node) {
-        const storage = reading.source.storageOf(node);
-        const passedAs = reading.source.node(node).passedAs;
+    return scope_.calledWith(template_).all!((node) {
+        const storage = scope_.storageOf(node);
+        const passedAs = scope_.node(node).passedAs;
         return (!passedAs.isRef && !passedAs.isAuto)
             || canGive(storage.isReturn, storage.isReturnScope);
     });

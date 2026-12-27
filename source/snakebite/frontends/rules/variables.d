@@ -300,8 +300,7 @@ private Meaning valueOfRun(Lookup)(
     import snakebite.frontends.rules.evaluation: evaluated;
     import std.typecons: Nullable;
 
-    const kind = scope_.node(node).kind;
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name;
+    const isName = scope_.node(node).isIdentifier;
     // Another variable, which can change, has no value now.
     if (isName && !oneMeaningOf(elaboration, scope_, node).isValid)
         return Meaning.invalid;
@@ -787,11 +786,11 @@ private bool isStructLiteral(Lookup)(
     if (scope_.node(node).kind != Node.Kind.call)
         return false;
     const callee = scope_.firstChild(node);
-    const kind = scope_.node(callee).kind;
-    if (kind == Node.Kind.absent)
+    const item = scope_.node(callee);
+    if (item.kind == Node.Kind.absent)
         scope_.notImplemented(node, "`{ a, b }` for a variable of a module");
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.moduleScope;
+    const isName =
+        item.isIdentifier || item.kind == Node.Kind.moduleScope;
     if (!isName)
         return false;
     const meaning = meaningOf(elaboration, scope_, callee);
@@ -919,9 +918,9 @@ private bool writeAddress(Lookup)(
     import snakebite.frontends.rules.plainfunctions: areFunctions;
 
     const operand = scope_.firstChild(node);
-    const kind = scope_.node(operand).kind;
-    const isName = kind == Node.Kind.slot || kind == Node.Kind.name
-        || kind == Node.Kind.moduleScope;
+    const item = scope_.node(operand);
+    const isName =
+        item.isIdentifier || item.kind == Node.Kind.moduleScope;
     if (!isName)
         stopAtRuntime(scope_, node);
     const meaning = meaningOf(elaboration, scope_, operand);

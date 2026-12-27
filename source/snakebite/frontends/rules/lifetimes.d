@@ -10,6 +10,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -351,7 +352,9 @@ package Value resultAtEnd(Reading)(
         isLvalue: value.isShared && !value.isOfCall,
         hasDestructors: hasDestructors,
     );
-    if (hasDestructors && reading.node(node).kind == Node.Kind.conditional)
+    const isConditional = reading.node(unmixed(reading, node)).kind
+        == Node.Kind.conditional;
+    if (hasDestructors && isConditional)
         reading.notImplemented(
             node,
             "a `?:` with values to destroy as the result of an expression",

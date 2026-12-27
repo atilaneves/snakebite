@@ -53,9 +53,11 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
-    import snakebite.frontends.rules.names: moduleMeaning, slotMeaning;
+    import snakebite.frontends.rules.names:
+        lateMeaning, moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.arrayconstants: arrayMeaning;
+    import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import snakebite.frontends.rules.withs: memberOfWith;
     import std.conv: text;
@@ -65,8 +67,17 @@ private Meaning anyMeaningOf(Lookup)(
     if (member != Meaning.unset)
         return member;
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            return ofPart!meaningOf(
+                elaboration,
+                scope_,
+                node,
+                Meaning.invalid,
+            );
         case slot:
             return slotMeaning(elaboration, scope_, node);
+        case lateName:
+            return lateMeaning(elaboration, scope_, node);
         case name:
             return moduleMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
@@ -172,16 +183,16 @@ private Meaning anyMeaningOf(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
 
-            case parameter, parameterType, plainName, absent, break_, continue_,
-                    breakTo, continueTo, goto_, gotoDefault, typeKeyword,
-                    templateRecord, importedName, foreachForm, variableRecord,
-                    variable, uninitialized, compound, expression, if_, while_,
-                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                    gotoCase, label, foreach_, with_, return_, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    template_, templateParameter, aliasAssign, staticVariable,
-                    staticIf, staticForeach, staticAssert, assert_, fullImport,
-                    message:
+        case parameter, parameterType, plainName, absent, break_, continue_,
+                breakTo, continueTo, goto_, gotoDefault, typeKeyword,
+                templateRecord, importedName, foreachForm, variableRecord,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, fullImport, message,
+                expansion, templateMixin:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -225,9 +236,19 @@ package Meaning oneMeaningOf(Lookup)(
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
     import snakebite.frontends.rules.evaluation: evaluated;
+    import snakebite.frontends.rules.mixins: ofPart;
 
-    if (scope_.node(node).kind == Node.Kind.call)
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.call)
         return evaluated(elaboration, scope_, node, wanted);
+    if (kind == Node.Kind.mixedPart)
+        return ofPart!oneMeaningOf(
+            elaboration,
+            scope_,
+            node,
+            Meaning.invalid,
+            wanted,
+        );
     const meaning = meaningOf(elaboration, scope_, node);
     return asOneMeaning(elaboration, scope_, meaning, node, wanted);
 }
@@ -416,6 +437,8 @@ package Nullable!bool staticCondition(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.mixins: ofPart;
+
     const inside = scope_.reading(Reads.whatDecides);
     final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
         case not: {
@@ -433,6 +456,13 @@ package Nullable!bool staticCondition(Lookup)(
             const chosen = truth.get ? parts.first : parts.second;
             return staticCondition(elaboration, inside, chosen);
         }
+        case mixedPart:
+            return ofPart!staticCondition(
+                elaboration,
+                scope_,
+                node,
+                Nullable!bool.init,
+            );
         case boolean, is_, other:
             return truthOf(elaboration, inside, node);
     }
@@ -518,7 +548,7 @@ private bool cannotFail(in Scope scope_, in NodeIndex node)
                     return false;
             return true;
         }
-        case conditional, other:
+        case conditional, mixedPart, other:
             return false;
     }
 }
@@ -531,12 +561,16 @@ private Meaning typeOf(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.checking: checkedType, uncalledMeaning;
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // D does not check the attributes of what a `typeof` calls.
     const outer = elaboration.isInTypeof.setUntilEnd(true);
-    const child = scope_.firstChild(node);
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(true);
     const inside = scope_.reading(Reads.all).inTypeof;
+    const child = unmixed(elaboration, inside, scope_.firstChild(node));
+    if (child.isNone)
+        return Meaning.invalid;
     // The type of an expression such as `1 / 0` needs no value of it.
     if (scope_.node(child).isOperator) {
         const type = checkedType(elaboration, inside, child);
@@ -584,8 +618,7 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.runtimeTypeOf(meaning));
         case field: {
             // In a member, a name alone is the field of `this`.
-            const kind = scope_.node(child).kind;
-            if (kind != Node.Kind.slot && kind != Node.Kind.name)
+            if (!scope_.node(child).isIdentifier)
                 return Meaning(typeOfField(elaboration, meaning));
             const type = checkedType(elaboration, scope_, child);
             return type.isNull ? Meaning.invalid : Meaning(type.get);

@@ -24,8 +24,10 @@ package Meaning traitsMeaning(Lookup)(
     import snakebite.frontends.rules.membertraits:
         declaredName, memberNames, parentOf;
     import snakebite.frontends.rules.checking: readMeaning;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import std.conv: text;
 
+    const outerIsInOperand = elaboration.isInOperand.setUntilEnd(true);
     const nameNode = scope_.firstChild(node);
     const name = scope_.identifierAt(nameNode);
     const arguments = scope_.childrenAfter(node, nameNode);
@@ -194,11 +196,15 @@ private Meaning compiles(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkedMeaning, uncalledMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
     const inside = scope_.reading(Reads.all).inTest;
-    foreach (argument; arguments.save) {
+    foreach (written; arguments.save) {
+        const argument = unmixed(elaboration, inside, written);
+        if (argument.isNone)
+            return Meaning.ofBool(false);
         if (uncalledMeaning(elaboration, inside, argument) != Meaning.unset)
             continue;
         // The operands need no value that is known at compile time.

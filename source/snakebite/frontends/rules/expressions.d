@@ -16,6 +16,7 @@ import snakebite.frontends.rules.floating:
     canBeInteger, floatingCast, isLossless;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.operators:
     binaryValue, operatorOnOther, typedOnly, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
@@ -37,13 +38,16 @@ package enum literalInExpression = "an array literal in an expression";
 package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: stopAtTemplateIn;
+    import snakebite.frontends.rules.mixins: readPart;
     import std.conv: text;
 
-    if (reading.isInvalid)
-        return Value.init;
     const wanted = reading.takeWanted;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            // The part is in the place of the mixin.
+            reading.wanted = wanted;
+            return readPart!(.expression)(reading, node, Value.init);
         case integer:
             return Value.ofConstant(reading.literalOf(item), item.type);
         case boolean:
@@ -79,8 +83,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return reading.dollar.isUsable
                 ? reading.dollar
                 : knownAt(reading, node);
-        case name, slot, dot, index, slice, moduleScope, instance, addressOf,
-                dereference, traits:
+        case name, lateName, slot, dot, index, slice, moduleScope, instance,
+                addressOf, dereference, traits:
             return valueOf(reading, entityOf(reading, node), node);
         case arrayLiteral:
             reading.notImplemented(node, literalInExpression);
@@ -97,7 +101,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message:
+                staticAssert, assert_, fullImport, message, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -271,8 +276,12 @@ package Value converted(Reading)(
     in IsReturned isReturned = IsReturned.no,
 ) {
     import snakebite.frontends.rules.conversions: asResult;
+    import snakebite.frontends.rules.mixins: readPart;
 
-    if (reading.node(node).kind == Node.Kind.arrayLiteral) {
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.mixedPart)
+        return readPart!converted(reading, node, Value.init, type, isReturned);
+    if (kind == Node.Kind.arrayLiteral) {
         const literal = literalOf(reading, node, type);
         if (!literal.isNull)
             return literal.get;
@@ -419,7 +428,7 @@ private Value otherConverted(Reading)(
             case refused:
                 break;
         }
-        if (reading.node(node).kind == Node.Kind.conditional)
+        if (reading.node(unmixed(reading, node)).kind == Node.Kind.conditional)
             reading.notImplemented(node, "the arms of a `?:` as an integer");
     }
     if (match == Match.none) {
@@ -431,12 +440,13 @@ private Value otherConverted(Reading)(
         // A variable that can change is none of these.
         const isVariable = value.hasAddress && !value.isConstant
             && value.type.qualifiers == Qualifiers.none;
+        const item = reading.node(unmixed(reading, node));
         const isChoice = from == TypeTable.Kind.dynamicArray
-            && reading.node(node).kind == Node.Kind.conditional;
-        const isPart = to == TypeTable.Kind.pointer
-            && reading.node(node).kind == Node.Kind.slice;
+            && item.kind == Node.Kind.conditional;
+        const isPart =
+            to == TypeTable.Kind.pointer && item.kind == Node.Kind.slice;
         const canBeEnum = to == TypeTable.Kind.enum_ && !value.isInteger
-            && canHaveEnum(reading.node(node));
+            && canHaveEnum(item);
         // An assignment to a static array takes each array.
         const isUnknown = to == TypeTable.Kind.staticArray || isChoice
             || isPart || (!isVariable && (canBeEnum
@@ -523,8 +533,8 @@ private bool canHaveEnum(in Node item) @safe pure {
     import std.conv: text;
 
     final switch (item.kind) with (Node.Kind) {
-        case integer, boolean, slot, name, dot, call, index, string_, null_,
-                floating_:
+        case integer, boolean, slot, name, lateName, dot, call, index, string_,
+                null_, floating_:
             return false;
         case binary:
             return item.operator.isBitwise;
@@ -532,7 +542,8 @@ private bool canHaveEnum(in Node item) @safe pure {
                 not, andAnd, orOr, addressOf, dereference, moduleScope,
                 instance, slice, arrayLiteral, dollar, functionLiteral, missing,
                 is_, traits, namedArgument, basicType, obsoleteType, qualified,
-                pointer, functionType, parameterType, typeof_, vector:
+                pointer, functionType, parameterType, typeof_, vector,
+                mixedPart:
             return true;
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
@@ -542,7 +553,8 @@ private bool canHaveEnum(in Node item) @safe pure {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message:
+                staticAssert, assert_, fullImport, message, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
