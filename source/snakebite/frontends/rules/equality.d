@@ -79,7 +79,7 @@ private bool hasPointer(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic, functionLiteral, placeholder:
             return false;
-        case pointer:
+        case pointer, class_, interface_:
             return true;
         case dynamicArray, associativeArray: {
             const element = elaboration.nextOf(type);
@@ -136,8 +136,8 @@ private bool canCompare(Reading)(
         case associativeArray:
             return !isOrder && isNumber(elaboration.nextOf(left))
                 && isNumber(elaboration.keyOf(left));
-        case pointer, staticArray, enum_, struct_, union_, functionLiteral,
-                placeholder:
+        case pointer, staticArray, enum_, struct_, union_, class_, interface_,
+                functionLiteral, placeholder:
             return false;
     }
 }
@@ -310,8 +310,8 @@ private bool isMemory(Lookup)(
             return demandFields(elaboration, inner).indices.all!(
                 index => isMemory(elaboration, elaboration.field(index).type)
             );
-        case dynamicArray, staticArray, associativeArray, enum_,
-                functionLiteral, placeholder:
+        case dynamicArray, staticArray, associativeArray, enum_, class_,
+                interface_, functionLiteral, placeholder:
             return false;
     }
 }

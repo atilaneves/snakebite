@@ -58,6 +58,7 @@ package enum AttributesOf {
 // declaration that follows or is in it. Then nothing is added, and the token is
 // the `:` or the `{`: `outerAttributes` gets the attributes.
 package AttributesOf functionDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.declarations: aggregate, startsAggregate;
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
     const node = parser.open(Node.Kind.template_);
@@ -68,6 +69,11 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
     const hasAttributes = last != Attribute.none;
     if (hasAttributes && startsGroup(parser, node, head.attributes))
         return AttributesOf.manyDeclarations;
+    if (hasAttributes && startsAggregate(parser.token)) {
+        parser.takeBack(node);
+        aggregate(parser, head.attributes);
+        return AttributesOf.oneDeclaration;
+    }
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
         parser.notImplementedAt(position, moduleVariable);
@@ -267,6 +273,10 @@ package TemplateIndex functionAfterName(
         ? Template.Form.functionTemplate
         : Template.Form.function_;
     const isMember = parser.isInMembers;
+    const isOfClass = head.attributes.isOverride || head.attributes.isFinal
+        || head.attributes.isAbstract;
+    if (isOfClass && !parser.isInClassMembers)
+        parser.missing("an attribute of a member of a class");
     const template_ =
         addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
@@ -412,14 +422,40 @@ package bool readVisibility(
     ref Parser parser,
     ref Nullable!Visibility visibility,
 ) @safe {
-    const isPrivate = parser.token == Keyword.private_;
-    if (!isPrivate && parser.token != Keyword.public_)
+    const read = visibilityOf(parser);
+    if (read.isNull)
         return false;
     if (!visibility.isNull)
         parser.fail;
-    visibility = isPrivate ? Visibility.private_ : Visibility.public_;
+    visibility = read;
     parser.advance;
     return true;
+}
+
+
+// The visibility that the token gives a member, or null.
+private Nullable!Visibility visibilityOf(ref Parser parser) @safe {
+    import std.typecons: nullable;
+
+    if (!parser.token.isKeyword)
+        return Nullable!Visibility.init;
+    with (Keyword) switch (parser.token.keyword) {
+        case private_:
+            return Visibility.private_.nullable;
+        case public_:
+            return Visibility.public_.nullable;
+        case protected_:
+            return parser.isInClassMembers
+                ? Visibility.protected_.nullable
+                : Nullable!Visibility.init;
+        case package_:
+            return parser.isInClassMembers
+                    && parser.peek != Token.Kind.parenOpen
+                ? Visibility.package_.nullable
+                : Nullable!Visibility.init;
+        default:
+            return Nullable!Visibility.init;
+    }
 }
 
 
@@ -575,6 +611,15 @@ private Attribute readAttribute(
             break;
         case scope_:
             attributes.isScope = true;
+            break;
+        case override_:
+            attributes.isOverride = true;
+            break;
+        case final_:
+            attributes.isFinal = true;
+            break;
+        case abstract_:
+            attributes.isAbstract = true;
             break;
         case return_:
             attributes.isReturn = true;
@@ -773,7 +818,8 @@ private bool startsStatic(in Token next) @safe @nogc nothrow pure {
 
 private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
     with (Keyword) switch (token.keyword) {
-        case ref_, auto_, private_, public_, protected_, export_, static_:
+        case ref_, auto_, private_, public_, protected_, export_, static_,
+                override_, final_, abstract_:
             return true;
         default:
             return false;
@@ -844,10 +890,8 @@ package FunctionAttributes attributesOfGroup(ref Parser parser) @safe {
     while (true) {
         const isCondition = parser.token == Keyword.static_
             && parser.peek == Keyword.if_;
-        // They have no effect on a function.
-        const isIgnored = parser.token == Keyword.final_
-            || parser.token == Keyword.abstract_
-            || parser.token == Keyword.__gshared_;
+        // It has no effect on a function.
+        const isIgnored = parser.token == Keyword.__gshared_;
         if (isIgnored)
             parser.advance;
         else if (isCondition

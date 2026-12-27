@@ -92,6 +92,20 @@ package const(char)[] mangledMeaning(Lookup)(
 }
 
 
+// The linker symbol of the class information of the class `type`.
+package const(char)[] classInfoSymbol(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    // `auto`: it writes the symbol.
+    auto writer = start(elaboration);
+    writer.put("_D");
+    writer.declaredName(type);
+    writer.put("7__ClassZ");
+    return writer.text;
+}
+
+
 // The name of the module of `scope_` as each symbol in it has it.
 package const(char)[] mangledModuleName(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -126,11 +140,13 @@ private const(char)[] mangledFunction(Lookup)(
     in Meaning function_,
 ) {
     import snakebite.frontends.rules.definitions: isInTemplate;
-    import snakebite.frontends.rules.functions: isInferred, readNow;
+    import snakebite.frontends.rules.functions:
+        demandInherited, isInferred, readNow;
 
     if (!function_.isFunction)
         return null;
     const index = function_.function_;
+    demandInherited(elaboration, index);
     const instance = elaboration.functionAt(index).instance;
     if (needsCall(elaboration, instance))
         scope_.notImplemented(
@@ -234,10 +250,10 @@ private struct Mangler(Lookup) {
         const outer = _elaboration.instance(instance).outer;
         final switch (_elaboration.templateOf(instance).form)
                 with (Template.Form) {
-            case members:
-                return declaredName(
-                    _elaboration.instance(instance).result.type,
-                );
+            case members, classMembers:
+                const type = _elaboration.instance(instance).result.type;
+                aroundDeclared(type);
+                return declaredIdentifier(type);
             case function_, functionTemplate:
                 functionName(instance);
                 return functionType(
@@ -252,7 +268,7 @@ private struct Mangler(Lookup) {
                     /*position*/ 0,
                     "the symbol of something in a mixin of a template",
                 );
-            case block, struct_, union_, constant, alias_:
+            case block, struct_, union_, class_, interface_, constant, alias_:
                 around(outer, scope_);
                 return templateInstance(instance);
             case literal:
@@ -289,9 +305,32 @@ private struct Mangler(Lookup) {
             output.putCounted(_elaboration.spellingOf(number));
     }
 
-    // The name of the enum, the struct or the union `type`, with what is
-    // around it.
+    // The name of the enum or the type with members `type`, with what is
+    // around it, for a use of the type.
     private void declaredName(in Type type) {
+        if (!hasReservedClassName(type))
+            aroundDeclared(type);
+        declaredIdentifier(type);
+    }
+
+    // Whether `type` is a class whose name dmd keeps for itself. A symbol of
+    // something in the class has the module all the same.
+    private bool hasReservedClassName(in Type type) {
+        import snakebite.frontends.rules.typetable: isClass;
+        import snakebite.language.call.druntimehook: hasReservedName;
+
+        if (!_elaboration.kindOf(type).isClass)
+            return false;
+        const declared = _elaboration.declaredType(type);
+        const scope_ = _elaboration.scopeOfDeclared(type);
+        const name = scope_.identifierAt(scope_.firstChild(declared.node));
+        const isInObject = declared.instance.isNone
+            && declared.module_ == _elaboration.objectModule;
+        return hasReservedName(_elaboration.spellingOf(name), isInObject);
+    }
+
+    // The names of what is around the declaration of `type`.
+    private void aroundDeclared(in Type type) {
         const declared = _elaboration.declaredType(type);
         const scope_ = _elaboration.scopeOfDeclared(type);
         if (!declared.instance.isNone
@@ -301,6 +340,11 @@ private struct Mangler(Lookup) {
                 "the symbol of a type in a function",
             );
         around(declared.instance, scope_);
+    }
+
+    private void declaredIdentifier(in Type type) {
+        const declared = _elaboration.declaredType(type);
+        const scope_ = _elaboration.scopeOfDeclared(type);
         // It is the first child of the declaration.
         identifier(scope_.identifierAt(scope_.firstChild(declared.node)));
     }
@@ -426,9 +470,11 @@ private struct Mangler(Lookup) {
         in DeclaredFunction function_,
         in WithResult withResult,
     ) {
+        import snakebite.frontends.rules.functions: attributesOf;
+
         const template_ = &_elaboration.templateOf(function_.instance);
         const scope_ = _elaboration.scopeOf(function_.instance);
-        const attributes = template_.attributes;
+        const attributes = attributesOf(*_elaboration, function_);
         if (function_.hasThis || isNested(function_.instance))
             output.put('M');
         qualifiers(attributes.qualifiers);
@@ -440,7 +486,8 @@ private struct Mangler(Lookup) {
                 Qualifiers.none,
             )
             : function_.returnType;
-        const returnsRef = function_.returnsPlace || givesThis;
+        const returnsRef = function_.returnsPlace
+            || (givesThis && _elaboration.parametersOf(function_)[0].isRef);
         functionAttributes(function_, attributes, result, returnsRef);
 
         // `this` has no node in the text.
@@ -575,6 +622,9 @@ private struct Mangler(Lookup) {
                 return declaredName(type);
             case struct_, union_:
                 output.put('S');
+                return declaredName(type);
+            case class_, interface_:
+                output.put('C');
                 return declaredName(type);
             case functionLiteral, placeholder:
                 _elaboration.scopeOfDeclared(type).notImplementedAt(

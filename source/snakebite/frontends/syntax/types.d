@@ -196,6 +196,9 @@ private void suffixes(
                 dotSuffix(parser, first);
                 break;
             case bang:
+                // `new T !is a`.
+                if (isComparison(parser))
+                    return;
                 instanceSuffix(parser, first);
                 break;
             default:
@@ -205,6 +208,13 @@ private void suffixes(
                 return;
         }
     }
+}
+
+
+// Whether the `!` at the position is a part of `!is` or of `!in`.
+package bool isComparison(ref Parser parser) @safe {
+    const next = parser.peek;
+    return next == Keyword.is_ || next == Keyword.in_;
 }
 
 

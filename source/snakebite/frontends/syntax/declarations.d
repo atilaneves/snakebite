@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.syntax.functions: AttributesOf;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.members: IsStatic, members;
+import snakebite.frontends.syntax.members: IsClass, members;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, GroupIndex, IdentifierNumber,
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
@@ -171,8 +171,6 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
     const isKnown = knownDeclaration(parser);
     if (isKnown)
         return AttributesOf.oneDeclaration;
-    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_)
-        parser.missingAtToken("this declaration");
     return functionDeclaration(parser);
 }
 
@@ -196,8 +194,8 @@ private NameIndex nameAt(ref Parser parser, in NodeIndex node) @safe {
 }
 
 
-// An alias, a constant, an enum, a struct, a union or a template. False, with
-// nothing read, for another declaration.
+// An alias, a constant, an enum, a struct, a union, a class, an interface or a
+// template. False, with nothing read, for another declaration.
 private bool knownDeclaration(ref Parser parser) @safe {
     if (parser.token == Keyword.alias_)
         aliasDeclaration(parser);
@@ -208,15 +206,21 @@ private bool knownDeclaration(ref Parser parser) @safe {
                 && parser.peek == Keyword.template_))
         blockTemplate(parser);
     else if (startsAggregate(parser.token))
-        aggregate(parser, IsStatic.no);
+        aggregate(parser, FunctionAttributes.init);
     else
         return false;
     return true;
 }
 
 
-private bool startsAggregate(in Token token) @safe @nogc nothrow pure {
-    return token == Keyword.struct_ || token == Keyword.union_;
+package bool startsAggregate(in Token token) @safe @nogc nothrow pure {
+    return token == Keyword.struct_ || token == Keyword.union_
+        || startsClass(token);
+}
+
+
+private bool startsClass(in Token token) @safe @nogc nothrow pure {
+    return token == Keyword.class_ || token == Keyword.interface_;
 }
 
 
@@ -332,9 +336,14 @@ package bool commonDeclaration(ref Parser parser) @safe {
             staticAssert(parser);
         else if (startsAggregate(next)) {
             parser.advance;
-            aggregate(parser, IsStatic.yes);
+            const FunctionAttributes static_ = { isStatic: true };
+            aggregate(parser, static_);
         } else
             return false;
+        return true;
+    }
+    if (parser.token == Keyword.version_) {
+        version_(parser);
         return true;
     }
     if (parser.token == Keyword.import_) {
@@ -363,10 +372,10 @@ private void blockOrDeclaration(ref Parser parser) @safe {
         const braces = parser.enterBraces;
         // The attributes with a `:` in it end with it.
         const attributes = parser.outerAttributes;
-        const arePrivate = parser.areMembersPrivate;
+        const visibility = parser.memberVisibility;
         declarationsUntilClose(parser);
         parser.outerAttributes = attributes;
-        parser.areMembersPrivate = arePrivate;
+        parser.memberVisibility = visibility;
     } else {
         const first = parser.nextNode;
         someDeclaration(parser);
@@ -395,11 +404,28 @@ package NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
+    conditional(parser, staticIf);
+}
+
+
+// The branches of the condition whose node, at `node`, is open.
+private void conditional(ref Parser parser, in NodeIndex node) @safe {
     parser.branches((in isElse) {
         const outer = parser.enterConditional;
         blockOrDeclaration(parser);
     });
-    parser.close(staticIf);
+    parser.close(node);
+}
+
+
+// A `version`, as a `static if` whose condition is `true` or `false`.
+private void version_(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.moduleblocks: versionTruth;
+
+    const start = parser.token.start;
+    const node = parser.open(Node.Kind.staticIf);
+    parser.addBoolean(versionTruth(parser), start);
+    conditional(parser, node);
 }
 
 
@@ -804,39 +830,120 @@ private void enumMember(ref Parser parser) @safe {
 }
 
 
-private void aggregate(ref Parser parser, in IsStatic isStatic) @safe {
+// A struct, a union, a class or an interface, from its keyword on. `attributes`
+// are those before it.
+package void aggregate(
+    ref Parser parser,
+    in FunctionAttributes attributes,
+) @safe {
     const aggregate = parser.open(Node.Kind.aggregate);
-    const keyword = parser.token == Keyword.union_
-        ? TypeKeyword.union_
-        : TypeKeyword.struct_;
+    const isClass = startsClass(parser.token) ? IsClass.yes : IsClass.no;
+    const keyword = aggregateKeywordOf(parser.token);
+    if (!canBeOfAggregate(attributes, isClass))
+        parser.missingAtToken("this attribute of a declaration of a type");
     const keywordPosition = parser.token.start;
     parser.advance;
     const next = parser.peek;
-    if (!parser.token.isName
-            || (next != Token.Kind.braceOpen && next != Token.Kind.parenOpen))
+    const startsBases = isClass && next == Token.Kind.colon;
+    if (!parser.token.isName || (next != Token.Kind.braceOpen
+            && next != Token.Kind.parenOpen && !startsBases))
         return missingInstead(
             parser,
             aggregate,
-            "a struct with no name or with no body",
+            "a type with no name or with no body",
         );
     const name = parser.plainName;
     if (next == Token.Kind.parenOpen) {
-        const form = keyword == TypeKeyword.union_
-            ? Template.Form.union_
-            : Template.Form.struct_;
-        return templateAfterName(parser, form, aggregate, name);
+        // The members of an instance get the attributes from the record.
+        const outer = parser.outerAttributes;
+        parser.outerAttributes = attributes.within(outer);
+        templateAfterName(parser, formOf(keyword), aggregate, name);
+        parser.outerAttributes = outer;
+        return;
     }
-    parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
+    if (isClass)
+        bases(parser, keyword);
+    else
+        parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
     // The members can use the name.
     setSlot(parser, aggregate, name);
-    members(parser, isStatic);
+    members(parser, isClass, attributes);
     parser.close(aggregate);
 }
 
 
-// The declaration of the struct or the union that the instances of `template_`
-// are. The text is after the `{` of the template.
+private TypeKeyword aggregateKeywordOf(in Token token)
+    @safe @nogc nothrow pure
+{
+    if (token == Keyword.union_)
+        return TypeKeyword.union_;
+    if (token == Keyword.class_)
+        return TypeKeyword.class_;
+    return token == Keyword.interface_
+        ? TypeKeyword.interface_
+        : TypeKeyword.struct_;
+}
+
+
+private Template.Form formOf(in TypeKeyword keyword) @safe @nogc nothrow pure {
+    if (keyword == TypeKeyword.union_)
+        return Template.Form.union_;
+    if (keyword == TypeKeyword.class_)
+        return Template.Form.class_;
+    return keyword == TypeKeyword.interface_
+        ? Template.Form.interface_
+        : Template.Form.struct_;
+}
+
+
+private TypeKeyword keywordOf(in Template.Form form) @safe @nogc nothrow pure {
+    if (form == Template.Form.union_)
+        return TypeKeyword.union_;
+    if (form == Template.Form.class_)
+        return TypeKeyword.class_;
+    return form == Template.Form.interface_
+        ? TypeKeyword.interface_
+        : TypeKeyword.struct_;
+}
+
+
+// Whether this frontend has all of `attributes` for a declaration of a type.
+private bool canBeOfAggregate(
+    in FunctionAttributes attributes,
+    in IsClass isClass,
+) @safe @nogc nothrow pure {
+    import snakebite.ffi.argumentplan: Linkage;
+
+    // A linkage of a class can also change its layout.
+    const hasKnownLinkage =
+        !isClass || attributes.linkage == Linkage.default_
+            || attributes.linkage == Linkage.d;
+    const FunctionAttributes known = {
+        safety: attributes.safety,
+        linkage: attributes.linkage,
+        isStatic: attributes.isStatic,
+        isFinal: isClass && attributes.isFinal,
+        isAbstract: isClass && attributes.isAbstract,
+    };
+    return hasKnownLinkage && attributes == known;
+}
+
+
+// The `bases` of the class or the interface that `keyword` declares, from the
+// `:` before them on, or from the `{` or the constraint when it has none.
+package void bases(ref Parser parser, in TypeKeyword keyword) @safe {
+    const bases = parser.open(Node.ofBases(keyword));
+    if (parser.accept(Token.Kind.colon))
+        do
+            parser.wholeType;
+        while (!parser.isInvalid && parser.accept(Token.Kind.comma));
+    parser.close(bases);
+}
+
+
+// The declaration of the type that the instances of `template_` are. The text
+// is after the `{` of the template, which has the bases of a class.
 package void aggregateOfTemplate(
     ref Parser parser,
     in Template template_,
@@ -844,11 +951,17 @@ package void aggregateOfTemplate(
     const position = parser.token.start;
     const aggregate = parser.open(Node.Kind.aggregate);
     parser.add(Node.ofPlainName(template_.name), position);
-    const keyword = template_.form == Template.Form.union_
-        ? TypeKeyword.union_
-        : TypeKeyword.struct_;
-    parser.add(Node.ofTypeKeyword(keyword), position);
-    members(parser, IsStatic.no);
+    const keyword = keywordOf(template_.form);
+    const isClass = template_.isClass ? IsClass.yes : IsClass.no;
+    if (isClass)
+        parser.close(parser.open(Node.ofBases(keyword)));
+    else
+        parser.add(Node.ofTypeKeyword(keyword), position);
+    const FunctionAttributes attributes = {
+        isFinal: template_.attributes.isFinal,
+        isAbstract: template_.attributes.isAbstract,
+    };
+    members(parser, isClass, attributes);
     setSlot(parser, aggregate, template_.name);
     parser.close(aggregate);
 }

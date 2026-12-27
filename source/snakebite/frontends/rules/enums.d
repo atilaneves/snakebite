@@ -243,7 +243,7 @@ private bool startsAtZero(Lookup)(
         case pointer:
             return true;
         case dynamicArray, staticArray, associativeArray, struct_, union_,
-                functionLiteral, placeholder:
+                class_, interface_, functionLiteral, placeholder:
             return false;
     }
 }

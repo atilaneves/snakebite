@@ -251,6 +251,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
         case return_:
             returnStatement(reading, node);
             reading.fieldsSet.addReturn;
+            reading.hasReturn = true;
             enum leaving = Exits(leaves: Leaving.returns);
             // `auto`: what the statement returns can throw.
             auto flow = Flow.of(leaving);
@@ -283,8 +284,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                namedArgument, enumMember, field, templateParameter, lateName,
-                mixedPart:
+                namedArgument, enumMember, bases, super_, new_, typeid_, field,
+                templateParameter, lateName, mixedPart:
             internalFailure(text(kind, notStatement));
     }
 }
@@ -608,8 +609,9 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 templateRecord, functionLiteral, foreachForm, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, qualified, pointer, typeof_, vector, is_, traits,
-                enumMember, field, templateParameter, aliasAssign,
-                namedArgument, lateName, mixedPart:
+                enumMember, bases, super_, new_, typeid_, field,
+                templateParameter, aliasAssign, namedArgument, lateName,
+                mixedPart:
             internalFailure(text(source.node(node).kind, notStatement));
     }
 }
@@ -893,13 +895,20 @@ private Value initialOf(Reading)(ref Reading reading, in Type type) {
 
 
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.conditions: conditionAt;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.pointers: asCondition;
+    import snakebite.frontends.rules.typetable: isClass;
     import snakebite.frontends.rules.value: Assignment;
 
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
     beginExpression(reading);
-    const value = conditionAt(reading, parts.condition);
+    const condition = anyOperand(reading, parts.condition);
+    // D also checks the invariant of an object.
+    if (reading.elaboration.kindOf(condition.type).isClass)
+        reading.notImplemented(node, "an `assert` of an object");
+    const value =
+        reading.settled(asCondition(reading, condition, parts.condition));
     if (reading.isInvalid)
         return Flow.init;
     if (value.assignment != Assignment.none)

@@ -80,10 +80,8 @@ private void branchDeclarations(ref Parser parser) @safe {
 }
 
 
-// The `version` at the position. D knows its condition before it reads a
-// declaration, so what is in the branch that it takes is as what is around it.
-package void moduleVersion(ref Parser parser) @safe {
-    const start = parser.token.start;
+// Goes over `version (name)`. The result says whether the program has it.
+package bool versionTruth(ref Parser parser) @safe {
     parser.advance;
     if (parser.token == Token.Kind.assign)
         parser.missing("a `version` that the module sets");
@@ -92,6 +90,15 @@ package void moduleVersion(ref Parser parser) @safe {
         parser.missing("this condition of a `version`");
     const truth = parser.hasVersion(parser.identifier);
     parser.expect(Token.Kind.parenClose);
+    return truth;
+}
+
+
+// The `version` at the position. D knows its condition before it reads a
+// declaration, so what is in the branch that it takes is as what is around it.
+package void moduleVersion(ref Parser parser) @safe {
+    const start = parser.token.start;
+    const truth = versionTruth(parser);
     parser.branches((in isElse) {
         if (truth != isElse)
             return branchDeclarations(parser);

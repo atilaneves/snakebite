@@ -139,6 +139,7 @@ package struct NodeWriter {
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
         if (node.isAssignment || node.kind == Node.Kind.call
+                || node.kind == Node.Kind.new_
                 || node.kind == Node.Kind.dot
                 || node.kind == Node.Kind.traits
                 || node.kind == Node.Kind.mixedPart)

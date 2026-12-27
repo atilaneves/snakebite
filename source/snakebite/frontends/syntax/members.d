@@ -14,33 +14,38 @@ import snakebite.frontends.syntax.token: Keyword, Token;
 import std.typecons: Nullable;
 
 
-// Whether the struct or the union can use the variables of the function that
-// it is in.
-package enum IsStatic : bool {
+// Whether the members are those of a class or an interface.
+package enum IsClass : bool {
     no,
     yes,
 }
 
 
-// The members of a struct or a union, up to its `}` and that `}`. A use of a
-// name can come before its declaration, so the members have a scope of their
-// own. Most structs of C have fields only and use none of their names in the
-// text: such a struct gets no scope.
-package void members(ref Parser parser, in IsStatic isStatic) @safe {
+// The members of a type, up to its `}` and that `}`. A use of a name can come
+// before its declaration, so the members have a scope of their own. Most structs
+// of C have fields only and use none of their names in the text: such a struct
+// gets no scope. `attributes` are those of the declaration.
+package void members(
+    ref Parser parser,
+    in IsClass isClass,
+    in FunctionAttributes attributes,
+) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
     import snakebite.frontends.syntax.templates: bindLaterNames, finish;
 
     const outerAttributes = parser.outerAttributes;
-    parser.outerAttributes = outerAttributes.ofMembers;
+    parser.outerAttributes = attributes.within(outerAttributes).ofMembers;
     scope(exit) parser.outerAttributes = outerAttributes;
-    const isPrivate = parser.areMembersPrivate;
-    parser.areMembersPrivate = false;
-    scope(exit) parser.areMembersPrivate = isPrivate;
+    const visibility = parser.memberVisibility;
+    parser.memberVisibility = Visibility.public_;
+    scope(exit) parser.memberVisibility = visibility;
     const outer = parser.templatePosition;
-    auto scope_ = MembersScope(isStatic, parser.nextNode);
+    auto scope_ = MembersScope(isClass, attributes, parser.nextNode);
     parser.absent;
     const body_ = parser.open(Node.Kind.compound);
-    const isEnd = plainFields(parser, scope_);
+    if (isClass)
+        scope_.start(parser);
+    const isEnd = !isClass && plainFields(parser, scope_);
     if (!isEnd)
         declarationsUntilClose(parser);
     parser.close(body_);
@@ -55,10 +60,12 @@ package void members(ref Parser parser, in IsStatic isStatic) @safe {
 }
 
 
-// The scope of the members of a struct or a union, a `Template` of the form
-// `members`, which the parser can make after it read some of the fields.
+// The scope of the members of a type, a `Template` of the form `members` or
+// `classMembers`, which the parser can make after it read some of the fields.
 private struct MembersScope {
-    private IsStatic _isStatic;
+    private IsClass _isClass;
+    // Those of the declaration of the type.
+    private FunctionAttributes _attributes;
     // The node of the record of the scope, before the one of the members. It is
     // absent when there is no scope.
     private NodeIndex _record;
@@ -94,13 +101,13 @@ private struct MembersScope {
             return;
         const template_ = addTemplate(
             parser,
-            Template.Form.members,
+            _isClass ? Template.Form.classMembers : Template.Form.members,
             /*name*/ NameIndex.init,
         );
         parser.setNode(_record, Node.ofRecord(template_));
         // Not `auto`, which is `const` here: it gets what is known.
         Template record = parser.template_(template_);
-        record.attributes.isStatic = _isStatic;
+        record.attributes = _attributes;
         record.block =
             parser.addBlock(Block(parser.positionOf(members), members));
         parser.setTemplate(template_, record);
@@ -197,13 +204,23 @@ private bool isLiteral(ref Parser parser) @safe {
 
 // One declaration of a struct or a union.
 package void memberDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.declarations: commonDeclaration;
+    import snakebite.frontends.syntax.declarations:
+        commonDeclaration, declarationsUntilClose;
     import snakebite.frontends.syntax.functions: readVisibility;
 
     Nullable!Visibility visibility;
     // With a `:`, it is for each member after it.
     if (readVisibility(parser, visibility) && parser.accept(Token.Kind.colon)) {
-        parser.areMembersPrivate = visibility.get == Visibility.private_;
+        parser.memberVisibility = visibility.get;
+        return;
+    }
+    // It is for each member in the braces.
+    if (!visibility.isNull && parser.token == Token.Kind.braceOpen) {
+        const outer = parser.memberVisibility;
+        parser.memberVisibility = visibility.get;
+        parser.advance;
+        declarationsUntilClose(parser);
+        parser.memberVisibility = outer;
         return;
     }
     if (parser.accept(Token.Kind.semicolon))
@@ -212,15 +229,14 @@ package void memberDeclaration(ref Parser parser) @safe {
     const isCommon = commonDeclaration(parser);
     if (!isCommon)
         functionOrFields(parser, visibility);
-    const isPrivate = visibility.isNull
-        ? parser.areMembersPrivate
-        : visibility.get == Visibility.private_;
-    if (isPrivate && !parser.isInvalid)
+    const own = visibility.get(parser.memberVisibility);
+    if (own != Visibility.public_ && !parser.isInvalid)
         makePrivate(parser, first);
 }
 
 
-// Makes the members whose nodes start at `first` private.
+// Makes the members whose nodes start at `first` ones that not each module can
+// use.
 private void makePrivate(ref Parser parser, in NodeIndex first) @safe {
     // Not `auto`, which is `const` here: it goes over the members.
     NodeIndex index = first;
@@ -240,10 +256,11 @@ private void functionOrFields(
     ref Parser parser,
     ref Nullable!Visibility visibility,
 ) @safe {
-    import snakebite.frontends.syntax.declarations: missingInstead;
+    import snakebite.frontends.syntax.declarations:
+        aggregate, missingInstead, startsAggregate;
     import snakebite.frontends.syntax.functions:
         readAttributesOfMember, startsGroup;
-    import snakebite.frontends.syntax.types: startsType;
+    import snakebite.frontends.syntax.types: functionTypeMessage, startsType;
 
     const start = parser.token.start;
     // Not `auto`, which is `const` here: it can move.
@@ -263,7 +280,18 @@ private void functionOrFields(
         const outer = parser.outerAttributes;
         if (startsGroup(parser, node, head.attributes))
             return group(parser, outer, visibility);
+        if (startsAggregate(parser.token)) {
+            parser.takeBack(node);
+            return aggregate(parser, head.attributes);
+        }
     }
+    if (parser.token == Keyword.unittest_ && parser.isImported) {
+        parser.takeBack(node);
+        parser.advance;
+        parser.skipBlock;
+        return;
+    }
+    head.attributes.visibility = visibility.get(parser.memberVisibility);
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
@@ -287,6 +315,8 @@ private void functionOrFields(
         if (isBeforeFunction(parser))
             // Most types have one token.
             parser.advance;
+        else if (isFunctionType(parser))
+            return missingInstead(parser, node, functionTypeMessage);
         else
             parser.wholeType;
         const isFunction =
@@ -294,6 +324,7 @@ private void functionOrFields(
         if (!isFunction) {
             const FunctionAttributes onlyQualified = {
                 qualifiers: head.attributes.qualifiers,
+                visibility: head.attributes.visibility,
             };
             // A group of attributes can also say `static`.
             if (head.attributes.isStatic || parser.outerAttributes.isStatic)
@@ -324,12 +355,61 @@ private void functionOrFields(
         // Neither a type nor an attribute is before the name.
         return parser.fail;
 
-    if (Identifiers.isOperator(parser.token.identifier))
-        return missingInstead(parser, node, "an operator of a struct");
     const identifier = parser.token.identifier;
+    // The rules have no comparison of two objects, the one use of these.
+    const canBeInClass = identifier == Identifiers.WellKnown.opEquals_
+        || identifier == Identifiers.WellKnown.opCmp_;
+    const isMissing = Identifiers.isOperator(identifier)
+        && !(canBeInClass && parser.isInClassMembers);
+    if (isMissing)
+        return missingInstead(parser, node, "an operator of a struct");
     head.nameNode = parser.nextNode;
     parser.plainName;
     member(parser, node, head, identifier);
+}
+
+
+// Whether the type at the position, before the name of a member, is the one of a
+// function pointer or of a delegate.
+private bool isFunctionType(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: basicTypeOf;
+
+    // Most types have one token.
+    if (parser.peek.isName)
+        return false;
+    // `auto`: `next` and `skipGroup` move it.
+    auto lexer = parser.lexerAfterToken;
+    static bool isWholeType(in Token token) {
+        return token.isName || !basicTypeOf(token).isNull;
+    }
+    // `auto`: each token can change it. A name after a whole type is that of
+    // the member.
+    auto endsType = isWholeType(parser.token);
+    // `auto`: each token can move it.
+    auto token = lexer.next;
+    while (true) {
+        with (Token.Kind) switch (token.kind) {
+            case parenOpen, bracketOpen:
+                if (!lexer.skipGroup)
+                    return false;
+                endsType = true;
+                break;
+            case star:
+                endsType = true;
+                break;
+            case dot, bang:
+                endsType = false;
+                break;
+            default:
+                if (token == Keyword.function_ || token == Keyword.delegate_)
+                    return true;
+                if (endsType || !(token.isName || token.isKeyword))
+                    return false;
+                endsType = isWholeType(token);
+                break;
+        }
+        token = lexer.next;
+    }
 }
 
 
@@ -397,6 +477,13 @@ private void lifetimeFunction(
     auto lexer = parser.lexerAfterToken;
     head.isPostblit = !isDestructor && lexer.next == Token.Kind.parenOpen
         && lexer.next == Keyword.this_ && lexer.next == Token.Kind.parenClose;
+    // A destructor has no parameters, and only a struct has a postblit.
+    const isRefused = isDestructor
+        ? lexer.next != Token.Kind.parenOpen
+            || lexer.next != Token.Kind.parenClose
+        : head.isPostblit && parser.isInClassMembers;
+    if (isRefused)
+        return parser.fail;
     head.result = FunctionHead.Result.nothing;
     const identifier = isDestructor
         ? WellKnown.__dtor_

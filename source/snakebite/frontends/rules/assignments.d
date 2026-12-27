@@ -74,7 +74,8 @@ private Value targetOf(Reading)(
                 return target;
             break;
         }
-        case integer, boolean, comma, andAnd, orOr, not, postfixStep:
+        case integer, boolean, comma, andAnd, orOr, not, postfixStep, super_,
+                new_, typeid_:
             break;
         case name, lateName, slot, dot, moduleScope, index, slice, instance,
                 call, null_, otherLiteral, string_, dollar, functionLiteral,
@@ -121,9 +122,9 @@ private Value targetOf(Reading)(
                 compound, if_, while_, do_, for_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, expansion,
-                templateMixin:
+                aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, expansion, templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

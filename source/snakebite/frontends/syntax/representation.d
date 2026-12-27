@@ -204,6 +204,9 @@ package(snakebite.frontends) struct Node {
         traits,          // plainName, argument...
         // `mixin(argument...)` in the place of an expression or a type.
         mixedPart,       // expression...; `hasMixedType`
+        super_,          // the `slot` of `this`
+        new_,            // type, argument...
+        typeid_,         // type or expression
 
         // Declarations. In a template or a function, `memberSlot` is that of
         // the name.
@@ -212,6 +215,7 @@ package(snakebite.frontends) struct Node {
         enumType,        // `EnumTypeParts`, enumMember...
         enumMember,      // `EnumMemberParts`
         aggregate,       // `AggregateParts`
+        bases,           // type...; `typeKeyword`
         field,           // `FieldParts`; `memberSlot`
         template_,       // `TemplateParts`, and what `Template` says: a
                          // function is a template too
@@ -372,6 +376,14 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.missing, /*small*/ 0, construct.value);
     }
 
+    // A parent whose end is not known yet: the base class and the interfaces of
+    // what `keyword` declares.
+    package static Node ofBases(in TypeKeyword keyword)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.bases, keyword, /*operand*/ 0);
+    }
+
     // A parent whose end is not known yet.
     package static Node ofQualified(in Qualifiers qualifiers)
         @safe @nogc nothrow pure
@@ -443,9 +455,9 @@ package(snakebite.frontends) struct Node {
                     moduleScope, dot, instance, index, slice, arrayLiteral,
                     namedArgument, qualified, pointer, typeof_, vector, is_,
                     traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, mixedPart, expansion,
-                    templateMixin:
+                    aggregate, bases, super_, new_, typeid_, field, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, mixedPart, expansion, templateMixin:
                 return true;
         }
     }
@@ -516,7 +528,7 @@ package(snakebite.frontends) struct Node {
 
     package(snakebite.frontends) TypeKeyword typeKeyword() const
         @safe @nogc nothrow pure
-    in (kind == Kind.typeKeyword)
+    in (kind == Kind.typeKeyword || kind == Kind.bases)
     {
         return cast(TypeKeyword) _small;
     }
@@ -611,9 +623,10 @@ package(snakebite.frontends) struct Node {
                     addressOf, dereference, moduleScope, dot, instance, index,
                     slice, arrayLiteral, qualified, pointer, typeof_, vector,
                     is_, traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, field, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_, lateName,
-                    mixedPart, expansion, templateMixin:
+                    aggregate, bases, super_, new_, typeid_, field, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, lateName, mixedPart, expansion,
+                    templateMixin:
                 return false;
         }
     }
@@ -640,9 +653,10 @@ package(snakebite.frontends) struct Node {
                     return_, comma, assign, conditional, andAnd, orOr, binary,
                     unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, arrayLiteral, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert,
-                    assert_, with_, namedArgument, expansion, templateMixin:
+                    enumConstant, enumType, enumMember, aggregate, bases,
+                    super_, new_, typeid_, field, template_, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_,
+                    with_, namedArgument, expansion, templateMixin:
                 return false;
         }
     }
@@ -685,9 +699,10 @@ package(snakebite.frontends) struct Node {
                     cast_, call, addressOf, dereference, moduleScope, dot,
                     instance, index, slice, arrayLiteral, qualified, pointer,
                     typeof_, vector, traits, alias_, enumConstant, enumType,
-                    enumMember, aggregate, field, template_, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    lateName, expansion, templateMixin:
+                    enumMember, aggregate, bases, super_, new_, typeid_, field,
+                    template_, templateParameter, aliasAssign, staticIf,
+                    staticForeach, staticAssert, assert_, lateName, expansion,
+                    templateMixin:
                 return ConditionForm.other;
         }
     }
@@ -764,13 +779,13 @@ package(snakebite.frontends) struct Node {
                     vector, is_, traits, enumMember, namedArgument, with_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, assert_, lateName, mixedPart, expansion,
-                    templateMixin:
+                    templateMixin, super_, new_, typeid_, bases:
                 return false;
         }
     }
 
-    // Whether the text says `private` of the member of a struct that the node
-    // declares.
+    // Whether the text says of the member that the node declares that not each
+    // module can use it.
     package(snakebite.frontends) bool isPrivate() const
         @safe @nogc nothrow pure
     in (declaresMember)
@@ -986,9 +1001,10 @@ package(snakebite.frontends) struct NamedArgumentParts {
 }
 
 
-// The keyword is a `typeKeyword`. The record is the one of the scope of the
-// members, a `Template` of the form `members`, whose body is `members`. It is
-// absent when the struct has only fields and does not use their names.
+// The keyword is a `typeKeyword`, or `bases` for a class or an interface. The
+// record is the one of the scope of the members, a `Template` of the form
+// `members` or `classMembers`, whose body is `members`. It is absent when a
+// struct has only fields and does not use their names.
 package(snakebite.frontends) struct AggregateParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex keyword;
@@ -1216,6 +1232,13 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) Qualifiers qualifiers;
     // Whether a member of a struct is called on no value.
     package(snakebite.frontends) bool isStatic;
+    // Of a member of a class, and `isFinal` and `isAbstract` also of a class.
+    package(snakebite.frontends) bool isOverride;
+    package(snakebite.frontends) bool isFinal;
+    package(snakebite.frontends) bool isAbstract;
+    // Of a member of a class. It decides also if a derived class can override
+    // the member.
+    package(snakebite.frontends) Visibility visibility;
     // Whether the type of the function is the one of its result: `@property`.
     package(snakebite.frontends) bool isProperty;
     // Whether the source declares the function only to refuse its use.
@@ -1269,10 +1292,13 @@ package(snakebite.frontends) struct FunctionAttributes {
         result.isDisabled = isDisabled || outer.isDisabled;
         result.isLive = isLive || outer.isLive;
         result.isExtern = isExtern || outer.isExtern;
+        result.isOverride = isOverride || outer.isOverride;
+        result.isFinal = isFinal || outer.isFinal;
+        result.isAbstract = isAbstract || outer.isAbstract;
         return result;
     }
 
-    // Those that the text around a struct gives the members of it.
+    // Those that the text around a struct or a class gives the members of it.
     package FunctionAttributes ofMembers() const @safe @nogc nothrow pure {
         const FunctionAttributes result = {
             safety: safety,
@@ -1304,6 +1330,10 @@ package(snakebite.frontends) struct Template {
         // the declaration of the type, and the block has the fields.
         struct_,
         union_,
+        // The same for `class x(T) : Base {}` and `interface x(T) {}`. The
+        // `type` of the template is a `bases` node.
+        class_,
+        interface_,
         // `mixin template x(T) {}`: each mixin of it is an instance, in the
         // scope where the mixin is.
         mixinTemplate,
@@ -1315,6 +1345,9 @@ package(snakebite.frontends) struct Template {
         // The scope of the members of a struct or a union: the body has their
         // declarations. No name refers to it.
         members,
+        // The same for a class or an interface. A name in it can be one of a
+        // base class.
+        classMembers,
     }
 
     // Whether a call can give a function more arguments than the parameters
@@ -1345,7 +1378,8 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) NodeIndex parametersEnd;
     package(snakebite.frontends) uint numParameters;
     package(snakebite.frontends) NodeIndex constraint; // can be absent
-    // Of the form `constant`, or what a function returns. It can be absent.
+    // Of the form `constant`, or what a function returns. It can be absent. Of a
+    // class, its `bases`.
     package(snakebite.frontends) NodeIndex type;
     // Of a function: the first parameter that a call gives an argument. The
     // others follow it up to `calledWithEnd`.
@@ -1402,14 +1436,28 @@ package(snakebite.frontends) struct Template {
     package(snakebite.frontends) bool isAggregate() const
         @safe @nogc nothrow pure
     {
-        return form == Form.struct_ || form == Form.union_;
+        return form == Form.struct_ || form == Form.union_ || isClass;
     }
 
-    // Whether it is the scope of the members of a struct or a union.
+    // Whether its instances are classes or interfaces.
+    package(snakebite.frontends) bool isClass() const
+        @safe @nogc nothrow pure
+    {
+        return form == Form.class_ || form == Form.interface_;
+    }
+
+    // Whether it is the scope of the members of a type.
     package(snakebite.frontends) bool hasMembers() const
         @safe @nogc nothrow pure
     {
-        return form == Form.members;
+        return form == Form.members || form == Form.classMembers;
+    }
+
+    // Whether it is the scope of the members of a class or an interface.
+    package(snakebite.frontends) bool hasClassMembers() const
+        @safe @nogc nothrow pure
+    {
+        return form == Form.classMembers;
     }
 
     package(snakebite.frontends) bool isFunction() const
@@ -1525,6 +1573,8 @@ package(snakebite.frontends) enum Visibility : ubyte {
     // `package(name)`.
     namedPackage,
     private_,
+    // Only a member of a class can have it.
+    protected_,
 }
 
 

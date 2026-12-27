@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typeconversions:
     conversionOf, isArithmetic, Match;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    hasMembers, isAggregate, isClass, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
@@ -85,7 +86,7 @@ private bool isNull(Lookup)(
     in Value value,
 ) {
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_, interface_:
             return value.isConstant;
         case basic:
             return value.type.isAny(BasicType.null_);
@@ -151,11 +152,17 @@ private Nullable!Type merged(Lookup)(
                 return common;
         }
 
-        if (leftKind.isAggregate && left.unqualified == right.unqualified) {
+        if (leftKind.hasMembers && left.unqualified == right.unqualified) {
             if (!canMerge(left, right))
                 return Nullable!Type.init;
             const both = mergedQualifiers(left, right);
             return elaboration.qualified(left.unqualified, both).found;
+        }
+        if (leftKind.isClass || rightKind.isClass) {
+            const common = ofConversion(elaboration, left, right);
+            if (common.isNull)
+                scope_.notImplemented(node, "a `?:` with this class as an arm");
+            return common;
         }
         const haveNext = leftKind.isReference && rightKind.isReference
             && elaboration.nextOf(left).qualifiers
@@ -237,7 +244,7 @@ private Nullable!Type ofNull(ref TypeTable types, in Type left, in Type right)
         ).found;
     const other = left.isAny(BasicType.null_) ? right : left;
     final switch (types.kindOf(other)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_, interface_:
             return other.found;
         case basic, staticArray, enum_, struct_, union_, functionLiteral,
                 placeholder:

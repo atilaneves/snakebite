@@ -32,7 +32,7 @@ private struct NativeType(Lookup) {
         final switch (_elaboration.kindOf(_type)) with (TypeTable.Kind) {
             case basic:
                 return kindOf(_type.basic);
-            case pointer, associativeArray:
+            case pointer, associativeArray, class_, interface_:
                 return ValueKind.pointer;
             case dynamicArray:
                 return ValueKind.slice;
@@ -157,7 +157,7 @@ package Value promoted(Reading)(
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
         case basic:
             break;
-        case pointer:
+        case pointer, class_, interface_:
             return value;
         case struct_, union_:
             return hasLifetime(reading, value.type)
@@ -325,9 +325,55 @@ private const(CallPlan)* newPlan(Lookup)(
     in DeclaredFunction function_,
     in GivenArguments given,
 ) {
+    import snakebite.frontends.rules.mangling: symbolOf;
+
+    const scope_ = elaboration.scopeOf(function_.instance);
+    const template_ = &elaboration.templateOf(function_.instance);
+    const name = scope_.identifierOf(template_.name);
+    return elaboration.planOf(
+        nativeSignatureOf(elaboration, function_, given),
+        symbolOf(elaboration, function_),
+        elaboration.spellingOf(name),
+    );
+}
+
+
+// How to call the function that an object has in the place of the function
+// `index` in its virtual table.
+package DeclaredFunction.TableCall tableCallOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    const function_ = elaboration.functionAt(index);
+    if (function_.tableCall.plan is null) {
+        elaboration.functionAt(index).tableCall = DeclaredFunction.TableCall(
+            elaboration.planOf(nativeSignatureOf(elaboration, function_)),
+            elaboration.signatureOf(function_),
+        );
+    }
+    return elaboration.functionAt(index).tableCall;
+}
+
+
+// How native code calls the function `function_` with no more arguments than
+// it has parameters.
+package(snakebite.frontends)
+imported!"snakebite.ffi.callplan".NativeSignature nativeSignatureOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    const given = GivenArguments(/*first*/ 0, function_.numParameters);
+    return nativeSignatureOf(elaboration, function_, given);
+}
+
+
+private auto nativeSignatureOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+    in GivenArguments given,
+) {
     import snakebite.ffi.abi: NativeArgument, NativeCallee, signatureOf;
     import snakebite.ffi.argumentplan: Linkage;
-    import snakebite.frontends.rules.mangling: symbolOf;
     import std.algorithm.iteration: map;
     import std.range: iota;
 
@@ -367,11 +413,5 @@ private const(CallPlan)* newPlan(Lookup)(
             isIndirect: parameter.isRef,
         );
     });
-    const scope_ = elaboration.scopeOf(function_.instance);
-    const name = scope_.identifierOf(template_.name);
-    return elaboration.planOf(
-        signatureOf(callee, arguments),
-        symbolOf(elaboration, function_),
-        elaboration.spellingOf(name),
-    );
+    return signatureOf(callee, arguments);
 }

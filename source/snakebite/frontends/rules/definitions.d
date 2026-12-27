@@ -41,10 +41,11 @@ package bool isInTemplate(Lookup)(
         final switch (elaboration.templateOf(around).form)
                 with (Template.Form) {
             // A mixin is no instance (`isInstantiated` in `dsymbol.d`).
-            case function_, members, literal, mixinTemplate, mixedStatements,
-                    mixedDeclarations:
+            case function_, members, classMembers, literal, mixinTemplate,
+                    mixedStatements, mixedDeclarations:
                 break;
-            case block, functionTemplate, constant, alias_, struct_, union_:
+            case block, functionTemplate, constant, alias_, struct_, union_,
+                    class_, interface_:
                 return true;
         }
     }
@@ -52,7 +53,8 @@ package bool isInTemplate(Lookup)(
 }
 
 
-// What `definitionOf` asks of a function.
+// What `definitionOf` asks of a function, or of a type with the members
+// `_instance`.
 private struct DeclaredInstance(Lookup) {
     private Elaboration!Lookup* _elaboration;
     private InstanceIndex _instance;
@@ -62,7 +64,7 @@ private struct DeclaredInstance(Lookup) {
     }
 
     public bool isWithoutBody() {
-        return template_.block.isNone;
+        return template_.isFunction && template_.block.isNone;
     }
 
     public bool isExtern() {

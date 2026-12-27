@@ -115,15 +115,17 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case null_, otherLiteral, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
                 namedArgument, basicType, obsoleteType, qualified, pointer,
-                typeof_, vector:
+                typeof_, vector, super_, typeid_:
             return dropped(Use.useless);
+        case new_:
+            return dropped(Use.effect);
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, expansion,
-                templateMixin:
+                aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, expansion, templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

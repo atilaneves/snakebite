@@ -380,6 +380,8 @@ private Value resultOfOthers(Reading)(
             return pointerArithmetic(reading, node, operands);
         case Family.comparison: {
             const words = wordsOf(reading, node, operands);
+            if (reading.isInvalid)
+                return Value.init;
             return words.isNull
                 ? comparisonOfOthers(reading, node, operands)
                 : .comparison(reading, operator, words.get);
@@ -406,27 +408,50 @@ package enum operatorOnOther = "an operator on a value that is not an integer";
 
 
 // The addresses that `operands` are, as integers, for the comparison at `node`,
-// or null when they are no pointers.
+// or null when they are no addresses or when D refuses the comparison.
 package Nullable!Operands wordsOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Operands operands,
 ) {
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
-    import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
+    import snakebite.frontends.rules.pointers:
+        asWord, isAddress, isPointerOrNull;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (!isPointerOrNull(reading, operands.left)
-            || !isPointerOrNull(reading, operands.right))
-        return Nullable!Operands.init;
+    const operator = reading.node(node).operator;
+    const arePointers = isPointerOrNull(reading, operands.left)
+        && isPointerOrNull(reading, operands.right);
+    if (!arePointers) {
+        const areAddresses = isAddress(reading, operands.left)
+            && isAddress(reading, operands.right);
+        if (!areAddresses)
+            return Nullable!Operands.init;
+        const areEqual = operator == Operator.equal
+            || operator == Operator.notEqual;
+        const hasNull = operands.left.type.isAny(BasicType.null_)
+            || operands.right.type.isAny(BasicType.null_);
+        // Such a comparison of two objects calls a function of theirs.
+        if (!operator.isIdentity) {
+            if (areEqual && hasNull)
+                reading.invalid;
+            else
+                reading.notImplemented(node, "a comparison of two objects");
+            return Nullable!Operands.init;
+        }
+    }
     const left = operands.left.type;
     const right = operands.right.type;
     if (conversionOf(*elaboration, left, right) == Match.none
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
-    const operator = reading.node(node).operator;
+    if (!arePointers)
+        return Operands(
+            reading.settled(operands.left).asWord,
+            reading.settled(operands.right).asWord,
+        ).nullable;
     // Two addresses have an order at compile time only in one array.
     if (!operator.isIdentity && operator != Operator.equal
             && operator != Operator.notEqual)

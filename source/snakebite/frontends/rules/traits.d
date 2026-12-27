@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -123,7 +123,7 @@ package Meaning traitsMeaning(Lookup)(
         case isNested_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             const canBeNested = isFunction(elaboration, meaning)
-                || isAggregate(elaboration, meaning);
+                || hasMembers(elaboration, meaning);
             if (!canBeNested)
                 return Meaning.invalid;
             return Meaning.ofBool(
@@ -387,11 +387,14 @@ private bool isLiteral(Lookup)(
 }
 
 
-private bool isAggregate(Lookup)(
+private bool hasMembers(Lookup)(
     ref const Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
-    return meaning.isType && elaboration.kindOf(meaning.type).isAggregate;
+    static import snakebite.frontends.rules.typetable;
+
+    return meaning.isType && snakebite.frontends.rules.typetable
+        .hasMembers(elaboration.kindOf(meaning.type));
 }
 
 
@@ -693,7 +696,7 @@ private Meaning aliasThis(Lookup)(
         return meaning;
     if (meaning.isType) {
         // An `alias this` is a member that is not a field.
-        if (elaboration.kindOf(meaning.type).isAggregate)
+        if (hasMembers(elaboration, meaning))
             demandFields(elaboration, meaning.type);
     }
     return elaboration.ofSequence(/*items*/ null);
@@ -717,7 +720,7 @@ private bool startsAsZero(Lookup)(
                 && type.basic != BasicType.dchar_
                 && type.basic != BasicType.null_
                 && type.basic != BasicType.noreturn_;
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_, interface_:
             return true;
         case staticArray: {
             // dmd reads an enum in an array as the type of its values, also

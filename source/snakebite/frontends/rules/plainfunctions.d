@@ -251,7 +251,7 @@ package bool canBeCovariant(Lookup)(
         if (kind != elaboration.kindOf(b.type))
             return false;
         final switch (kind) with (TypeTable.Kind) {
-            case struct_, union_:
+            case struct_, union_, class_, interface_:
                 return a.type.unqualified == b.type.unqualified;
             case pointer, dynamicArray:
                 return true;

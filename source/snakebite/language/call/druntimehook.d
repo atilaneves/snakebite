@@ -34,6 +34,7 @@ public enum DruntimeHook {
     newArrayUninitialized,
     newArrayZeroed,
     newArrayInitialized,
+    newClass,
 }
 
 
@@ -78,8 +79,9 @@ private immutable Register[2] _fileLineRegisters = [
 ];
 
 // `_d_invariant(Object)`, `_d_callfinalizer(void*)` and
-// `_d_callinterfacefinalizer(void*)` all take one
-// pointer-sized argument and return nothing.
+// `_d_callinterfacefinalizer(void*)` all take one pointer-sized argument and
+// return nothing. `_d_newclass(const TypeInfo_Class)` takes one too, and
+// returns the object.
 private immutable Register[1] _pointerOnlyRegisters = [
     Register(Register.Kind.pointer, size_t.sizeof),
 ];
@@ -222,6 +224,9 @@ public DruntimeHookSpec specOf(in DruntimeHook hook) @safe @nogc nothrow pure {
             return newArraySpec("_d_newarrayT");
         case newArrayInitialized:
             return newArraySpec("_d_newarrayiT");
+        case newClass:
+            return DruntimeHookSpec(
+                "_d_newclass", _pointerOnlyRegisters, _gcMallocReturnRegister);
     }
 }
 
@@ -238,4 +243,17 @@ public const(imported!"snakebite.ffi.callplan".CallPlan)* planOf(
     return plans.requiredRawPlanOf(
         spec.name, spec.parameterRegisters, spec.returnRegister,
         spec.secondReturnRegister);
+}
+
+
+// Whether the linker symbol of the class or the interface `name` has no name of
+// a module in it: dmd keeps these names for itself (`dmangle`). `isInObject`
+// says whether the module `object` declares it.
+public bool hasReservedName(in char[] name, in bool isInObject)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.searching: startsWith;
+
+    return name == "TypeInfo" || name.startsWith("TypeInfo_")
+        || (isInObject && (name == "Object" || name == "Exception"));
 }

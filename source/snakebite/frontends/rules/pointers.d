@@ -30,6 +30,16 @@ package bool isPointerOrNull(Reading)(ref Reading reading, in Value value) {
 }
 
 
+// Whether `value` is the address of something: a pointer, a reference to an
+// object, or `null`.
+package bool isAddress(Reading)(ref Reading reading, in Value value) {
+    import snakebite.frontends.rules.typetable: isClass;
+
+    return isPointerOrNull(reading, value) || (value.isUsable
+        && reading.elaboration.kindOf(value.type).isClass);
+}
+
+
 // The address that the pointer `value` is, as an integer. For a constant it is
 // 0 only when the value is `null`.
 package Value asWord(in Value value) @safe @nogc nothrow pure {
@@ -84,7 +94,8 @@ private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
                 // It stops at a member that is not a field.
                 demandFields(*reading.elaboration, type);
                 return false;
-            case basic, pointer, enum_, functionLiteral, placeholder:
+            case basic, pointer, enum_, class_, interface_, functionLiteral,
+                    placeholder:
                 return true;
         }
     }
@@ -222,7 +233,7 @@ private Nullable!bool canBeCondition(Reading)(
                 : Nullable!bool.init;
         case enum_:
             return canBeCondition(reading, elaboration.valuesOf(type));
-        case dynamicArray, associativeArray, pointer:
+        case dynamicArray, associativeArray, pointer, class_, interface_:
             return true.nullable;
         case staticArray:
             return false.nullable;
@@ -236,7 +247,7 @@ private Nullable!bool canBeCondition(Reading)(
 }
 
 
-// The value `value` as a condition: a pointer is true when it is not null, and
+// The value `value` as a condition: an address is true when it is not null, and
 // a slice when it is not all zero. An integer is itself.
 package Value asCondition(Reading)(
     ref Reading reading,
@@ -261,7 +272,7 @@ private Value otherAsCondition(Reading)(
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
-    if (isPointerOrNull(reading, value))
+    if (isAddress(reading, value))
         return value.asWord;
     static if (!Reading.hasCode) {
         const canBe = canBeCondition(reading, value.type);

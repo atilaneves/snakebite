@@ -992,7 +992,8 @@ private Match matchedThis(Lookup)(
 ) {
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.constructors: isConstructor;
-    import snakebite.frontends.rules.functions: declareThis, typeOfThis;
+    import snakebite.frontends.rules.functions:
+        declareThis, isThisRef, typeOfThis;
 
     const template_ = &scope_.template_(index);
     const type = typeOfThis(elaboration, scope_.instance);
@@ -1005,7 +1006,15 @@ private Match matchedThis(Lookup)(
     const isGiven = isConstructor(scope_, index);
     const from = isGiven ? type : receiver;
     const to = isGiven ? receiver : type;
-    const match = matchOf(elaboration, from, to, /*isRef*/ true);
+    // Only the qualifiers of an object count: it can be of a derived class.
+    const match = isThisRef(elaboration, type)
+        ? matchOf(elaboration, from, to, /*isRef*/ true)
+        : matchOf(
+            elaboration,
+            elaboration.qualified(type.unqualified, from.qualifiers),
+            elaboration.qualified(type.unqualified, to.qualifiers),
+            /*isRef*/ false,
+        );
     if (match.isNull)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
@@ -1354,20 +1363,18 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     moduleScope, integer, absent:
                 break;
             case parameter, boolean, break_, continue_, plainName, null_,
-                    otherLiteral, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName,
-                    functionLiteral, fullImport, message, foreachForm,
-                    missing, variable, uninitialized, compound, expression,
-                    if_, while_, do_, for_, return_, comma, assign,
-                    conditional, andAnd, orOr, binary, unary, not,
-                    prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, dot, instance, arrayLiteral, typeof_,
-                    vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, with_,
-                    namedArgument, lateName, mixedPart, expansion,
-                    templateMixin:
+                    otherLiteral, string_, dollar, obsoleteType, typeKeyword,
+                    templateRecord, importedName, functionLiteral, fullImport,
+                    message, foreachForm, missing, variable, uninitialized,
+                    compound, expression, if_, while_, do_, for_, return_,
+                    comma, assign, conditional, andAnd, orOr, binary, unary,
+                    not, prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, dot, instance, arrayLiteral, typeof_, vector,
+                    is_, traits, alias_, enumConstant, enumType, enumMember,
+                    aggregate, bases, super_, new_, typeid_, field, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, with_, namedArgument, lateName,
+                    mixedPart, expansion, templateMixin:
                 return false;
         }
     return true;

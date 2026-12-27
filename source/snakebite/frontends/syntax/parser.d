@@ -12,7 +12,7 @@ import snakebite.frontends.syntax.numbers:
     NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Block, Extent, FunctionAttributes, Node, Operator, Qualifiers,
-    Representation, Template, TemplateName;
+    Representation, Template, TemplateName, Visibility;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -57,6 +57,8 @@ private bool hasKnownEncoding(in char[] text) @safe {
 package(snakebite.frontends) struct Parser {
     @safe:
 
+    import snakebite.frontends.syntax.classes:
+        newExpression, superExpression, typeidExpression;
     import snakebite.frontends.syntax.compiletime:
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
@@ -118,9 +120,9 @@ package(snakebite.frontends) struct Parser {
         _tokens = TokenReader(syntax, identifiers);
     }
 
-    // Whether the members of the struct that the text is in are private from
-    // the position on.
-    package bool areMembersPrivate;
+    // The visibility of the members of the type that the text is in, from the
+    // position on.
+    package Visibility memberVisibility;
 
     // The attributes that the text around the position gives each function.
     package FunctionAttributes outerAttributes;
@@ -143,9 +145,14 @@ package(snakebite.frontends) struct Parser {
         return _templates.isInTemplate;
     }
 
-    // Whether the text is in a struct or a union, and in no function of it.
+    // Whether the text is in a type, and in no function of it.
     package bool isInMembers() const {
         return isInTemplate && ownTemplate.hasMembers;
+    }
+
+    // Whether that type is a class or an interface.
+    package bool isInClassMembers() const {
+        return isInTemplate && ownTemplate.hasClassMembers;
     }
 
     package TemplateScope.Position templatePosition() const {
@@ -520,6 +527,10 @@ package(snakebite.frontends) struct Parser {
         return _conditionalLevel.setUntilEnd(templatePosition.level);
     }
 
+    package void addBoolean(in bool value, in uint position) {
+        _nodes.add(Node.ofBoolean(value), position);
+    }
+
     // Adds the node of the name at the position; returns the name.
     package NameIndex declaredName() {
         const position = token.start;
@@ -550,7 +561,7 @@ package(snakebite.frontends) struct Parser {
     // Statements.
 
     // Where one can use the variables that a statement in `{}` declares.
-    private enum Visibility {
+    private enum NamesOfBlock {
         inBlock,
         // Also after the `}`, up to the end of the statement around it.
         afterBlock,
@@ -559,18 +570,18 @@ package(snakebite.frontends) struct Parser {
     // The statements up to the `}` that ends the body of a function, and that
     // `}`.
     package void statementsUntilClose() {
-        statementsUntilClose(Visibility.afterBlock);
+        statementsUntilClose(NamesOfBlock.afterBlock);
     }
 
     // The statements up to the `}` and that `}`.
-    private void statementsUntilClose(in Visibility visibility) {
+    private void statementsUntilClose(in NamesOfBlock names) {
         const outer = _templates.enterBlock;
         const isElseAwaited = _isElseAwaited.setUntilEnd(false);
         const conditionalLevel = _conditionalLevel.setUntilEnd(0);
         while (token != Token.Kind.braceClose && token != Token.Kind.end)
             nested!statement(Place.inBlock);
         expect(Token.Kind.braceClose);
-        if (visibility == Visibility.inBlock)
+        if (names == NamesOfBlock.inBlock)
             _templates.leaveBlock(outer, token.start);
     }
 
@@ -631,7 +642,7 @@ package(snakebite.frontends) struct Parser {
             return _nodes.close(empty);
         }
         if (token == Token.Kind.braceOpen)
-            return compoundStatement(Visibility.inBlock);
+            return compoundStatement(NamesOfBlock.inBlock);
         // An expression can start with these, but not a statement.
         if (token == Token.Kind.ampersand || token == Token.Kind.dollar)
             return fail;
@@ -651,13 +662,15 @@ package(snakebite.frontends) struct Parser {
             case break_: return jumpStatement(Node.Kind.break_);
             case continue_: return jumpStatement(Node.Kind.continue_);
             case assert_: return assertStatement;
-            case true_, false_, cast_, is_, null_, __traits_, ref_, this_:
+            case true_, false_, cast_, is_, null_, __traits_, ref_, this_,
+                    super_, new_, typeid_:
                 return expressionStatement;
             case import_:
                 if (peek == Token.Kind.parenOpen)
                     missing("an `import` expression");
                 return declarationIn(place);
-            case alias_, enum_, template_, static_, struct_, union_:
+            case alias_, enum_, template_, static_, struct_, union_, class_,
+                    interface_:
                 return declarationIn(place);
             case pragma_:
                 if (isMessage(this))
@@ -822,10 +835,10 @@ package(snakebite.frontends) struct Parser {
         }
     }
 
-    private void compoundStatement(in Visibility visibility) {
+    private void compoundStatement(in NamesOfBlock names) {
         const compound = open(Node.Kind.compound);
         advance;
-        statementsUntilClose(visibility);
+        statementsUntilClose(names);
         _nodes.close(compound);
     }
 
@@ -1092,7 +1105,7 @@ package(snakebite.frontends) struct Parser {
         }
         const outer = _isElseAwaited.setUntilEnd(false);
         if (token == Token.Kind.braceOpen)
-            compoundStatement(Visibility.afterBlock);
+            compoundStatement(NamesOfBlock.afterBlock);
         else
             nested!statement(Place.inStatement);
     }
@@ -1808,7 +1821,7 @@ package(snakebite.frontends) struct Parser {
     private void keywordExpression() {
         with (Keyword) switch (token.keyword) {
             case true_, false_:
-                _nodes.add(Node.ofBoolean(token == Keyword.true_), token.start);
+                addBoolean(token == Keyword.true_, token.start);
                 advance;
                 return;
             // No expression starts with these.
@@ -1820,6 +1833,15 @@ package(snakebite.frontends) struct Parser {
                 return;
             case this_:
                 addThis(this);
+                return;
+            case super_:
+                superExpression(this);
+                return;
+            case new_:
+                newExpression(this);
+                return;
+            case typeid_:
+                typeidExpression(this);
                 return;
             case ref_:
                 if (!startsLiteral(this))
@@ -1905,7 +1927,9 @@ private bool startsNoType(in Token token) @safe @nogc nothrow pure {
             return true;
         case identifier:
             return token == Keyword.is_ || token == Keyword.null_
-                || token == Keyword.true_ || token == Keyword.false_;
+                || token == Keyword.true_ || token == Keyword.false_
+                || token == Keyword.new_ || token == Keyword.super_
+                || token == Keyword.typeid_;
         default:
             return false;
     }

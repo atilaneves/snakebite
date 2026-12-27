@@ -11,7 +11,7 @@ private:
 import snakebite.backends.bytecode.guarded: Run;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: textOfBits, TypedValue;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex, TextIndex;
 import snakebite.native.value:
     arrayLengthOffset, arrayPointerOffset, loadUnsigned;
@@ -120,7 +120,8 @@ private void copyImage(Lookup)(
                 node,
                 "a `union` that a function gives at compile time",
             );
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case associativeArray, enum_, class_, interface_, functionLiteral,
+                placeholder:
             import snakebite.failure.report: internalFailure;
 
             internalFailure(noValueOf(elaboration.kindOf(type)));
@@ -240,7 +241,7 @@ private TypedValue ofImage(Lookup)(
             const word = loadUnsigned(image.ptr, image.length);
             return TypedValue(type, word.normalised(type.basic));
         }
-        case pointer:
+        case pointer, class_, interface_:
             return TypedValue(type);
         case dynamicArray: {
             const word =
@@ -315,51 +316,83 @@ package void storeTexts(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.value: Value;
+
+    eachText(
+        *reading.elaboration,
+        reading.source,
+        type,
+        image,
+        /*start*/ 0,
+        (in Type part, in TextIndex text, in size_t start) {
+            reading.store(
+                Value.ofText(text, part),
+                CodeWriter.placeAfter(place, start),
+            );
+        },
+    );
+}
+
+
+// Calls `visit` with each slice in the value of `type` that has a text: its
+// type, the text and its place. The value starts at the byte `start`, and its
+// image is `image`.
+package void eachText(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+    in ubyte[] image,
+    in size_t start,
+    scope Visit visit,
+) {
+    import snakebite.frontends.rules.layouts: factsOf;
     import std.algorithm.searching: all;
 
     // An initial value has no text most of the time. `type` can refer to
-    // memory, so it has the alignment of an address.
-    if ((cast(const(size_t)[]) image).all!(word => word == 0))
+    // memory, so it has the alignment of an address. The object of a class can
+    // end after a part of a word.
+    const words = image[0 .. $ - $ % size_t.sizeof];
+    if ((cast(const(size_t)[]) words).all!(word => word == 0))
         return;
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(type);
-    void storePart(in Type part, in size_t start) {
-        if (part.isBasic)
+    void visitPart(in Type part, in size_t offset) {
+        if (part.isBasic || elaboration.kindOf(part).isClass)
             return;
-        const facts = reading.factsOf(part);
+        const facts = factsOf(elaboration, scope_, part);
         if (!facts.isDynamicArray && !facts.canHoldAddress)
             return;
-        storeTexts(
-            reading,
+        eachText(
+            elaboration,
+            scope_,
             part,
-            image[start .. start + facts.size],
-            CodeWriter.placeAfter(place, start),
+            image[offset .. offset + facts.size],
+            start + offset,
+            visit,
         );
     }
     final switch (kind) with (TypeTable.Kind) {
-        case basic, pointer, associativeArray, enum_, functionLiteral,
-                placeholder:
+        case basic, pointer, associativeArray, enum_, interface_,
+                functionLiteral, placeholder:
             return;
         case dynamicArray: {
             const text = textOfBits(
                 loadUnsigned(image.ptr + arrayPointerOffset, size_t.sizeof),
             );
             if (!text.isNone)
-                reading.store(Value.ofText(text, type), place);
+                visit(type, text, start);
             return;
         }
         case staticArray: {
             const element = elaboration.nextOf(type);
-            const size = reading.factsOf(element).size;
+            const size = factsOf(elaboration, scope_, element).size;
             foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
-                storePart(element, i * size);
+                visitPart(element, i * size);
             return;
         }
-        case struct_, union_:
+        // The image of a class is here the one of an object.
+        case struct_, union_, class_:
             foreach (index; elaboration.aggregateOf(type).indices) {
                 const field = elaboration.field(index);
-                storePart(field.type, cast(size_t) field.offset);
+                visitPart(field.type, cast(size_t) field.offset);
                 // The first field gives a union its value.
                 if (kind == union_)
                     break;

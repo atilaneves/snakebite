@@ -55,6 +55,8 @@ package Match conversionOf(Lookup)(
             return ofAssociativeArray(elaboration, from, to);
         case struct_, union_:
             return ofAggregate(elaboration, from, to);
+        case class_, interface_:
+            return ofClass(elaboration, from, to);
         case functionLiteral, placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies
@@ -93,7 +95,7 @@ private Match ofBasic(ref TypeTable types, in Type from, in Type to)
 
 private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
     final switch (types.kindOf(to)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_, interface_:
             return Match.qualifies;
         case enum_:
             return ofNull(types, types.nextOf(to));
@@ -128,9 +130,11 @@ package bool isArithmetic(in BasicType type) @safe @nogc nothrow pure {
 
 
 // The conversion of a pointer or of a slice.
-private Match ofSlice(ref TypeTable types, in Type from, in Type to)
-    @safe nothrow pure
-{
+private Match ofSlice(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
     import std.algorithm.comparison: min;
 
     if (types.kindOf(from) != types.kindOf(to))
@@ -150,11 +154,11 @@ private Match ofSlice(ref TypeTable types, in Type from, in Type to)
 }
 
 
-private Match ofAssociativeArray(
-    ref TypeTable types,
+private Match ofAssociativeArray(Lookup)(
+    ref Elaboration!Lookup types,
     in Type from,
     in Type to,
-) @safe nothrow pure {
+) {
     if (types.kindOf(to) != TypeTable.Kind.associativeArray)
         return Match.none;
     const value = types.nextOf(from);
@@ -236,13 +240,35 @@ private Match ofAggregate(Lookup)(
 }
 
 
-// The conversion of what is behind a pointer: only qualifiers can change, and
-// they can change at one more level only when the level above is `const`.
-private Match constantConversion(
-    ref TypeTable types,
+// The conversion of a reference to an object: to one of the same class, or of a
+// base class.
+private Match ofClass(Lookup)(
+    ref Elaboration!Lookup elaboration,
     in Type from,
     in Type to,
-) @safe nothrow pure {
+) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
+    import snakebite.frontends.rules.typetable: isClass;
+
+    if (!elaboration.kindOf(to).isClass
+            || !canQualify(from.qualifiers, to.qualifiers))
+        return Match.none;
+    if (from.unqualified == to.unqualified)
+        return Match.qualifies;
+    return isSameOrBase(elaboration, to, from) ? Match.converts : Match.none;
+}
+
+
+// The conversion of what is behind a pointer: only qualifiers can change, and
+// they can change at one more level only when the level above is `const`. A
+// reference to an object can also become one to a base class that nothing can
+// change through it.
+private Match constantConversion(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
     import std.algorithm.comparison: min;
 
     if (from == to)
@@ -257,10 +283,19 @@ private Match constantConversion(
             && !canQualify(from.qualifiers, to.qualifiers))
         return Match.none;
     final switch (types.kindOf(from)) with (TypeTable.Kind) {
-        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+        case basic, enum_, struct_, union_, interface_, functionLiteral,
+                placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies
                 : Match.none;
+        case class_: {
+            if (from.unqualified == to.unqualified)
+                return Match.qualifies;
+            enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+            return (to.qualifiers & fixed) && isSameOrBase(types, to, from)
+                ? Match.converts
+                : Match.none;
+        }
         case associativeArray: {
             const values = constantConversion(
                 types,

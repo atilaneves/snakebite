@@ -213,10 +213,11 @@ private void readReturns(Reading)(
                 null_, otherLiteral, string_, dollar, functionLiteral,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector, lateName, mixedPart:
+                qualified, pointer, typeof_, vector, super_, new_, typeid_,
+                lateName, mixedPart:
             break;
         case parameter, plainName, typeKeyword, templateRecord, enumMember,
-                field, templateParameter, aliasAssign, namedArgument:
+                bases, field, templateParameter, aliasAssign, namedArgument:
             internalFailure(text(kind, " is not in a statement"));
     }
 }

@@ -51,7 +51,7 @@ package void writeInitial(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return writeWord(type.initialBits, bytes);
-        case pointer, dynamicArray:
+        case pointer, dynamicArray, class_, interface_:
             return;
         case staticArray: {
             const element = elaboration.nextOf(type);
@@ -69,7 +69,9 @@ package void writeInitial(Lookup)(
 }
 
 
-private void writeFields(Lookup)(
+// Writes the initial values of the fields that the declaration of `type` itself
+// has to `bytes`, which are those of a whole value or object.
+package void writeFields(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,

@@ -211,8 +211,10 @@ public struct CallSite {
         size_t returnWidth,
         const(CallPlan)* nativePlan = null,
         bool hasContext = false,
+        const(Signature)* signature = null,
     ) {
         CallSite site;
+        site.value.signature = signature;
         site.kind = Kind.indirect;
         site.nativePlan = nativePlan;
         site.calleeSlotOffset = calleeSlotOffset;

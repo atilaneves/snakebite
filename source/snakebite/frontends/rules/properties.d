@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, TypedValue;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    hasMembers, isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
@@ -232,7 +233,7 @@ package Meaning ofType(Lookup)(
     import snakebite.frontends.rules.typenames: nameOf;
 
     const kind = elaboration.kindOf(type);
-    if (kind.isAggregate)
+    if (kind.hasMembers)
         demandDeclared(elaboration, scope_, node, type);
     if (kind == TypeTable.Kind.enum_) {
         const member = snakebite.frontends.rules.enums
@@ -240,11 +241,12 @@ package Meaning ofType(Lookup)(
         if (member != Meaning.unset)
             return member;
     }
-    if (kind.isAggregate) {
+    if (kind.hasMembers) {
         const member = memberOf(elaboration, type, name, scope_, node);
         if (member != Meaning.unset)
             return member;
-        checkGenerated(elaboration, type, name, scope_, node);
+        if (kind.isAggregate)
+            checkGenerated(elaboration, type, name, scope_, node);
     }
     if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
         const next = elaboration.nextOf(type);
@@ -300,7 +302,7 @@ package Meaning ofType(Lookup)(
                 return Meaning.invalid;
             break;
         case tupleof_.value:
-            if (kind.isAggregate)
+            if (kind.hasMembers)
                 return fieldsOf(elaboration, scope_, node, type);
             if (type.isBasic)
                 return Meaning.invalid;
@@ -340,7 +342,7 @@ private bool mayHaveMember(Lookup)(
             return ofType(elaboration, scope_, node, type, name).isValid
                 || mayHaveMember(elaboration, scope_, node, values, name);
         }
-        case basic, struct_, union_:
+        case basic, struct_, union_, class_, interface_:
             return ofType(elaboration, scope_, node, type, name).isValid;
         case dynamicArray, staticArray, associativeArray:
             // The type can have no length, but its value has one.

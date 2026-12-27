@@ -83,12 +83,12 @@ package struct Parameters {
             case slot, basicType, name, moduleScope, dot, typeof_, parameter,
                     absent, break_, continue_, plainName, obsoleteType,
                     typeKeyword, templateRecord, importedName, fullImport,
-                    message, foreachForm, missing, variable, uninitialized,
-                    if_, while_, do_, for_, with_, return_, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, lateName, expansion,
-                    templateMixin:
+                    message, foreachForm, missing, variable, uninitialized, if_,
+                    while_, do_, for_, with_, return_, alias_, enumConstant,
+                    enumType, enumMember, aggregate, bases, super_, new_,
+                    typeid_, field, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_, lateName,
+                    expansion, templateMixin:
                 return areInFrom(first, node);
         }
     }
@@ -331,7 +331,7 @@ private bool canLoseQualifiers(Lookup)(
         }
         case associativeArray:
             return false;
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, class_, interface_, functionLiteral, placeholder:
             scope_.notImplemented(node, "a copy of this argument");
     }
 }
@@ -400,10 +400,10 @@ private Match deduced(Lookup)(
                 assign, conditional, andAnd, with_, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixedPart, expansion,
-                templateMixin:
+                enumType, enumMember, aggregate, bases, super_, new_, typeid_,
+                field, template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_, lateName, mixedPart,
+                expansion, templateMixin:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -454,8 +454,8 @@ private void checkArgument(Lookup)(
         case staticArray:
             const next = elaboration.nextOf(type);
             return checkArgument(elaboration, scope_, node, next);
-        case basic, pointer, dynamicArray, enum_, struct_, union_,
-                functionLiteral:
+        case basic, pointer, dynamicArray, enum_, struct_, union_, class_,
+                interface_, functionLiteral:
             return;
     }
 }
@@ -486,7 +486,8 @@ private Match withType(Lookup)(
                     return Match.none;
                 final switch (elaboration.kindOf(base)) {
                     // As for two basic types.
-                    case basic, struct_, union_, functionLiteral, placeholder:
+                    case basic, struct_, union_, class_, interface_,
+                            functionLiteral, placeholder:
                         return Match.exact;
                     // dmd compares the elements of the values, which are the
                     // same, when there is an `inout`.
@@ -536,7 +537,7 @@ private Match withType(Lookup)(
                     elaboration.nextOf(type),
                 );
             break;
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, class_, interface_, functionLiteral, placeholder:
             break;
     }
     return conversionOf(elaboration, type, wanted);
@@ -620,14 +621,21 @@ private Match ofInstance(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.typetable: isAggregate;
+    import snakebite.frontends.rules.classes: hasBaseInstance;
+    import snakebite.frontends.rules.typetable: hasMembers, isClass;
 
-    if (!elaboration.kindOf(type).isAggregate)
+    if (!elaboration.kindOf(type).hasMembers)
         return Match.none;
+    const scope_ = parameters.scope_;
+    // D also looks at the base classes when the class itself does not match.
+    if (elaboration.kindOf(type).isClass && hasBaseInstance(elaboration, type))
+        scope_.notImplemented(
+            node,
+            "a pattern for a class whose base class is one of a template",
+        );
     const index = elaboration.declaredType(type).instance;
     if (index.isNone)
         return Match.none;
-    const scope_ = parameters.scope_;
     const result = elaboration.instance(index).result;
     if (result == Meaning.inProgress)
         scope_.notImplemented(node, typeInProgress);
@@ -921,7 +929,8 @@ private bool isMadeTwice(Lookup)(
     in Qualifiers outer,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+        case basic, enum_, struct_, union_, class_, interface_,
+                functionLiteral, placeholder:
             return false;
         case pointer, dynamicArray, staticArray, associativeArray:
             break;

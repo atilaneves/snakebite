@@ -6,7 +6,8 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    hasMembers, isAggregate, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: Node;
@@ -191,7 +192,7 @@ private Meaning memberOfPath(Lookup)(
     }
     if (name == WellKnown.init_)
         return asExpression(type);
-    if (name == WellKnown.tupleof_ && elaboration.kindOf(type).isAggregate) {
+    if (name == WellKnown.tupleof_ && elaboration.kindOf(type).hasMembers) {
         if (!base.isType)
             scope_.notImplemented(node, "`.tupleof` of a value in an alias");
         return memberNamed(elaboration, scope_, node, base, name);
@@ -244,7 +245,7 @@ private Meaning declaredMember(Lookup)(
 
     const name = scope_.identifierAt(scope_.parts!DotParts(node).name);
     const kind = elaboration.kindOf(type);
-    if (kind.isAggregate)
+    if (kind.hasMembers)
         return snakebite.frontends.rules.aggregates
             .memberOf(elaboration, type, name, scope_, node);
     if (kind != TypeTable.Kind.enum_)

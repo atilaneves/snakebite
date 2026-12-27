@@ -524,7 +524,7 @@ private Match aliasMatchOf(Lookup)(
         case placeholder:
             return Match.none;
         case basic, pointer, dynamicArray, staticArray, associativeArray,
-                struct_, union_, functionLiteral:
+                struct_, union_, class_, interface_, functionLiteral:
             return Match.converts;
     }
 }

@@ -202,6 +202,11 @@ package struct Reading(Lookup, Writer) {
     package NodeIndex body_;
     // Whether this reads the body of a constructor.
     package bool isOfConstructor;
+    // Whether the constructor has a call of another one: `this(a)` or
+    // `super(a)`.
+    package bool callsConstructor;
+    // Whether the code before the position has a `return`, on any path.
+    package bool hasReturn;
     // The first of the locals that belong to the function or to the function
     // literal. Those before it belong to the functions around it.
     package LocalIndex firstOwn;

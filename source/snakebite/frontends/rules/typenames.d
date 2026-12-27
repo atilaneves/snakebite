@@ -6,8 +6,12 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
-import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
+import snakebite.frontends.rules.meanings: InstanceIndex;
+import snakebite.frontends.rules.typetable: hasMembers;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.representation:
+    BasicType, Qualifiers, Template;
 
 
 // The text of `T.stringof` at `node`, where `T` is `type`.
@@ -93,7 +97,7 @@ private string unqualifiedName(Lookup)(
                 nameOf(elaboration, scope_, node, elaboration.keyOf(type)),
                 "]",
             );
-        case enum_, struct_, union_:
+        case enum_, struct_, union_, class_, interface_:
             if (elaboration.declaredType(type).instance.isNone)
                 return elaboration
                     .spellingOf(nameOfDeclared(elaboration, type)).idup;
@@ -107,21 +111,121 @@ private string unqualifiedName(Lookup)(
 package enum nameOfOtherType = "the name of this type";
 
 
-// The name in the declaration of the enum, the struct or the union `type`.
+// The name in the declaration of the enum or the type with members `type`.
 package IdentifierNumber nameOfDeclared(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.rules.typetable: isAggregate;
     import snakebite.frontends.syntax.representation:
         AggregateParts, EnumTypeParts;
 
     const scope_ = elaboration.scopeOfDeclared(type);
     const declaration = elaboration.declaredType(type).node;
-    const name = elaboration.kindOf(type).isAggregate
+    const name = elaboration.kindOf(type).hasMembers
         ? scope_.parts!AggregateParts(declaration).name
         : scope_.parts!EnumTypeParts(declaration).name;
     return scope_.identifierAt(name);
+}
+
+
+// The name of the class `type` in its class information: `toPrettyChars` in
+// `dsymbol.d` of dmd.
+package string prettyNameOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.conv: text;
+
+    const name = elaboration.spellingOf(nameOfDeclared(elaboration, type));
+    const around = elaboration.declaredType(type).instance;
+    const scope_ = elaboration.scopeOfDeclared(type);
+    return text(prettyAround(elaboration, scope_, around), name);
+}
+
+
+// The names of `instance` and of what is around it, or of the module of
+// `scope_` when it is none, with a dot after each.
+private string prettyAround(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in InstanceIndex instance,
+) {
+    import std.algorithm.iteration: map;
+    import std.array: join;
+    import std.conv: text;
+
+    if (instance.isNone)
+        return elaboration.nameOf(scope_.module_)
+            .map!(part => text(elaboration.spellingOf(part), "."))
+            .join;
+    const made = elaboration.instance(instance);
+    const own = elaboration.scopeOf(instance);
+    string around() {
+        return prettyAround(elaboration, own, made.outer);
+    }
+    const name = elaboration.templateOf(instance).name;
+    final switch (elaboration.templateOf(instance).form)
+            with (Template.Form) {
+        case members, classMembers:
+            return text(prettyNameOf(elaboration, made.result.type), ".");
+        case function_:
+            return text(
+                around,
+                elaboration.spellingOf(own.identifierOf(name)),
+                ".",
+            );
+        case block, struct_, union_, class_, interface_:
+            return text(
+                around,
+                elaboration.spellingOf(own.identifierOf(name)),
+                prettyArguments(elaboration, own),
+                ".",
+            );
+        case mixedDeclarations, mixedStatements:
+            return around;
+        case functionTemplate, constant, alias_, literal, mixinTemplate:
+            own.notImplementedAt(
+                /*position*/ 0,
+                "class information of a class in such a declaration",
+            );
+    }
+}
+
+
+// The arguments of the template that `scope_` is an instance of.
+private string prettyArguments(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import std.algorithm.iteration: map;
+    import std.array: join;
+    import std.conv: text;
+
+    const template_ = elaboration.instance(scope_.instance).template_;
+    // `auto`: it gets each argument.
+    auto names = new string[scope_.template_(template_).numParameters];
+    // `auto`: the arguments change it.
+    auto isPlain = names.length == 1;
+    foreach (i, ref name; names) {
+        const meaning =
+            elaboration.meaningIn(scope_, MemberSlot(cast(uint) i));
+        const isNamed = meaning.isType
+            && meaning.type.qualifiers == Qualifiers.none
+            && (meaning.type.isBasic
+                || elaboration.kindOf(meaning.type).hasMembers);
+        if (!isNamed)
+            scope_.notImplementedAt(
+                /*position*/ 0,
+                "class information of a class with this template argument",
+            );
+        isPlain = isPlain && meaning.type.isBasic;
+        name = meaning.type.isBasic
+            ? meaning.type.basic.nameOfBasic
+            : prettyNameOf(elaboration, meaning.type);
+    }
+    return isPlain
+        ? text("!", names[0])
+        : text("!(", names.join(", "), ")");
 }
 
 

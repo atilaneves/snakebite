@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, textOfBits;
 import snakebite.frontends.rules.typenames: nameOfOtherType;
-import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
+import snakebite.frontends.rules.typetable: hasMembers, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
 import std.typecons: nullable, Nullable;
@@ -103,7 +103,7 @@ package Meaning memberNames(Lookup)(
         }
         case basic, pointer, dynamicArray, staticArray, associativeArray:
             return Meaning.invalid;
-        case functionLiteral, placeholder:
+        case functionLiteral, placeholder, class_, interface_:
             scope_.notImplemented(node, "the members of this type");
     }
 }
@@ -135,7 +135,7 @@ package Meaning declaredName(Lookup)(
         case type: {
             const type = meaning.type;
             const kind = elaboration.kindOf(type);
-            if (kind != TypeTable.Kind.enum_ && !kind.isAggregate) {
+            if (kind != TypeTable.Kind.enum_ && !kind.hasMembers) {
                 const isKnown = kind != TypeTable.Kind.functionLiteral
                     && kind != TypeTable.Kind.placeholder;
                 if (!isKnown)

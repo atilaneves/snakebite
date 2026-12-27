@@ -1403,7 +1403,10 @@ package(snakebite) struct CodeWriter {
         site.useWindow(window);
         site.calleeNumber = calleeNumber;
         code.callSites ~= site;
-        emit(windowCallHandler(destination), destination, siteIndex, unused);
+        const handler = site.kind == CallSite.Kind.indirect
+            ? indirectWindowCallHandler(destination)
+            : windowCallHandler(destination);
+        emit(handler, destination, siteIndex, unused);
         _callsEnd = numInstructions;
     }
 
@@ -1447,8 +1450,7 @@ package(snakebite) struct CodeWriter {
             || destination == discardResult
             || isOfFunction
             || (instruction == lastInstruction
-                && code.instructions.data[instruction].handler
-                    !is windowCallHandler(noPlace));
+                && !isWaitingCall(code.instructions.data[instruction]));
         if (!isDirect) {
             const result = reserveTemporary(facts);
             placeResult(instruction, result, facts);
@@ -1456,6 +1458,14 @@ package(snakebite) struct CodeWriter {
             return;
         }
         placeResultThere(instruction, destination);
+    }
+
+    // Whether `instruction` is a call in a window whose result has no place yet.
+    private static bool isWaitingCall(in Instruction instruction)
+        @safe @nogc nothrow pure
+    {
+        return instruction.handler is windowCallHandler(noPlace)
+            || instruction.handler is indirectWindowCallHandler(noPlace);
     }
 
     // As above, for a `destination` that the instruction can write itself: one
@@ -1474,6 +1484,8 @@ package(snakebite) struct CodeWriter {
         --_numUnplaced;
         if (waiting.handler is windowCallHandler(noPlace))
             waiting.handler = windowCallHandler(destination);
+        else if (waiting.handler is indirectWindowCallHandler(noPlace))
+            waiting.handler = indirectWindowCallHandler(destination);
         waiting.destination = destination;
     }
 
@@ -1485,8 +1497,7 @@ package(snakebite) struct CodeWriter {
     ) {
         // A call has a form with no result. Another instruction stays with its
         // result, because it can fail: a division by zero does.
-        const isCall = code.instructions.data[instruction].handler
-            is windowCallHandler(noPlace);
+        const isCall = isWaitingCall(code.instructions.data[instruction]);
         placeResult(
             instruction,
             isCall ? discardResult : reserveTemporary(facts),
@@ -1753,7 +1764,7 @@ package(snakebite) struct CodeWriter {
     }
 
     // Completes a function that no other function copies and that has no
-    // exception handler, no closure and no context, and makes it ready to run
+    // exception handler and no closure, and makes it ready to run
     // on `runner`. The rules wrote each instruction with its final operands,
     // so no pass moves or removes one. `returnFacts` is of the value that it
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
@@ -1782,6 +1793,9 @@ package(snakebite) struct CodeWriter {
             arrays.offsets.take(hostCall.parameters.length);
         foreach (i, parameter; hostCall.parameters)
             shape.parameterOffsets[i] = parameter.offset;
+        // The caller gives an object as it gives a context.
+        if (hostCall.hasHiddenThis)
+            shape.contextOffset = hostCall.hiddenThis.offset;
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
@@ -1884,4 +1898,16 @@ package Instruction.Handler windowCallHandler(in size_t destOffset)
     return (destOffset & (1UL << 63)) != 0
         ? &opCallWindowIndirect
         : &opCallWindowFrame;
+}
+
+
+// As above, for a call of the function that a word of the frame says.
+package Instruction.Handler indirectWindowCallHandler(in size_t destOffset)
+    @safe @nogc nothrow pure
+{
+    if (destOffset == discardResult)
+        return &opCallIndirectWindowDiscard;
+    return (destOffset & (1UL << 63)) != 0
+        ? &opCallIndirectWindowIndirect
+        : &opCallIndirectWindowFrame;
 }

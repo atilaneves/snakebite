@@ -167,6 +167,61 @@ private struct Compilation {
         return _plans.store.planOfSymbol(signature, symbol, declaredBy);
     }
 
+    // How to call a function with the signature `signature` that is known only
+    // when the program runs.
+    package(snakebite.frontends) auto planOf(NativeSignature signature) {
+        return _plans.store.plan(signature);
+    }
+
+    package(snakebite.frontends) Address addressOfSymbol(in char[] symbol) {
+        import snakebite.native.address: Target;
+
+        // `auto`: the plans find the address in it.
+        auto name = _program.plans.names.named(symbol);
+        const word = _program.plans
+            .wordOf(Target(Target.Kind.hostSymbol, cast(size_t) name));
+        return Address(Target.Kind.hostSymbol, word);
+    }
+
+    package(snakebite.frontends) const(void)* entryOf(
+        in DeclaredFunction function_,
+        NativeSignature signature,
+    ) {
+        // `auto`: it gets the function.
+        auto callbacks = _program.plans.callbacks;
+        callbacks.register(function_.code, signature);
+        return callbacks.entryOf(function_.code);
+    }
+
+    package(snakebite.frontends) string newText(in char[] text) {
+        import std.exception: assumeUnique;
+        import std.string: representation;
+
+        // `auto`: it gets the bytes, with a zero after them.
+        auto copy = cast(char[]) _program.store.newString(text.length + 1);
+        copy[0 .. text.length] = text;
+        return copy[0 .. text.length].assumeUnique;
+    }
+
+    // The parameters of `function_` as a call finds them. That of an object is
+    // no part of it.
+    package(snakebite.frontends) auto signatureOf(
+        ref Elaboration!Compilation elaboration,
+        in DeclaredFunction function_,
+    ) {
+        import snakebite.frontends.rules.layouts: factsOf;
+
+        _shapes.truncate(0);
+        const scope_ = elaboration.scopeOf(function_.instance);
+        const parameters = elaboration.parametersOf(function_);
+        foreach (parameter; parameters[function_.hasObject .. $]) {
+            const facts = factsOf(elaboration, scope_, parameter);
+            const class_ = shapeClassOf(elaboration, parameter);
+            _shapes.put(Shape.of(facts, class_));
+        }
+        return _program.signatureOf(_shapes.items);
+    }
+
     // Gives `function_` the code of `writer`.
     package(snakebite.frontends) void complete(
         ref Elaboration!Compilation elaboration,
@@ -175,28 +230,28 @@ private struct Compilation {
     ) {
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.types: factsOfBasic = factsOf;
-        import snakebite.frontends.rules.typetable: TypeTable;
         import snakebite.frontends.syntax.representation: BasicType;
 
         HostCallLayout layout;
         layout.name = nameOf(elaboration, function_);
-        layout.parameters = _hostArguments.take(function_.numParameters);
-        _shapes.truncate(0);
         const scope_ = elaboration.scopeOf(function_.instance);
-        foreach (i, parameter; elaboration.parametersOf(function_)) {
-            const kind = elaboration.kindOf(parameter.type);
-            const facts = factsOf(elaboration, scope_, parameter);
-            layout.parameters[i] =
-                HostCallLayout.Argument.of(parameter.offset, facts);
-            // Nothing calls one from native code but `main`, which has none
-            // of the other types.
-            const isInRegister = parameter.isRef
-                || kind == TypeTable.Kind.basic
-                || kind == TypeTable.Kind.pointer;
-            const class_ =
-                isInRegister ? Shape.Class.integer : Shape.Class.other;
-            _shapes.put(Shape.of(facts, class_));
+        const parameters = elaboration.parametersOf(function_);
+        HostCallLayout.Argument argumentOf(
+            in DeclaredFunction.Parameter parameter,
+        ) {
+            return HostCallLayout.Argument.of(
+                parameter.offset,
+                factsOf(elaboration, scope_, parameter),
+            );
         }
+        if (function_.hasObject) {
+            layout.hasHiddenThis = true;
+            layout.hiddenThis = argumentOf(parameters[0]);
+        }
+        layout.parameters = _hostArguments
+            .take(function_.numParameters - function_.hasObject);
+        foreach (i, parameter; parameters[function_.hasObject .. $])
+            layout.parameters[i] = argumentOf(parameter);
         const type = function_.returnType;
         const returnFacts = function_.returnsPlace
             ? TypeFacts.pointer
@@ -206,7 +261,7 @@ private struct Compilation {
         const guards = writer.completeInto(
             function_.code,
             returnFacts,
-            _program.signatureOf(_shapes.items),
+            signatureOf(elaboration, function_),
             layout,
             *_runner,
             _functionArrays,
@@ -214,6 +269,24 @@ private struct Compilation {
         if (guards.length != 0)
             _guards[function_.code] = guards;
         putBack(writer);
+    }
+
+    private static Shape.Class shapeClassOf(
+        ref Elaboration!Compilation elaboration,
+        in DeclaredFunction.Parameter parameter,
+    ) {
+        import snakebite.frontends.rules.typetable: TypeTable;
+
+        if (parameter.hasAddress)
+            return Shape.Class.integer;
+        final switch (elaboration.kindOf(parameter.type))
+                with (TypeTable.Kind) {
+            case basic, pointer, class_, interface_, associativeArray:
+                return Shape.Class.integer;
+            case dynamicArray, staticArray, enum_, struct_, union_,
+                    functionLiteral, placeholder:
+                return Shape.Class.other;
+        }
     }
 
     package(snakebite.frontends) void putBack(ref CodeWriter writer) {

@@ -56,9 +56,10 @@ package bool isMerged(
                 unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                 dereference, moduleScope, dot, instance, arrayLiteral, typeof_,
                 vector, is_, traits, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, lateName,
-                mixedPart, expansion, templateMixin:
+                aggregate, bases, super_, new_, typeid_, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, lateName, mixedPart, expansion,
+                templateMixin:
             return false;
     }
 }
@@ -135,9 +136,10 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                 dereference, moduleScope, dot, instance, arrayLiteral, typeof_,
                 vector, is_, traits, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, lateName,
-                mixedPart, expansion, templateMixin:
+                aggregate, bases, super_, new_, typeid_, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, lateName, mixedPart, expansion,
+                templateMixin:
             return false;
     }
 }
@@ -183,10 +185,10 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                     unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, moduleScope, dot, instance, arrayLiteral,
                     typeof_, vector, is_, traits, alias_, enumConstant,
-                    enumType, enumMember, aggregate, field, template_,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, lateName, mixedPart, expansion,
-                    templateMixin:
+                    enumType, enumMember, aggregate, bases, super_, new_,
+                    typeid_, field, template_, templateParameter, aliasAssign,
+                    staticIf, staticForeach, staticAssert, assert_, lateName,
+                    mixedPart, expansion, templateMixin:
                 return;
         }
         part = scope_.firstChild(part);

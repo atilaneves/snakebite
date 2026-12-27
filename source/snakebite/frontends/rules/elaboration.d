@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
+import snakebite.frontends.rules.classes: ClassRecord;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
@@ -400,6 +401,46 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.planOf(signature, symbol, declaredBy);
     }
 
+    // How to call a function with the signature `signature` that is known only
+    // when the program runs.
+    package auto planOf(
+        imported!"snakebite.ffi.callplan".NativeSignature signature,
+    ) {
+        return _lookup.planOf(signature);
+    }
+
+    // The types of the parameters of `function_` as a call finds them.
+    package auto signatureOf(in DeclaredFunction function_) {
+        return _lookup.signatureOf(this, function_);
+    }
+
+    // The address of the class information of the class `type`. A program that
+    // has it can call the functions of the class.
+    package Address classInfoOf(in Type type) {
+        import snakebite.frontends.rules.classdata: classInfoOf;
+
+        return classInfoOf(this, type);
+    }
+
+    // The address of what the linker symbol `symbol` of another object names.
+    package Address addressOfSymbol(in char[] symbol) {
+        return _lookup.addressOfSymbol(symbol);
+    }
+
+    // The address that native code, and each reader of a virtual table, calls
+    // to reach `function_`, whose body the program has. `signature` says how.
+    package const(void)* entryOf(
+        in DeclaredFunction function_,
+        imported!"snakebite.ffi.callplan".NativeSignature signature,
+    ) {
+        return _lookup.entryOf(function_, signature);
+    }
+
+    // A copy of `text` that the program keeps.
+    package string newText(in char[] text) {
+        return _lookup.newText(text);
+    }
+
     package auto fileNameAddress(in Scope scope_, in NodeIndex node) {
         if (!scope_.source.isMixed(scope_.positionOf(node)))
             return _lookup.fileNameAddress(scope_.module_);
@@ -443,6 +484,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
                     );
             },
         );
+    }
+
+    // The address of a new constant with the layout `facts`, whose bytes
+    // `write` gets.
+    package Address constantOf(Write)(
+        in imported!"snakebite.native.value".TypeFacts facts,
+        scope Write write,
+    ) {
+        return _lookup.constant(facts, write);
     }
 
     // The address of the text of the string constant `value`.
@@ -1187,6 +1237,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _declaredTypes[meanings.declarationOf(type)].aggregate;
     }
 
+    // What the rules know of the class or the interface `type` besides that.
+    package(snakebite.frontends) ref ClassRecord classOf(in Type type) return
+        @safe @nogc nothrow pure
+    {
+        return *_declaredTypes[meanings.declarationOf(type)].class_;
+    }
+
+    // Makes `type` a class or an interface, of which nothing is known.
+    package void makeClass(in Type type) @safe nothrow pure {
+        _declaredTypes[meanings.declarationOf(type)].class_ = new ClassRecord;
+    }
+
     // Whether the rules are reading the fields of `aggregate`.
     package bool isBeingRead(in Type aggregate) const
         @safe @nogc nothrow pure
@@ -1340,14 +1402,16 @@ private struct OpenBlock {
 }
 
 
-// The declaration of an enum, a struct or a union, or a function literal.
+// The declaration of an enum or of a type with members, or a function literal.
 package struct DeclaredType {
     package ModuleIndex module_;
     // The instance that the declaration is in, or none.
     package InstanceIndex instance;
     package NodeIndex node;
-    // Of a struct or a union.
+    // Of a type that has members.
     package Aggregate aggregate;
+    // Of a class or an interface, and null for another type.
+    package ClassRecord* class_;
     // Of an enum: the values of its first members, for those that the rules
     // have read. A value can use a member of another enum two times, and that
     // one again, so the time would double with each enum.

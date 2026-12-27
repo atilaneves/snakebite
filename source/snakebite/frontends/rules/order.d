@@ -249,27 +249,27 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
         return meansFunction(reading, node);
     final switch (item.kind) with (Node.Kind) {
         // An instance can be a call with no parentheses.
-        case assign, prefixStep, postfixStep, call, instance, missing:
+        case assign, prefixStep, postfixStep, call, instance, missing, new_:
             return true;
         case dot:
             return partType(reading, node).isNull;
         // Nothing of these runs here.
         case basicType, qualified, pointer, typeof_, vector, is_, traits,
                 functionLiteral, obsoleteType, integer, boolean, null_,
-                otherLiteral, string_, dollar:
+                otherLiteral, string_, dollar, super_:
             return false;
         // The parts of another expression say it for the expression.
         case slot, name, moduleScope, binary, unary, conditional, cast_,
                 andAnd, orOr, not, addressOf, dereference, index, slice, comma,
-                arrayLiteral, namedArgument, lateName, mixedPart:
+                arrayLiteral, namedArgument, lateName, mixedPart, typeid_:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, expansion,
-                templateMixin:
+                aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, expansion, templateMixin:
         case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
     }
@@ -331,15 +331,15 @@ private bool canStop(Reading)(
         case slot, name, lateName, moduleScope, instance, index, slice, call,
                 comma, functionLiteral, missing, arrayLiteral, is_, traits,
                 obsoleteType, qualified, pointer, typeof_, vector,
-                namedArgument:
+                namedArgument, super_, new_, typeid_:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, expansion,
-                templateMixin:
+                aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, expansion, templateMixin:
         case Node.Kind.expression:
             return true;
     }

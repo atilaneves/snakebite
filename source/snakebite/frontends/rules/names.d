@@ -7,13 +7,13 @@ private:
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, IdentifierNumber, MemberSlot, ModuleIndex, NameIndex,
     NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Condition, Declaration, Node, SlotUse, TemplateName,
+    BasicType, Condition, Declaration, Node, SlotUse, Template, TemplateName,
     Visibility;
 
 
@@ -132,6 +132,18 @@ private Meaning meaningOutside(Lookup)(
                 checkHeaders(elaboration, scope_, node, innermost, outer);
             return meaning;
         }
+        if (elaboration.templateOf(place.instance).form
+                == Template.Form.classMembers) {
+            const inherited = memberOfBase(
+                elaboration,
+                scope_,
+                node,
+                place.instance,
+                identifier,
+            );
+            if (inherited != Meaning.unset)
+                return inherited;
+        }
         noteMissing(elaboration, outer, identifier);
         const definition = place.goOut(elaboration);
         if (definition.isNone)
@@ -151,6 +163,28 @@ private Meaning meaningOutside(Lookup)(
     if (!meaning.isValid)
         stopAtLaterName(elaboration, scope_, scope_.positionOf(node));
     return meaning;
+}
+
+
+// What the name `identifier`, which `node` uses, means as a member of the base
+// classes of the class with the members `members`, or `Meaning.unset`.
+private Meaning memberOfBase(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex members,
+    in IdentifierNumber identifier,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.classes: baseOf;
+
+    const type = elaboration.instance(members).result.type;
+    if (elaboration.kindOf(type) != TypeTable.Kind.class_)
+        return Meaning.unset;
+    const base = baseOf(elaboration, type);
+    return base.isNull
+        ? Meaning.unset
+        : memberOf(elaboration, base.get, identifier, scope_, node);
 }
 
 
@@ -233,13 +267,13 @@ private bool isAfterDeclarations(
 
     const template_ = scope_.template_(index);
     final switch (template_.form) with (Template.Form) {
-        case literal, members, mixedStatements, mixedDeclarations:
+        case literal, members, classMembers, mixedStatements, mixedDeclarations:
             return isInsideLater;
         case function_:
             return !template_.block.isNone
                 && position >= scope_.bodyStart(index);
         case block, functionTemplate, constant, alias_, struct_, union_,
-                mixinTemplate: {
+                class_, interface_, mixinTemplate: {
             bool hasUse(in NodeIndex part) {
                 foreach (value; 0 .. cast(uint) scope_.tree(part).length)
                     if (scope_.positionOf(NodeIndex(part.value + value))
@@ -899,7 +933,7 @@ private bool isVisible(Lookup)(
     final switch (declaration.visibility) with (Visibility) {
         case public_:
             return true;
-        case private_:
+        case private_, protected_:
             return false;
         case package_:
             return elaboration.isInPackageOf(user, from.module_);

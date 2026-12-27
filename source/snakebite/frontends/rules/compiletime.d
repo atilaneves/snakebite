@@ -93,7 +93,7 @@ private Meaning anyMeaningOf(Lookup)(
         case traits:
             return traitsMeaning(elaboration, scope_, node);
         case dot, index, slice, call, assign, prefixStep, postfixStep,
-                addressOf, dereference:
+                addressOf, dereference, super_, new_, typeid_:
             return readMeaning(elaboration, scope_, node);
 
         case obsoleteType:
@@ -181,9 +181,9 @@ private Meaning anyMeaningOf(Lookup)(
                 templateRecord, importedName, fullImport, message, foreachForm,
                 variable, uninitialized, compound, expression, if_, while_, do_,
                 for_, with_, return_, alias_, enumConstant, enumType,
-                enumMember, aggregate, field, template_, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                expansion, templateMixin:
+                enumMember, aggregate, bases, field,
+                template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_, expansion, templateMixin:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -407,7 +407,7 @@ private bool isOfAggregates(Lookup)(
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
             return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, functionLiteral, placeholder:
+        case basic, pointer, class_, interface_, functionLiteral, placeholder:
             return false;
     }
 }
@@ -792,7 +792,8 @@ private bool isMeasured(Lookup)(
             return !elaboration.isBeingRead(element);
         case enum_:
             return isMeasured(elaboration, elaboration.nextOf(element));
-        case pointer, dynamicArray, staticArray, associativeArray:
+        case pointer, dynamicArray, staticArray, associativeArray, class_,
+                interface_:
             return true;
         case functionLiteral, placeholder:
             return false;
@@ -933,7 +934,7 @@ private bool canBeDereferenced(Lookup)(
             // A field is no operator.
             demandFields(elaboration, type);
             return false;
-        case pointer, functionLiteral, placeholder:
+        case pointer, class_, interface_, functionLiteral, placeholder:
             return true;
     }
 }

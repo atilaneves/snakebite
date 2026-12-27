@@ -35,6 +35,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.checking: stopAtTemplateIn;
     import snakebite.frontends.rules.mixins: readPart;
+    import snakebite.frontends.rules.objects:
+        newValue, superValue, typeidValue;
     import std.conv: text;
 
     const wanted = reading.takeWanted;
@@ -71,6 +73,12 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
             return explicitCast(reading, node);
         case call:
             return callValue(reading, node, wanted);
+        case new_:
+            return newValue(reading, node);
+        case super_:
+            return superValue(reading, node);
+        case typeid_:
+            return typeidValue(reading, node);
         case comma:
             // D does not permit the use of the value of a comma expression.
             return reading.invalid;
@@ -93,9 +101,9 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 compound, if_, while_, do_, for_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, expansion,
-                templateMixin:
+                aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, expansion, templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -180,8 +188,8 @@ private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, pointer, associativeArray, enum_, functionLiteral,
-                placeholder:
+        case basic, pointer, associativeArray, enum_, class_, interface_,
+                functionLiteral, placeholder:
             return true;
         case dynamicArray: {
             const next = elaboration.nextOf(type);
@@ -456,6 +464,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.pointers:
         asWord, isPointerOrNull, isSafeCast;
+    import snakebite.frontends.rules.objects: classCast;
+    import snakebite.frontends.rules.typetable: isClass;
 
     const parts = reading.parts!CastParts(node);
     const type = typeAt(*reading.elaboration, reading.source, parts.type);
@@ -475,8 +485,15 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         same.addressable = value.addressable.doubted;
         return same;
     }
-    if (type.get.isAny(BasicType.bool_) && isPointerOrNull(reading, value))
+    const from = reading.elaboration.kindOf(value.type);
+    const isOfClass = from.isClass
+        || reading.elaboration.kindOf(type.get).isClass;
+    const isCondition = type.get.isAny(BasicType.bool_)
+        && (from.isClass || isPointerOrNull(reading, value));
+    if (isCondition)
         return castTo(reading, value.asWord, BasicType.bool_);
+    if (isOfClass)
+        return classCast(reading, node, value, type.get);
     if (isPointerOrNull(reading, value) && reading.elaboration
             .kindOf(type.get) == TypeTable.Kind.pointer) {
         if (!isSafeCast(reading, value.type, type.get))

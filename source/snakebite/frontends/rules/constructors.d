@@ -12,11 +12,12 @@ import snakebite.frontends.rules.elaboration: Scope;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.mixins: outsideMixins, unmixed;
 import snakebite.frontends.rules.reading: FieldsSet;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClass, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    DotParts, Node, Operator;
+    DotParts, Node, Operator, Qualifiers;
+import std.typecons: Flag;
 
 
 // Whether the template `index` is a constructor.
@@ -104,7 +105,6 @@ private bool addSet(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates: canBeAbsent;
     import snakebite.frontends.rules.contexts: hasContext;
-    import snakebite.frontends.syntax.representation: Qualifiers;
 
     enum constant = Qualifiers.const_ | Qualifiers.immutable_
         | Qualifiers.inout_;
@@ -200,7 +200,7 @@ package void joinRight(Reading)(
 }
 
 
-// The struct that the constructor of the source is a member of.
+// The struct or the class that the constructor of the source is a member of.
 private Type typeOfStruct(Reading)(ref Reading reading) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -242,14 +242,18 @@ private FieldIndex fieldOfThis(Reading)(
     const parts = reading.parts!DotParts(node);
     if (!isThis(reading, parts.base))
         return FieldIndex.init;
+    const own = typeOfStruct(reading);
     const meaning = memberOf(
         *reading.elaboration,
-        typeOfStruct(reading),
+        own,
         reading.source.identifierAt(parts.name),
         reading.source,
         node,
     );
-    return meaning.isField ? meaning.field : FieldIndex.init;
+    // A constructor makes no field of a base class.
+    const isOwn = meaning.isField
+        && reading.elaboration.aggregateOf(own).has(meaning.field);
+    return isOwn ? meaning.field : FieldIndex.init;
 }
 
 
@@ -327,34 +331,153 @@ package bool isThis(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// The constructors of the struct when the callee at `node` is `this` in one,
-// as in `this(a, b);`, or no meaning. That call gives each field a value.
+// The constructors that the callee at `node` stands for in a constructor, or no
+// meaning: those of the type itself for `this(a, b);`, which gives each field a
+// value, and those of the base class for `super(a, b);`.
 package Meaning constructorOfThis(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.aggregates: memberOf;
-
     // Most callees have another kind of node.
-    const isOfThis = reading.node(node).kind == Node.Kind.slot
-        && reading.isOfConstructor && isThis(reading, node);
-    if (!isOfThis)
+    const kind = reading.node(node).kind;
+    const isOfBase = kind == Node.Kind.super_;
+    const isOfThis = kind == Node.Kind.slot && reading.isOfConstructor
+        && isThis(reading, node);
+    if (!isOfThis && !isOfBase)
         return Meaning.unset;
-    if (reading.numBranches != 0 || reading.isConditional
-            || !reading.fieldsSet.isEmpty)
+    if (!reading.isOfConstructor)
+        return refused(reading);
+    const own = typeOfStruct(reading);
+    const isClass = reading.elaboration.kindOf(own).isClass;
+    if (isClass && (reading.isInLoop || reading.callsConstructor))
+        return refused(reading);
+    const isLate = reading.numBranches != 0 || reading.isConditional
+        || reading.hasReturn
+        || (isOfThis && !reading.fieldsSet.isEmpty);
+    if (isLate)
         reading.notImplemented(
             node,
             "a call of a constructor after a part of another one",
         );
+    if (isClass)
+        checkUnqualified(reading, own, node);
+    reading.callsConstructor = true;
+    if (isOfBase)
+        return constructorsOfBase(reading, own, node);
     reading.fieldsSet.addEach;
+    return constructorsOf(reading, own, node);
+}
+
+
+private Meaning refused(Reading)(ref Reading reading) {
+    reading.invalid;
+    return Meaning.invalid;
+}
+
+
+private Meaning constructorsOf(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+
     return memberOf(
         *reading.elaboration,
-        typeOfStruct(reading),
+        type,
         Identifiers.WellKnown.__ctor_,
         reading.source,
         node,
     );
 }
+
+
+// The constructors that `super(a);` at `node` in one of the class `own` can
+// call.
+private Meaning constructorsOfBase(Reading)(
+    ref Reading reading,
+    in Type own,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.classes: baseOf, classWithConstructor;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (!elaboration.kindOf(own).isClass)
+        return refused(reading);
+    const base = baseOf(*elaboration, own);
+    if (base.isNull)
+        return refused(reading);
+    const maker = classWithConstructor(*elaboration, base.get);
+    if (maker.isNull)
+        return refused(reading);
+    if (maker.get != base.get)
+        reading.notImplemented(
+            node,
+            "`super()` for a base class that declares no constructor",
+        );
+    return constructorsOf(reading, base.get, node);
+}
+
+
+// Stops when the constructor of the source, one of the class `own`, makes a
+// `const` or an `immutable` object: the rules for the constructors that it can
+// call are not here.
+private void checkUnqualified(Reading)(
+    ref Reading reading,
+    in Type own,
+    in NodeIndex node,
+) {
+    if (own.qualifiers != Qualifiers.none)
+        reading.notImplemented(node, "a qualified constructor of a class");
+}
+
+
+// The body of a constructor, whose code starts at `startOfBody`, ends. When it
+// calls no other constructor, D calls the one of the base class with no
+// arguments before the body. The parameters of the constructor are at `node`.
+package void startWithBase(Reading, Position)(
+    ref Reading reading,
+    in Position startOfBody,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.calls: construct;
+    import snakebite.frontends.rules.classes: baseOf, classWithConstructor;
+    import snakebite.frontends.rules.entities: thisValue;
+    import snakebite.frontends.rules.lifetimes: endExpression;
+
+    if (reading.isInvalid || !reading.isOfConstructor
+            || reading.callsConstructor)
+        return;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const own = typeOfStruct(reading);
+    if (!elaboration.kindOf(own).isClass)
+        return;
+    const base = baseOf(*elaboration, own);
+    if (base.isNull)
+        return;
+    const maker = classWithConstructor(*elaboration, base.get);
+    if (maker.isNull)
+        return;
+    checkUnqualified(reading, own, node);
+    const endOfBody = reading.position;
+    construct(
+        reading,
+        node,
+        thisValue(reading, node).get,
+        constructorsOf(reading, maker.get, node),
+        HasArguments.no,
+    );
+    if (reading.isInvalid)
+        return;
+    endExpression(reading, reading.firstTemporary, node);
+    reading.exchange(startOfBody, endOfBody);
+}
+
+
+// Whether the source has arguments for a constructor.
+package alias HasArguments = Flag!"HasArguments";
 
 
 // Stops at the constructor at `node` if a field has a type with no initial
@@ -367,12 +490,19 @@ package void checkFieldsSet(Reading)(ref Reading reading, in NodeIndex node) {
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const own = typeOfStruct(reading);
+    // D also refuses a class that leaves a `const` field with the initial value
+    // of its type.
+    const isOfClass = elaboration.kindOf(own).isClass;
+    const scope_ = elaboration.scopeOfMembers(own);
     uint number;
-    foreach (index; demandFields(*elaboration, typeOfStruct(reading)).indices) {
+    foreach (index; demandFields(*elaboration, own).indices) {
         const field = number++;
         const type = elaboration.field(index).type;
         const needsValue = hasContext(reading, type)
-            || !canBeAbsent(*elaboration, typeOfStruct(reading), index);
+            || !canBeAbsent(*elaboration, own, index)
+            || (isOfClass && type.isFixed
+                && scope_.isAbsent(elaboration.field(index).initializer));
         const isSet = field < FieldsSet.maxNumFields
             && reading.fieldsSet.has(field);
         if (needsValue && !isSet)

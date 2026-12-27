@@ -171,6 +171,8 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     targetWithEffect,
     context,
     compiledFunction,
+    newObject,
+    objectMember,
 }
 
 
@@ -211,6 +213,10 @@ package(snakebite.frontends) void stopAt(
                 return "a struct of a function with a `this` at compile time";
             case compiledFunction:
                 return "a call of a compiled function at compile time";
+            case newObject:
+                return "a `new` at compile time";
+            case objectMember:
+                return "a use of an object at compile time";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:
@@ -332,7 +338,7 @@ private bool haveEqualParts(Lookup)(
     }
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, pointer: {
+        case basic, pointer, class_, interface_: {
             const size = factsOf(elaboration, scope_, type).size;
             return left[0 .. size] == right[0 .. size];
         }
@@ -429,7 +435,8 @@ package(snakebite.frontends) void eachPointer(Lookup, Visit)(
                 eachIn(field.type, value + field.offset, isElement);
             }
             return;
-        case basic, associativeArray, enum_, functionLiteral, placeholder:
+        case basic, associativeArray, enum_, class_, interface_,
+                functionLiteral, placeholder:
             return;
     }
 }

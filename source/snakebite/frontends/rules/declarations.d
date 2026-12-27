@@ -46,9 +46,9 @@ package Meaning moduleDeclaration(Lookup)(
                 binary, unary, not, prefixStep, postfixStep, cast_, call,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, namedArgument, typeof_,
-                vector, is_, traits, enumMember, field, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                lateName, mixedPart, expansion:
+                vector, is_, traits, enumMember, bases, super_, new_, typeid_,
+                field, templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, lateName, mixedPart, expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -121,9 +121,9 @@ private Meaning declared(Lookup)(
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, typeof_, vector, is_, traits, enumMember,
-                field, templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixedPart, expansion,
-                templateMixin:
+                bases, super_, new_, typeid_, field, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
+                lateName, mixedPart, expansion, templateMixin:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -329,7 +329,8 @@ package bool declareOne(Lookup)(
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
                 qualified, pointer, namedArgument, typeof_, vector, is_, traits,
-                enumMember, templateParameter, assert_, lateName, mixedPart:
+                enumMember, templateParameter, assert_, lateName, mixedPart,
+                super_, new_, typeid_, bases:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
