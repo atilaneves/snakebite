@@ -187,8 +187,11 @@ private struct Preparation {
             () {
                 _sources.dependencies.build;
                 DependencyImage built;
+                // The image also loads the libraries that the linker flags
+                // name, for a program that only calls their functions.
                 if (analysis.source.declarations.length
-                        || _sources.linkerFiles.length)
+                        || _sources.linkerFiles.length
+                        || _sources.linkerFlags.length)
                     built = buildImage(analysis);
                 return ProjectImageCache.Prepared(built,
                     watchedInputs(analysis.inputs));

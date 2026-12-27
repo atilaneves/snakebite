@@ -336,7 +336,11 @@ public struct ImageBuild {
         bool isLibrary(string argument) { return argument.startsWith("-L-l"); }
         const otherArguments = _linkerArguments
             .filter!(argument => !isLibrary(argument)).array;
-        const libraryArguments = _linkerArguments.filter!isLibrary.array;
+        // The program that the backends run is not in the link. So a library
+        // that only the program needs looks unused here, and stays all the
+        // same.
+        const libraryArguments = "-L--no-as-needed"
+            ~ _linkerArguments.filter!isLibrary.array;
         result.link = [_executable] ~ _linkFlags ~ startupFlags
             ~ otherArguments
             ~ ["-Xcc=-Wl,@" ~ linkerResponseName]
