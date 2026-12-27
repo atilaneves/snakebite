@@ -152,8 +152,8 @@ package struct Lexer {
     private void skipTo(alias isStop)() @safe @nogc nothrow pure {
         import std.ascii: isASCII;
 
-        // The compiler makes a few instructions of the look at so many bytes,
-        // when the loop has no jump and reads no table.
+        // The loop over a block has no jump and reads no table, so the compiler
+        // makes instructions of it that each compare all the bytes of a block.
         enum blockSize = 16;
 
         // `auto`: it goes over the bytes.
@@ -163,9 +163,9 @@ package struct Lexer {
                 _text[position .. position + blockSize];
             ubyte numStops;
             foreach (c; block) {
-                static foreach (stop; asciiThat!isStop)
+                static foreach (stop; asciiWhere!isStop)
                     numStops += c == stop;
-                static if (isStop(char.max))
+                static if (isStop(notAscii))
                     numStops += !c.isASCII;
             }
             if (numStops != 0)
@@ -882,9 +882,10 @@ package struct Lexer {
 }
 
 
-// What a character is for the lexer. `next` and `skipTo` read the table one
-// time for each character. The order counts: see `countsInBlock` and
-// `countsInComment`.
+// What a character is for the lexer. `next`, `skipBlock` and `skipTo` read it
+// from the table `classes`, so that one read replaces many compares. The order
+// counts: `countsInBlock` and `countsInComment` are each true for a range of
+// classes.
 private enum Class : ubyte {
     // A character that starts no token but itself, or is of no token.
     other,
@@ -932,14 +933,19 @@ private immutable Class[256] classes = () {
 }();
 
 
+private enum numAscii = 0x80;
+
+// One of the bytes that are not ASCII. `classes` gives all of them one class.
+private enum char notAscii = numAscii;
+
+
 // The ASCII characters that `isWanted` says yes to.
-private template asciiThat(alias isWanted) {
+private template asciiWhere(alias isWanted) {
     import std.algorithm.iteration: filter, map;
     import std.array: array;
     import std.range: iota;
 
-    private enum numAscii = 0x80;
-    private enum asciiThat = numAscii
+    enum asciiWhere = numAscii
         .iota
         .map!(code => cast(char) code)
         .filter!isWanted

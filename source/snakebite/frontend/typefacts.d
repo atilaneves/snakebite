@@ -367,10 +367,7 @@ public TypeFacts.Truth truthFacts(imported!"dmd.mtype".Type type) {
         }
 
         case Tarray:
-            return Truth(
-                false, arrayPointerOffset, size_t.sizeof,
-                arrayLengthOffset,
-            );
+            return Truth.ofArray;
 
         case Tdelegate:
             return Truth(

@@ -58,6 +58,9 @@ package Meaning isMeaning(Lookup)(
         const keyword = pattern.typeKeyword;
         if (!scope_.childrenAfter(node, parts.pattern).empty)
             scope_.notImplemented(node, "an `is()` with a keyword and a name");
+        if (keyword == TypeKeyword.super_
+                && elaboration.kindOf(type) == TypeTable.Kind.class_)
+            scope_.notImplemented(node, "a test of the base of a class");
         const isYes = isOfKind(elaboration, type, keyword);
         if (isYes && !scope_.isAbsent(parts.name)) {
             const named = keyword == TypeKeyword.enum_
@@ -182,8 +185,8 @@ private void checkReadAgain(Lookup)(
             case pointer, dynamicArray, staticArray:
                 part = elaboration.nextOf(part);
                 break;
-            case basic, enum_, struct_, union_, functionLiteral, function_,
-                    parameter, placeholder:
+            case basic, enum_, struct_, union_, class_, functionLiteral,
+                    function_, parameter, placeholder:
                 return;
         }
     }
@@ -420,6 +423,8 @@ private bool isOfKind(Lookup)(
             return kind == TypeTable.Kind.struct_;
         case union_:
             return kind == TypeTable.Kind.union_;
+        case class_:
+            return kind == TypeTable.Kind.class_;
         case enum_:
             return kind == TypeTable.Kind.enum_;
         case const_:
@@ -433,8 +438,8 @@ private bool isOfKind(Lookup)(
         case function_:
             return kind == TypeTable.Kind.function_;
         // This frontend stops at the type of a delegate, at the declaration
-        // of a class, and at a type that is a vector. A type is no module.
-        case delegate_, return_, parameters, class_, interface_,
+        // of an interface, and at a type that is a vector. A type is no module.
+        case delegate_, return_, parameters, interface_,
                 super_, module_, package_, vector:
             return false;
     }

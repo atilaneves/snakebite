@@ -78,6 +78,23 @@ package bool isCharacter(in Type type) @safe @nogc nothrow pure {
 }
 
 
+// Whether the expression at `node` can be a slice with bounds of a string
+// literal, which dmd replaces with a literal of its own.
+package bool canBePartOfLiteral(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isVariable;
+    import snakebite.frontends.syntax.representation: SliceParts;
+
+    // Not `auto`, which is `const` here: it goes to the base of each slice.
+    NodeIndex base = node;
+    while (reading.node(base).kind == Node.Kind.slice)
+        base = reading.parts!SliceParts(base).base;
+    return base != node && !isVariable(reading, base);
+}
+
+
 // The string constant `value` of the expression at `node` as one of `type`, or
 // null when only the types say if D converts it. D gives a literal the type of
 // characters that its use needs.
@@ -115,11 +132,11 @@ package Nullable!Value convertedText(Reading)(
     // `auto`: a literal can get other characters.
     auto text = value.text;
     if (elaboration.nextOf(value.type).basic != element.basic) {
+        if (value.keepsType)
+            return reading.invalid.nullable;
         const item = reading.node(node);
         if (item.kind != Node.Kind.string_)
             reading.notImplemented(node, "a conversion of this string");
-        if (reading.source.postfixOf(item) != BasicType.void_)
-            return reading.invalid.nullable;
         text = transcoded(
             *elaboration,
             reading.source.stringOf(item),
@@ -128,19 +145,11 @@ package Nullable!Value convertedText(Reading)(
         if (text.isNone)
             return reading.invalid.nullable;
     }
-    if (kind == TypeTable.Kind.pointer) {
-        // D converts no literal with a suffix to a pointer (`committed` in
-        // `implicitConvTo` of dmd), also when a constant has it.
-        const item = reading.node(node);
-        const hasSuffix = item.kind == Node.Kind.string_
-            && reading.source.postfixOf(item) != BasicType.void_;
-        if (hasSuffix)
-            return reading.invalid.nullable;
-        if (item.kind != Node.Kind.string_
-                && elaboration.canHaveSuffix(value.text))
-            reading.notImplemented(node, "a pointer to this string");
+    Value ofType(in Type type) {
+        const converted = Value.ofText(text, type);
+        return value.keepsType ? converted.withKeptType : converted;
     }
-    const slice = Value.ofText(text, elaboration.arrayOf(element));
+    const slice = ofType(elaboration.arrayOf(element));
     if (isArray) {
         const isLonger =
             reading.lengthOfText(slice) > elaboration.lengthOf(type);
@@ -150,11 +159,16 @@ package Nullable!Value convertedText(Reading)(
                 node,
                 "a string that is longer than its static array",
             );
-        return Value.ofText(text, type).nullable;
+        return ofType(type).nullable;
     }
-    return kind == TypeTable.Kind.pointer
-        ? pointerTo(reading, slice, type).nullable
-        : Value.ofText(text, type).nullable;
+    if (kind != TypeTable.Kind.pointer)
+        return ofType(type).nullable;
+    if (value.keepsType)
+        return reading.invalid.nullable;
+    if (reading.node(node).kind != Node.Kind.string_
+            && elaboration.canKeepType(value.text))
+        reading.notImplemented(node, "a pointer to this string");
+    return pointerTo(reading, slice, type).nullable;
 }
 
 

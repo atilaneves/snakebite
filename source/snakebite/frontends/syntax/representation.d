@@ -7,6 +7,10 @@ module snakebite.frontends.syntax.representation;
 private:
 
 
+// A function here with `pragma(inline, true)` and no other reason is a short
+// read: see `CONTEXT.md`.
+
+
 import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
@@ -234,6 +238,10 @@ package(snakebite.frontends) struct Node {
         is_,             // `IsParts`, templateParameter...; `operator`,
                          // `equal`, or `none` for an implicit conversion
         traits,          // plainName, argument...
+        typeid_,         // type or expression
+        new_,            // type, argument...
+        fileName,        // `__FILE__`
+        lineNumber,      // `__LINE__`
         // `mixin(argument...)` in the place of an expression or a type.
         mixedPart,       // expression...; `hasMixedType`
 
@@ -527,20 +535,21 @@ package(snakebite.frontends) struct Node {
                     null_, floating_, string_, dollar, obsoleteType,
                     typeKeyword, templateRecord, importedName, functionLiteral,
                     foreachForm, variableRecord, missing, fullImport, message,
-                    lateName:
+                    lateName, fileName, lineNumber:
                 return false;
             case parameter, variable, uninitialized, compound, expression, if_,
                     while_, with_, do_, for_, switch_, finalSwitch, case_,
-                    caseRange, default_, gotoCase, label, foreach_, return_,
-                    assert_, comma, assign, conditional, andAnd, orOr, binary,
-                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, moduleScope, dot, instance, index, slice,
-                    arrayLiteral, namedArgument, qualified, pointer,
+                    caseRange, default_, gotoCase, label, foreach_,
+                    return_, assert_, comma, assign, conditional, andAnd, orOr,
+                    binary, unary, not, prefixStep, postfixStep, cast_, call,
+                    addressOf, dereference, moduleScope, dot, instance, index,
+                    slice, arrayLiteral, namedArgument, qualified, pointer,
                     functionType, parameterType, typeof_, vector, is_, traits,
                     alias_, enumConstant, enumType, enumMember, successor,
                     aggregate, field, staticVariable, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, mixedPart, expansion, templateMixin:
+                    staticAssert, mixedPart, expansion, templateMixin, typeid_,
+                    new_:
                 return true;
         }
     }
@@ -596,9 +605,6 @@ package(snakebite.frontends) struct Node {
         _small = operator;
     }
 
-    // The rules call this, and the other functions here that are always inline,
-    // for each expression. Each is a few reads, and a call costs more than that.
-    // The compiler alone does not see it when they get more callers.
     pragma(inline, true)
     package(snakebite.frontends) NameIndex name() const @safe @nogc nothrow pure
     in (kind == Kind.name || kind == Kind.slot || kind == Kind.plainName
@@ -726,7 +732,8 @@ package(snakebite.frontends) struct Node {
                     enumMember, successor, aggregate, field, staticVariable,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, fullImport, message,
-                    lateName, mixedPart, expansion, templateMixin:
+                    lateName, mixedPart, expansion, templateMixin, typeid_,
+                    fileName, lineNumber, new_:
                 return false;
         }
     }
@@ -759,7 +766,8 @@ package(snakebite.frontends) struct Node {
                     breakTo, continueTo, goto_, gotoDefault, variableRecord,
                     switch_, finalSwitch, case_, caseRange, default_, gotoCase,
                     label, foreach_, parameterType, successor, staticVariable,
-                    expansion, templateMixin:
+                    expansion, templateMixin, typeid_, fileName, lineNumber,
+                    new_:
                 return false;
         }
     }
@@ -808,7 +816,8 @@ package(snakebite.frontends) struct Node {
                     enumConstant, enumType, enumMember, successor, aggregate,
                     field, staticVariable, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    fullImport, message, lateName, expansion, templateMixin:
+                    fullImport, message, lateName, expansion, templateMixin,
+                    typeid_, fileName, lineNumber, new_:
                 return ConditionForm.other;
         }
     }
@@ -870,8 +879,8 @@ package(snakebite.frontends) struct Node {
         @safe @nogc nothrow pure
     {
         final switch (kind) with (Kind) {
-            case alias_, enumConstant, template_, importedName, aggregate,
-                    field, staticVariable, enumType:
+            case alias_, enumConstant, template_, importedName,
+                    aggregate, field, staticVariable, enumType:
                 return true;
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, breakTo, continueTo, goto_, gotoDefault, slot,
@@ -888,7 +897,7 @@ package(snakebite.frontends) struct Node {
                     successor, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     fullImport, message, lateName, mixedPart, expansion,
-                    templateMixin:
+                    templateMixin, typeid_, fileName, lineNumber, new_:
                 return false;
         }
     }
@@ -1149,7 +1158,8 @@ package(snakebite.frontends) struct NamedArgumentParts {
 
 // The keyword is a `typeKeyword`. The record is the one of the scope of the
 // members, a `Template` of the form `members`, whose body is `members`. It is
-// absent when the struct has only fields and does not use their names.
+// absent when the struct has only fields and does not use their names. A class
+// has no record, and its members are its bases.
 package(snakebite.frontends) struct AggregateParts {
     package(snakebite.frontends) NodeIndex name;
     package(snakebite.frontends) NodeIndex keyword;
@@ -1508,6 +1518,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
     // The name that the text gives the symbol of the function, or none.
     package(snakebite.frontends) NameIndex symbolName;
+    // Whether that name is the one of an operation of the compiler.
+    package(snakebite.frontends) bool isIntrinsic;
 
     // Whether the result can have the address of the object.
     package(snakebite.frontends) bool givesObject() const
@@ -1915,6 +1927,10 @@ package(snakebite.frontends) struct Import {
     // Whether it is in a template. dmd looks for the module only when an
     // instance needs it.
     package(snakebite.frontends) bool isLocal;
+    // The byte at the end of the block of a function that has it, or 0 when no
+    // function has it: the text from the import up to there can use the public
+    // names of the module.
+    package uint blockEnd;
     // The innermost condition around it, or none.
     package(snakebite.frontends) ConditionIndex condition;
     // The parts of the name of the module, in `Representation`.
@@ -1922,6 +1938,20 @@ package(snakebite.frontends) struct Import {
     package uint numParts;
     // The next import that names a module with the same first part, or none.
     package(snakebite.frontends) ImportIndex next;
+
+    // Whether it is in a block of a function, and not in a part of the block
+    // that an instance can be without.
+    package(snakebite.frontends) bool isInFunction() const
+        @safe @nogc nothrow pure
+    {
+        return blockEnd != 0;
+    }
+
+    package(snakebite.frontends) bool isVisibleAt(in uint position) const
+        @safe @nogc nothrow pure
+    {
+        return position >= start && position < blockEnd;
+    }
 }
 
 
@@ -2027,6 +2057,9 @@ package(snakebite.frontends) struct Representation {
     private NumberTable!(NodeIndex, StorageBits) _storages;
     private Column!(VariableRecord, VariableRecordIndex) _variables;
     private Column!(Import, ImportIndex) _imports;
+    // The open imports in the blocks of functions.
+    private Column!ImportIndex _functionImports;
+    // An inner one is after each one around it.
     // For the first part of the name of a module, the last import in the text
     // that gives it to the module: see `Import.namesModule`.
     private NumberTable!(IdentifierNumber, ImportIndex) _lastImportOf;
@@ -2397,6 +2430,29 @@ package(snakebite.frontends) struct Representation {
         return index;
     }
 
+    // Notes that a block of a function has the open import at `index`.
+    package void addToFunction(in ImportIndex index) @safe nothrow pure {
+        _functionImports.put(index);
+    }
+
+    // The block of the last imports, of which `numBefore` are not in it, ends
+    // at the byte `end`. Those of a block in it have their end.
+    package void endBlockOfImports(in size_t numBefore, in uint end)
+        @safe @nogc nothrow pure
+    {
+        foreach (index; _functionImports.items[numBefore .. $])
+            if (_imports[index].blockEnd == 0)
+                _imports[index].blockEnd = end;
+    }
+
+    // The open imports in the blocks of the functions of the module.
+    pragma(inline, true)
+    package(snakebite.frontends) const(ImportIndex)[] functionImports() const
+        @safe @nogc nothrow pure
+    {
+        return _functionImports.items;
+    }
+
     // An import that gives the module the name `identifier`, or none.
     // `Import.next` has the others.
     package(snakebite.frontends) ImportIndex importOf(
@@ -2748,10 +2804,29 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The byte that the text of the node at `index` starts at.
+    pragma(inline, true)
     package(snakebite.frontends) uint positionOf(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
         return _positions[index];
+    }
+
+    // Whether the text of the call at `index`, up to its arguments, is on one
+    // line.
+    package(snakebite.frontends) bool startsOnOneLine(in NodeIndex index) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind, countUntil;
+        import std.utf: byCodeUnit;
+
+        const isCall = node(index).kind == Node.Kind.call;
+        const end = isCall ? after(firstChild(index)) : after(index);
+        const last = positionOf(NodeIndex(end.value - 1));
+        const rest = isCall
+            ? source.text[last .. $].byCodeUnit.countUntil('(')
+            : 0;
+        const text = source.text[positionOf(index) .. last + rest];
+        return !text.byCodeUnit.canFind('\n');
     }
 
     package BlockIndex addBlock(in Block block) @safe nothrow pure {
@@ -3107,16 +3182,19 @@ package(snakebite.frontends) struct LeftChain {
     // How many nodes the range has left out at its front.
     private uint _numDone;
 
+    pragma(inline, true)
     public bool empty() const @safe @nogc nothrow pure {
         return operand.value - _numDone == _last.value;
     }
 
+    pragma(inline, true)
     public NodeIndex front() const
         @safe @nogc nothrow pure
     {
         return NodeIndex(operand.value - _numDone - 1);
     }
 
+    pragma(inline, true)
     public void popFront() @safe @nogc nothrow pure {
         ++_numDone;
     }

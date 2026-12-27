@@ -4,6 +4,10 @@ module snakebite.frontends.rules.instances;
 private:
 
 
+// A function here with `pragma(inline, true)` and no other reason is a short
+// read: see `CONTEXT.md`.
+
+
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.nesting: Origin;
@@ -110,9 +114,6 @@ package struct Instances {
         return _items[index];
     }
 
-    // The rules call this, and the other functions here that are always inline,
-    // for each expression. Each is a few reads, and a call costs more than that.
-    // The compiler alone does not see it when they get more callers.
     pragma(inline, true)
     package Origin originOf(in InstanceIndex index) const @nogc {
         return _items[index]._origin;
@@ -260,8 +261,10 @@ package struct Instances {
         );
     }
 
-    // Whether `left` and `right` are equal. `==` calls a function of the C
-    // library for it, and most requests have one or two arguments.
+    // Whether `left` and `right` are equal. Most requests have one or two
+    // arguments, which is too few for `==`: it calls a function of the C
+    // library. `equal` of Phobos also costs more than this loop: 0.4 % more
+    // instructions for a whole program with many templates.
     pragma(inline, true)
     private static bool areSame(in Meaning[] left, in Meaning[] right) @nogc {
         if (left.length != right.length)

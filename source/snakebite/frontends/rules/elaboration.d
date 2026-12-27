@@ -4,11 +4,16 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
+// A function here with `pragma(inline, true)` and no other reason is a short
+// read: see `CONTEXT.md`.
+
+
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.analysisorder: AnalysisPlace;
+import snakebite.frontends.rules.arrayliterals: HeldNumber;
 import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
@@ -38,7 +43,7 @@ import snakebite.frontends.syntax.numbers:
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Condition, FunctionAttributes, Representation, SlotUse, Template;
-import snakebite.language.call.druntimehook: DruntimeHook;
+import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 import snakebite.native.address: Address;
 import std.bitmanip: bitfields;
 import std.typecons: Nullable;
@@ -214,6 +219,8 @@ package(snakebite.frontends) struct Scope {
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
 //   `staticData(facts)`: storage for a variable, with its address;
+//   `typeData`: what makes type information;
+//   `addressOfTypeInfo(symbol, start)`: the address of what it made;
 //   `addressOfStorage(variable, own)`: the address of the storage of a
 //     variable, for which the program has the storage `own` or none;
 //   `arguments(numArguments)`: storage for the arguments of a call;
@@ -247,6 +254,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
+    // Where the type information is of each type that the code refers to.
+    package imported!"snakebite.native.address".Address[Type] typeInfos;
     // Those of each enum follow each other.
     private Column!EnumMember _enumMembers;
     // The functions that something asked for.
@@ -271,6 +280,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The arguments of the calls that the rules are reading, the innermost
     // last.
     package Column!CallArgument callArguments;
+    // The numbers of the array literals that the rules are reading, the
+    // innermost last.
+    package Column!HeldNumber heldNumbers;
+    // What each of them means, or `Meaning.unset` when nothing asked yet.
+    package Meaning[ObjectMember.max + 1] objectMembers = Meaning.unset;
     // The parameters of the function types that the rules are reading, the
     // innermost last.
     package Column!(TypeTable.ParameterType) typeParameters;
@@ -341,6 +355,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // Whether the rules are reading the values that the declaration of an
     // aggregate gives its fields.
     package bool isReadingInitials;
+    // Whether the compile has the option `-preview=dip1000`.
+    package(snakebite.frontends) bool hasDip1000;
     // The address of the stack where the compile started.
     private size_t _stackStart;
     // An expression of `addComparison`.
@@ -624,6 +640,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.staticData(facts);
     }
 
+    package auto typeData() {
+        return _lookup.typeData;
+    }
+
+    package auto addressOfTypeInfo(in char[] symbol, in void* start) {
+        return _lookup.addressOfTypeInfo(symbol, start);
+    }
+
+    package string moduleNameOf(in ModuleIndex module_) {
+        return _lookup.moduleName(module_);
+    }
+
     // What an instruction finds the storage of the variable at `index` with,
     // for which the program has the storage `own` or none.
     package auto addressOfStorage(
@@ -711,6 +739,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // Scopes and the slots of instances.
 
+    pragma(inline, true)
     package(snakebite.frontends) Scope scopeOf(in ModuleIndex module_) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
@@ -1213,11 +1242,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _held[index] = meaning;
     }
 
-    // Holds `meaning`, or each item of it when it is a sequence.
+    // Holds `meaning`, or each item of it when it is a sequence. Most are none,
+    // so the test is in line and needs no call.
+    pragma(inline, true)
     package void holdEach(in Meaning meaning) @safe nothrow pure {
-        if (!meaning.isSequence)
-            return hold(meaning);
-        foreach (item; itemsOf(meaning))
+        if (meaning.isSequence)
+            holdItems(meaning);
+        else
+            hold(meaning);
+    }
+
+    private void holdItems(in Meaning sequence) @safe nothrow pure {
+        foreach (item; itemsOf(sequence))
             hold(item);
     }
 
@@ -1249,7 +1285,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Locals!Lookup(&this, locals.length);
     }
 
+    // Most of the time there is no local to drop, so the test is in line and
+    // needs no call.
+    pragma(inline, true)
     private void dropLocals(in uint first) @safe @nogc nothrow pure {
+        if (first != locals.length)
+            endLocals(first);
+    }
+
+    private void endLocals(in uint first) @safe @nogc nothrow pure {
         foreach (ref local; locals.items[first .. $])
             _instances.bind(local._instance, local._slot, Meaning.ended);
         locals.truncate(first);
@@ -1659,7 +1703,8 @@ private struct OpenBlock {
 }
 
 
-// The declaration of an enum, a struct or a union, or a function literal.
+// The declaration of an enum, a struct, a union or a class, or a function
+// literal.
 package struct DeclaredType {
     package ModuleIndex module_;
     // The instance that the declaration is in, or none.

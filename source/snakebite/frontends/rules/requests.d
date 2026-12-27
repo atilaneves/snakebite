@@ -27,11 +27,23 @@ package Meaning instanceMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    const symbol = templateAt(elaboration, scope_, scope_.firstChild(node));
+    return instanceMeaning(elaboration, scope_, node, symbol);
+}
+
+
+// As above, when `template_` is what the source before the arguments means.
+package Meaning instanceMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning template_,
+) {
     import snakebite.frontends.rules.functions: demandBody;
 
     scope held = elaboration.startHolding;
     const first = held.first;
-    const symbol = holdRequest(elaboration, scope_, node);
+    const symbol = holdArguments(elaboration, scope_, node, template_);
     if (!symbol.isValid)
         return symbol;
     const result = requested(
@@ -518,12 +530,38 @@ package Meaning holdArguments(Lookup)(
                 argument,
                 "an argument of a template that is a part of a function",
             );
-        elaboration.holdEach(meaning);
+        const held = meaning.isValue
+            ? asArgument(elaboration, scope_, meaning, argument)
+            : meaning;
+        elaboration.holdEach(held);
         canHaveFields |= meaning.isField || meaning.isSequence;
     }
     if (canHaveFields && elaboration.heldFrom(first).any!(m => m.isField))
         holdFields(elaboration, scope_, node, first);
     return symbol;
+}
+
+
+// What the value `meaning`, that of the argument of a template at `node`, is
+// there. A slice of a string constant gives a literal.
+private Meaning asArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import snakebite.frontends.rules.meanings: bitsOf, keptTypeBit;
+
+    const typed = elaboration.valueOf(meaning);
+    // A number can have this bit too.
+    if ((typed.bits & keptTypeBit) == 0 || !valueOfTyped(typed).keepsType)
+        return meaning;
+    const text = valueOfTyped(typed).text;
+    // The first use of an instance says whether the constant keeps its type.
+    if (scope_.node(node).kind != Node.Kind.slice)
+        elaboration.addKept(text);
+    return elaboration.ofValue(TypedValue(typed.type, bitsOf(text)));
 }
 
 
@@ -543,7 +581,9 @@ private Meaning argumentMeaning(Lookup)(
         return meaning;
     const node = unmixed(elaboration, scope_, written);
     const item = scope_.node(node);
-    return item.kind == Node.Kind.call || item.isOperator
+    const isMade =
+        item.kind == Node.Kind.call || item.kind == Node.Kind.arrayLiteral;
+    return isMade || item.isOperator
         ? withValue(elaboration, scope_, meaning, node)
         : meaning;
 }
@@ -602,7 +642,7 @@ package InstanceIndex knownInstance(Lookup)(
 // The template that the arguments at the use at `node` are for. In a
 // template, its own name with arguments is the template, not the member with
 // that name.
-private Meaning templateAt(Lookup)(
+package Meaning templateAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,

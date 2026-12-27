@@ -54,7 +54,7 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.names:
-        globalMeaning, lateMeaning, moduleMeaning, slotMeaning;
+        globalMeaning, lateMeaning, outerMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.mixins: ofPart;
@@ -79,7 +79,7 @@ private Meaning anyMeaningOf(Lookup)(
         case lateName:
             return lateMeaning(elaboration, scope_, node);
         case name:
-            return moduleMeaning(elaboration, scope_, item.name, node);
+            return outerMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
             const property = propertyOfModule(elaboration, scope_, node);
             return property == Meaning.unset
@@ -93,8 +93,10 @@ private Meaning anyMeaningOf(Lookup)(
         case traits:
             return traitsMeaning(elaboration, scope_, node);
         case dot, index, slice, call, assign, prefixStep, postfixStep,
-                addressOf, dereference:
+                addressOf, dereference, typeid_, new_:
             return readMeaning(elaboration, scope_, node);
+        case fileName, lineNumber:
+            return placeMeaning(elaboration, scope_, item.kind, node);
 
         case obsoleteType:
             return Meaning.invalid;
@@ -175,6 +177,9 @@ private Meaning anyMeaningOf(Lookup)(
         case namedArgument:
             scope_.notImplemented(node, "a named argument");
         case arrayLiteral:
+            // Only the type counts there, and an element can be a variable.
+            if (elaboration.isInTypeof)
+                return readMeaning(elaboration, scope_, node);
             return arrayMeaning(elaboration, scope_, node);
         case comma:
             scope_.notImplemented(node, "a `,` at compile time");
@@ -196,13 +201,34 @@ private Meaning anyMeaningOf(Lookup)(
 }
 
 
+// What `__FILE__` or `__LINE__`, which `kind` is the node of, means in the
+// place of the node at `node`.
+package Meaning placeMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Node.Kind kind,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.meanings: bitsOf;
+    import snakebite.frontends.rules.strings: stringTypeOf;
+
+    if (kind == Node.Kind.lineNumber) {
+        const line = elaboration.lineOf(scope_, node);
+        return elaboration.ofValue(TypedValue(Type(BasicType.int_), line));
+    }
+    const type = stringTypeOf(elaboration, BasicType.char_);
+    const text = elaboration.ofText(elaboration.fileNameOf(scope_, node));
+    return elaboration.ofValue(TypedValue(type, bitsOf(text)));
+}
+
+
 // The value of the string literal `item`.
 private Meaning stringMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Node item,
 ) {
-    import snakebite.frontends.rules.meanings: bitsOf;
+    import snakebite.frontends.rules.meanings: bitsOf, keptTypeBit;
     import snakebite.frontends.rules.strings: stringTypeOf, transcoded;
 
     const postfix = scope_.postfixOf(item);
@@ -210,10 +236,10 @@ private Meaning stringMeaning(Lookup)(
     const text = transcoded(elaboration, scope_.stringOf(item), element);
     if (text.isNone)
         return Meaning.invalid;
-    if (postfix != BasicType.void_)
-        elaboration.addSuffix(text);
+    const hasSuffix = postfix != BasicType.void_;
+    const bits = hasSuffix ? bitsOf(text) | keptTypeBit : bitsOf(text);
     const type = stringTypeOf(elaboration, element);
-    return elaboration.ofValue(TypedValue(type, bitsOf(text)));
+    return elaboration.ofValue(TypedValue(type, bits));
 }
 
 
@@ -382,7 +408,8 @@ private enum conditionOfOther = "a condition that is not an integer";
 
 // Stops when `operand`, which is what the operand at `node` means, is a type.
 // dmd takes a type as a value of that type for some operators and some types,
-// and this frontend does not know for which.
+// and this frontend does not know for which. It is a short read, see
+// `CONTEXT.md`.
 pragma(inline, true)
 package void checkOperand(
     in Scope scope_,
@@ -422,7 +449,8 @@ private bool isOfAggregates(Lookup)(
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
             return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, functionLiteral, function_, parameter, placeholder:
+        case basic, pointer, class_, functionLiteral, function_, parameter,
+                placeholder:
             return false;
     }
 }
@@ -809,7 +837,7 @@ private bool isMeasured(Lookup)(
             return !elaboration.isBeingRead(element);
         case enum_:
             return isMeasured(elaboration, elaboration.nextOf(element));
-        case pointer, dynamicArray, staticArray, associativeArray:
+        case pointer, dynamicArray, staticArray, associativeArray, class_:
             return true;
         case functionLiteral, function_, parameter, placeholder:
             return false;
@@ -950,7 +978,8 @@ private bool canBeDereferenced(Lookup)(
             // A field is no operator.
             demandFields(elaboration, type);
             return false;
-        case pointer, functionLiteral, function_, parameter, placeholder:
+        case pointer, class_, functionLiteral, function_, parameter,
+                placeholder:
             return true;
     }
 }

@@ -71,15 +71,23 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case assign: {
             const value = assigned(reading, node, Kept.none);
             reading.drop(value);
-            return Discarded(value.withNoUse, Use.effect);
+            // `a.length = 0` is `a = a[0 .. 0], 0` for dmd.
+            const isZero = value.truth != Truth.unknown;
+            const use = isZero ? Use.accepted : Use.effect;
+            return Discarded(value.withNoUse, use);
         }
+        case new_:
+            return dropped(Use.effect);
         case call, name, lateName, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
-        case prefixStep, postfixStep:
-            return Discarded(
-                step(reading, node, Kept.none).withNoUse,
-                Use.effect,
-            );
+        case prefixStep, postfixStep: {
+            const value = step(reading, node, Kept.none);
+            reading.drop(value);
+            // `a.length++` is `old = a.length, a.length = old + 1, old`.
+            const isVariable = value.unused == Unused.ofTemporary;
+            const use = isVariable ? Use.accepted : Use.effect;
+            return Discarded(value.withNoUse, use);
+        }
         case comma:
             return discardedComma(reading, node);
         case andAnd, orOr, conditional: {
@@ -121,8 +129,9 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case integer, boolean, binary, not:
         case null_, floating_, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
-                namedArgument, basicType, obsoleteType, qualified, pointer,
-                functionType, parameterType, typeof_, vector:
+                typeid_, fileName, lineNumber, namedArgument, basicType,
+                obsoleteType, qualified, pointer, functionType, parameterType,
+                typeof_, vector:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,

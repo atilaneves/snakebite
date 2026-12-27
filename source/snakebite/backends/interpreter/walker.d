@@ -7079,14 +7079,10 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     }
 
     extern(D) package const(CallPlan)* dcharAppendPlanOf(CatDcharAssignExp expression) {
-        import snakebite.language.call.druntimehook: planOf;
+        import snakebite.frontend.typefacts: typeFacts;
+        import snakebite.language.call.druntimehook: dcharAppendHook, planOf;
 
-        auto elementType = expression.e1.type.nextOf;
-        assert(elementType !is null);
-        const elementBase = elementType.baseType;
-        assert(elementBase.ty == Tchar || elementBase.ty == Twchar);
-        const hook = elementBase.ty == Tchar
-            ? DruntimeHook.arrayAppendChar : DruntimeHook.arrayAppendWchar;
+        const hook = dcharAppendHook(typeFacts(expression.e1.type.nextOf).size);
 
         countForeignNameLookup;
         return planOf(*_plans, hook);

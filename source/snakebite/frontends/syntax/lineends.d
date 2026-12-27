@@ -93,7 +93,8 @@ private bool hasUnicodeEnd(in char[] text) @safe @nogc nothrow pure {
     import std.algorithm.searching: find;
     import std.string: representation;
 
-    // A number, as in `eachLineStart`.
+    // Phobos uses the fast search of the C library only for a number, and not
+    // for a `char`.
     enum ubyte firstByte = lineSeparator[0];
 
     // `auto`: the loop goes over the characters that start with that byte.
