@@ -1198,8 +1198,8 @@ private void bindParameter(Lookup)(
     auto local = Local(parameter.type, placeOf(parameter), parameter.isRef);
     const thisSlot = elaboration.templateOf(scope_.instance).thisSlot;
     local.isThis = parameter.isRef && parameter.slot == thisSlot;
-    local.isOut =
-        !parameter.node.isNone && scope_.storageOf(parameter.node).isOut;
+    local.isOut = parameter.isRef && !parameter.node.isNone
+        && scope_.storageOf(parameter.node).isOut;
     elaboration.addLocal(scope_, parameter.slot, local);
 }
 

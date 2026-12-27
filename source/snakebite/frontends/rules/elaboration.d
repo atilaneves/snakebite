@@ -1739,8 +1739,8 @@ package struct Local {
     package size_t place;
     // Whether the frame has its address instead.
     package bool isRef;
-    // Whether it is a `ref` variable for another one of the same function, which
-    // is at the same place.
+    // Whether it is a `ref` variable for another one of the same function. Both
+    // are then at the same place.
     package bool isSecondName;
     // Whether it is an `out` parameter.
     package bool isOut;

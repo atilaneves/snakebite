@@ -902,11 +902,11 @@ private Nullable!Matches matchedCall(Lookup)(
                     );
                 // dmd can refuse the program for it, also when another one
                 // matches.
-                const ofPattern = withoutQualifiers(scope_, parts.type);
-                const isFixedOut = isOut && !isRefused && hasOthers
-                    && (ofPattern.qualifiers & fixed);
-                if (isFixedOut)
-                    scope_.notImplemented(node, choiceWithOut);
+                if (isOut && !isRefused && hasOthers) {
+                    const pattern = withoutQualifiers(scope_, parts.type);
+                    if (pattern.qualifiers & fixed)
+                        scope_.notImplemented(node, choiceWithOut);
+                }
                 // dmd reads the type before it looks at the argument.
                 if (match == Match.none || isRefused)
                     return Matches.none.nullable;
@@ -1054,7 +1054,7 @@ private Nullable!Matches matchedCall(Lookup)(
             }
             // `auto`: it gets what the parameter is.
             auto local = Local(type.get, /*place*/ 0, isRef);
-            local.isOut = scope_.storageOf(node).isOut;
+            local.isOut = isRef && scope_.storageOf(node).isOut;
             elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
         }
     }
