@@ -220,17 +220,24 @@ package bool returnsThroughGuard(Reading)(ref Reading reading) {
 
 // Control goes out of each scope whose values to end have the numbers from
 // `first` on, in the way `exit`: the code ends them, the last one first. They
-// stay for the code after it. `write` writes the jump or the return, but not
-// when a guard takes control: the code after its statement then does the rest.
-package void leave(Reading, Write)(
+// stay for the code after it. False when a guard takes control: the code after
+// its statement then does the rest. If not, the caller writes the jump or the
+// return, and then calls `endExit`.
+pragma(inline, true)
+package bool leave(Reading)(ref Reading reading, in uint first, in Exit exit) {
+    // Most exits have nothing to end.
+    return reading.numLives == first || endValues(reading, first, exit);
+}
+
+
+private bool endValues(Reading)(
     ref Reading reading,
     in uint first,
     in Exit exit,
-    scope Write write,
 ) {
     foreach_reverse (i; first .. reading.numLives) {
         if (reading.isInvalid)
-            return;
+            return true;
         const live = reading.live(i);
         if (live.state == Live.State.moved)
             continue;
@@ -244,17 +251,17 @@ package void leave(Reading, Write)(
                 break;
             case finally_, success:
                 goThrough(reading, live.guard, exit);
-                return closeHoles(reading);
+                endExit(reading);
+                return false;
         }
     }
-    if (reading.isInvalid)
-        return;
-    write();
-    closeHoles(reading);
+    return true;
 }
 
 
-private void closeHoles(Reading)(ref Reading reading) {
+// The code of a way out ends here.
+pragma(inline, true)
+package void endExit(Reading)(ref Reading reading) {
     if (reading.hasUnwinding)
         reading.unwinding.closeHoles(reading.numInstructions);
 }
@@ -277,13 +284,14 @@ private void goThrough(Reading)(
 
 // Control goes out of the innermost loop in the way `exit`.
 package void leaveLoop(Reading)(ref Reading reading, in Exit exit) {
-    leave(reading, reading.loop.get.firstLive, exit, {
-        const jump = reading.jump;
-        if (exit == Exit.break_)
-            reading.addPending(reading.loop.get.breaks, jump);
-        else
-            reading.addPending(reading.loop.get.continues, jump);
-    });
+    if (!leave(reading, reading.loop.get.firstLive, exit))
+        return;
+    const jump = reading.jump;
+    if (exit == Exit.break_)
+        reading.addPending(reading.loop.get.breaks, jump);
+    else
+        reading.addPending(reading.loop.get.continues, jump);
+    endExit(reading);
 }
 
 
@@ -333,13 +341,14 @@ package void goOn(Reading)(
 
 // The function returns the result that waits for the guards.
 private void returnResult(Reading)(ref Reading reading) {
-    leave(reading, reading.firstLive, Exit.return_, {
-        const result = reading.unwinding.result;
-        if (result.isNull)
-            reading.returnVoid;
-        else
-            reading.returnLast(result.get.place, result.get.width);
-    });
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
+    const result = reading.unwinding.result;
+    if (result.isNull)
+        reading.returnVoid;
+    else
+        reading.returnLast(result.get.place, result.get.width);
+    endExit(reading);
 }
 
 

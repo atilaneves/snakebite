@@ -17,7 +17,7 @@ import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.unwinding:
-    Exit, leave, placeOfResult, returnsThroughGuard;
+    endExit, Exit, leave, placeOfResult, returnsThroughGuard;
 import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, SlotUse;
@@ -295,35 +295,10 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
 private void returnNothing(Reading)(ref Reading reading, in NodeIndex node) {
     endExpression(reading, reading.firstTemporary, node);
-    leaveFunction(reading, { reading.returnVoid; });
-}
-
-
-// Control leaves the function after a `return`: `write` writes the
-// instruction for that.
-private void leaveFunction(Reading, Write)(
-    ref Reading reading,
-    scope Write write,
-) {
-    leave(reading, reading.firstLive, Exit.return_, write);
-}
-
-
-// The result at `node`, which has the layout `facts`, waits for the guards that
-// the `return` goes through. `store` writes it to its place there.
-private void returnThroughGuard(Reading, Store)(
-    ref Reading reading,
-    in NodeIndex node,
-    in imported!"snakebite.native.value".TypeFacts facts,
-    in bool hasOwner,
-    scope Store store,
-) {
-    store(placeOfResult(reading, facts));
-    // The return after the statements of the guards does not know what the
-    // value came from, and a run asks for that.
-    if (hasOwner)
-        stopNext(reading, node, StoppedOperation.guardedResult);
-    leaveFunction(reading, {});
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
+    reading.returnVoid;
+    endExit(reading);
 }
 
 
@@ -368,22 +343,25 @@ private void returnValue(Reading)(
         reading.firstChild(node),
     );
     const isArray = isStaticArray(reading, result.type);
-    if (returnsThroughGuard(reading))
-        return returnThroughGuard(
-            reading,
-            node,
-            reading.factsOf(result.type),
-            isArray,
-            (in size_t place) { reading.store(result, place); },
-        );
+    if (returnsThroughGuard(reading)) {
+        const facts = reading.factsOf(result.type);
+        reading.store(result, placeOfResult(reading, facts));
+        // The return after the statements of the guards does not know what the
+        // value came from, and a run asks for that.
+        if (isArray)
+            stopNext(reading, node, StoppedOperation.guardedResult);
+        leave(reading, reading.firstLive, Exit.return_);
+        return;
+    }
     // The destructor of a variable can change what the value is a part of.
     const canChange = reading.numLives != reading.firstLive;
     const returned = canChange ? reading.owned(result) : result;
-    leaveFunction(reading, {
-        if (isArray)
-            noteReturnedArray(reading, returned, reading.firstChild(node));
-        reading.returnValue(returned);
-    });
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
+    if (isArray)
+        noteReturnedArray(reading, returned, reading.firstChild(node));
+    reading.returnValue(returned);
+    endExit(reading);
 }
 
 
@@ -439,11 +417,12 @@ private void returnInMemory(Reading)(
     const isArray = isStaticArray(reading, value.type);
     if (isArray && returnsThroughGuard(reading))
         stopNext(reading, node, StoppedOperation.guardedResult);
-    leaveFunction(reading, {
-        if (isArray)
-            noteReturnedArray(reading, value, operandNode);
-        reading.returnVoid;
-    });
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
+    if (isArray)
+        noteReturnedArray(reading, value, operandNode);
+    reading.returnVoid;
+    endExit(reading);
 }
 
 
@@ -507,18 +486,16 @@ private void returnPlace(Reading)(
         reading.findings.safe = Finding.unknown;
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
-    if (returnsThroughGuard(reading))
-        return returnThroughGuard(
-            reading,
-            node,
-            TypeFacts.pointer,
-            /*hasOwner*/ true,
-            (in size_t place) {
-                reading.copyValue(place, address, TypeFacts.pointer.size);
-            },
-        );
-    leaveFunction(reading, {
-        reading.noteReturned(value);
-        reading.returnLast(address, TypeFacts.pointer.size);
-    });
+    if (returnsThroughGuard(reading)) {
+        const place = placeOfResult(reading, TypeFacts.pointer);
+        reading.copyValue(place, address, TypeFacts.pointer.size);
+        stopNext(reading, node, StoppedOperation.guardedResult);
+        leave(reading, reading.firstLive, Exit.return_);
+        return;
+    }
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
+    reading.noteReturned(value);
+    reading.returnLast(address, TypeFacts.pointer.size);
+    endExit(reading);
 }

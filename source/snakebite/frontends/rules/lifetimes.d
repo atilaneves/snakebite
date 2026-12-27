@@ -347,14 +347,23 @@ package void beginExpression(Reading)(ref Reading reading) {
 
 
 // The full expression ends whose first value to destroy has the number `first`.
+pragma(inline, true)
 package void endExpression(Reading)(
     ref Reading reading,
     in uint first,
     in NodeIndex node,
 ) {
     // Most expressions make nothing that has a destructor.
-    if (reading.isInvalid || reading.numLives == first)
-        return;
+    if (reading.numLives != first && !reading.isInvalid)
+        endMade(reading, first, node);
+}
+
+
+private void endMade(Reading)(
+    ref Reading reading,
+    in uint first,
+    in NodeIndex node,
+) {
     foreach (i; first .. reading.numLives)
         if (reading.live(i).state == Live.State.unowned)
             stopAtUse(reading, node);

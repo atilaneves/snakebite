@@ -380,6 +380,16 @@ package struct Reading(Lookup, Writer) {
         in CodeWriter.Position middle,
     ) {
         const boundary = writer.exchange(first, middle);
+        static if (hasCode)
+            if (numLives != firstTemporary || hasUnwinding)
+                moveProtection(first, middle);
+        return boundary;
+    }
+
+    private void moveProtection(
+        in CodeWriter.Position first,
+        in CodeWriter.Position middle,
+    ) {
         static if (hasCode) {
             const start = first.numInstructions;
             const numEarly = middle.numInstructions - start;
@@ -402,7 +412,6 @@ package struct Reading(Lookup, Writer) {
                     movedEnd(instruction + oneInstruction) - oneInstruction
                 );
         }
-        return boundary;
     }
 
     // The new value `value` of the full expression gets the state `state`.
