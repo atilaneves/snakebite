@@ -657,7 +657,10 @@ package bool readVisibility(
     if (!visibility.isNull)
         parser.fail;
     visibility = read;
-    parser.advance;
+    if (read.get == Visibility.namedPackage)
+        readUnusedArgument(parser);
+    else
+        parser.advance;
     return true;
 }
 
@@ -666,25 +669,11 @@ package bool readVisibility(
 private Nullable!Visibility visibilityOfMember(ref Parser parser) @safe {
     import std.typecons: nullable;
 
-    if (!parser.token.isKeyword)
-        return Nullable!Visibility.init;
-    with (Keyword) switch (parser.token.keyword) {
-        case private_:
-            return Visibility.private_.nullable;
-        case public_:
-            return Visibility.public_.nullable;
-        case protected_:
-            return parser.isInClassMembers
-                ? Visibility.protected_.nullable
-                : Nullable!Visibility.init;
-        case package_:
-            return parser.isInClassMembers
-                    && parser.peek != Token.Kind.parenOpen
-                ? Visibility.package_.nullable
-                : Nullable!Visibility.init;
-        default:
-            return Nullable!Visibility.init;
-    }
+    const isNamed = parser.token == Keyword.package_
+        && parser.peek == Token.Kind.parenOpen;
+    return isNamed
+        ? Visibility.namedPackage.nullable
+        : visibilityOf(parser.token);
 }
 
 

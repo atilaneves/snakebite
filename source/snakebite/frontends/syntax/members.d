@@ -468,8 +468,6 @@ private string missingAt(in Token token) @safe @nogc nothrow pure {
                 return "an invariant";
             case unittest_:
                 return "a unittest in a type";
-            case protected_, package_, export_:
-                return "a member that is `protected`, `package` or `export`";
             default:
                 break;
         }
