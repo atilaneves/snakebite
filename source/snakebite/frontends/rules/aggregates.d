@@ -12,7 +12,7 @@ import snakebite.frontends.rules.typetable:
     isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, NodeIndex, TemplateIndex;
+    IdentifierNumber, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     aggregateAs, AggregateParts, BasicType, FieldParts, Node, StaticIfParts;
 import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -817,7 +817,6 @@ private void checkVisibleFrom(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.classes: baseOf;
-    import snakebite.frontends.rules.declarations: memberAt;
 
     const module_ = elaboration.declaredType(type).module_;
     // `auto`: it goes to each base class.
@@ -832,10 +831,7 @@ private void checkVisibleFrom(Lookup)(
         const slot = own.slotOf(template_, name);
         if (slot.isNone)
             continue;
-        const declaration = memberAt(elaboration, own, slot);
-        const isHidden = !isSame
-            && (declaration.isNone || own.node(declaration).isPrivate);
-        if (isHidden)
+        if (!isSame && isHidden(elaboration, own, slot))
             scope_.notImplemented(
                 node,
                 "a member that is not public, of a class of another module",
@@ -853,7 +849,7 @@ package Meaning ownMemberOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.declarations: demandMember, memberAt;
+    import snakebite.frontends.rules.declarations: demandMember;
     import std.conv: text;
 
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
@@ -891,12 +887,35 @@ package Meaning ownMemberOf(Lookup)(
             node,
             "a member that depends on the order of analysis",
         );
-    if (scope_.module_ != own.module_ && meaning != Meaning.unset) {
-        const declaration = memberAt(elaboration, own, slot);
-        if (declaration.isNone || own.node(declaration).isPrivate)
-            scope_.notImplemented(node, "a private member of another module");
-    }
+    const isOfOther =
+        scope_.module_ != own.module_ && meaning != Meaning.unset;
+    if (isOfOther && isHidden(elaboration, own, slot))
+        scope_.notImplemented(node, "a private member of another module");
     return meaning;
+}
+
+
+// Whether another module can have no access to the member of `own` at `slot`,
+// which has a meaning. One such function of an overload set is enough: the
+// rules choose from the set with no knowledge of the visibility.
+private bool isHidden(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope own,
+    in MemberSlot slot,
+) {
+    import snakebite.frontends.rules.declarations: memberAt;
+    import snakebite.frontends.syntax.representation: Visibility;
+    import std.algorithm.searching: any;
+
+    const declaration = memberAt(elaboration, own, slot);
+    if (declaration.isNone || own.node(declaration).isPrivate)
+        return true;
+    const meaning = elaboration.meaningIn(own, slot);
+    return meaning.isSymbol
+        && elaboration.overloadsOf(elaboration.symbolOf(meaning)).any!(
+            each => own.template_(each).attributes.visibility
+                != Visibility.public_,
+        );
 }
 
 

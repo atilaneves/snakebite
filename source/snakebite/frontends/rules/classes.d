@@ -770,7 +770,38 @@ private bool canBeMade(Lookup)(
         return true;
     const maker = classWithConstructor(elaboration, type);
     checkFieldsLeft(elaboration, type, /*hasConstructor*/ !maker.isNull);
-    return maker.isNull || hasSimpleConstructor(elaboration, maker.get);
+    if (maker.isNull)
+        return true;
+    stopAtHiddenConstructor(elaboration, type, maker.get);
+    return hasSimpleConstructor(elaboration, maker.get);
+}
+
+
+// Stops when the class `base`, a base class of `type` in another module, has a
+// constructor that is not public: the one that D makes for `type` can be a call
+// of a constructor that its module has no access to.
+private void stopAtHiddenConstructor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in Type base,
+) {
+    import snakebite.frontends.rules.aggregates: constructors;
+
+    const scope_ = elaboration.scopeOfMembers(base);
+    if (elaboration.declaredType(type).module_ == scope_.module_)
+        return;
+    foreach (each; constructors(elaboration, base)) {
+        const record = scope_.template_(each);
+        final switch (record.attributes.visibility) with (Visibility) {
+            case public_, protected_:
+                break;
+            case private_, package_, namedPackage:
+                scope_.notImplemented(
+                    record.calledWith,
+                    "a constructor that is not public, for another module",
+                );
+        }
+    }
 }
 
 
