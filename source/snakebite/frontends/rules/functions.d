@@ -1048,6 +1048,11 @@ private void finishUnwinding(Reading)(
     const isBodyOpen = throwing == Finding.unknown && (!canRun || ends.isAny);
     if (isBodyOpen || (ends.throwing == Finding.unknown && !canRun))
         reading.notImplemented(reading.body_, uncertainCalls);
+    if (!canRun && reading.unwinding.hasTrap)
+        reading.notImplemented(
+            reading.body_,
+            "a scope that ends after a `do` that dmd takes for one with no end",
+        );
     reading.unwinding.finish(reading, canRun);
 }
 

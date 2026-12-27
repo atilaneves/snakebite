@@ -130,9 +130,10 @@ package struct Flow {
         else
             reading.uncoded(&write);
         const canThrow = reading.hasThrowSince(start);
-        if (isProtected)
+        if (isProtected) {
             endProtection(reading, index, end);
-        else
+            noteTrap(reading);
+        } else
             dropLast(reading, index);
         endWithDestructor(canThrow);
     }
@@ -191,7 +192,17 @@ package struct Flow {
             end,
             { flow = cleanup(reading, guard); },
         );
+        noteTrap(reading);
         endGuard(reading, guard, flow);
+    }
+
+    // The statements that these are the exits of are the body of a `finally`
+    // for dmd. In a function with no unwind tables, dmd ends the program after
+    // a body when it finds that control does not get there (`visitTryFinally`
+    // in `s2ir.d`): see `exitsOfDo` for when it is wrong.
+    private void noteTrap(Reading)(ref Reading reading) const {
+        if (reading.hasUnwinding && possible.falls && !assumed.falls)
+            reading.unwinding.hasTrap = true;
     }
 
     // The statement of a `scope(success)` runs on each way out of the scope but
@@ -255,15 +266,20 @@ package struct Flow {
         } else
             writeInCatch(reading, index, end, {
                 read;
-                return flow.possible.falls;
+                return flow.possible.falls && flow.assumed.falls;
             });
         if (!hasRest)
             return;
         // At the end of its statement, the guard throws the exception of the
-        // scope again. dmd counts that one as one of the scope.
+        // scope again. dmd counts that one as one of the scope. When dmd finds
+        // that control does not get to the end of the statement, it writes no
+        // `throw`: if control gets there, the exception is gone and the code
+        // after the scope runs.
         if (!flow.assumed.falls)
             assumed.throws = false;
-        flow.possible.falls = flow.assumed.falls = false;
+        flow.possible.falls =
+            !isEmpty && flow.possible.falls && !flow.assumed.falls;
+        flow.assumed.falls = false;
         add(flow);
     }
 }

@@ -168,6 +168,9 @@ package struct Unwinding {
     // Whether the position is in a statement that runs at each end of a scope:
     // D permits no `return` there.
     package bool isInCleanup;
+    // Whether dmd ends the program at a place that control can get to, if the
+    // function has no unwind tables.
+    package bool hasTrap;
     // Where the result of the function waits for the guards, or null.
     private Nullable!Result _result;
 
@@ -183,7 +186,7 @@ package struct Unwinding {
         _actions.truncate(0);
         _holes.truncate(0);
         _numClosed = 0;
-        hasCatch = isInCleanup = false;
+        hasCatch = isInCleanup = hasTrap = false;
         _result.nullify;
     }
 
