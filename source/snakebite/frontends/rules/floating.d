@@ -383,9 +383,6 @@ package Value floatingArithmetic(Reading)(
     in Operands operands,
     in CodeWriter.Destination wanted = unplaced,
 ) {
-    import snakebite.backends.bytecode.writer: floatingHandler;
-    import snakebite.frontends.rules.operators:
-        arithmeticOf, writeCombination;
     import snakebite.language.operators.floating: keepsExcess;
 
     const type = operands.type;
@@ -415,16 +412,62 @@ package Value floatingArithmetic(Reading)(
         remainder.computed = computedIn(type);
         return remainder;
     }
-    // `auto`: a handler is a pointer to a function that changes the frame.
-    auto handler = floatingHandler(arithmeticOf(operator));
-    writeCombination(reading, handler, operands, wanted);
     // `auto`: the rules say what is left of the bits.
-    auto result = wanted.isNull
-        ? reading.lastResult(Type(type))
-        : Value.ofPlace(wanted.get, type);
+    auto result = operator == Operator.multiply && hasMinusOne(reading, operands)
+        ? negatedOther(reading, operands, wanted)
+        : combined(reading, operator, operands, wanted);
     result.hasExcess = type != BasicType.real_;
     result.computed = computedIn(type);
     return result;
+}
+
+
+// Whether one of `operands` is the constant -1. Native code changes the sign of
+// the other one then, also that of a NaN, which a multiplication keeps.
+private bool hasMinusOne(Reading)(ref Reading reading, in Operands operands) {
+    import std.algorithm.searching: any;
+    import std.range: only;
+
+    return only(operands.left, operands.right).any!(operand =>
+        operand.isConstant && realOf(*reading.elaboration, operand) == -1
+    );
+}
+
+
+// The operand that is no constant, with the other sign. It goes to `wanted`
+// when that has a place.
+private Value negatedOther(Reading)(
+    ref Reading reading,
+    in Operands operands,
+    in CodeWriter.Destination wanted,
+) {
+    const operand = operands.left.isConstant ? operands.right : operands.left;
+    if (!wanted.isNull)
+        reading.store(operand, wanted.get);
+    const place = wanted.isNull ? reading.owned(operand).place : wanted.get;
+    reading.negateFloating(place, operand.basic.factsOf.size);
+    return Value.ofPlace(place, operand.type);
+}
+
+
+// The result of the instruction for `operator`. It goes to `wanted` when that
+// has a place.
+private Value combined(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+    in CodeWriter.Destination wanted,
+) {
+    import snakebite.backends.bytecode.writer: floatingHandler;
+    import snakebite.frontends.rules.operators:
+        arithmeticOf, writeCombination;
+
+    // `auto`: a handler is a pointer to a function that changes the frame.
+    auto handler = floatingHandler(arithmeticOf(operator));
+    writeCombination(reading, handler, operands, wanted);
+    return wanted.isNull
+        ? reading.lastResult(Type(operands.type))
+        : Value.ofPlace(wanted.get, operands.type);
 }
 
 
