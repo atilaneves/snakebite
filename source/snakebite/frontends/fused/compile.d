@@ -6,7 +6,7 @@ private:
 
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.runner: Runner;
-import snakebite.frontends.fused.modules: Modules;
+import snakebite.frontends.fused.modules: Modules, RootFile;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.language.call.druntimehook: DruntimeHook;
@@ -15,39 +15,63 @@ import snakebite.native.staticstore: Placed;
 import snakebite.native.value: TypeFacts;
 
 
-// Compiles the program whose one source file is `path` into `program`, which
-// `runner` runs. `fileName` is the name of that file as the program sees it.
-// The files of the modules that it imports are in `importPaths`, and
-// `versionIdentifiers` are the ones that the compile defines. It calls
-// `onImportedFile` with the name of the file of each imported module before it
-// reads the file, or with null when no file has the module. It calls
-// `onMessage` when it finds a `pragma(msg)`, to print what dmd prints for
-// the program. The result says whether the program is valid; `program` is
-// complete only when it is.
+// What a compile gets.
+package(snakebite) struct Input {
+    package(snakebite) RootFile[] roots;
+    // Where the files of the modules that the program imports are.
+    package(snakebite) const(string)[] importPaths;
+    // The identifiers of `version` and `debug` that the compile defines.
+    package(snakebite) const(string)[] versionIdentifiers;
+    package(snakebite) const(string)[] debugIdentifiers;
+    // The identifiers of `version` that a module of the program does not have,
+    // and a module that it imports has.
+    package(snakebite) const(string)[] libraryVersionIdentifiers;
+    // Whether a `debug` with no identifier is true.
+    package(snakebite) bool isDebug;
+    // Called with the name of the file of each imported module before the
+    // compile reads the file, or with null when no file has the module.
+    package(snakebite) void delegate(string) onImportedFile;
+    // Called for a `pragma(msg)`, to print what dmd prints for the program.
+    package(snakebite) void delegate() onMessage;
+}
+
+
+// Compiles the program of `input` into `program`, which `runner` runs. The
+// result says whether the program is valid; `program` is complete only when it
+// is.
 package(snakebite) Validity compile(
-    in string path,
-    in string fileName,
-    in string[] importPaths,
-    in string[] versionIdentifiers,
-    void delegate(string) onImportedFile,
-    void delegate() onMessage,
+    Input input,
     ref Program program,
     ref Runner runner,
 ) {
+    import snakebite.frontends.syntax.versions: Versions;
+
     // An estimate for a program that imports a module of traits.
     enum numExpectedIdentifiers = 4096;
 
+    // `auto`: the modules add to them.
+    auto identifiers = new Identifiers(numExpectedIdentifiers);
+    // `auto`: it gets the identifiers.
+    auto versions = new Versions.Common(isDebug: input.isDebug);
+    foreach (spelling; input.versionIdentifiers)
+        versions.identifiers[Versions.Kind.version_]
+            .add(identifiers.numberOf(spelling));
+    foreach (spelling; input.debugIdentifiers)
+        versions.identifiers[Versions.Kind.debug_]
+            .add(identifiers.numberOf(spelling));
+    foreach (spelling; input.libraryVersionIdentifiers)
+        versions.ofLibraries.add(identifiers.numberOf(spelling));
     // `auto`: the compile changes the modules.
     auto modules = new Modules(
-        new Identifiers(numExpectedIdentifiers),
-        path,
-        importPaths,
-        versionIdentifiers,
-        onImportedFile,
-        onMessage,
+        identifiers,
+        input.importPaths,
+        versions,
+        input.onImportedFile,
+        input.onMessage,
     );
-    return Compilation(modules, fileName, &program, &runner)
-        .compileProgram;
+    if (modules.parseProgram(input.roots) == Validity.invalid)
+        return Validity.invalid;
+    return Compilation(modules, &program, &runner).compileProgram;
 }
 
 
@@ -65,6 +89,7 @@ private struct Compilation {
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.rules.variables: DeclaredVariable;
     import snakebite.frontends.syntax.column: Column;
+    import snakebite.frontends.fused.startorder: OwnFunctions;
     import snakebite.frontends.rules.meanings: FunctionIndex;
     import snakebite.frontends.rules.typetable: Type;
     import snakebite.frontends.syntax.numbers:
@@ -72,6 +97,16 @@ private struct Compilation {
     import snakebite.memory.arrays: Arrays;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
+    import snakebite.start.data: isPhase, ModuleStart, StartRole;
+
+    private static struct StartCall {
+        private ModuleIndex _module;
+        // The place of the function in the source file.
+        private uint _position;
+        private bool _isInStruct;
+        private StartRole _role;
+        private Function* _code;
+    }
 
     private Program* _program;
     private Runner* _runner;
@@ -101,6 +136,12 @@ private struct Compilation {
     // Whether the code has one of them at more than one place.
     private bool _isTextRepeated;
 
+    // The start data of each root module.
+    private ModuleStart[] _starts;
+    // The functions that the start of the program calls, in the order of the
+    // rules.
+    private Column!StartCall _startCalls;
+
     // The guards of each function that has one. Few functions do.
     private const(Guard)[][const(Function)*] _guards;
     // The copies of the functions that ran while the program compiled, or
@@ -108,16 +149,12 @@ private struct Compilation {
     private Column!(GuardedFunction*, FunctionIndex) _guardedFunctions;
     private GuardedHost _host;
 
-    // The name of the source file of the program as the program sees it.
-    private string _fileName;
-
     private this(
         Modules* modules,
-        in string fileName,
         Program* program,
         Runner* runner,
     ) {
-        _fileName = fileName;
+        _starts = new ModuleStart[modules.roots.length];
         _program = program;
         _runner = runner;
         _module = program.newModule;
@@ -130,13 +167,11 @@ private struct Compilation {
     }
 
     private Validity compileProgram() {
-        import snakebite.frontends.rules.checks: checkModule;
+        import snakebite.frontends.rules.checks: checkModules;
 
-        if (modules.parseProgram == Validity.invalid)
-            return Validity.invalid;
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
-        if (checkModule(elaboration, Modules.root) == Validity.invalid)
+        if (checkModules(elaboration, modules.roots) == Validity.invalid)
             return Validity.invalid;
         if (canForgetText)
             elaboration.stopAtComparison(
@@ -542,9 +577,7 @@ private struct Compilation {
     }
 
     private string fileNameOf(in ModuleIndex module_) {
-        return module_ == Modules.root
-            ? _fileName
-            : modules.syntaxOf(module_).fileName;
+        return modules.programFileName(module_);
     }
 
     // The address of the name of the source file, as a C string.
@@ -603,51 +636,141 @@ private struct Compilation {
         return Address(Target.Kind.adoptedString, copy.ptr);
     }
 
+    // Adds the function with the code `code`, which is at the byte `position` of
+    // the source file, and maybe in a struct, to those that the start of the
+    // program calls.
+    package(snakebite.frontends) void addStart(
+        in ModuleIndex module_,
+        in StartRole role,
+        Function* code,
+        in uint position,
+        in bool isInStruct,
+    ) {
+        _startCalls.put(
+            StartCall(module_, position, isInStruct, role, code),
+        );
+    }
+
+    // Puts the functions that the start of the program calls into the start
+    // data: those of a module in the order of the text.
+    private void addStartCalls() {
+        import snakebite.backends.bytecode.runner: StartFunction;
+        import std.algorithm.sorting: sort;
+
+        // The rules read a struct before the functions of the module.
+        _startCalls.items.sort!((a, b) => a._module == b._module
+            ? modules.syntaxOf(a._module)
+                .source
+                .isBefore(a._position, b._position)
+            : a._module.value < b._module.value);
+        foreach (call; _startCalls.items)
+            _starts[call._module.value]
+                .add(call._role, new StartFunction(_runner, call._code));
+    }
+
+    // Where the constructors and the destructors of each root module are.
+    private OwnFunctions[] ownFunctions() const {
+        import std.algorithm.comparison: min;
+
+        // `auto`: it gets the places.
+        auto result = new OwnFunctions[_starts.length];
+        foreach (call; _startCalls.items) {
+            if (!call._role.isPhase)
+                continue;
+            // `auto`: it gets the place.
+            auto own = &result[call._module.value];
+            if (call._isInStruct)
+                own.areInStruct = true;
+            else
+                own.first = min(own.first, placeInFile(call));
+        }
+        return result;
+    }
+
+    // The byte of the file that has the function, or the mixin around it.
+    private uint placeInFile(in StartCall call) const {
+        return modules.syntaxOf(call._module)
+            .source
+            .placeInFile(call._position);
+    }
+
     // The start data of the program, whose functions are compiled.
     private Validity addStartData(ref Elaboration!Compilation elaboration) {
+        import snakebite.frontends.fused.startorder: setOrder;
+
+        addStartCalls;
+        setOrder(elaboration, *_modules, _starts, ownFunctions);
+        // Whether an earlier module has a `main`.
+        bool hasMain;
+        foreach (root; modules.roots) {
+            // `auto`: the start of the program gets it.
+            auto start = &_starts[root.value];
+            start.name = moduleName(root);
+            if (addMain(elaboration, root, *start) == Validity.invalid)
+                return Validity.invalid;
+            // D permits one in a program.
+            if (hasMain && !start.main.isNull)
+                return Validity.invalid;
+            hasMain = hasMain || !start.main.isNull;
+            _program.startData.modules ~= start;
+        }
+        return Validity.valid;
+    }
+
+    // Gives `start` the `main` of the module `root`, if it has one.
+    private Validity addMain(
+        ref Elaboration!Compilation elaboration,
+        in ModuleIndex root,
+        ref ModuleStart start,
+    ) {
         import snakebite.backends.bytecode.runner: StartFunction;
-        import snakebite.frontends.rules.checks: mainOf;
+        import snakebite.frontends.rules.checks: isMainParameter, mainOf;
         import snakebite.frontends.rules.mangling: hasPlainSymbol;
         import snakebite.frontends.syntax.representation: BasicType;
         import snakebite.start.data: MainStart;
 
-        _module.start.name = moduleName;
-        // It has nothing that must run before or after another module.
-        _module.start.standalone = true;
-        _program.startData.modules ~= &_module.start;
-
-        const index = mainOf(elaboration, Modules.root);
+        const index = mainOf(elaboration, root);
         if (index.isNone)
-            modules.syntaxOf(Modules.root)
-                .notImplementedAt(/*position*/ 0, "a program with no `main`");
+            return Validity.valid;
         // `auto`: the start of the program refers to its code.
         auto function_ = &elaboration.functionAt(index);
         const type = function_.returnType;
         const isVoid = type.isAny(BasicType.void_);
-        if (function_.numParameters != 0)
-            modules.syntaxOf(Modules.root)
-                .notImplementedAt(/*position*/ 0, "`main` with parameters");
-        if (function_.returnsPlace
+        const linkage =
+            elaboration.templateOf(function_.instance).attributes.linkage;
+        const isC = hasPlainSymbol(linkage);
+        if (isC && function_.numParameters != 0)
+            modules.syntaxOf(root).notImplementedAt(
+                /*position*/ 0,
+                "a `main` of C with parameters",
+            );
+        foreach (parameter; elaboration.parametersOf(*function_))
+            if (!isMainParameter(elaboration, parameter))
+                modules.syntaxOf(root).notImplementedAt(
+                    /*position*/ 0,
+                    "this parameter of `main`",
+                );
+        if (function_.numParameters > 1 || function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
         if (function_.isCompiled)
-            modules.syntaxOf(Modules.root)
+            modules.syntaxOf(root)
                 .notImplementedAt(/*position*/ 0, "a `main` with no body");
-        const linkage =
-            elaboration.templateOf(function_.instance).attributes.linkage;
-        _module.start.main = MainStart(
-            cLinkage: hasPlainSymbol(linkage),
+        start.main = MainStart(
+            cLinkage: isC,
             returnsVoid: isVoid,
+            parameterCount: function_.numParameters,
             function_: new StartFunction(_runner, function_.code),
         );
         return Validity.valid;
     }
 
-    private string moduleName() {
+    // The name of the module as D writes it.
+    package string moduleName(in ModuleIndex module_) {
         import std.array: join;
         import std.algorithm.iteration: map;
 
-        return modules.nameOf(Modules.root)
+        return modules.nameOf(module_)
             .map!(part => modules.spellingOf(part).idup)
             .join(".");
     }

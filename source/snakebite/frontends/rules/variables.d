@@ -452,6 +452,7 @@ private bool demandAddress(Lookup)(
 ) {
     import snakebite.frontends.rules.definitions: whereDefined;
     import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.mangling: symbolOf;
     import snakebite.language.definition: storageFor;
     import snakebite.native.staticstore: Placed;
 
@@ -472,6 +473,12 @@ private bool demandAddress(Lookup)(
     // The value can point to a function that uses the variable.
     elaboration.variableAt(index)._address =
         elaboration.addressOfStorage(index, own);
+    if (own.ptr is null && variable.hasSymbol)
+        elaboration.noteOutside(
+            symbolOf(elaboration, variable),
+            variable.module_,
+            variable.node,
+        );
     if (own.ptr is null
             || writeInitialOf(elaboration, index, cast(ubyte[]) own.bytes))
         return true;

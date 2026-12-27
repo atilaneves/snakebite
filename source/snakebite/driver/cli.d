@@ -121,11 +121,13 @@ public int run(string[] args) {
                 if (usesFused) {
                     // `auto`: the preparation gets its sources as mutable.
                     auto checked = CheckedProgram(directory, sources);
-                    stopAtFrontendOption(parsed.options);
                     // `auto`: a run changes the program.
                     auto fused = checked.prepareFused(
                         discovery,
                         JitSetting(!parsed.options.noJit),
+                        parsed.options.noOptimiseImage
+                            ? Optimise.no
+                            : Optimise.yes,
                     );
                     if (!fused.program.isNull) {
                         enterWorkingDirectory();
@@ -182,24 +184,6 @@ public int run(string[] args) {
             },
         );
     });
-}
-
-
-// Ends the process with the "not implemented" message when `options` has an
-// option that changes what a program means: the fused frontend does not have
-// these, and the program can give another result without them. `--lowmem` is
-// not one. It asks for the frontend to take its memory from the GC. The fused
-// frontend always does, and the dmd frontend reads the option when it prints
-// the errors of a program.
-private void stopAtFrontendOption(in Options options) {
-    import snakebite.frontends.syntax.source: notImplemented;
-
-    if (options.importPaths.length)
-        notImplemented("the option `--import-path`");
-    if (options.stringImportPaths.length)
-        notImplemented("the option `--string-import-path`");
-    if (options.versions.length)
-        notImplemented("the option `--version`");
 }
 
 
@@ -460,8 +444,7 @@ private enum buildHelp = "MODE is one of "
     ~ " loads the program.";
 
 private enum frontendHelp = "What reads the D source: "
-    ~ validFrontendNames ~ " (default dmd). fused runs a program of one file"
-    ~ " and does not have all of D yet.";
+    ~ validFrontendNames ~ " (default dmd). fused does not have all of D yet.";
 
 private enum jitPerfMapHelp = "Write JIT symbols to /tmp/perf-<pid>.map.";
 

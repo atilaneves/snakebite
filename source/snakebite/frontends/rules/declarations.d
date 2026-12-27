@@ -171,7 +171,7 @@ package Meaning constantMeaning(Lookup)(
             && !checkedType(elaboration, inside, valueNode).isNull;
         // dmd finds this error, such as `1 / 0`, after it reads all the
         // declarations. A test that asked for the constant before hides it.
-        if (hasOnlyType && hasTest(scope_))
+        if (hasOnlyType && canHaveTest(elaboration, scope_))
             scope_.notImplemented(
                 valueNode,
                 "a constant with no value in a module that has a test",
@@ -194,8 +194,20 @@ package Meaning constantMeaning(Lookup)(
 }
 
 
-// Whether the text of the module that was read has an `is()` or a
-// `__traits()`, which can hide an error.
+// Whether the module can have an `is()` or a `__traits()` that hides an error in
+// the module. Modules that import each other can also have such a test.
+package bool canHaveTest(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.analysisorder: canImport;
+
+    return scope_.hasTest
+        || canImport(elaboration, scope_.module_, scope_.module_);
+}
+
+
+// Whether the text of the module that was read has an `is()` or a `__traits()`.
 private bool hasTest(in Scope scope_) @safe {
     import std.algorithm.searching: any;
 
@@ -378,6 +390,11 @@ private bool hasValidBody(Lookup)(
     if (scope_.template_(template_).form != Template.Form.function_
             || elaboration.templateOf(scope_.instance).hasMembers)
         return true;
+    if (!scope_.template_(template_).startRole.isNull)
+        scope_.notImplemented(
+            node,
+            "a function that starts the program, in a template or a mixin",
+        );
     const symbol =
         elaboration.meaningIn(scope_, scope_.node(node).memberSlot);
     return demandPlain(elaboration, scope_, symbol, template_).isValid;
@@ -538,7 +555,7 @@ private void checkOverloads(Lookup)(
 
 
 // The template that the node `node` declares.
-private TemplateIndex templateOf(in Scope scope_, in NodeIndex node)
+package TemplateIndex templateOf(in Scope scope_, in NodeIndex node)
     @safe @nogc nothrow pure
 {
     return scope_.node(scope_.parts!TemplateParts(node).record).template_;

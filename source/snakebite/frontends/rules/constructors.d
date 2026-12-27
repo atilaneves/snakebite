@@ -59,6 +59,28 @@ package bool hasCatchForFields(Reading)(ref Reading reading) {
 }
 
 
+// Whether the source of `reading` is in a function itself that can give a
+// constant variable its first value.
+package bool isInModuleConstructor(Reading)(ref Reading reading) {
+    import snakebite.start.data: StartRole;
+
+    if (reading.source.instance.isNone)
+        return false;
+    const template_ = reading.source.template_(
+        reading.elaboration.instance(reading.source.instance).template_,
+    );
+    if (template_.startRole.isNull)
+        return template_.attributes.isCrtConstructor;
+    final switch (template_.startRole.get) with (StartRole) {
+        case independentConstructor, sharedConstructor, threadConstructor,
+                crtConstructor:
+            return true;
+        case sharedDestructor, threadDestructor, unitTest, crtDestructor:
+            return false;
+    }
+}
+
+
 // The field of `this` that an expression in a constructor changes as a whole or
 // in a part.
 private struct Changed {
