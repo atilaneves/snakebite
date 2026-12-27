@@ -284,8 +284,13 @@ private Nullable!Match valueMatch(Lookup)(
     import snakebite.frontends.rules.checking: convertedMeaning;
     import snakebite.frontends.rules.compiletime:
         oneMeaningOf, typeAt, valueOfFunction;
+    import snakebite.frontends.rules.variables: ofVariable;
 
-    if (!argument.meaning.isValue) {
+    // An `alias` parameter takes the variable, and this one takes its constant.
+    const given = argument.meaning.isVariable
+        ? ofVariable(elaboration, scope_, argument.meaning.variable, node)
+        : argument.meaning;
+    if (!given.isValue) {
         // D calls the function.
         if (isFunction(elaboration, argument))
             scope_.notImplemented(node, valueOfFunction);
@@ -298,13 +303,13 @@ private Nullable!Match valueMatch(Lookup)(
     const value = convertedMeaning(
         elaboration,
         scope_,
-        argument.meaning,
+        given,
         type.get,
         node,
     );
     if (!value.isValue)
         return Match.none.nullable;
-    const from = elaboration.valueOf(argument.meaning).type;
+    const from = elaboration.valueOf(given).type;
     const sameButQualifiers = from.unqualified == type.get.unqualified
         ? Match.qualifies
         : Match.converts;
