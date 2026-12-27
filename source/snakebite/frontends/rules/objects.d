@@ -30,7 +30,8 @@ package Value newObject(Reading)(
         callOfObject, construct, typeOfConstructed;
     import snakebite.frontends.rules.classes: classWithConstructor, isAbstract;
     import snakebite.frontends.rules.completeness: demandDeclared;
-    import snakebite.frontends.rules.constructors: HasArguments;
+    import snakebite.frontends.rules.constructors:
+        HasArguments, stopAtQualified;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -56,6 +57,7 @@ package Value newObject(Reading)(
     const place = reading.owned(object).place;
     reading.findings.nogc = Finding.broken;
     if (!maker.isNull) {
+        stopAtQualified(reading, maker.get, node);
         const constructors = memberOf(
             *elaboration,
             maker.get,

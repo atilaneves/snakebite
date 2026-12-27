@@ -840,6 +840,11 @@ private bool hasSimpleConstructor(Lookup)(
                 node,
                 "this constructor of a base class with no arguments",
             );
+        if (isFound && hasNone)
+            scope_.notImplemented(
+                node,
+                "two constructors of a base class that take no arguments",
+            );
         isFound = isFound || hasNone;
     }
     return isFound;

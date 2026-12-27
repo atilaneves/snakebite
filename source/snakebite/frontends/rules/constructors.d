@@ -423,6 +423,8 @@ private Meaning refused(Reading)(ref Reading reading) {
 }
 
 
+// The constructors of `type` that the constructor of the source calls at
+// `node`, for the object that it makes.
 private Meaning constructorsOf(Reading)(
     ref Reading reading,
     in Type type,
@@ -430,6 +432,8 @@ private Meaning constructorsOf(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
 
+    if (reading.elaboration.kindOf(type) == TypeTable.Kind.class_)
+        stopAtQualified(reading, type, node);
     return memberOf(
         *reading.elaboration,
         type,
@@ -437,6 +441,28 @@ private Meaning constructorsOf(Reading)(
         reading.source,
         node,
     );
+}
+
+
+// Stops at the call at `node` of a constructor of the class `type` when the
+// class has a qualified one: dmd has rules of its own for the object that such
+// a constructor makes.
+package void stopAtQualified(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: constructors;
+    import std.algorithm.searching: any;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const members = elaboration.scopeOfMembers(type);
+    const isQualified = constructors(*elaboration, type)
+        .any!(each => members.template_(each).attributes.qualifiers
+            != Qualifiers.none);
+    if (isQualified)
+        reading.notImplemented(node, "a class with a qualified constructor");
 }
 
 
