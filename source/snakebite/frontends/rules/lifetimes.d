@@ -10,6 +10,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.functions: Finding, isBroken;
 import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
@@ -68,9 +69,19 @@ package struct Live {
     package State state;
     package Kind kind;
     // Whether dmd takes the end of a variable as code that can throw.
-    package bool canThrow;
+    package Finding throwing;
     // The number of the guard in `Unwinding.guards`.
     package uint guard;
+
+    package bool isGuard() const @safe @nogc nothrow pure {
+        final switch (kind) with (Kind) {
+            case finally_, success, failure:
+                return true;
+            case value, result:
+                return false;
+        }
+    }
+
     // An exception from this instruction on ends the value.
     package size_t firstProtected = noInstruction;
     // An exception from this instruction on does not, for a value that is an
@@ -383,7 +394,6 @@ private void endTemporaries(Reading)(
     in uint first,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.functions: Finding;
     import snakebite.frontends.rules.unwinding: protectTemporary;
     import snakebite.language.control.protection: areTemporariesProtected;
 
@@ -406,14 +416,7 @@ private void endTemporaries(Reading)(
     if (!reading.hasUnwinding
             || reading.unwinding.numHandlers == numHandlers)
         return;
-    const throwing = reading.throwingOfExpression;
-    if (throwing == Finding.unknown)
-        reading.notImplemented(
-            node,
-            "a value to destroy in an expression that calls a function whose"
-                ~ " attributes are not certain",
-        );
-    const canThrow = throwing == Finding.broken;
+    const canThrow = isBroken(reading, node, reading.throwingOfExpression);
     if (!areTemporariesProtected(canThrow))
         reading.unwinding.truncateHandlers(numHandlers);
 }
@@ -464,11 +467,11 @@ package void begin(Reading)(
         return;
     // D checks the destructor here and gives the function its attributes, also
     // when nothing gets to the end of the scope.
-    const canThrow = reading.canThrowIn({ destroy(reading, value); });
+    const throwing = reading.throwingIn({ destroy(reading, value); });
     const Live live = {
         value: value,
         kind: kind,
-        canThrow: canThrow,
+        throwing: throwing,
         firstProtected: reading.numInstructions,
     };
     reading.addLive(live);
@@ -564,7 +567,7 @@ private bool canCopyThrow(Reading)(ref Reading reading, in StoredValue value) {
             ),
         );
     const findings = reading.findings;
-    const canThrow = reading.canThrowIn({
+    const throwing = reading.throwingIn({
         finishCopy(reading, value);
         foreach (index; elaboration.aggregateOf(value.type).indices) {
             const field = elaboration.field(index);
@@ -574,7 +577,7 @@ private bool canCopyThrow(Reading)(ref Reading reading, in StoredValue value) {
         }
     });
     reading.findings = findings;
-    return canThrow;
+    return isBroken(reading, value.node, throwing);
 }
 
 
@@ -595,10 +598,13 @@ package void destroy(Reading)(ref Reading reading, in StoredValue value) {
 
 
 // Whether dmd takes the end of `value` as code that can throw.
-package bool canEndThrow(Reading)(ref Reading reading, in StoredValue value) {
+package Finding throwingOfEnd(Reading)(
+    ref Reading reading,
+    in StoredValue value,
+) {
     // Only the question whether it can throw counts here.
     const findings = reading.findings;
-    const result = reading.canThrowIn({ destroy(reading, value); });
+    const result = reading.throwingIn({ destroy(reading, value); });
     reading.findings = findings;
     return result;
 }

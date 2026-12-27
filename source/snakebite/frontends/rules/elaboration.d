@@ -9,6 +9,7 @@ import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.reading: OpenCall;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
@@ -236,6 +237,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the functions that the rules are reading have to destroy, the
     // innermost last.
     package Column!Live lives;
+    // The calls of functions that were not read at the call: see `OpenCall`.
+    package Column!OpenCall openCalls;
     // The `with` statements that the rules are reading, the innermost last.
     package Column!With withs;
 

@@ -114,20 +114,23 @@ package struct FieldsSet {
 }
 
 
-// How many calls some code has that can throw.
+// The calls of some code that can throw.
 private struct Throwing {
     private uint numCertain;
-    // Those of functions of which nothing says yet whether they can.
+    // The number of those of functions that the rules read now, so nothing says
+    // yet whether they can.
     private uint numUnknown;
+    // The number after that of the last open call, or 0.
+    private uint endOpen;
+}
 
-    // Whether the code after `before` can throw.
-    private Finding since(in Throwing before) const @safe @nogc nothrow pure {
-        if (numCertain != before.numCertain)
-            return Finding.broken;
-        return numUnknown == before.numUnknown
-            ? Finding.kept
-            : Finding.unknown;
-    }
+
+// A call of a function whose body says whether it can throw, and that nothing
+// read before the call. Most functions with such a call never need the answer.
+package struct OpenCall {
+    private FunctionIndex _function;
+    // The call before it in the same function, as `Throwing.endOpen`.
+    private uint _endPrevious;
 }
 
 
@@ -269,6 +272,11 @@ package struct Reading(Lookup, Writer) {
     private Throwing _throwing;
     // Those before the full expression.
     private Throwing _throwingBefore;
+    // Whether the copies of results can throw that the `return` statements up
+    // to now make, and the last one of them. dmd makes them after it decided
+    // whether the function can throw.
+    private Finding _throwingOfCopies;
+    private Finding _throwingOfLastCopy;
     // Null in a function that has nothing to do for an exception.
     private Unwinding* _unwinding;
     // How many operations the code has for which dmd makes a call or an
@@ -565,6 +573,7 @@ package struct Reading(Lookup, Writer) {
         private size_t _numEffects;
         private size_t _numPureCalls;
         private Throwing _throwing;
+        private Finding _throwingOfCopies;
         private uint _numLives;
         private size_t _numHidden;
 
@@ -580,6 +589,7 @@ package struct Reading(Lookup, Writer) {
             _numEffects,
             _numPureCalls,
             _throwing,
+            _throwingOfCopies,
             numLives,
             _numHidden,
         );
@@ -591,6 +601,7 @@ package struct Reading(Lookup, Writer) {
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
         _throwing = mark._throwing;
+        _throwingOfCopies = mark._throwingOfCopies;
         dropLives(mark._numLives);
         _numHidden = mark._numHidden;
         if (hasUnwinding)
@@ -664,46 +675,103 @@ package struct Reading(Lookup, Writer) {
         _pureCall = node;
     }
 
-    // Whether dmd says that the code since `mark` can throw.
-    package bool canThrowSince(in Mark mark) const @safe @nogc nothrow pure {
+    // Whether the code since `mark` has a call that can throw, or one of which
+    // nothing says yet whether it can.
+    package bool hasThrowSince(in Mark mark) const @safe @nogc nothrow pure {
         return _throwing != mark._throwing;
+    }
+
+    // Whether dmd says that the code since `mark` can throw. Unknown when only
+    // functions decide it that the rules did not read to the end.
+    package Finding throwingSince(in Mark mark) {
+        return throwingAfter(mark._throwing);
+    }
+
+    private Finding throwingAfter(in Throwing before) {
+        import snakebite.frontends.rules.functions: nothrowOf;
+        import std.algorithm.comparison: max;
+
+        if (_throwing.numCertain != before.numCertain)
+            return Finding.broken;
+        // `auto`: a call can make it unknown.
+        auto result = _throwing.numUnknown == before.numUnknown
+            ? Finding.kept
+            : Finding.unknown;
+        for (uint end = _throwing.endOpen; end != before.endOpen;) {
+            const call = elaboration.openCalls[end - 1];
+            const found = nothrowOf(*elaboration, call._function);
+            if (found == Finding.broken)
+                return found;
+            result = max(result, found);
+            end = call._endPrevious;
+        }
+        return result;
     }
 
     // Reads code that is taken back. Returns whether dmd says that it can
     // throw.
-    package bool canThrowIn(Read)(scope Read read) {
+    package Finding throwingIn(Read)(scope Read read) {
         const before = _throwing;
-        bool result;
+        Finding result;
         readUnreachable({
             read();
-            result = _throwing != before;
+            result = throwingAfter(before);
         });
         return result;
+    }
+
+    // Writes, with `write`, code whose calls dmd does not count here as ones
+    // that can throw.
+    package void uncounted(Write)(scope Write write) {
+        const before = _throwing;
+        write();
+        _throwing = before;
+    }
+
+    // Writes, with `write`, the copy of a result that a `return` makes: see
+    // `_throwingOfCopies`.
+    package void copyResult(Write)(scope Write write) {
+        import std.algorithm.comparison: max;
+
+        const before = _throwing;
+        write();
+        _throwingOfLastCopy = throwingAfter(before);
+        _throwing = before;
+        // The rules stop at one that is unknown, so that one is the stronger.
+        _throwingOfCopies = max(_throwingOfCopies, _throwingOfLastCopy);
+    }
+
+    package Finding throwingOfCopies() const @safe @nogc nothrow pure {
+        return _throwingOfCopies;
     }
 
     // A full expression starts.
     package void startThrowing() @safe @nogc nothrow pure {
         _throwingBefore = _throwing;
+        _throwingOfLastCopy = Finding.kept;
     }
 
-    // Whether dmd says that the full expression up to now can throw. Unknown
-    // when only functions decide it that the rules did not read to the end.
-    package Finding throwingOfExpression() const @safe @nogc nothrow pure {
-        return _throwing.since(_throwingBefore);
+    // As `throwingSince`, for the full expression up to now.
+    package Finding throwingOfExpression() {
+        import std.algorithm.comparison: max;
+
+        return _throwingOfLastCopy == Finding.broken
+            ? Finding.broken
+            : max(_throwingOfLastCopy, throwingAfter(_throwingBefore));
     }
 
     // As above, for all the code that is not taken back.
-    package bool canThrow() const @safe @nogc nothrow pure {
+    package Finding throwing() {
+        return throwingAfter(Throwing.init);
+    }
+
+    // As `hasThrowSince`, for all the code that is not taken back.
+    package bool hasThrow() const @safe @nogc nothrow pure {
         return _throwing != Throwing.init;
     }
 
-    // As above. Unknown as for `throwingOfExpression`.
-    package Finding throwing() const @safe @nogc nothrow pure {
-        return _throwing.since(Throwing.init);
-    }
-
-    // The code gets a call of a function that can throw, or of one of which
-    // nothing says yet whether it can.
+    // The code gets a call of a function that can throw, or of one that the
+    // rules read now.
     package void addThrow(in Finding nothrow_)
         @safe @nogc nothrow pure
     in (nothrow_ != Finding.kept)
@@ -712,6 +780,12 @@ package struct Reading(Lookup, Writer) {
             ++_throwing.numUnknown;
         else
             ++_throwing.numCertain;
+    }
+
+    // The code gets a call of `function_`, whose body nothing read.
+    package void addOpenCall(in FunctionIndex function_) {
+        elaboration.openCalls.put(OpenCall(function_, _throwing.endOpen));
+        _throwing.endOpen = elaboration.openCalls.length;
     }
 
     // The code gets an operation for which dmd makes a call or an assignment

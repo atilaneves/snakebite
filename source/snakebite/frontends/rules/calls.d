@@ -548,7 +548,7 @@ private bool readArguments(Reading)(
             reading.notImplemented(argument, "this argument of a call");
         // An array can become a slice of itself, which is no copy.
         const isInPrefix =
-            hasDestroyed && canThrowSince(reading, before, value);
+            hasDestroyed && canThrowSince(reading, before, value, argument);
         const isCopied = value.isShared
             && elaboration.kindOf(value.type).isAggregate
             && hasLifetime(reading, value.type)
@@ -613,7 +613,7 @@ private bool isDestroyedByCall(Reading)(
 }
 
 
-// Whether dmd takes `argument`, whose code came since `before`, as one that can
+// Whether dmd takes `argument`, at `node`, whose code came since `before`, as one that can
 // throw. dmd gives a value with a destructor a variable, whose end can throw
 // too, but not a value that something takes, and not an argument that is itself
 // a literal or the result of a function (`addDtorHook` in `expressionsem.d`).
@@ -621,17 +621,20 @@ private bool canThrowSince(Reading)(
     ref Reading reading,
     in Reading.Mark before,
     in Value argument,
+    in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.lifetimes: canEndThrow, Live;
+    import snakebite.frontends.rules.functions: isBroken;
+    import snakebite.frontends.rules.lifetimes: Live, throwingOfEnd;
 
-    if (reading.canThrowSince(before))
+    if (isBroken(reading, node, reading.throwingSince(before)))
         return true;
     const hasNoVariable = argument.isLiteral || argument.isResult;
     foreach (i; reading.numLivesAt(before) .. reading.numLives) {
         const live = reading.live(i);
         const isCounted = live.state != Live.State.moved
             && !(hasNoVariable && live.isNewOne(argument));
-        if (isCounted && canEndThrow(reading, live.value))
+        if (isCounted
+                && isBroken(reading, node, throwingOfEnd(reading, live.value)))
             return true;
     }
     return false;
@@ -1057,7 +1060,7 @@ private Value invoked(Reading)(
     // dmd takes a call of a function in its own body as one that cannot throw.
     if (function_.findings.nothrow_ != Finding.kept
             && index != reading.function_)
-        reading.addThrow(function_.findings.nothrow_);
+        addThrowOf(reading, index);
 
     const type = withActual(*elaboration, function_.returnType, actual);
     const given = GivenArguments(
@@ -1078,6 +1081,25 @@ private Value invoked(Reading)(
         result.points = ownerOfResult(reading, index, owners);
     addUnowned(reading, result, node);
     return result;
+}
+
+
+// The code gets a call of the function `index`, which is not `nothrow` as far as
+// the rules know.
+private void addThrowOf(Reading)(ref Reading reading, in FunctionIndex index) {
+    import snakebite.frontends.rules.functions: isInferred;
+
+    // `auto`: a question to it can change it.
+    auto elaboration = reading.elaboration;
+    const function_ = elaboration.functionAt(index);
+    const isKnown = function_.state == DeclaredFunction.State.valid
+        || !isInferred(*elaboration, index);
+    if (isKnown)
+        reading.addThrow(function_.findings.nothrow_);
+    else if (function_.state == DeclaredFunction.State.inProgress)
+        reading.addThrow(Finding.unknown);
+    else
+        reading.addOpenCall(index);
 }
 
 

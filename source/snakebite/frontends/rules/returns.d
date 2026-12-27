@@ -412,7 +412,9 @@ private void returnInMemory(Reading)(
         ? resultAtEnd(reading, value, position, operandNode)
         : value;
     if (!isThere)
-        construct(reading, result, reading.returnPlace, node);
+        reading.copyResult({
+            construct(reading, result, reading.returnPlace, node);
+        });
     endExpression(reading, reading.firstTemporary, node);
     const isArray = isStaticArray(reading, value.type);
     if (isArray && returnsThroughGuard(reading))

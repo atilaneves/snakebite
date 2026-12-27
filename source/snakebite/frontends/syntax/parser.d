@@ -1025,6 +1025,7 @@ package(snakebite.frontends) struct Parser {
     // `scope(exit) a;`
     private void scopeGuardStatement(in Place place) {
         const outer = openFor(place);
+        const start = token.start;
         advance;
         expect(Token.Kind.parenOpen);
         const guard = guardNamed(_syntax.textOf(token));
@@ -1032,7 +1033,7 @@ package(snakebite.frontends) struct Parser {
             return fail;
         advance;
         expect(Token.Kind.parenClose);
-        const node = open(Node.ofGuard(guard.get));
+        const node = _nodes.add(Node.ofGuard(guard.get), start);
         scopedStatement;
         _nodes.close(node);
         closeFor(outer);

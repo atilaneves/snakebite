@@ -14,9 +14,10 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.elaboration: Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.lifetimes: destroy, Live, StoredValue;
-import snakebite.frontends.syntax.numbers: NodeIndex;
+import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.native.value: TypeFacts;
 import std.algorithm.iteration: filter;
 import std.array: array;
@@ -34,6 +35,40 @@ package enum Exit : ubyte {
 }
 
 
+// What the names of a `static foreach` meant for the element that has a guard:
+// the next element gives them another meaning before the guard is read.
+package struct ElementNames {
+    private Scope _source;
+    private uint _firstSlot;
+    private Meaning[] _meanings;
+
+    // The names of the slots from `firstSlot` to `endSlot` of `source`, now.
+    package static ElementNames of(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+        in Scope source,
+        in uint firstSlot,
+        in uint endSlot,
+    ) {
+        // `auto`: the result keeps it.
+        auto meanings = new Meaning[endSlot - firstSlot];
+        foreach (i, ref meaning; meanings)
+            meaning = elaboration
+                .meaningIn(source, MemberSlot(firstSlot + cast(uint) i));
+        return ElementNames(source, firstSlot, meanings);
+    }
+
+    // The names mean this, and what they meant until now is here instead.
+    private void exchange(Lookup)(ref Elaboration!Lookup elaboration) {
+        foreach (i, ref meaning; _meanings) {
+            const slot = MemberSlot(_firstSlot + cast(uint) i);
+            const now = elaboration.meaningIn(_source, slot);
+            elaboration.bind(_source, slot, meaning);
+            meaning = now;
+        }
+    }
+}
+
+
 // A `finally` or a scope guard whose scope is being read.
 package struct OpenGuard {
     // The statement that runs, and where its names have their meaning.
@@ -45,6 +80,9 @@ package struct OpenGuard {
     // Whether a statement comes after it in its scope. Without one, dmd drops
     // the guard for a failure.
     package bool hasRest;
+    // Of each `static foreach` around the guard that is in the same scope, the
+    // innermost first.
+    package ElementNames[] names;
     // The frame slot for the way that control goes after the statement.
     package size_t selector;
     // The jumps to the statement.
@@ -212,6 +250,23 @@ package struct Unwinding {
 }
 
 
+// Calls `read`, which reads the statement of `guard`, with the names as they were
+// where the guard is.
+package Result withNamesOf(Reading, Result)(
+    ref Reading reading,
+    OpenGuard guard,
+    scope Result delegate() read,
+) {
+    // The outer ones have the names of the inner ones too.
+    foreach_reverse (ref names; guard.names)
+        names.exchange(*reading.elaboration);
+    const result = read();
+    foreach (ref names; guard.names)
+        names.exchange(*reading.elaboration);
+    return result;
+}
+
+
 // Whether a `return` goes through the statement of a guard.
 package bool returnsThroughGuard(Reading)(ref Reading reading) {
     if (!reading.hasUnwinding)
@@ -251,7 +306,8 @@ private bool endValues(Reading)(
             reading.unwinding.startHole(i, reading.numInstructions);
         final switch (live.kind) with (Live.Kind) {
             case value:
-                destroy(reading, live.value);
+                // The end of the scope says whether the destructor can throw.
+                reading.uncounted({ destroy(reading, live.value); });
                 break;
             case result, failure:
                 break;
