@@ -13,7 +13,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
-    Template, TypeKeyword;
+    Template, TemplateParts, TypeKeyword;
 import snakebite.frontends.syntax.templates:
     declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -175,23 +175,68 @@ package void declarationsUntilClose(ref Parser parser) @safe {
 
 // One declaration of a template, of a function or of a struct.
 package void declaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: startsFunction;
     import snakebite.frontends.syntax.members: memberDeclaration;
     import snakebite.frontends.syntax.skimmer: skipDeclaration;
 
     if (parser.isInMembers)
         return memberDeclaration(parser);
-    // Nothing outside the template or the function can name what it declares:
-    // this frontend has no `a.b` for a template `a`.
-    while (parser.token == Keyword.private_ || parser.token == Keyword.public_)
+    if (isVisibility(parser.token)) {
+        const isPrivate = parser.token == Keyword.private_;
+        const firstSlot = parser.templatePosition.numSlots;
         parser.advance;
+        if (parser.token == Token.Kind.colon)
+            parser.missing("an attribute with a `:`");
+        if (parser.token == Token.Kind.braceOpen)
+            parser.missing("an attribute with a block");
+        // D permits one of them only.
+        if (isVisibility(parser.token))
+            return parser.fail;
+        someDeclaration(parser);
+        if (isPrivate)
+            parser.makePrivate(firstSlot);
+        return;
+    }
     if (parser.accept(Token.Kind.semicolon) || commonDeclaration(parser))
         return;
+    if (!parser.templatePosition.isFunction && startsFunction(parser))
+        return memberFunction(parser);
 
     parser.addMissing(
         "this declaration in a template or a function",
         parser.token.start,
     );
     parser.readWith!skipDeclaration;
+}
+
+
+private bool isVisibility(in Token token)
+    @safe @nogc nothrow pure
+{
+    return token == Keyword.private_ || token == Keyword.public_;
+}
+
+
+// A declaration that is not a `;` alone, which D permits only in a block.
+private void someDeclaration(ref Parser parser) @safe {
+    if (parser.token == Token.Kind.semicolon)
+        return parser.fail;
+    declaration(parser);
+}
+
+
+// A function in the block of a template.
+private void memberFunction(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: functionDeclaration;
+
+    const node = parser.nextNode;
+    functionDeclaration(parser);
+    if (parser.isInvalid)
+        return;
+    const template_ =
+        parser.node(parser.parts!TemplateParts(node).record).template_;
+    setSlot(parser, node, parser.template_(template_).name);
+    parser.chainToLast(template_);
 }
 
 
@@ -238,7 +283,7 @@ private void blockOrDeclaration(ref Parser parser) @safe {
     if (parser.accept(Token.Kind.braceOpen))
         declarationsUntilClose(parser);
     else
-        declaration(parser);
+        someDeclaration(parser);
     parser.close(block);
 }
 
@@ -428,6 +473,8 @@ private void setSlot(
 
 
 private void aliasDeclaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: checkQualifiers;
+
     const alias_ = parser.open(Node.Kind.alias_);
     parser.advance;
     const next = parser.peek;
@@ -442,6 +489,7 @@ private void aliasDeclaration(ref Parser parser) @safe {
     if (parser.token == Token.Kind.parenOpen)
         return templateAfterName(parser, Template.Form.alias_, alias_, name);
     parser.expect(Token.Kind.assign);
+    checkQualifiers(parser);
     parser.aliased;
     setSlot(parser, alias_, name);
     endOfDeclaration(parser);
@@ -547,6 +595,9 @@ private void enumDeclaration(ref Parser parser) @safe {
     }
 
     const name = parser.plainName;
+    // It is an error only for what uses it.
+    if (hasType && parser.token != Token.Kind.assign)
+        return missingInstead(parser, enum_, "a constant with no value");
     parser.expect(Token.Kind.assign);
     parser.wholeAssignment;
     setSlot(parser, enum_, name);
@@ -571,7 +622,7 @@ private void enumType(ref Parser parser) @safe {
     } else
         parser.absent;
     if (parser.token == Token.Kind.semicolon)
-        parser.missing("an enum with no members");
+        parser.missing(emptyEnum);
     parser.expect(Token.Kind.braceOpen);
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
@@ -579,6 +630,9 @@ private void enumType(ref Parser parser) @safe {
     setSlot(parser, enum_, name);
     parser.close(enum_);
 }
+
+
+package(snakebite.frontends) enum emptyEnum = "an enum with no members";
 
 
 private void enumMember(ref Parser parser) @safe {

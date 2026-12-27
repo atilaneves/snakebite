@@ -13,13 +13,12 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 // the worst to the best.
 package enum Match : ubyte {
     none,
-    // The value of an argument converts, but a `ref` parameter cannot take its
-    // address. dmd can choose such a function template, and then refuses the
-    // call (`functionResolve` in `templatesem.d`).
-    refused,
     // An implicit conversion or none: the value of the argument decides, and
     // not only its type.
     possible,
+    // As `possible`, but the value can also match as `qualifies`: `null` can
+    // become `immutable`.
+    possiblyQualifies,
     // An implicit conversion.
     converts,
     // The same type but for its qualifiers.

@@ -292,12 +292,12 @@ private Flow inSameScope(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.aggregates: checkInitial, hasDefault;
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkType, hasInoutParameter;
-    import snakebite.frontends.rules.layouts: hasPointers;
+    import snakebite.frontends.rules.layouts: hasPointers, innermost;
 
     const start = reading.mark;
     const parts = reading.parts!VariableParts(node);
@@ -351,7 +351,10 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     }
     // `@safe` code cannot read a pointer that has no value.
     if (item.kind == Node.Kind.uninitialized
-            && hasPointers(*reading.elaboration, type))
+            && hasPointers(
+                *reading.elaboration,
+                innermost(reading.elaboration.types, type),
+            ))
         reading.findings.safe = Finding.broken;
     if (isInitial) {
         if (item.kind != Node.Kind.uninitialized
@@ -359,6 +362,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             reading.invalid;
             return Flow.init;
         }
+        checkInitial(*reading.elaboration, reading.source, node, type);
         value = initialOf(reading, type);
     }
 
@@ -727,6 +731,8 @@ private Flow loopWithTest(Reading)(
     in NodeIndex increment,
     in NodeIndex body_,
 ) {
+    import snakebite.frontends.rules.checking: stopAtTemplate;
+
     scope inLoop = reading.startLoop;
     Loop loop;
     const start = reading.numInstructions;
@@ -751,6 +757,7 @@ private Flow loopWithTest(Reading)(
         const beforeIncrement = reading.mark;
         beginExpression(reading);
         discarded(reading, increment);
+        stopAtTemplate(reading, increment);
         endExpression(reading, reading.firstTemporary, increment);
         if (reading.canThrowSince(beforeIncrement))
             flow.addThrow;

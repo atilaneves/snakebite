@@ -488,7 +488,7 @@ private struct Skimmer {
         const name = token;
         advance;
         if (name.isName) with (Token.Kind) switch (token.kind) {
-            case assign, parenOpen:
+            case assign:
                 declareName(context, name.identifier, start);
                 return skipTo(semicolon);
             case braceOpen, colon, semicolon:
@@ -496,7 +496,8 @@ private struct Skimmer {
                 return skipToBlock;
             default:
         }
-        // `enum Type name = value;`
+        // `enum Type name = value;`, `enum name(T) = value;` or
+        // `enum name() { }`, which is a function.
         backTo(name);
         functionOrVariables(context, start);
     }

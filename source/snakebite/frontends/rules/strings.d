@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.meanings: bitsOf, Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex, TextIndex;
@@ -21,6 +22,18 @@ package Type stringTypeOf(Lookup)(
     const character =
         elaboration.qualified(Type(element), Qualifiers.immutable_);
     return elaboration.arrayOf(character);
+}
+
+
+// The string with the characters of `text`, as the literal of it is.
+package Meaning textMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in char[] text,
+) {
+    return elaboration.ofValue(TypedValue(
+        stringTypeOf(elaboration, BasicType.char_),
+        bitsOf(elaboration.ofText(text)),
+    ));
 }
 
 

@@ -16,6 +16,7 @@ import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
     templateParameters;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import snakebite.frontends.syntax.types: qualifierOf;
 import std.typecons: Nullable;
 
 
@@ -69,7 +70,7 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
         return AttributesOf.manyDeclarations;
     if (hasAttributes && parser.token.isName
             && parser.peek == Token.Kind.assign)
-        parser.notImplementedAt(position, "a variable of a module");
+        parser.notImplementedAt(position, moduleVariable);
     head.typeStart = parser.token.start;
     const hasType = !parser.token.isName || parser.peek != Token.Kind.parenOpen;
     if (hasType) {
@@ -81,7 +82,7 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
         // have one. dmd refuses a template with it only when something
         // uses it.
         if (hasBareQualifier(parser))
-            parser.missing("a qualifier of a function");
+            parser.missing(functionQualifier);
         // The parameters are after the type, and it can use them.
         const type = parser.nextNode;
         parser.wholeType;
@@ -100,9 +101,9 @@ package AttributesOf functionDeclaration(ref Parser parser) @safe {
         case parenOpen:
             break;
         case semicolon, assign, comma:
-            parser.notImplementedAt(position, "a variable of a module");
+            parser.notImplementedAt(position, moduleVariable);
         case colon:
-            parser.missing("a bit field");
+            parser.missing(bitField);
         default:
             parser.fail;
             return AttributesOf.oneDeclaration;
@@ -130,6 +131,103 @@ package bool startsGroup(
             || !attributes.symbolName.isNone)
         parser.missing("this attribute for more than one declaration");
     parser.outerAttributes = attributes.within(parser.outerAttributes);
+    return true;
+}
+
+
+private enum functionQualifier = "a qualifier of a function";
+
+
+package enum bitField = "a bit field";
+
+
+private enum moduleVariable = "a variable of a module";
+
+
+// Whether a token of the kind `kind` cannot be between the start of a function
+// and its name. A type or an attribute can have each other token.
+private bool isNotBeforeName(in Token.Kind kind) @safe @nogc nothrow pure {
+    import std.algorithm.comparison: among;
+
+    with (Token.Kind)
+        return kind.among!(
+            semicolon,
+            assign,
+            comma,
+            braceOpen,
+            braceClose,
+            colon,
+            end,
+            malformed,
+            parenOpen,
+            bracketOpen,
+        ) != 0;
+}
+
+
+// Whether a function that `functionDeclaration` reads starts at the position. A
+// template can have other declarations, which only an instance demands.
+package bool startsFunction(ref Parser parser) @safe {
+    // `auto`: the loops move it.
+    auto lexer = parser.lexerAfterToken;
+    // Not `auto`, which is `const` here: it goes from token to token.
+    Token token = parser.token;
+    // The name is the first identifier with a parenthesis after it.
+    while (true) {
+        const isName = token.isName;
+        const next = lexer.next;
+        if (isName && next == Token.Kind.parenOpen)
+            break;
+        const isOtherAttribute = token == Token.Kind.at_
+            && !isNamedAttribute(next);
+        if (isOtherAttribute || token.kind.isNotBeforeName)
+            return false;
+        const isGroup = next == Token.Kind.parenOpen
+            || next == Token.Kind.bracketOpen;
+        if (isGroup && !lexer.skipGroup)
+            return false;
+        token = isGroup ? lexer.next : next;
+    }
+    if (!hasKnownParameters(lexer))
+        return false;
+    token = lexer.next;
+    if (token == Token.Kind.parenOpen) {
+        if (!hasKnownParameters(lexer))
+            return false;
+        token = lexer.next;
+    }
+    while (token != Token.Kind.braceOpen) {
+        const isKnown = token == Token.Kind.at_
+            ? isNamedAttribute(lexer.next)
+            : token == Keyword.pure_ || token == Keyword.nothrow_;
+        const isConstraint = token == Keyword.if_
+            && lexer.next == Token.Kind.parenOpen && lexer.skipGroup;
+        if (!isKnown && !isConstraint)
+            return false;
+        token = lexer.next;
+    }
+    return true;
+}
+
+
+// Moves `lexer` from the byte after a `(` to the one after the `)`. Returns
+// whether `parameter` reads what is between them.
+private bool hasKnownParameters(
+    ref imported!"snakebite.frontends.syntax.lexer".Lexer lexer,
+) @safe {
+    // `auto`: it moves over the parameters.
+    auto inside = lexer;
+    if (!lexer.skipGroup)
+        return false;
+    while (inside.position != lexer.position) {
+        const token = inside.next;
+        const isUnknown = token == Token.Kind.at_
+            || token == Token.Kind.ellipsis || token == Keyword.in_
+            || token == Keyword.out_ || token == Keyword.lazy_
+            || token == Keyword.final_ || token == Keyword.static_;
+        if (isUnknown)
+            return false;
+    }
     return true;
 }
 
@@ -322,13 +420,11 @@ private void readQualifier(
     ref FunctionAttributes attributes,
     ref SeenKeywords seen,
 ) @safe {
-    import snakebite.frontends.syntax.types: qualifierOf;
-
     const qualifier = qualifierOf(parser.token);
     if (!canBeTogether(attributes.qualifiers, qualifier))
         return parser.fail;
     const both = cast(Qualifiers) (attributes.qualifiers | qualifier);
-    // Nothing can change an `immutable` value, so it is also `const`.
+    // Nothing can change an `immutable` value, so it is also not `shared`.
     attributes.qualifiers = (both & Qualifiers.immutable_)
         ? Qualifiers.immutable_
         : both;
@@ -374,7 +470,6 @@ private Attribute readAttributes(
     ref SeenKeywords seen,
     in Place place,
 ) @safe {
-    // Not `auto`, which is `const` here: the loop changes it.
     Attribute last;
     while (true) {
         const next = readAttribute(parser, attributes, seen, place);
@@ -429,8 +524,6 @@ private Attribute readAttribute(
     ref SeenKeywords seen,
     in Place place,
 ) @safe {
-    import snakebite.frontends.syntax.types: qualifierOf;
-
     if (parser.token == Token.Kind.at_)
         return readNamedAttribute(parser, attributes);
     if (!parser.token.isKeyword)
@@ -466,6 +559,9 @@ private Attribute readAttribute(
             attributes.isAuto = true;
             break;
         case static_:
+            // It is an attribute only of a function or a variable.
+            if (startsStatic(parser.peek))
+                parser.missing("an attribute of this declaration");
             attributes.isStatic = true;
             break;
         case scope_:
@@ -655,6 +751,14 @@ private NameIndex symbolName(ref Parser parser) @safe {
     }
     parser.advance;
     return parser.nameOf(parser.numberOf(read.text));
+}
+
+
+// Whether `static` and the token `next` start a declaration.
+private bool startsStatic(in Token next) @safe @nogc nothrow pure {
+    return next == Keyword.assert_ || next == Keyword.if_
+        || next == Keyword.foreach_ || next == Keyword.foreach_reverse_
+        || next == Keyword.import_;
 }
 
 
@@ -852,7 +956,7 @@ private bool parameter(ref Parser parser) @safe {
         && (parser.peek == Token.Kind.comma
             || parser.peek == Token.Kind.parenClose);
     if (isUntyped)
-        parser.missing("a function literal with a parameter with no type");
+        parser.missing(untypedParameter);
 
     stopAtTwoQualifiers(parser);
     if (parser.token.isKeyword || parser.token.isName) {
@@ -866,14 +970,14 @@ private bool parameter(ref Parser parser) @safe {
     } else if (parser.token == Token.Kind.foreignIdentifier
             || parser.token == Token.Kind.ellipsis
             || parser.token == Token.Kind.at_ || parser.token == Token.Kind.dot)
-        parser.missingAtToken("this parameter of a function");
+        parser.missingAtToken(otherParameter);
     else
         parser.fail;
     const identifier = parser.token.isName
         ? parser.identifier
         : IdentifierNumber.init;
     if (parser.token == Token.Kind.foreignIdentifier)
-        parser.missingAtToken("this parameter of a function");
+        parser.missingAtToken(otherParameter);
     if (parser.accept(Token.Kind.assign))
         parser.typeOrAssignment;
     else
@@ -896,6 +1000,13 @@ private bool parameter(ref Parser parser) @safe {
     parser.setNode(parameter, node);
     return isTyped;
 }
+
+
+private enum otherParameter = "this parameter of a function";
+
+
+private enum untypedParameter =
+    "a function literal with a parameter with no type";
 
 
 // Whether D permits the qualifier with no parentheses at the position, if any,
@@ -974,7 +1085,7 @@ private bool readStorage(
             storage.isLazy = true;
             break;
         case final_, alias_, this_, static_:
-            parser.missingAtToken("this parameter of a function");
+            parser.missingAtToken(otherParameter);
         default:
             return false;
     }
@@ -1037,12 +1148,15 @@ package bool startsLiteral(ref Parser parser) @safe {
         return true;
     if (parser.token == Keyword.ref_)
         return parser.peek == Token.Kind.parenOpen;
+    if (parser.token.isName)
+        return parser.peek == Token.Kind.arrow;
     if (parser.token != Token.Kind.parenOpen)
         return false;
     // `auto`: `next` and `skipGroup` move it.
     auto lexer = parser.lexerAfterToken;
     const first = lexer.next;
     const isPossible = first == Token.Kind.parenClose || first.isName
+        || first == Token.Kind.ellipsis
         || startsType(first) || first == Keyword.ref_
         || first == Keyword.scope_ || first == Keyword.return_
         || first == Keyword.auto_ || first == Keyword.in_
@@ -1056,7 +1170,7 @@ package bool startsLiteral(ref Parser parser) @safe {
     return after == Token.Kind.arrow || after == Token.Kind.braceOpen
         || after == Token.Kind.at_ || after == Keyword.pure_
         || after == Keyword.nothrow_ || after == Keyword.return_
-        || after == Keyword.scope_;
+        || after == Keyword.scope_ || qualifierOf(after) != Qualifiers.none;
 }
 
 
@@ -1073,7 +1187,11 @@ package void functionLiteral(ref Parser parser) @safe {
         FunctionAttributes attributes;
         SeenKeywords seen;
         readAttributes(parser, attributes, seen, Place.after);
-    } else if (parser.token == Token.Kind.braceOpen
+        if (qualifierOf(parser.token) != Qualifiers.none)
+            parser.missing(functionQualifier);
+    } else if (parser.token.isName)
+        parser.advance;
+    else if (parser.token == Token.Kind.braceOpen
             && !hasStatement(parser.lexerAfterToken))
         parser.missing("a value in braces");
     if (parser.token == Token.Kind.arrow) {
@@ -1153,8 +1271,11 @@ package void literalBody(ref Parser parser) @safe {
         calledWith(parser, record);
         SeenKeywords seen;
         readAttributes(parser, record.attributes, seen, Place.after);
-    } else
+    } else {
+        if (parser.token.isName)
+            parser.missing(untypedParameter);
         record.calledWith = record.calledWithEnd = parser.nextNode;
+    }
     record.type = record.constraint = parser.nextNode;
     parser.absent;
 

@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castTo, converted, lastOperand;
+    anyOperand, castTo, converted, lastOperand, valueOperand;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -23,11 +23,13 @@ import snakebite.frontends.syntax.representation:
 
 
 // The variable or the element that an assignment to the expression at `node`
-// changes, or no value when D refuses the assignment. `isFirst` says that it
-// gives a field its first value.
+// changes, or no value when D refuses the assignment. `assigned` is the value
+// that the target gets, or none for an operator that changes the target.
+// `isFirst` says that it gives a field its first value.
 private Value targetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in NodeIndex assigned = NodeIndex.init,
     in bool isFirst = false,
 ) {
     import snakebite.failure.report: internalFailure;
@@ -46,16 +48,13 @@ private Value targetOf(Reading)(
             break;
         }
         case assign, prefixStep, conditional, cast_:
-            reading.notImplemented(
-                node,
-                "an assignment to an expression that is no variable",
-            );
+            reading.notImplemented(node, assignmentToValue);
         case unary: {
             // D puts the operand in the place of `+a`, after it converts it.
             if (item.operator != Operator.plus)
                 break;
-            const target =
-                targetOf(reading, reading.firstChild(node), isFirst);
+            const operand = reading.firstChild(node);
+            const target = targetOf(reading, operand, assigned, isFirst);
             if (reading.isInvalid)
                 return Value.init;
             if (target.basic == target.basic.promoted)
@@ -70,7 +69,8 @@ private Value targetOf(Reading)(
                 obsoleteType, namedArgument, qualified, pointer, typeof_,
                 vector: {
             reading.target = node;
-            const target = anyOperand(reading, node);
+            reading.assigned = assigned;
+            const target = valueOperand(reading, node);
             if (reading.isInvalid)
                 return Value.init;
             // D permits one to each element of an array that has no address.
@@ -111,6 +111,10 @@ private Value targetOf(Reading)(
     }
     return reading.invalid;
 }
+
+
+private enum assignmentToValue =
+    "an assignment to an expression that is no variable";
 
 
 // The new value `value` of the expression at `node` as what an assignment
@@ -165,7 +169,9 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constructors: canSetFirst;
 
-    const target = targetOf(reading, node, canSetFirst(reading, node));
+    const isFirst = canSetFirst(reading, node);
+    const target =
+        targetOf(reading, node, /*assigned*/ NodeIndex.init, isFirst);
     if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
         reading.notImplemented(
             node,
@@ -232,11 +238,15 @@ package Value assignment(Reading)(
     import snakebite.frontends.rules.returns: builtAt;
 
     const parts = reading.parts!AssignParts(node);
+    // A function can take the value, so the target depends on it.
+    Value targetFor(ref Reading reading, in NodeIndex targetNode) {
+        return targetOf(reading, targetNode, parts.value);
+    }
     const isFirst = canSetFirst(reading, parts.target);
     // `auto`: it gets the target.
     auto timed = isFirst
         ? startFirst(reading, node)
-        : startTarget!targetOf(reading, node);
+        : startTarget!targetFor(reading, node);
     if (reading.isInvalid)
         return Value.init;
     if (isFirst)
@@ -268,9 +278,30 @@ package Value assignment(Reading)(
     timed.runAgain(reading, kept);
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
-    Value result = target;
+    Value result = timed.target;
     result.range = value.range;
     result.assignment = Assignment.itself;
+    return result;
+}
+
+
+// As `assignment`, when something uses the result. D gives an assignment of one
+// value to each element of a static array the type of a slice.
+package Value usedAssignment(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.arrays: isForEachElement;
+
+    const result = assignment(reading, node, Kept.newValue);
+    if (reading.isInvalid)
+        return Value.init;
+    const value = reading.parts!AssignParts(node).value;
+    if (isForEachElement(reading, value, result.type))
+        reading.notImplemented(
+            node,
+            "the value of an assignment to each element",
+        );
     return result;
 }
 
@@ -285,7 +316,8 @@ private TimedTarget startFirst(Reading)(
 
     const parts = reading.parts!AssignParts(node);
     const start = reading.mark;
-    const target = targetOf(reading, parts.target, /*isFirst*/ true);
+    const target =
+        targetOf(reading, parts.target, parts.value, /*isFirst*/ true);
     if (reading.isInvalid)
         return TimedTarget.init;
     const code = reading.codeSince(start);

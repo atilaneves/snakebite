@@ -155,7 +155,6 @@ private noreturn stopAtKeys(in Scope scope_, in NodeIndex node) @safe {
 // Stops when the type at `part`, which has a qualifier, has an associative
 // array in it whose keys dmd does not change: see `stopAtKeys`.
 package void checkTables(in Scope scope_, NodeIndex part) @safe {
-    // Not `auto`, which is `const` here: the inner types change it.
     Qualifiers outer;
     bool isInside;
     while (true) {

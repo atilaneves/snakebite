@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    AliasParts, Node, ParameterUse, Representation, SlotUse, StaticIfParts;
+    AliasParts, Node, ParameterUse, Representation, SlotUse, StaticIfParts,
+    Template;
 
 
 // The value of the member that has the name of the template `index`, when the
@@ -26,18 +27,29 @@ package NodeIndex argumentAliasOf(
     if (node.isNone)
         return node;
     const aliased = syntax.parts!AliasParts(node).value;
+    return isAliasOfParameter(syntax, template_, aliased)
+        ? aliased
+        : NodeIndex.init;
+}
+
+
+// Whether the value at `aliased` of an alias is the one parameter of
+// `template_`, which can then have qualifiers.
+package(snakebite.frontends) bool isAliasOfParameter(
+    in Representation* syntax,
+    in Template template_,
+    in NodeIndex aliased,
+) @safe @nogc nothrow pure {
+    if (template_.numParameters != 1)
+        return false;
     const use = syntax.node(template_.parameters).parameterUse;
     final switch (use.kind) with (ParameterUse.Kind) {
         case type:
-            return isUseOf(syntax, unqualified(syntax, aliased), use.slot)
-                ? aliased
-                : NodeIndex.init;
+            return isUseOf(syntax, unqualified(syntax, aliased), use.slot);
         case sequence:
-            return isUseOf(syntax, aliased, use.slot)
-                ? aliased
-                : NodeIndex.init;
+            return isUseOf(syntax, aliased, use.slot);
         case value, alias_:
-            return NodeIndex.init;
+            return false;
     }
 }
 

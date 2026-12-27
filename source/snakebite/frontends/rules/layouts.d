@@ -105,6 +105,7 @@ package Aggregate.LayoutState measure(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.native.value: alignUp;
     import std.algorithm.comparison: max;
 
@@ -113,7 +114,26 @@ package Aggregate.LayoutState measure(Lookup)(
         return Aggregate.LayoutState.endless;
     if (state != Aggregate.LayoutState.unread)
         return state;
+    demandDeclared(
+        elaboration,
+        elaboration.scopeOfDeclared(type),
+        elaboration.declaredType(type).node,
+        type,
+    );
 
+    // The condition of a `static if` can say what the aggregate declares, and
+    // it can need the layout itself.
+    // `auto`: the fields change it.
+    auto isOfFunctions = !hasCopyOrMoveConstructor(elaboration, type);
+    // `auto`: the fields change it.
+    auto hasDestructor =
+        declares(elaboration, type, Identifiers.WellKnown.__dtor_);
+    // `auto`: the fields change it.
+    auto hasPostblit =
+        declares(elaboration, type, Identifiers.WellKnown.__postblit_);
+    if (elaboration.aggregateOf(type).layoutState
+            != Aggregate.LayoutState.unread)
+        return elaboration.aggregateOf(type).layoutState;
     elaboration.aggregateOf(type).layoutState =
         Aggregate.LayoutState.inProgress;
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
@@ -129,14 +149,6 @@ package Aggregate.LayoutState measure(Lookup)(
             scope_.notImplemented(node, "a layout with so many bytes");
         return offset;
     }
-    // `auto`: as `alignment`.
-    auto isOfFunctions = !hasCopyOrMoveConstructor(elaboration, type);
-    // `auto`: as `alignment`.
-    auto hasDestructor =
-        declares(elaboration, type, Identifiers.WellKnown.__dtor_);
-    // `auto`: as `alignment`.
-    auto hasPostblit =
-        declares(elaboration, type, Identifiers.WellKnown.__postblit_);
     const isNested = !elaboration.aggregateOf(type).contextFunction.isNone;
     // Not `auto`, which is `const` here: a field can change it.
     bool hasContext = isNested;
@@ -338,7 +350,7 @@ package string missingFor(Lookup)(
         return "a value of an associative array in a function";
     if (!kind.isAggregate || readFields(elaboration, inner)
             != Aggregate.State.known)
-        return "a value of this type in a function";
+        return valueOfOtherType;
     if (hasCopyOrMoveConstructor(elaboration, inner))
         return "a struct with a copy or a move constructor";
     foreach (index; elaboration.aggregateOf(inner).indices) {
@@ -420,9 +432,12 @@ package noreturn stopAtValue(Lookup)(
 ) {
     scope_.notImplemented(
         elaboration.templateOf(scope_.instance).calledWith,
-        "a value of this type in a function",
+        valueOfOtherType,
     );
 }
+
+
+private enum valueOfOtherType = "a value of this type in a function";
 
 
 // The layout of what a call gives the parameter of the function of `scope_`:
