@@ -148,6 +148,34 @@ private bool holdArguments(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.knownattributes: KnownAttributes;
+
+    const key = KnownAttributes.Key(scope_.module_, scope_.instance, node);
+    const known = elaboration.knownAttributes.find(key);
+    if (known != Meaning.unset) {
+        elaboration.holdEach(known);
+        return true;
+    }
+    const first = elaboration.numHeld;
+    if (!holdNewArguments(elaboration, scope_, node))
+        return false;
+    // What only a test asks for is not what the program asks for: see `Origin`.
+    // So the arguments are read again outside the test.
+    if (elaboration.numTests == 0 && !scope_.isInTest)
+        elaboration.knownAttributes.add(
+            key,
+            elaboration.ofSequence(elaboration.heldFrom(first)),
+        );
+    return true;
+}
+
+
+// As above, for an attribute whose arguments are not known yet.
+private bool holdNewArguments(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.requests: argumentMeaning;
 
     const canRun = scope_.node(node).attributeForm

@@ -14,6 +14,7 @@ import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
 import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
+import snakebite.frontends.rules.knownattributes: KnownAttributes;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.instances:
@@ -237,6 +238,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The names that the mixins declare.
     private MixedNames _mixedNames;
     private DeclaredNodes _declaredNodes;
+    package KnownAttributes knownAttributes;
     private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
@@ -404,6 +406,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _mixedNames = MixedNames(numExpectedMixins);
         _notedUses = NotedUses(numExpectedMixins);
         _declaredNodes = DeclaredNodes(numExpectedMixins);
+        knownAttributes = KnownAttributes(numExpectedMixins);
     }
 
     // What the code of the functions needs.
