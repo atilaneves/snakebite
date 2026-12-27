@@ -1634,7 +1634,14 @@ private bool isProperty(Reading)(
         || kind == TypeTable.Kind.staticArray;
     // The names of the source are not a closed set.
     switch (name.value) with (WellKnown) {
-        case length_.value, ptr_.value:
+        case length_.value:
+            if (kind == TypeTable.Kind.associativeArray)
+                reading.notImplemented(
+                    node,
+                    "the length of an associative array",
+                );
+            return isArray;
+        case ptr_.value:
             return isArray;
         case init_.value, sizeof_.value, alignof_.value:
             return true;
