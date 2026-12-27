@@ -195,7 +195,7 @@ private struct Preparation {
     }
 
     private const(DependencyImage)* run(scope ImageFacts delegate() facts) {
-        import snakebite.image.preparation: ProjectImageCache;
+        import snakebite.image.preparation: ProjectImageCache, SourceFiles;
         import snakebite.frontend.compiler: withScratchFrontend;
         import std.path: buildPath;
 
@@ -207,7 +207,7 @@ private struct Preparation {
         // not analyse the project for anything else. Each other caller has
         // the program that it is about to run, which says the image source.
         if (isStartup) {
-            const restored = cache.restoreUnanalysed(*image);
+            const restored = cache.restoreUnanalysed(*image, _sources.files);
             if (!restored.isNull)
                 return restored.get ? image : null;
         }
@@ -217,10 +217,8 @@ private struct Preparation {
         auto analysis = isStartup ? withScratchFrontend(facts) : facts();
         analysis.source.defersStartup =
             analysis.source.defersStartup && isProjectEntry;
-        const sourceFiles = analysis._importedFiles.length
-            ? _sources.files ~ analysis._importedFiles
-            : null;
-        const prepared = cache.prepare(*image, analysis.source, sourceFiles, {
+        const files = SourceFiles(_sources.files.dup, analysis._importedFiles);
+        const prepared = cache.prepare(*image, analysis.source, files, {
             _sources.dependencies.build;
             DependencyImage built;
             if (analysis.source.declarations.length

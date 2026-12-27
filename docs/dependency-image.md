@@ -179,8 +179,8 @@ modification times.
 Each frontend uses this one record. It finds the image source of the program on
 each run, so an edit of the root sources that keeps the image source keeps the
 image. The REPL starts with no analysis of the project. For it, the record also
-has the metadata of the source files that decided the image source: while they
-are unchanged, the recorded image source is the one of the project. A run with
+has the metadata of the source files that decided the image source: while the
+root files are the same ones and no file changed, the recorded image source is the one of the project. A run with
 the fused frontend does not know these files.
 
 A record that cannot be read is no record, and an image file with no data is no

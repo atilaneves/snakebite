@@ -493,6 +493,16 @@ private void require(in bool condition, in string message) {
 }
 
 
+// The files whose contents decided an image source. Without `imported`, the
+// program that gave the source did not say which files it imports.
+public struct SourceFiles {
+    // The files of the root modules.
+    public string[] roots;
+    // The files of the other modules of the program.
+    public string[] imported;
+}
+
+
 // The record of the image of a project: which image belongs to an image source,
 // the build settings and the files that the build of the image reads. Nothing
 // else decides the image, so each frontend uses the one record, and an edit of
@@ -534,36 +544,42 @@ public struct ProjectImageCache {
     }
 
     // The image of `source` in `image`, and whether the project needs one.
-    // `sourceFiles` are the files whose contents decided `source`, or null
-    // when the caller does not know them (`restoreUnanalysed`). Cold
-    // preparation owns its build order and returns host data.
+    // `files` decided `source` (`restoreUnanalysed`). Cold preparation owns
+    // its build order and returns host data.
     public bool prepare(
         ref DependencyImage image,
         in ImageSource source,
-        in string[] sourceFiles,
+        in SourceFiles files,
         scope Prepared delegate() coldPreparation,
     ) const {
-        const recorded = restore(source, sourceFiles);
+        const recorded = restore(source, files);
         if (!recorded.isNull)
             return load(recorded.get, image);
 
         // The image contains mutable loader addresses.
         auto prepared = coldPreparation();
         image = prepared.image;
-        save(image.path, source, prepared.inputs, sourceFiles);
+        save(image.path, source, prepared.inputs, files);
         return image.path.length != 0;
     }
 
     // As `prepare`, for a caller that has not analysed the project, so that it
     // does not know the image source. The recorded one is that of the project
-    // while the files that decided it are unchanged. Null when the record does
-    // not say it. The caller starts no program with a C entry point, so an
-    // image that defers the start of its modules is not for it.
-    public Nullable!bool restoreUnanalysed(ref DependencyImage image) const {
-        const record = validRecord;
+    // with the root files `roots` while these are the files that decided it and
+    // none of the files changed. Null when the record does not say it. The
+    // caller starts no program with a C entry point, so an image that defers
+    // the start of its modules is not for it.
+    public Nullable!bool restoreUnanalysed(
+        ref DependencyImage image,
+        in string[] roots,
+    ) const {
+        // `auto`: D compares no associative array that is `const` with a
+        // mutable one.
+        auto record = validRecord;
         if (record.isNull || record.get.defersStartup
-                || record.get.sourceFiles.length == 0
-                || !record.get.sourceFiles.areUnchanged)
+                || record.get.importedFiles.length == 0
+                || record.get.rootFiles != fileStamps(roots)
+                || !record.get.importedFiles.areUnchanged)
             return Nullable!bool.init;
         return Nullable!bool(load(record.get.image, image));
     }
@@ -579,17 +595,20 @@ public struct ProjectImageCache {
     // The path of the recorded image of `source`: empty when the project needs
     // no image, null when the record is of another image.
     private Nullable!string restore(
-        in ImageSource source, in string[] sourceFiles = null,
+        in ImageSource source, in SourceFiles files = SourceFiles.init,
     ) const {
         // `auto`: the record gets the stamps of the files of this analysis.
         auto record = validRecord;
         if (record.isNull || record.get.source != sourceDigest(source.text))
             return Nullable!string.init;
-        if (sourceFiles.length) {
-            // `auto`: the record keeps it.
-            auto stamps = fileStamps(sourceFiles);
-            if (stamps != record.get.sourceFiles) {
-                record.get.sourceFiles = stamps;
+        if (files.imported.length) {
+            // `auto`: the record keeps both.
+            auto roots = fileStamps(files.roots);
+            auto imported = fileStamps(files.imported);
+            if (roots != record.get.rootFiles
+                    || imported != record.get.importedFiles) {
+                record.get.rootFiles = roots;
+                record.get.importedFiles = imported;
                 record.get.write(_path);
             }
         }
@@ -613,7 +632,7 @@ public struct ProjectImageCache {
         in string path,
         in ImageSource source,
         in string[] inputs,
-        in string[] sourceFiles = null,
+        in SourceFiles files = SourceFiles.init,
     ) const {
         const image = path.length ? [path] : null;
         ImageRecord(
@@ -623,7 +642,8 @@ public struct ProjectImageCache {
             source.defersStartup,
             path,
             fileStamps(inputs ~ [_compiler] ~ image),
-            fileStamps(sourceFiles),
+            fileStamps(files.roots),
+            fileStamps(files.imported),
         ).write(_path);
     }
 }
@@ -644,11 +664,11 @@ private struct ImageRecord {
     string image;
     // The stamp of each file that the build reads, and of the image.
     string[string] inputs;
-    // The stamp of each file whose contents decided the image source, or none
-    // when they are not known. They do not decide if the image is valid: they
-    // say what the image source is, to a caller that did not analyse the
-    // project.
-    string[string] sourceFiles;
+    // The stamps of the `SourceFiles` of the image source. They do not decide
+    // if the image is valid: they say what the image source is, to a caller
+    // that did not analyse the project.
+    string[string] rootFiles;
+    string[string] importedFiles;
 
     // The record in the file `path`, or null when there is none. A file that
     // does not hold a record is none, as one that a computer that stopped did
