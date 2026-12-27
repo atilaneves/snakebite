@@ -73,7 +73,8 @@ private bool canDeclare(
         return item.memberSlot == slot;
     // The names in a `static foreach` can depend on the element, and those of a
     // construct that this frontend does not have are not known.
-    if (item.kind == Node.Kind.staticForeach || item.kind == Node.Kind.missing)
+    if (item.kind == Node.Kind.staticForeach || item.kind == Node.Kind.missing
+            || item.kind == Node.Kind.fullImport)
         return true;
     if (item.kind != Node.Kind.staticIf)
         return false;

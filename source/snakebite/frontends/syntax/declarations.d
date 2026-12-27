@@ -179,6 +179,10 @@ package bool commonDeclaration(ref Parser parser) @safe {
         localImport(parser);
         return true;
     }
+    if (isMessage(parser)) {
+        message(parser);
+        return true;
+    }
     if (parser.token.isName && parser.peek == Token.Kind.assign) {
         aliasAssign(parser);
         return true;
@@ -272,19 +276,31 @@ private IdentifierNumber loopName(ref Parser parser) @safe {
 
 
 private void staticAssert(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.templates: hideFrom;
-
     const staticAssert = openAfterTwoKeywords(parser, Node.Kind.staticAssert);
-    const firstSlot = parser.templatePosition.numSlots;
     parser.expect(Token.Kind.parenOpen);
     parser.conditionWith!(Parser.wholeAssignment);
     parser.close(staticAssert);
-    // The message has no meaning: dmd makes it, for a program with an error.
-    const messageStart = parser.nextNode;
+    messageUntilEnd(parser);
+}
+
+
+// The arguments that dmd makes a message of, after the one before them, and
+// the end of the declaration. They have no meaning here, only a syntax: it is
+// dmd that prints the message.
+private void messageUntilEnd(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.types: basicTypeOf;
+    import snakebite.frontends.syntax.templates: hideFrom;
+
+    const firstSlot = parser.templatePosition.numSlots;
+    const start = parser.nextNode;
     while (parser.accept(Token.Kind.comma)
             && parser.token != Token.Kind.parenClose)
-        parser.wholeAssignment;
-    parser.takeBack(messageStart);
+        // For D, an argument that starts with a basic type can be a type.
+        if (basicTypeOf(parser.token).isNull)
+            parser.wholeAssignment;
+        else
+            parser.typeOrAssignment;
+    parser.takeBack(start);
     hideFrom(parser, firstSlot);
     parser.expect(Token.Kind.parenClose);
     parser.expect(Token.Kind.semicolon);
@@ -311,11 +327,31 @@ private void localImport(ref Parser parser) @safe {
     foreach (i; firstImport.value .. parser.nextImport.value) {
         const import_ = parser.import_(ImportIndex(i));
         if (import_.isOpen || import_.isRenamed)
-            parser.addMissing(
-                "an import of a full module in a template",
-                position,
-            );
+            parser.add(Node.ofFullImport(ImportIndex(i)), position);
     }
+}
+
+
+// Whether a `pragma(msg, ...);` is at the token.
+package bool isMessage(ref Parser parser) @safe {
+    if (parser.token != Keyword.pragma_
+            || parser.peek != Token.Kind.parenOpen)
+        return false;
+    // `auto`: `next` and `skipGroup` move it.
+    auto lexer = parser.lexerAfterToken;
+    lexer.next;
+    const isNamed = parser.syntax.textOf(lexer.next) == "msg";
+    return isNamed && lexer.skipGroup && lexer.next == Token.Kind.semicolon;
+}
+
+
+private void message(ref Parser parser) @safe {
+    parser.add(Node.ofMessage, parser.token.start);
+    parser.advance;
+    parser.expect(Token.Kind.parenOpen);
+    // `msg`: `isMessage` read it.
+    parser.advance;
+    messageUntilEnd(parser);
 }
 
 
