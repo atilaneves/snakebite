@@ -11,10 +11,8 @@ import snakebite.frontends.rules.classes: classesOf;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.meanings: FunctionIndex;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: TemplateIndex, TextIndex;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.syntax.numbers: TemplateIndex;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 
@@ -42,9 +40,8 @@ private struct ClassData(Lookup) {
         const members = _elaboration.aggregateOf(type).members;
         if (!isDefinedElsewhere(*_elaboration, members))
             return newInfo(type);
-        const symbol = classInfoSymbol(*_elaboration, type);
         return _elaboration.classOf(type).info =
-            _elaboration.addressOfSymbol(symbol);
+            loadedSymbol(classInfoSymbol(*_elaboration, type));
     }
 
     private Address newInfo(in Type type) {
@@ -80,7 +77,7 @@ private struct ClassData(Lookup) {
         const base = baseOf(*_elaboration, type);
         ClassContent content = {
             facts: factsOf(type),
-            name: _elaboration.newText(name),
+            name: newText(name),
             depth: classesOf(*_elaboration, type).length,
             collectorData: addressOf(
                 collectorDataOf(pointerBitmapOf(*_elaboration, type)),
@@ -101,9 +98,7 @@ private struct ClassData(Lookup) {
         if (words.length == 0)
             return null;
         const text = _elaboration.ofText(cast(const(char)[]) words);
-        const type = Type(BasicType.void_);
-        return cast(void*)
-            _elaboration.addressOfText(Value.ofText(text, type)).word;
+        return cast(void*) _elaboration.addressOfText(text).word;
     }
 
     private noreturn stop(in Type type, in string construct) {
@@ -118,6 +113,21 @@ private struct ClassData(Lookup) {
         return (cast(void*) address.word)[0 .. size];
     }
 
+    // A copy of `text` that the program keeps.
+    private string newText(in char[] text) {
+        const address = _elaboration.newText(text);
+        return (cast(immutable(char)*) address.word)[0 .. text.length];
+    }
+
+    // The address of what the linker symbol `symbol` of another object names.
+    private Address loadedSymbol(in char[] symbol) {
+        import snakebite.native.address: Target;
+
+        const named = _elaboration
+            .addressOfSymbol(symbol, /*declaredBy*/ symbol);
+        return Address(Target.Kind.hostSymbol, _elaboration.loaded(named));
+    }
+
     // New class information with no content.
     private Address emptyInfo() {
         import snakebite.language.call.druntimehook:
@@ -129,7 +139,7 @@ private struct ClassData(Lookup) {
             (scope ubyte[] bytes) {
                 bytes[] = initial;
                 *cast(size_t*) bytes.ptr =
-                    _elaboration.addressOfSymbol(classInfoTableSymbol).word;
+                    loadedSymbol(classInfoTableSymbol).word;
             },
         );
     }
@@ -170,8 +180,7 @@ private struct ClassData(Lookup) {
     // table finds it, or null for a function with no body.
     private void* entryOf(in FunctionIndex index) {
         import snakebite.frontends.rules.functions: demandBody, isWithoutBody;
-        import snakebite.frontends.rules.mangling: symbolOf;
-        import snakebite.frontends.rules.nativecalls: nativeSignatureOf;
+        import snakebite.frontends.rules.nativecalls: addressOf;
 
         const function_ = _elaboration.functionAt(index);
         if (isWithoutBody(*_elaboration, function_))
@@ -182,14 +191,8 @@ private struct ClassData(Lookup) {
                 _elaboration.templateOf(function_.instance).calledWith,
                 "a virtual function whose return type D infers",
             );
-        if (function_.isCompiled)
-            return cast(void*) _elaboration.addressOfSymbol(
-                symbolOf(*_elaboration, _elaboration.functionAt(index)),
-            ).word;
-        return cast(void*) _elaboration.entryOf(
-            function_,
-            nativeSignatureOf(*_elaboration, _elaboration.functionAt(index)),
-        );
+        const address = addressOf(*_elaboration, index);
+        return cast(void*) _elaboration.loaded(address);
     }
 
     // The constructor that makes an object of the class `type` with no
@@ -285,25 +288,18 @@ private struct ClassData(Lookup) {
     // Writes the initial value of each field of an object of the class `type`
     // to `image`, which has the bytes of the object.
     private void writeFieldsOf(in Type type, scope ubyte[] image) {
-        import snakebite.frontends.rules.images: eachText;
-        import snakebite.frontends.rules.initials: writeFields;
-        import snakebite.native.value: arrayPointerOffset;
+        import snakebite.frontends.rules.images: placeInData;
+        import snakebite.frontends.rules.initials: bytesOfField, writeField;
 
         foreach (each; classesOf(*_elaboration, type)) {
             const scope_ = _elaboration.scopeOfMembers(each);
-            writeFields(*_elaboration, each, image);
-            eachText(
-                *_elaboration,
-                each,
-                image,
-                /*start*/ 0,
-                (in Type part, in TextIndex text, in size_t start) {
-                    const address =
-                        _elaboration.addressOfText(Value.ofText(text, part));
-                    *cast(size_t*) &image[start + arrayPointerOffset] =
-                        address.word;
-                },
-            );
+            foreach (index; _elaboration.aggregateOf(each).indices) {
+                writeField(*_elaboration, scope_, each, index, image);
+                const field = _elaboration.field(index).type;
+                // `auto`: it gets the addresses.
+                auto own = bytesOfField(*_elaboration, scope_, index, image);
+                placeInData(*_elaboration, scope_, field, own);
+            }
         }
     }
 }

@@ -6,12 +6,12 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
-import snakebite.frontends.rules.typeconversions: isArithmetic, isFloating;
+import snakebite.frontends.rules.typeconversions: isArithmetic;
 import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, FunctionAttributes, Template;
+    BasicType, Children, FunctionAttributes, isFloating, Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -632,10 +632,10 @@ private Meaning attributes(Lookup)(
         return Meaning.invalid;
     const meaning = meaningOf(elaboration, scope_, arguments.front);
     final switch (meaning.kind) with (Meaning.Kind) {
-        case type, symbol, function_, local, container, field:
+        case type, symbol, function_, local, container, field, variable:
             // The parser stops at each attribute of the program.
             return elaboration.ofSequence(/*items*/ null);
-        case value, runtime:
+        case value, runtime, runtimeOfEnum:
             scope_.notImplemented(node, "the attributes of a value");
         case sequence:
             scope_.notImplemented(node, "the attributes of a sequence");
@@ -770,7 +770,12 @@ private Nullable!Type typeOfArgument(Lookup)(
             return meaning.runtimeType.nullable;
         case field:
             return typeOfField(elaboration, meaning).nullable;
-        case none, symbol, sequence, function_, container, module_, package_:
+        case variable:
+            return Nullable!Type(
+                elaboration.variableAt(meaning.variable).type,
+            );
+        case none, symbol, sequence, function_, runtimeOfEnum, container,
+                module_, package_:
             return Nullable!Type.init;
     }
 }
@@ -921,7 +926,8 @@ private bool startsAsZero(Lookup)(
                 scope_.notImplemented(node, "the initial value of this enum");
             return elaboration.valueOf(first).bits == 0;
         }
-        case struct_, union_, functionLiteral, placeholder:
+        case struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }
 }

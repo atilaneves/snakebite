@@ -195,10 +195,15 @@ private bool isReadingEnum(Lookup)(
     ref Elaboration!Lookup elaboration,
     Type type,
 ) {
+    import snakebite.frontends.rules.enums: EnumMember;
+    import std.algorithm.searching: any;
+
     while (true) {
         const kind = elaboration.kindOf(type);
-        if (kind == TypeTable.Kind.enum_
-                && elaboration.declaredType(type).isReadingValue)
+        const isReading = kind == TypeTable.Kind.enum_
+            && elaboration.enumMembersOf(type)
+                .any!(member => member.state == EnumMember.State.inProgress);
+        if (isReading)
             return true;
         if (kind != TypeTable.Kind.enum_ && kind != TypeTable.Kind.staticArray)
             return false;

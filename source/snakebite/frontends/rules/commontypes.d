@@ -90,7 +90,8 @@ private bool isNull(Lookup)(
             return value.isConstant;
         case basic:
             return value.type.isAny(BasicType.null_);
-        case staticArray, enum_, struct_, union_, functionLiteral, placeholder:
+        case staticArray, enum_, struct_, union_, functionLiteral,
+                function_, parameter, placeholder:
             return false;
     }
 }
@@ -106,10 +107,7 @@ private Nullable!Type merged(Lookup)(
     const isSameEnum = first._type.unqualified == second._type.unqualified
         && elaboration.kindOf(first._type) == TypeTable.Kind.enum_;
     if (isSameEnum)
-        return elaboration.qualified(
-            first._type.unqualified,
-            mergedQualifiers(first._type, second._type),
-        ).found;
+        return withMerged(first._type, second._type).found;
 
     // The type of the first arm, when the two arms become the same in the
     // course of the search.
@@ -123,7 +121,7 @@ private Nullable!Type merged(Lookup)(
         const right = second._type;
         if (left.isBasic && right.isBasic && left.basic.isArithmetic
                 && right.basic.isArithmetic)
-            return commonTypeOfNumbers(elaboration, left, right);
+            return commonTypeOfNumbers(left, right);
         if (left == right)
             return own.found;
 
@@ -155,8 +153,7 @@ private Nullable!Type merged(Lookup)(
         if (leftKind.hasMembers && left.unqualified == right.unqualified) {
             if (!canMerge(left, right))
                 return Nullable!Type.init;
-            const both = mergedQualifiers(left, right);
-            return elaboration.qualified(left.unqualified, both).found;
+            return withMerged(left, right).found;
         }
         if (leftKind.isClassOrInterface || rightKind.isClassOrInterface) {
             const common = ofConversion(elaboration, left, right);
@@ -180,43 +177,40 @@ private Nullable!Type merged(Lookup)(
 
 
 // The type of a `?:` with arms of these types, which are numbers, characters or
-// `bool`s, or null when D has none.
+// `bool`s, or enums with such values. Null when D has none.
 package Nullable!Type commonTypeOfNumbers(
-    ref TypeTable types,
     in Type left,
     in Type right,
-) @safe nothrow pure {
+) @safe @nogc nothrow pure {
     return left == right
         ? left.found
-        : commonTypeOfTwoNumbers(types, left, right);
+        : commonTypeOfTwoNumbers(left, right);
 }
 
 
 // As `commonTypeOfNumbers`, for two types that are not the same.
 // It is seldom needed, so its code stays out of its caller.
 pragma(inline, false)
-private Nullable!Type commonTypeOfTwoNumbers(
-    ref TypeTable types,
-    in Type left,
-    in Type right,
-) @safe nothrow pure {
+private Nullable!Type commonTypeOfTwoNumbers(in Type left, in Type right)
+    @safe @nogc nothrow pure
+{
     import snakebite.frontends.rules.types:
         commonTypeOfArms, isCharacter, promoted;
 
-    const areCharacters = left.basic.isCharacter && right.basic.isCharacter;
-    if (areCharacters && left.basic == right.basic) {
-        if (!canMerge(left, right))
-            return Nullable!Type.init;
-        return types.qualified(
-            left.unqualified,
-            mergedQualifiers(left, right),
-        ).found;
-    }
-    if (left.basic != right.basic)
-        return Type(commonTypeOfArms(left.basic, right.basic)).found;
+    if (!left.isBasic && left.unqualified == right.unqualified)
+        return withMerged(left, right).found;
+    // The common type of an enum and another type is no enum.
+    const first = left.plain;
+    const second = right.plain;
+    if (first.basic != second.basic)
+        return Type(commonTypeOfArms(first.basic, second.basic)).found;
+    if (first.basic.isCharacter)
+        return canMerge(first, second)
+            ? withMerged(first, second).found
+            : Nullable!Type.init;
     // D promotes two small integers with different qualifiers.
-    const isBool = left.basic == BasicType.bool_;
-    return Type(isBool ? left.basic : left.basic.promoted).found;
+    const isBool = first.basic == BasicType.bool_;
+    return Type(isBool ? first.basic : first.basic.promoted).found;
 }
 
 
@@ -238,16 +232,13 @@ private Nullable!Type ofNull(ref TypeTable types, in Type left, in Type right)
     @safe nothrow pure
 {
     if (left.isAny(BasicType.null_) && right.isAny(BasicType.null_))
-        return types.qualified(
-            left.unqualified,
-            mergedQualifiers(left, right),
-        ).found;
+        return withMerged(left, right).found;
     const other = left.isAny(BasicType.null_) ? right : left;
     final switch (types.kindOf(other)) with (TypeTable.Kind) {
         case pointer, dynamicArray, associativeArray, class_, interface_:
             return other.found;
         case basic, staticArray, enum_, struct_, union_, functionLiteral,
-                placeholder:
+                function_, parameter, placeholder:
             return Nullable!Type.init;
     }
 }
@@ -395,6 +386,15 @@ private bool canMerge(in Type left, in Type right) @safe @nogc nothrow pure {
     return (either & Qualifiers.immutable_) != 0
         || (left.qualifiers & Qualifiers.shared_)
             == (right.qualifiers & Qualifiers.shared_);
+}
+
+
+// The common type of two types that differ only in their qualifiers. What they
+// are made of has the qualifiers already.
+package Type withMerged(in Type left, in Type right)
+    @safe @nogc nothrow pure
+{
+    return left.withQualifiers(mergedQualifiers(left, right));
 }
 
 

@@ -7,13 +7,15 @@ private:
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
-import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
+import snakebite.frontends.rules.meanings:
+    InstanceIndex, Meaning, Symbol, TypedValue;
 import snakebite.frontends.rules.overloads: Arguments, AutoRefs, HasReceiver;
-import snakebite.frontends.rules.typetable: TypeTable;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    Node, Qualifiers, Template, TemplateParameterParts;
+    isIntegerOrVoid, Node, ParameterParts, Qualifiers, Template,
+    TemplateParameterParts;
 import std.typecons: Nullable;
 
 
@@ -99,7 +101,9 @@ package Meaning calledMeaning(Lookup)(
     in uint firstCalled,
     in HasReceiver hasReceiver,
 ) {
-    import snakebite.frontends.rules.plainfunctions: isOneFunction;
+    import snakebite.frontends.rules.floating: canBeInteger;
+    import snakebite.frontends.rules.plainfunctions: isOneFunction, isPlain;
+    import snakebite.frontends.rules.value: Conversions;
 
     if (elaboration.isInDefault)
         checkOverloads(elaboration, scope_, node, symbol);
@@ -111,6 +115,8 @@ package Meaning calledMeaning(Lookup)(
         if (kind == Node.Kind.slice || kind == Node.Kind.conditional)
             checkSlice(elaboration, scope_, argument.node, symbol);
         const value = &argument.value;
+        if (value.isAddressUnknown)
+            checkRef(elaboration, scope_, argument.node, symbol);
         const isText = value.isConstant
             && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
         if (isText)
@@ -134,11 +140,54 @@ package Meaning calledMeaning(Lookup)(
     // value is one that a member is called on.
     const mark = hasReceiver ? Meaning.unset : Meaning.open;
     elaboration.hold(mark);
-    foreach (ref argument; called)
-        elaboration.hold(Meaning.ofRuntime(
-            argument.value.type,
-            argument.value.hasAddress,
-        ));
+    // Each request has its instance, and D makes one for each type only.
+    const module_ = elaboration.scopeOf(set.module_);
+    const hasOthers = !set.isAlone && isPlain(module_, set.template_)
+        && !module_.template_(set.template_).nextOverload.isNone;
+    const hasRef = hasOthers && anyParameter!isRef(elaboration, symbol);
+    foreach (ref argument; called) {
+        const value = &argument.value;
+        // The number of a constant decides which function takes it, but the
+        // types count too for a cast of one.
+        const isNumber = hasOthers && value.isConstant && !value.isChoice
+            && value.conversions == Conversions.init
+            && !(value.hasAddress && hasRef)
+            && isInteger(elaboration, value.type);
+        const isEnum =
+            elaboration.kindOf(value.type) == TypeTable.Kind.enum_;
+        if (value.isConstant && value.hasAddress && hasRef && isEnum)
+            scope_.notImplemented(
+                argument.node,
+                "the choice of a function for a variable with a constant",
+            );
+        // The value of a `?:` does not say what its arms are.
+        const canBeCast = value.conversions != Conversions.init
+            || scope_.node(argument.node).kind == Node.Kind.conditional;
+        if (hasOthers && value.isFloating && canBeCast)
+            scope_.notImplemented(
+                argument.node,
+                "the choice of a function for a cast of an integer",
+            );
+        if (hasOthers && value.isConstant
+                && canBeInteger(elaboration, value.type, value.constant))
+            scope_.notImplemented(
+                argument.node,
+                "the choice of a function for a zero of an enum",
+            );
+        const enum_ = value.conversions.enum_;
+        const isOfEnum = !enum_.isNone
+            && (enum_.isFolded || value.type.isBasic);
+        if (isNumber)
+            elaboration.hold(
+                elaboration.ofValue(TypedValue(value.type, value.constant)),
+            );
+        else if (isOfEnum && value.isInteger)
+            elaboration.hold(
+                elaboration.ofRuntime(value.type, enum_),
+            );
+        else
+            elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
+    }
     const Arguments arguments = {
         first: first,
         numArguments: numExplicit,
@@ -146,6 +195,36 @@ package Meaning calledMeaning(Lookup)(
         hasReceiver: hasReceiver,
     };
     return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// Whether the values of `type`, which can be an enum, are integers.
+private bool isInteger(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const values = elaboration.valuesOf(type);
+    return values.isBasic && values.basic.isIntegerOrVoid;
+}
+
+
+private bool isRef(in Scope module_, in NodeIndex parameter)
+    @safe @nogc nothrow pure
+{
+    return module_.node(parameter).passedAs.isRef;
+}
+
+
+// Stops when a function that `symbol` means can refer to the argument at
+// `node`, a `?:`: the rules do not know whether it has an address.
+private void checkRef(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning symbol,
+) {
+    if (anyParameter!isRef(elaboration, symbol))
+        scope_.notImplemented(node, "this argument of a call");
 }
 
 
@@ -535,7 +614,8 @@ private Meaning templateAt(Lookup)(
     const item = scope_.node(node);
     if (item.kind == Node.Kind.dot) {
         const base = meaningOf(elaboration, scope_, scope_.firstChild(node));
-        if (base.isValue || base.isLocal || base.isRuntime || base.isFunction)
+        if (base.isValue || base.isLocal || base.isRuntime || base.isVariable
+                || base.isFunction)
             scope_.notImplemented(
                 node,
                 "a member of a value, with arguments for a template",

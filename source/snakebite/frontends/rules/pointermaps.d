@@ -77,7 +77,7 @@ private struct Marker(Lookup) {
                 return markElements(type, start);
             case struct_, union_:
                 return markFields(type, start);
-            case functionLiteral, placeholder:
+            case functionLiteral, function_, parameter, placeholder:
                 internalFailure("a field has a type that no value has");
         }
     }

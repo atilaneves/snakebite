@@ -802,23 +802,11 @@ extern(C++) private final class LocalsCollector:
 }
 
 
-// The register class of an argument of `type`, once its facts are known.
-package(snakebite) Shape.Class classOf(imported!"snakebite.frontend.ast".Type type) {
-    import snakebite.frontend.ast: Taarray, Tbool, Tchar, Tclass, Tdchar,
-        Tfloat32, Tfloat64, Timaginary32, Timaginary64, Tint16, Tint32, Tint64,
-        Tint8, Tnull, Tpointer, Tuns16, Tuns32, Tuns64, Tuns8, Twchar;
-    import snakebite.frontend.typefacts: baseType;
+private Shape.Class classOf(imported!"snakebite.frontend.ast".Type type) {
+    import snakebite.ffi.abi: registerClassOf;
+    import snakebite.ffi.dmdtype: DmdType;
 
-    switch (type.baseType.ty) {
-        case Tint8, Tuns8, Tint16, Tuns16, Tint32, Tuns32, Tint64, Tuns64,
-                Tbool, Tchar, Twchar, Tdchar, Tpointer, Tclass, Taarray,
-                Tnull:
-            return Shape.Class.integer;
-        case Tfloat32, Tfloat64, Timaginary32, Timaginary64:
-            return Shape.Class.sse;
-        default:
-            return Shape.Class.other;
-    }
+    return DmdType(type).kind.registerClassOf;
 }
 
 // The shape of an argument of `type` with `facts`, as a variadic argument

@@ -39,7 +39,8 @@ package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
         case interface_:
             return reading.invalid;
         case basic, pointer, dynamicArray, staticArray, associativeArray, enum_,
-                struct_, union_, functionLiteral, placeholder:
+                struct_, union_, functionLiteral, function_, parameter,
+                placeholder:
             reading.notImplemented(node, "a `new` of what is no class");
     }
     demandDeclared(*elaboration, reading.source, node, type);

@@ -9,9 +9,12 @@ import snakebite.frontends.rules.arguments: Argument, isDependent;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.instances: Instance;
-import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
+import snakebite.frontends.rules.meanings:
+    InstanceIndex, Meaning, Symbol, TypedValue;
 import snakebite.frontends.rules.nesting: Origin;
 import snakebite.frontends.rules.typeconversions: Match;
+import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.value: EnumTarget;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -25,6 +28,16 @@ import std.typecons: nullable, Nullable;
 package enum HasReceiver : bool {
     no,
     yes,
+}
+
+
+// An argument of a call, for the choice of the function.
+package struct Called {
+    package Type type;
+    package bool hasAddress;
+    // Null when the value is not known, or when it has no effect.
+    package Nullable!TypedValue constant;
+    package EnumTarget enum_;
 }
 
 
@@ -47,12 +60,25 @@ package struct Arguments {
     private ulong _specialised;
 
     // The argument `index` of the call.
-    private Meaning calledAt(Lookup)(
+    private Called calledAt(Lookup)(
         ref const Elaboration!Lookup elaboration,
         in uint index,
     ) const {
-        return elaboration
+        const held = elaboration
             .heldFrom(first)[numArguments + 1 + hasReceiver + index];
+        if (!held.isValue)
+            return Called(
+                elaboration.runtimeTypeOf(held),
+                held.isRuntime && held.hasAddress,
+                Nullable!TypedValue.init,
+                elaboration.enumTargetOf(held),
+            );
+        const constant = elaboration.valueOf(held);
+        return Called(
+            constant.type,
+            /*hasAddress*/ false,
+            Nullable!TypedValue(constant),
+        );
     }
 
     private Meaning receiver(Lookup)(
@@ -675,7 +701,7 @@ private Nullable!Matches matchedCall(Lookup)(
     in HasOthers hasOthers,
 ) {
     import snakebite.frontends.rules.arguments: deducedMatch, defaultMatch;
-    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.calls: matchOfCalled;
     import snakebite.frontends.rules.deduction:
         deducedArgument, isAlias, withoutQualifiers;
     import snakebite.frontends.rules.elaboration: Local;
@@ -747,8 +773,19 @@ private Nullable!Matches matchedCall(Lookup)(
                     "a type with a parameter that has no meaning yet",
                 );
             if (number >= numCalled) {
-                if (scope_.isAbsent(parts.default_))
+                if (scope_.isAbsent(parts.default_)) {
+                    // `T[] a...` can get no argument.
+                    const takesRest = template_.extraArguments
+                            == Template.ExtraArguments.typed
+                        && numDone == template_.numCalledWith;
+                    if (takesRest)
+                        scope_.notImplemented(
+                            node,
+                            "a call of a variadic function with nothing for "
+                                ~ "the last parameter",
+                        );
                     return Matches.none.nullable;
+                }
                 hasDefault = true;
                 continue;
             }
@@ -760,7 +797,7 @@ private Nullable!Matches matchedCall(Lookup)(
             enum fixed =
                 Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
             const isRefused = isRef && (!argument.hasAddress
-                || (isOut && (argument.runtimeType.qualifiers & fixed)));
+                || (isOut && (argument.type.qualifiers & fixed)));
             if (isGiven && isRefused)
                 return typeAt(elaboration, scope_, parts.type).isNull
                     ? Nullable!Matches.init
@@ -775,7 +812,7 @@ private Nullable!Matches matchedCall(Lookup)(
                 elaboration,
                 parameters,
                 parts.type,
-                argument.runtimeType,
+                argument.type,
                 isRef,
             );
             if (match == Match.none && hasKnown && !isRefused)
@@ -884,9 +921,11 @@ private Nullable!Matches matchedCall(Lookup)(
         // call and not of the choice.
         if (isGiven && hasOthers) {
             const argument = arguments.calledAt(elaboration, number);
-            const from = argument.runtimeType;
-            const match = matchOf(elaboration, from, type.get, isRef);
-            if (match.isNull && isRef)
+            const from = argument.type;
+            const match =
+                matchOfCalled(elaboration, argument, type.get, isRef);
+            // The enum that dmd finds in an argument can match in each way.
+            if (match.isNull && (isRef || !argument.enum_.isNone))
                 scope_.notImplemented(node, dependsOnValue);
             const known =
                 match.get(matchIfItFits(elaboration, from, type.get));
@@ -1063,7 +1102,7 @@ private Nullable!Matches matchedBefore(Lookup)(
         const argument = arguments.calledAt(elaboration, number);
         const match = matchOf(
             elaboration,
-            argument.runtimeType,
+            argument.type,
             type.get,
             scope_.node(node).passedAs.isRefFor(argument.hasAddress),
         );
@@ -1360,20 +1399,23 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
     foreach (item; parameters.scope_.tree(node))
         final switch (item.kind) with (Node.Kind) {
             case basicType, qualified, pointer, slice, index, slot, name,
-                    moduleScope, integer, absent:
+                    moduleScope, integer, absent, functionType, parameterType:
                 break;
             case parameter, boolean, break_, continue_, plainName, null_,
-                    otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                    templateRecord, importedName, functionLiteral, fullImport,
-                    message, foreachForm, missing, variable, uninitialized,
-                    compound, expression, if_, while_, do_, for_, return_,
-                    comma, assign, conditional, andAnd, orOr, binary, unary,
-                    not, prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, dot, instance, arrayLiteral, typeof_, vector,
-                    is_, traits, alias_, enumConstant, enumType, enumMember,
-                    aggregate, bases, super_, new_, typeid_, field, template_,
+                    string_, dollar, obsoleteType, typeKeyword, templateRecord,
+                    importedName, functionLiteral, fullImport, message,
+                    foreachForm, missing, variable, uninitialized, compound,
+                    expression, if_, while_, do_, for_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference, dot,
+                    instance, arrayLiteral, typeof_, vector, is_, traits,
+                    alias_, enumConstant, enumType, enumMember, aggregate,
+                    bases, super_, new_, typeid_, field, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, with_, namedArgument, lateName,
+                    staticAssert, assert_, with_, namedArgument, floating_,
+                    variableRecord, breakTo, continueTo, goto_, gotoDefault,
+                    gotoCase, switch_, finalSwitch, case_, caseRange, default_,
+                    label, foreach_, successor, staticVariable, lateName,
                     mixedPart, expansion, templateMixin:
                 return false;
         }

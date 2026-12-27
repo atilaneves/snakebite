@@ -60,7 +60,7 @@ private struct Changed {
 
 // Whether `setsFirst` would say yes for the expression at `node` now.
 package bool canSetFirst(Reading)(ref Reading reading, in NodeIndex node) {
-    if (!reading.isOfConstructor || reading.isInLoop)
+    if (!reading.isOfConstructor || canRunAgain(reading))
         return false;
     const field = changedAt(reading, node).field;
     if (field.isNone)
@@ -124,7 +124,7 @@ private bool addSet(Reading)(
     const isConstant = ((type.qualifiers | own.qualifiers) & constant) != 0;
     const isRefused = isSet
         ? isConstant
-        : reading.isInLoop && (isConstant || !canBeSkipped
+        : canRunAgain(reading) && (isConstant || !canBeSkipped
             || hasContext(reading, type));
     if (isRefused) {
         reading.invalid;
@@ -135,7 +135,15 @@ private bool addSet(Reading)(
         reading.fieldsSet.addEach;
     else
         reading.fieldsSet.add(number);
-    return !isSet && !reading.isInLoop;
+    return !isSet && !canRunAgain(reading);
+}
+
+
+// Whether D takes the position as one that the program can reach more than one
+// time: it is in a loop or after a label (`modifyFieldVar` in `expressionsem.d`
+// of dmd).
+private bool canRunAgain(Reading)(ref Reading reading) {
+    return reading.isInLoop || reading.fieldsSet.hasLabel;
 }
 
 
@@ -350,8 +358,8 @@ package Meaning constructorOfThis(Reading)(
     const isObject = reading.elaboration.kindOf(own).isClassOrInterface;
     if (isObject && (reading.isInLoop || reading.callsConstructor))
         return refused(reading);
-    const isLate = reading.numBranches != 0 || reading.isConditional
-        || reading.hasReturn
+    const isLate = reading.numBranches != 0 || reading.hasLabel
+        || reading.isConditional || reading.hasReturn
         || (isOfThis && !reading.fieldsSet.isEmpty);
     if (isLate)
         reading.notImplemented(

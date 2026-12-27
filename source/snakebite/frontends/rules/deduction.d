@@ -73,22 +73,26 @@ package struct Parameters {
                     if (areSeenIn(first, child))
                         return true;
                 return false;
-            case integer, boolean, null_, otherLiteral, string_, dollar,
+            case integer, boolean, null_, floating_, string_, dollar,
                     functionLiteral, compound, expression, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
                     arrayLiteral, is_, traits, namedArgument, mixedPart:
                 return false;
             // The deduction stops at the ones that it does not know.
-            case slot, basicType, name, moduleScope, dot, typeof_, parameter,
-                    absent, break_, continue_, plainName, obsoleteType,
-                    typeKeyword, templateRecord, importedName, fullImport,
-                    message, foreachForm, missing, variable, uninitialized, if_,
-                    while_, do_, for_, with_, return_, alias_, enumConstant,
-                    enumType, enumMember, aggregate, bases, super_, new_,
-                    typeid_, field, template_, templateParameter, aliasAssign,
-                    staticIf, staticForeach, staticAssert, assert_, lateName,
-                    expansion, templateMixin:
+            case slot, basicType, name, moduleScope, dot, typeof_, functionType,
+                    parameterType, parameter, absent, break_, continue_,
+                    breakTo, continueTo, goto_, gotoDefault, gotoCase,
+                    plainName, obsoleteType, typeKeyword, templateRecord,
+                    importedName, fullImport, message, foreachForm,
+                    variableRecord, missing, variable, uninitialized, if_,
+                    while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                    default_, label, foreach_, with_, return_, alias_,
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    bases, super_, new_, typeid_, field, template_,
+                    templateParameter, aliasAssign, staticVariable, staticIf,
+                    staticForeach, staticAssert, assert_, lateName, expansion,
+                    templateMixin:
                 return areInFrom(first, node);
         }
     }
@@ -331,7 +335,8 @@ private bool canLoseQualifiers(Lookup)(
         }
         case associativeArray:
             return false;
-        case struct_, union_, class_, interface_, functionLiteral, placeholder:
+        case struct_, union_, class_, interface_, functionLiteral, function_,
+                parameter, placeholder:
             scope_.notImplemented(node, "a copy of this argument");
     }
 }
@@ -385,6 +390,11 @@ private Match deduced(Lookup)(
                 break;
             return ofType(elaboration, scope_, node, outer, type);
         }
+        case functionType, parameterType:
+            scope_.notImplemented(
+                node,
+                "a pattern with the type of a function",
+            );
         case basicType, name, moduleScope, typeof_:
             if (parameters.areIn(node))
                 break;
@@ -392,18 +402,21 @@ private Match deduced(Lookup)(
         // dmd never reads an instance in a pattern as a type.
         case instance, pointer, Node.Kind.slice, index, vector:
             return ofParts(elaboration, parameters, node, outer, type);
-        case parameter, integer, boolean, absent, break_, continue_, plainName,
-                null_, otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, fullImport,
-                message, foreachForm, missing, variable, uninitialized,
-                compound, expression, if_, while_, do_, for_, return_, comma,
-                assign, conditional, andAnd, with_, orOr, binary, unary, not,
+        case parameter, integer, boolean, absent, break_, continue_, breakTo,
+                continueTo, goto_, gotoDefault, plainName, null_, floating_,
+                string_, dollar, obsoleteType, typeKeyword, templateRecord,
+                importedName, functionLiteral, foreachForm, variableRecord,
+                missing, variable, uninitialized, compound, expression, if_,
+                while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                default_, gotoCase, label, foreach_, return_, comma, assign,
+                conditional, andAnd, with_, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 arrayLiteral, is_, traits, alias_, namedArgument, enumConstant,
-                enumType, enumMember, aggregate, bases, super_, new_, typeid_,
-                field, template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, lateName, mixedPart,
-                expansion, templateMixin:
+                enumType, enumMember, successor, aggregate, bases, super_, new_,
+                typeid_, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_,
+                fullImport, message, lateName, mixedPart, expansion,
+                templateMixin:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -455,7 +468,7 @@ private void checkArgument(Lookup)(
             const next = elaboration.nextOf(type);
             return checkArgument(elaboration, scope_, node, next);
         case basic, pointer, dynamicArray, enum_, struct_, union_, class_,
-                interface_, functionLiteral:
+                interface_, functionLiteral, function_, parameter:
             return;
     }
 }
@@ -487,7 +500,7 @@ private Match withType(Lookup)(
                 final switch (elaboration.kindOf(base)) {
                     // As for two basic types.
                     case basic, struct_, union_, class_, interface_,
-                            functionLiteral, placeholder:
+                            functionLiteral, function_, parameter, placeholder:
                         return Match.exact;
                     // dmd compares the elements of the values, which are the
                     // same, when there is an `inout`.
@@ -537,7 +550,8 @@ private Match withType(Lookup)(
                     elaboration.nextOf(type),
                 );
             break;
-        case struct_, union_, class_, interface_, functionLiteral, placeholder:
+        case struct_, union_, class_, interface_, functionLiteral, function_,
+                parameter, placeholder:
             break;
     }
     return conversionOf(elaboration, type, wanted);
@@ -933,7 +947,8 @@ private bool isMadeTwice(Lookup)(
         case basic, enum_, struct_, union_, class_, interface_,
                 functionLiteral, placeholder:
             return false;
-        case pointer, dynamicArray, staticArray, associativeArray:
+        case pointer, dynamicArray, staticArray, associativeArray, function_,
+                parameter:
             break;
     }
     if (isString(elaboration, type))

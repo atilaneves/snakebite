@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.rules.deduction:
     checkOnce, Parameters, specialised, typeInProgress;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functiontypes: hasFunction;
 import snakebite.frontends.rules.istests: testOfFunctionType;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: Match;
@@ -225,7 +226,7 @@ private Match typeMatch(Lookup)(
         return Match.none;
     if (argument.isSpecialised)
         stopAtOrder(scope_, pattern);
-    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+    if (hasFunction(elaboration, type))
         scope_.notImplemented(pattern, testOfFunctionType);
     const match = specialised(elaboration, parameters, pattern, type);
     if (match == Match.none)
@@ -283,8 +284,13 @@ private Nullable!Match valueMatch(Lookup)(
     import snakebite.frontends.rules.checking: convertedMeaning;
     import snakebite.frontends.rules.compiletime:
         oneMeaningOf, typeAt, valueOfFunction;
+    import snakebite.frontends.rules.variables: ofVariable;
 
-    if (!argument.meaning.isValue) {
+    // An `alias` parameter takes the variable, and this one takes its constant.
+    const given = argument.meaning.isVariable
+        ? ofVariable(elaboration, scope_, argument.meaning.variable, node)
+        : argument.meaning;
+    if (!given.isValue) {
         // D calls the function.
         if (isFunction(elaboration, argument))
             scope_.notImplemented(node, valueOfFunction);
@@ -297,13 +303,13 @@ private Nullable!Match valueMatch(Lookup)(
     const value = convertedMeaning(
         elaboration,
         scope_,
-        argument.meaning,
+        given,
         type.get,
         node,
     );
     if (!value.isValue)
         return Match.none.nullable;
-    const from = elaboration.valueOf(argument.meaning).type;
+    const from = elaboration.valueOf(given).type;
     const sameButQualifiers = from.unqualified == type.get.unqualified
         ? Match.qualifies
         : Match.converts;
@@ -524,7 +530,8 @@ private Match aliasMatchOf(Lookup)(
         case placeholder:
             return Match.none;
         case basic, pointer, dynamicArray, staticArray, associativeArray,
-                struct_, union_, class_, interface_, functionLiteral:
+                struct_, union_, class_, interface_, functionLiteral, function_,
+                parameter:
             return Match.converts;
     }
 }

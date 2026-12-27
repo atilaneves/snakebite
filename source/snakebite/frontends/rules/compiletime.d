@@ -5,14 +5,16 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
-import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.rules.enums: successorAt;
+import snakebite.frontends.rules.functiontypes: functionTypeAt;
+import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
 import snakebite.frontends.rules.typetable:
     isDeclaredByName, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, IndexParts, IsParts, isOfFunctions, Node,
-    OperandParts, Qualifiers, SliceParts, Template;
+    BasicType, ConditionalParts, IndexParts, isFloating, isIntegerOrVoid,
+    IsParts, Node, OperandParts, Qualifiers, SliceParts, Template;
 import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: nullable, Nullable;
 
@@ -133,6 +135,8 @@ private Meaning anyMeaningOf(Lookup)(
                 ? Meaning(elaboration.pointerTo(next.type))
                 : Meaning.invalid;
         }
+        case functionType:
+            return functionTypeAt(elaboration, scope_, node);
         case typeof_:
             return typeOf(elaboration, scope_, node);
         case dollar:
@@ -148,13 +152,15 @@ private Meaning anyMeaningOf(Lookup)(
             );
         case null_:
             return elaboration.ofValue(TypedValue(Type(BasicType.null_)));
-        case otherLiteral:
-            scope_.notImplemented(
-                node,
-                floatingConstant,
-            );
+        case floating_:
+            return elaboration.ofValue(TypedValue(
+                Type(item.type),
+                elaboration.bitsOf(scope_.realOf(item)),
+            ));
         case string_:
             return stringMeaning(elaboration, scope_, item);
+        case successor:
+            return successorAt(elaboration, scope_, node);
         case not: {
             const operand = scope_.firstChild(node);
             const truth = truthOf(elaboration, scope_, operand);
@@ -177,13 +183,16 @@ private Meaning anyMeaningOf(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
 
-        case parameter, plainName, absent, break_, continue_, typeKeyword,
-                templateRecord, importedName, fullImport, message, foreachForm,
+        case parameter, parameterType, plainName, absent, break_, continue_,
+                breakTo, continueTo, goto_, gotoDefault, typeKeyword,
+                templateRecord, importedName, foreachForm, variableRecord,
                 variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, with_, return_, alias_, enumConstant, enumType,
-                enumMember, aggregate, bases, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, expansion, templateMixin:
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
+                enumType, enumMember, aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, fullImport, message,
+                expansion, templateMixin:
             internalFailure("this node is not a type or an expression");
     }
 }
@@ -201,10 +210,12 @@ private Meaning stringMeaning(Lookup)(
     const postfix = scope_.postfixOf(item);
     const element = postfix == BasicType.void_ ? BasicType.char_ : postfix;
     const text = transcoded(elaboration, scope_.stringOf(item), element);
+    if (text.isNone)
+        return Meaning.invalid;
+    if (postfix != BasicType.void_)
+        elaboration.addSuffix(text);
     const type = stringTypeOf(elaboration, element);
-    return text.isNone
-        ? Meaning.invalid
-        : elaboration.ofValue(TypedValue(type, bitsOf(text)));
+    return elaboration.ofValue(TypedValue(type, bitsOf(text)));
 }
 
 
@@ -252,7 +263,6 @@ private Meaning asOneMeaning(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
-
     // Most are one of these.
     if (meaning.isType || meaning.isValue)
         return meaning;
@@ -272,10 +282,14 @@ private Meaning otherMeaningOf(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: ofLocal;
     import snakebite.frontends.rules.evaluation: withValue;
+    import snakebite.frontends.rules.variables: ofVariable;
+
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in the place of one thing");
     if (meaning.isField)
         scope_.notImplemented(node, fieldAlone);
+    if (meaning.isVariable)
+        return ofVariable(elaboration, scope_, meaning.variable, node);
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
         : withValue(elaboration, scope_, meaning, node, wanted);
@@ -324,9 +338,6 @@ package enum valueOfFunction = "a value at compile time that a function gives";
 package enum fieldAlone = "a field with no value that has it";
 
 
-package enum floatingConstant = "a floating point value at compile time";
-
-
 // The type at `node`, or null when it is not a valid type.
 package Nullable!Type typeAt(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -360,7 +371,9 @@ package Nullable!bool truthOf(Lookup)(
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
-    if (!value.type.isBasic || value.type.basic > BasicType.dchar_)
+    if (value.type.basicOfValues.isFloating)
+        return nullable(!isZeroOfBits(value.bits));
+    if (value.type.basicOfValues > BasicType.dchar_)
         scope_.notImplemented(node, conditionOfOther);
     return nullable(value.bits != 0);
 }
@@ -410,7 +423,8 @@ private bool isOfAggregates(Lookup)(
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
             return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, class_, interface_, functionLiteral, placeholder:
+        case basic, pointer, class_, interface_, functionLiteral, function_,
+                parameter, placeholder:
             return false;
     }
 }
@@ -502,8 +516,8 @@ private bool isValidDropped(Lookup)(
     const type = checkedType(elaboration, scope_, node);
     if (type.isNull)
         return false;
-    if (!type.get.isBasic || !type.get.basic.isOfFunctions
-            || type.get.basic == BasicType.void_)
+    const basic = type.get.basicOfValues;
+    if (!basic.isIntegerOrVoid || basic == BasicType.void_)
         scope_.notImplemented(node, conditionOfOther);
     return true;
 }
@@ -600,8 +614,10 @@ private Meaning typeOf(Lookup)(
                 : Meaning(functionType(elaboration, scope_, node));
         case local:
             return Meaning(elaboration.locals[meaning.local].type);
-        case runtime:
-            return Meaning(meaning.runtimeType);
+        case variable:
+            return Meaning(elaboration.variableAt(meaning.variable).type);
+        case runtime, runtimeOfEnum:
+            return Meaning(elaboration.runtimeTypeOf(meaning));
         case field: {
             // In a member, a name alone is the field of `this`.
             if (!scope_.node(child).isIdentifier)
@@ -799,7 +815,7 @@ private bool isMeasured(Lookup)(
         case pointer, dynamicArray, staticArray, associativeArray, class_,
                 interface_:
             return true;
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             return false;
     }
 }
@@ -938,7 +954,8 @@ private bool canBeDereferenced(Lookup)(
             // A field is no operator.
             demandFields(elaboration, type);
             return false;
-        case pointer, class_, interface_, functionLiteral, placeholder:
+        case pointer, class_, interface_, functionLiteral, function_, parameter,
+                placeholder:
             return true;
     }
 }

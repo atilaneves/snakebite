@@ -139,9 +139,9 @@ private bool isExpression(Lookup)(
 ) {
     if (part.isValue || part.isRuntime)
         return true;
-    if (!part.isLocal)
+    if (!part.isLocal && !part.isVariable)
         return false;
-    const type = elaboration.locals[part.local].type;
+    const type = typeOfPart(elaboration, part).get;
     return isFixed(type)
         || elaboration.kindOf(type) == TypeTable.Kind.pointer;
 }
@@ -220,10 +220,12 @@ private Nullable!Type typeOfPart(Lookup)(
             return typeof(return)(elaboration.valueOf(part).type);
         case local:
             return typeof(return)(elaboration.locals[part.local].type);
+        case variable:
+            return typeof(return)(elaboration.variableAt(part.variable).type);
         case field:
             return typeof(return)(elaboration.field(part.field).type);
-        case runtime:
-            return typeof(return)(part.runtimeType);
+        case runtime, runtimeOfEnum:
+            return typeof(return)(elaboration.runtimeTypeOf(part));
         case none, symbol, sequence, function_, container, module_,
                 package_:
             return typeof(return).init;

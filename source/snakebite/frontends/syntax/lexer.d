@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
+import snakebite.frontends.syntax.representation: BasicType;
 import snakebite.frontends.syntax.source: Source;
 import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Token;
@@ -531,8 +532,8 @@ package struct Lexer {
                 // A letter of a hexadecimal digit is a wrong digit too, but
                 // not the first one after a single digit.
                 const isWrongLetter = digit < Base.hexadecimal
-                    && _position != start + 1 && !isFloating(base);
-                if (isWrongLetter && isFloatingAfterLetters(base))
+                    && _position != start + 1 && !isFloating(base, value);
+                if (isWrongLetter && isFloatingAfterLetters(base, value))
                     return floatingLiteral(start, base);
                 isWrong = isWrong || isWrongLetter;
                 break;
@@ -542,7 +543,7 @@ package struct Lexer {
             hasDigits = true;
             ++_position;
         }
-        if (isFloating(base))
+        if (isFloating(base, value))
             return floatingLiteral(start, base);
 
         bool isUnsigned, isLong;
@@ -594,10 +595,15 @@ package struct Lexer {
         }
     }
 
-    // Whether the digits before the position are the start of a floating
-    // literal.
-    private bool isFloating(in Base base) const @safe @nogc nothrow pure {
+    // Whether the digits before the position, whose value is `value`, are the
+    // start of a floating literal.
+    private bool isFloating(in Base base, in ulong value) const
+        @safe @nogc nothrow pure
+    {
         const c = _text[_position];
+        // dmd takes `00.e5` as a literal, and not as a property of `00`.
+        if (c == '.' && base == Base.octal && value == 0)
+            return at(1) != '.';
         if (c == '.')
             // `1..2` is a range and `1.max` is a property.
             return base == Base.hexadecimal
@@ -616,24 +622,24 @@ package struct Lexer {
     // Whether the wrong digits from the position on, of which the first is a
     // letter, come before something that makes the literal a floating one. D
     // then reads the literal again from its start, and that ends before the
-    // letter: `12abci` is `12` and `abci`.
-    private bool isFloatingAfterLetters(in Base base)
+    // letter: `12abci` is `12` and `abci`. `value` is that of the digits before
+    // the position.
+    private bool isFloatingAfterLetters(in Base base, in ulong value)
         @safe @nogc nothrow pure
     {
         // `auto`: it moves over the digits.
         auto lexer = this;
         while (true) {
             const c = lexer._text[lexer._position];
-            const isFloating = lexer.isFloating(base);
+            const isFloating = lexer.isFloating(base, value);
             if (isFloating || (c != '_' && digitOf(c) >= Base.hexadecimal))
                 return isFloating;
             ++lexer._position;
         }
     }
 
-    // A floating literal, whose value nothing reads yet. The position is after
-    // the digits before its `.` or its exponent, or after the `.` that starts
-    // it.
+    // A floating literal. The position is after the digits before its `.` or
+    // its exponent, or after the `.` that starts it.
     private Token floatingLiteral(in uint start, in Base base)
         @safe @nogc nothrow pure
     {
@@ -650,36 +656,42 @@ package struct Lexer {
         if (_text[_position] == '.')
             ++_position;
         skipDigits(digitBase);
-        const numCharacters = _position - start;
 
         const c = _text[_position];
         const hasExponent = isHexadecimal
             ? c == 'p' || c == 'P'
             : c == 'e' || c == 'E';
-        // `auto`: the exponent changes both.
+        // `auto`: the exponent changes it.
         auto isWrong = isHexadecimal && !hasExponent;
-        auto exponent = uint(0);
         if (hasExponent) {
             ++_position;
             if (at(0) == '+' || at(0) == '-')
                 ++_position;
-            isWrong = isWrong || !skipExponent(exponent);
+            isWrong = isWrong || !skipExponent;
         }
 
         const suffix = _text[_position];
         const isFloat = suffix == 'f' || suffix == 'F';
-        if (isFloat || suffix == 'L' || suffix == 'l')
+        const isReal = suffix == 'L';
+        if (isFloat || isReal || suffix == 'l')
             ++_position;
         isWrong = isWrong || suffix == 'l' || _text[_position] == 'I';
-        if (_text[_position] == 'i')
-            ++_position;
-        if (isWrong)
-            return malformedToken(start);
-        if (numCharacters + exponent > maxExponent(isHexadecimal, isFloat)) {
-            _missing = "a floating literal that can be too large or too small";
+        if (_text[_position] == 'i') {
+            _missing = "an imaginary literal";
             return malformedToken(start);
         }
-        return Token(Token.Kind.floating, start, _position);
+        if (isWrong)
+            return malformedToken(start);
+        const type = isFloat
+            ? BasicType.float_
+            : isReal ? BasicType.real_ : BasicType.double_;
+        return Token(
+            Token.Kind.floating,
+            start,
+            _position,
+            IdentifierNumber.init,
+            type,
+        );
     }
 
     private void skipDigits(in uint base) @safe @nogc nothrow pure {
@@ -687,39 +699,14 @@ package struct Lexer {
             ++_position;
     }
 
-    // Moves after the digits of an exponent, whose value goes to `exponent`.
-    // False when there is no digit.
-    private bool skipExponent(out uint exponent) @safe @nogc nothrow pure {
-        import std.algorithm.comparison: min;
-
-        // More than the exponent of each floating type.
-        enum uint limit = 100_000;
-
-        bool hasDigits;
-        while (true) {
-            const c = _text[_position];
-            const digit = digitOf(c);
-            if (c != '_' && digit >= Base.decimal)
-                return hasDigits;
-            if (c != '_') {
-                exponent = min(limit, exponent * Base.decimal + digit);
-                hasDigits = true;
-            }
-            ++_position;
-        }
-    }
-
-    // When the length of the digits of a literal and its exponent are together
-    // not more than this, the type of the literal has a normal value for it.
-    private static uint maxExponent(in bool isHexadecimal, in bool isFloat)
-        @safe @nogc nothrow pure
-    {
-        // A hexadecimal digit has four bits, and the exponent is one of two.
-        enum bitsOfDigit = 4;
-
-        if (isHexadecimal)
-            return (isFloat ? float.max_exp : double.max_exp) / bitsOfDigit;
-        return isFloat ? float.max_10_exp - 1 : double.max_10_exp - 1;
+    // Moves after the digits of an exponent. False when there is no digit.
+    private bool skipExponent() @safe @nogc nothrow pure {
+        const start = _position;
+        skipDigits(Base.decimal);
+        foreach (c; _text[start .. _position])
+            if (c != '_')
+                return true;
+        return false;
     }
 
     // The token of a character that is no letter and no digit, and of the

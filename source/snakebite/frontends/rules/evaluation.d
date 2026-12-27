@@ -29,7 +29,7 @@ package Meaning evaluated(Lookup)(
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
 ) {
-    import snakebite.frontends.rules.checking: ofValue, stopAtNumber;
+    import snakebite.frontends.rules.checking: ofValue;
     import snakebite.frontends.rules.expressions:
         expression, implicitlyConverted;
     import snakebite.frontends.rules.images: valueOfBytes;
@@ -60,10 +60,8 @@ package Meaning evaluated(Lookup)(
         return Meaning.invalid;
     if (value.isConstant)
         return ofValue(elaboration, value);
-    if (!wanted.isNull && isConvertible(value, wanted.get)) {
-        stopAtNumber(scope_, value.type, wanted.get, node);
+    if (!wanted.isNull && isConvertible(value, wanted.get))
         value = implicitlyConverted(reading, value, wanted.get, node);
-    }
 
     const facts = reading.factsOf(value.type);
     reading.returnValue(value);
@@ -113,7 +111,7 @@ private bool isConvertible(in Value value, in Type type)
     import snakebite.frontends.rules.conversions: implicitConversion;
     import snakebite.frontends.rules.value: Targets;
 
-    return value.isInteger && type.isNumber
+    return value.isInteger && type.isInteger
         && implicitConversion(value, type.basic) == Targets.Answer.permitted;
 }
 
@@ -175,6 +173,9 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     compiledFunction,
     newObject,
     objectMember,
+    pointerCall,
+    moduleVariable,
+    floating,
 }
 
 
@@ -219,6 +220,13 @@ package(snakebite.frontends) void stopAt(
                 return "a `new` at compile time";
             case objectMember:
                 return "a use of an object at compile time";
+            case pointerCall:
+                return "a call through a pointer at compile time";
+            case moduleVariable:
+                return "a variable of a module at compile time";
+            case floating:
+                return "a floating point number at compile time that its type"
+                    ~ " can round";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:
@@ -370,7 +378,8 @@ private bool haveEqualParts(Lookup)(
                     right + field.offset,
                 );
             });
-        case union_, associativeArray, functionLiteral, placeholder:
+        case union_, associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(
                 NodeIndex.init,
                 "`is` on values of this type at compile time",
@@ -437,8 +446,10 @@ package(snakebite.frontends) void eachPointer(Lookup, Visit)(
                 eachIn(field.type, value + field.offset, isElement);
             }
             return;
-        case basic, associativeArray, enum_, class_, interface_,
-                functionLiteral, placeholder:
+        case enum_:
+            return eachIn(elaboration.valuesOf(type), value, isElement);
+        case basic, associativeArray, class_, interface_, functionLiteral,
+                function_, parameter, placeholder:
             return;
     }
 }

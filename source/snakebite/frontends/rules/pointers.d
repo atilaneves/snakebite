@@ -6,10 +6,11 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.expressions: castTo;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.operators:
-    Operands, operatorOnOther, typedOnly, writeArithmetic, writeCombination;
+    Operands, operatorOnOther, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -95,7 +96,7 @@ private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
                 demandFields(*reading.elaboration, type);
                 return false;
             case basic, pointer, enum_, class_, interface_, functionLiteral,
-                    placeholder:
+                    function_, parameter, placeholder:
                 return true;
         }
     }
@@ -186,6 +187,10 @@ private Value difference(Reading)(
     if (operands.left.type.unqualified != operands.right.type.unqualified
             || operands.areConstant)
         reading.notImplemented(node, pointerDifference);
+    reading.addComparison(
+        node,
+        canPointToText(*reading.elaboration, operands.left.type),
+    );
     stopNext(reading, node, StoppedOperation.pointerArithmetic);
     writeArithmetic(
         reading,
@@ -270,20 +275,24 @@ private Value otherAsCondition(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
+    import snakebite.frontends.rules.floating: isZeroInType;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
+    if (value.isFloating) {
+        // dmd folds a condition in an expression with the number that it has
+        // while it compiles. The one of a statement or of an `assert` has the
+        // number after it is rounded.
+        if (value.isConstant && isZeroInType(*reading.elaboration, value))
+            reading.notImplemented(node, "a condition that rounds to zero");
+        reading.unrounded = node;
+        // `auto`: it gets what D knows of the expression.
+        auto truth = castTo(reading, value, BasicType.bool_);
+        truth.assignment = value.assignment;
+        return truth;
+    }
     if (isAddress(reading, value))
         return value.asWord;
-    static if (!Reading.hasCode) {
-        const canBe = canBeCondition(reading, value.type);
-        if (!canBe.isNull)
-            return canBe.get
-                ? typedOnly(reading, Type(BasicType.bool_))
-                : reading.invalid;
-    }
-    const kind = reading.elaboration.kindOf(value.type);
-    if (kind != TypeTable.Kind.dynamicArray)
-        reading.notImplemented(node, "a condition of this type");
+    stopWithoutTruth(reading, value.type, node);
     if (value.isConstant)
         return value.asWord;
     // dmd can test the slice after it destroys the values.
@@ -313,6 +322,37 @@ private Value otherAsCondition(Reading)(
     auto result = reading.lastResult(Type(BasicType.ulong_));
     result.assignment = value.assignment;
     return result;
+}
+
+
+// Stops when the rules do not have a value of `type`, that of the expression at
+// `node`, as a condition.
+package void stopWithoutTruth(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.syntax.representation: isNumberOrVoid;
+
+    const values = reading.elaboration.valuesOf(type);
+    const kind = reading.elaboration.kindOf(values);
+    const hasTruth = values.basicOfValues.isNumberOrVoid
+        || values.isAny(BasicType.null_) || kind == TypeTable.Kind.pointer
+        || kind == TypeTable.Kind.dynamicArray;
+    if (!hasTruth)
+        reading.notImplemented(node, "a condition of this type");
+}
+
+
+// Whether a pointer of `type` can have the address of a text with no cast.
+package bool canPointToText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.strings: isCharacter;
+
+    const target = elaboration.nextOf(type);
+    return target.isAny(BasicType.void_) || target.isCharacter;
 }
 
 

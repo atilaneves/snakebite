@@ -9,85 +9,143 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
-import snakebite.frontends.syntax.representation:
-    ForeachParts, ForeachUse, Node;
+import snakebite.frontends.syntax.representation: Node, StaticForeachParts;
 
 
-// Goes over what the loop at `node` goes over. For each element it gives the
-// variables of the loop their meaning and calls `visit`, which reads the body
-// and returns whether to go on. The result says whether the loop is valid and
-// each `visit` said yes.
-package bool eachElement(Lookup, Visit)(
+// The variables of a loop that the compiler runs.
+package struct CompiledVariables {
+    package MemberSlot element;
+    package MemberSlot index; // can be none
+    // Whether the loop goes from the last element to the first one.
+    package bool isReverse;
+    // The slot after the last one that the loop declares. Those of its body are
+    // after its variables.
+    package uint slotsEnd;
+
+    private void bind(Lookup)(
+        ref Elaboration!Lookup elaboration,
+        in Scope scope_,
+        in Meaning meaning,
+        in size_t position,
+    ) const {
+        import snakebite.frontends.rules.compiletime: ofSize;
+
+        elaboration.bind(scope_, element, meaning);
+        if (!index.isNone)
+            elaboration.bind(scope_, index, ofSize(elaboration, position));
+    }
+
+    // What the body declared for one element is not there for the next one,
+    // but for the slots that `isKept` says yes to.
+    package void forgetBody(Lookup, IsKept)(
+        ref Elaboration!Lookup elaboration,
+        in Scope scope_,
+        scope IsKept isKept,
+    ) const {
+        import std.algorithm.comparison: max;
+
+        const last =
+            index.isNone ? element.value : max(element.value, index.value);
+        foreach (slot; last + 1 .. slotsEnd)
+            if (!isKept(MemberSlot(slot)))
+                elaboration.bind(scope_, MemberSlot(slot), Meaning.unset);
+    }
+}
+
+
+// The variables of the `static foreach` at `node`.
+package CompiledVariables variablesOfStatic(in Scope scope_, in NodeIndex node)
+    @safe
+{
+    const form = scope_.node(scope_.parts!StaticForeachParts(node).form);
+    const slot = scope_.node(node).memberSlot;
+    return CompiledVariables(
+        element: slot,
+        index: form.foreachUse.hasIndex
+            ? MemberSlot(slot.value + 1)
+            : MemberSlot.init,
+        isReverse: form.foreachUse.isReverse,
+        slotsEnd: form.slotsEnd,
+    );
+}
+
+
+// Goes over what the `static foreach` at `node` goes over. For each element it
+// gives the variables of the loop their meaning and calls `visit`, which reads
+// the body and returns whether to go on. The result says whether the loop is
+// valid and each `visit` said yes.
+package bool eachOfStatic(Lookup, Visit)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     scope Visit visit,
 ) {
-    import snakebite.frontends.rules.compiletime:
-        itemInExpression, meaningOf, ofSize;
+    import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
 
-    const parts = scope_.parts!ForeachParts(node);
-    const form = scope_.node(parts.form);
-    const use = form.foreachUse;
-    const isRange = !scope_.isAbsent(parts.end);
-    if (isRange && !use.isStatic)
-        scope_.notImplemented(node, runtimeLoop);
+    const parts = scope_.parts!StaticForeachParts(node);
+    const variables = variablesOfStatic(scope_, node);
     const meaning = meaningOf(elaboration, scope_, parts.sequence);
-    if (!meaning.isSequence && !use.isStatic)
-        scope_.notImplemented(node, runtimeLoop);
     const sequence =
         withValue(elaboration, scope_, meaning, parts.sequence);
     if (!sequence.isValid)
         return false;
-
-    const slot = scope_.node(node).memberSlot;
-    const indexSlot = MemberSlot(slot.value + 1);
-    bool visitElement(in Meaning element, in size_t index) {
-        elaboration.bind(scope_, slot, element);
-        if (use.hasIndex)
-            elaboration.bind(scope_, indexSlot, ofSize(elaboration, index));
-        return visit();
-    }
-
-    if (isRange)
+    if (!scope_.isAbsent(parts.end))
         return eachNumber(
             elaboration,
             scope_,
             node,
             sequence,
-            (in Meaning element) => visitElement(element, /*index*/ 0),
+            variables,
+            visit,
         );
-    const isOfSequence = sequence.isSequence;
-    if (isOfSequence)
-        checkPart(elaboration, scope_, parts.sequence, sequence);
-    const length = isOfSequence
-        ? elaboration.itemsOf(sequence).length
-        : lengthOf(elaboration, scope_, node, sequence);
+    if (sequence.isSequence)
+        return eachItem(
+            elaboration,
+            scope_,
+            parts.sequence,
+            sequence,
+            variables,
+            visit,
+        );
+    const length = lengthOf(elaboration, scope_, node, sequence);
     foreach (step; 0 .. length) {
-        const index = use.isReverse ? length - 1 - step : step;
-        const element = isOfSequence
-            ? itemInExpression(elaboration, sequence, index)
-            : elementOf(elaboration, scope_, sequence, index);
-        if (!visitElement(element, index))
+        const index = variables.isReverse ? length - 1 - step : step;
+        const element = elementOf(elaboration, scope_, sequence, index);
+        variables.bind(elaboration, scope_, element, index);
+        if (!visit())
             return false;
     }
     return true;
 }
 
 
-// The first slot of the body of the loop at `node`, which has the form `use`.
-// The slots of its variables are before it.
-package uint firstSlotOfBody(in Node node, in ForeachUse use)
-    @safe @nogc nothrow pure
-{
-    const numVariables = use.hasIndex ? 2 : 1;
-    return node.memberSlot.value + numVariables;
+// As above, for `sequence`, which the expression at `node` is.
+package bool eachItem(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning sequence,
+    in CompiledVariables variables,
+    scope Visit visit,
+) {
+    import snakebite.frontends.rules.compiletime: itemInExpression;
+
+    checkPart(elaboration, scope_, node, sequence);
+    const length = elaboration.itemsOf(sequence).length;
+    foreach (step; 0 .. length) {
+        const index = variables.isReverse ? length - 1 - step : step;
+        variables.bind(
+            elaboration,
+            scope_,
+            itemInExpression(elaboration, sequence, index),
+            index,
+        );
+        if (!visit())
+            return false;
+    }
+    return true;
 }
-
-
-private enum runtimeLoop =
-    "a `foreach` over something that is not a sequence";
 
 
 // The number of elements of `array`, which the loop at `node` goes over.
@@ -111,7 +169,7 @@ private size_t lengthOf(Lookup)(
             const next = elaboration.nextOf(value.type);
             return text.isNone
                 ? 0
-                : numElementsOf(elaboration, text, next);
+                : numElementsOf(elaboration, scope_, text, next);
         }
     }
     scope_.notImplemented(
@@ -133,17 +191,17 @@ private Meaning elementOf(Lookup)(
     const value = elaboration.valueOf(array);
     const type = elaboration.nextOf(value.type);
     const start = index * factsOf(elaboration, scope_, type).size;
-    return elaboration.ofValue(partOf(elaboration, value, type, start));
+    return elaboration.ofValue(partOf(elaboration, scope_, value, type, start));
 }
 
 
-// Calls `visit` with each number of the range that starts with `first`, which
-// the loop at `node` goes over.
+// As `eachOfStatic`, for the numbers of the range that starts with `first`.
 private bool eachNumber(Lookup, Visit)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Meaning first,
+    in CompiledVariables variables,
     scope Visit visit,
 ) {
     import snakebite.frontends.rules.compiletime: oneMeaningOf;
@@ -152,13 +210,12 @@ private bool eachNumber(Lookup, Visit)(
     import snakebite.frontends.rules.typetable: Type;
     import snakebite.frontends.syntax.representation: BasicType;
 
-    const parts = scope_.parts!ForeachParts(node);
+    const parts = scope_.parts!StaticForeachParts(node);
     const last = oneMeaningOf(elaboration, scope_, parts.end);
     if (!last.isValid)
         return false;
-    const form = scope_.node(parts.form).foreachUse;
     const areIntegers = isInteger(elaboration, first)
-        && isInteger(elaboration, last) && !form.hasIndex;
+        && isInteger(elaboration, last) && variables.index.isNone;
     if (!areIntegers)
         scope_.notImplemented(
             parts.end,
@@ -191,9 +248,11 @@ private bool eachNumber(Lookup, Visit)(
             "a `static foreach` over so many numbers",
         );
     foreach (step; 0 .. length) {
-        const bits = form.isReverse ? to - 1 - step : from + step;
+        const bits = variables.isReverse ? to - 1 - step : from + step;
         const value = TypedValue(Type(type), bits.normalised(type));
-        if (!visit(elaboration.ofValue(value)))
+        const index = 0; // Such a loop has no index.
+        variables.bind(elaboration, scope_, elaboration.ofValue(value), index);
+        if (!visit())
             return false;
     }
     return true;
@@ -204,7 +263,7 @@ private bool isInteger(Lookup)(
     ref const Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
-    return meaning.isValue && elaboration.valueOf(meaning).type.isNumber;
+    return meaning.isValue && elaboration.valueOf(meaning).type.isInteger;
 }
 
 

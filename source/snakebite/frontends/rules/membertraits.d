@@ -142,7 +142,8 @@ package Meaning memberNames(Lookup)(
         }
         case basic, pointer, dynamicArray, staticArray, associativeArray:
             return Meaning.invalid;
-        case functionLiteral, placeholder, class_, interface_:
+        case class_, interface_, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(node, "the members of this type");
     }
 }
@@ -176,6 +177,7 @@ package Meaning declaredName(Lookup)(
             const kind = elaboration.kindOf(type);
             if (kind != TypeTable.Kind.enum_ && !kind.hasMembers) {
                 const isKnown = kind != TypeTable.Kind.functionLiteral
+                    && kind != TypeTable.Kind.function_
                     && kind != TypeTable.Kind.placeholder;
                 if (!isKnown)
                     scope_.notImplemented(node, nameOfOtherType);
@@ -183,8 +185,12 @@ package Meaning declaredName(Lookup)(
             }
             return nameMeaning(elaboration, nameOfDeclared(elaboration, type));
         }
-        case value, sequence, function_, local, runtime, container,
-                module_, package_:
+        case variable: {
+            const own = elaboration.variableAt(meaning.variable);
+            return nameMeaning(elaboration, own.name);
+        }
+        case value, sequence, function_, local, runtime, runtimeOfEnum,
+                container, module_, package_:
             scope_.notImplemented(node, "the name of this");
     }
 }
