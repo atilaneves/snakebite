@@ -242,7 +242,8 @@ private void functionOrFields(
 ) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
     import snakebite.frontends.syntax.functions:
-        readAttributesOfMember, startsGroup;
+        readAttributesOfMember, startFunction, startsGroup, startsStartFunction;
+    import snakebite.frontends.syntax.templates: declaredSlot;
     import snakebite.frontends.syntax.types: startsType;
     import snakebite.frontends.syntax.variables: variables;
 
@@ -265,15 +266,25 @@ private void functionOrFields(
         if (startsGroup(parser, node, head.attributes))
             return group(parser, outer, visibility);
     }
+    if (startsStartFunction(parser)) {
+        startFunction(parser, head);
+        parser.close(node);
+        if (parser.isInvalid)
+            return;
+        // Each has a name that nothing else has.
+        const name = parser.identifierOf(parser.node(head.nameNode).name);
+        return parser.setMemberSlot(node, declaredSlot(parser, name));
+    }
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
             return missingInstead(parser, node, "an unknown struct member");
+        // `static { this() {} }`, and forms like it.
         if (head.attributes.isStatic || parser.outerAttributes.isStatic)
             return missingInstead(
                 parser,
                 node,
-                "a static constructor or destructor",
+                "a static constructor or destructor in this form",
             );
         return lifetimeFunction(parser, node, head);
     }

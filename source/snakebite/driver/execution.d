@@ -332,8 +332,8 @@ private ExecutionReport runOnce(
 }
 
 
-// The program that the fused frontend made of a source file, or none when the
-// file is not valid D.
+// The program that the fused frontend made of a project, or none when the
+// project is not valid D.
 public struct FusedPreparation {
     import std.typecons: Nullable;
 
@@ -349,6 +349,7 @@ public struct FusedPreparation {
 public struct CheckedProgram {
     import core.time: Duration;
     import snakebite.backends.bytecode.jitsetting: JitSetting;
+    import snakebite.image.preparation: Optimise;
     import snakebite.project.dub: SourceSet;
     import snakebite.project.savedcheck: SavedCheck;
     import std.datetime.stopwatch: StopWatch;
@@ -383,55 +384,47 @@ public struct CheckedProgram {
         _check.ensure;
     }
 
-    // Compiles the program with the fused frontend. It must be a bare
-    // directory with one source file. The caller lets dmd print the errors of
-    // the program.
+    // Compiles the program with the fused frontend. The caller lets dmd print
+    // the errors of the program.
     public FusedPreparation prepareFused(
         in Duration discovery,
         in JitSetting jit,
+        in Optimise optimise,
     ) {
-        import snakebite.frontend.compiler: compilerPath;
-        import snakebite.frontend.hostcompiler: hostCompiler;
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
-        import snakebite.frontends.syntax.source: notImplemented;
-        import snakebite.project.loading: isDubProject, Project;
+        import snakebite.project.loading: Project;
         import core.memory: GC;
+        import std.datetime.stopwatch: AutoStart;
 
-        if (isDubProject(_directory))
-            notImplemented("a dub project", _directory);
-        if (_sources.files.length != 1)
-            notImplemented(
-                "a program that does not have one source file",
-                _directory,
-            );
+        // `auto`: it gets the two delegates.
+        auto input = fusedInput(_directory, _sources, _hostImportPaths);
+        input.onImportedFile = &_check.ensureModule;
+        input.onMessage = &_check.ensureProgram;
+        // The report has the time of the image apart.
+        _stopWatch.stop;
+        const imageWatch = StopWatch(AutoStart.yes);
+        // `auto`: the program keeps it.
+        auto image = dependencyImageOf(_directory, _sources, optimise);
+        const imageDuration = imageWatch.peek;
+        _stopWatch.start;
 
         // The compile keeps almost all that it allocates until its end, so a
         // collection would cost time and give almost no memory back. The
         // program runs with the GC on.
         GC.disable;
         scope(exit) GC.enable;
-        const fileName = _sources.files[0];
         // `auto`: the compile and the run change the program.
-        auto made = newProgram(/*image*/ null, jit);
+        auto made = newProgram(image, jit);
         scope(failure) made.runner.end;
-        // The unit tests of the program are on, as with the dmd frontend.
-        const validity = compile(
-            fileName,
-            compilerPath(fileName, _directory),
-            _hostImportPaths,
-            hostCompiler.versionIdentifiers ~ "unittest",
-            &_check.ensureModule,
-            &_check.ensureProgram,
-            *made.program,
-            *made.runner,
-        );
+        const validity = compile(input, *made.program, *made.runner);
 
         FusedPreparation result;
         result.report = PreparationReport(
             Project(_directory, _sources),
             discovery,
             _stopWatch.peek,
+            imageDuration,
         );
         if (validity == Validity.valid)
             result.program = made;
@@ -439,6 +432,100 @@ public struct CheckedProgram {
             made.runner.end;
         return result;
     }
+}
+
+
+// The dependency image of the project as `prepareSources` prepares it, or null
+// for a project with no code to link: the program then needs none. Its content
+// comes from the dmd frontend. Stops when no image of an earlier run fits: the
+// fused frontend does not call the other one without a word to the user.
+private const(imported!"snakebite.image.dependency".DependencyImage)*
+dependencyImageOf(
+    in string directory,
+    imported!"snakebite.project.dub".SourceSet sources,
+    in imported!"snakebite.image.preparation".Optimise optimise,
+) {
+    import snakebite.frontends.syntax.source: notImplemented;
+    import snakebite.program: Program;
+    import snakebite.project.dependencies: prepareDependencies;
+
+    if (sources.linkerFiles.length == 0)
+        return null;
+    Program stop() {
+        notImplemented(
+            "a dependency image that no run with the dmd frontend made",
+        );
+    }
+    return prepareDependencies(directory, sources, &stop, optimise);
+}
+
+
+// What the fused frontend compiles for `sources`. Stops at an option of the
+// compiler that changes what a program means and that this frontend does not
+// have.
+private imported!"snakebite.frontends.fused.compile".Input fusedInput(
+    in string directory,
+    imported!"snakebite.project.dub".SourceSet sources,
+    in string[] hostImportPaths,
+) {
+    import snakebite.frontend.checks: Checks;
+    import snakebite.frontend.compiler: checksOf, rootFileName;
+    import snakebite.frontend.hostcompiler: hostCompiler;
+    import snakebite.frontend.inlineasm: inlineAsmVersion;
+    import snakebite.frontends.fused.compile: Input;
+    import snakebite.frontends.fused.modules: RootFile;
+    import snakebite.frontends.syntax.source: notImplemented;
+    import std.algorithm.iteration: filter;
+    import std.algorithm.searching: canFind, startsWith;
+    import std.array: array;
+    import std.conv: text;
+
+    // Each has no effect on what a program means, or it is on already. dmd has
+    // warnings only for the documentation of D source, which it makes for `-D`,
+    // so `-w` refuses no program here. `-de` is not one of these: this frontend
+    // does not find each deprecation.
+    enum withNoEffect = [
+        "-c", "-d", "-dw", "-fPIC", "-g", "-gf", "-gs", "-gx", "-inline",
+        "-lowmem", "-O", "-unittest", "-v", "-vcolumns", "-verrors=0", "-w",
+        "-wi",
+    ];
+    enum versionOption = "-version=";
+    enum debugOption = "-debug=";
+
+    const host = hostCompiler;
+    Input input;
+    foreach (path; sources.files) {
+        const own = path in sources.sourceOverrides;
+        input.roots ~= RootFile(
+            path,
+            rootFileName(path, sources.importPaths, directory),
+            own is null ? null : *own,
+        );
+    }
+    // The order is the one that the dmd frontend has.
+    input.importPaths = hostImportPaths ~ sources.importPaths;
+    // The unit tests of the program are on, as with the dmd frontend.
+    input.versionIdentifiers = host.versionIdentifiers
+        .filter!(identifier => identifier != inlineAsmVersion)
+        .array ~ "unittest";
+    input.libraryVersionIdentifiers = host.versionIdentifiers
+        .filter!(identifier => identifier == inlineAsmVersion)
+        .array;
+    if (sources.stringImportPaths.length)
+        notImplemented("a path for the files of `import(...)`");
+    if (checksOf(sources.flags) != Checks())
+        notImplemented("an option of the compiler for run-time checks");
+    foreach (argument; sources.flags.compilerArguments) {
+        if (argument.startsWith(versionOption))
+            input.versionIdentifiers ~= argument[versionOption.length .. $];
+        else if (argument.startsWith(debugOption))
+            input.debugIdentifiers ~= argument[debugOption.length .. $];
+        else if (argument == "-debug")
+            input.isDebug = true;
+        else if (!withNoEffect.canFind(argument))
+            notImplemented(text("the compiler option `", argument, "`"));
+    }
+    return input;
 }
 
 
@@ -465,7 +552,7 @@ public struct LoadedProgram {
     import snakebite.image.dependency: DependencyImage;
 
     // Null when the program runs on no dependency image.
-    public DependencyImage* image;
+    public const(DependencyImage)* image;
     public Program* program;
     public Runner* runner;
 }
@@ -620,7 +707,7 @@ private LoadedProgram loadParts(Parts, ImagePathOf)(
 
 // An empty program on `image`, wired to a new runner with `jit`.
 private LoadedProgram newProgram(
-    imported!"snakebite.image.dependency".DependencyImage* image,
+    const(imported!"snakebite.image.dependency".DependencyImage)* image,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
 ) {
     import core.memory: GC;

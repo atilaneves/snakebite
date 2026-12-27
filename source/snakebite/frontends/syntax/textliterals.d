@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.syntax.column: Column;
+import snakebite.frontends.syntax.lineends: lineEndLength;
 import snakebite.frontends.syntax.representation: BasicType;
 import std.typecons: nullable, Nullable;
 
@@ -32,7 +33,7 @@ package Character characterOf(in char[] literal) @safe @nogc nothrow pure {
 
     // `auto`: reading the character makes it shorter.
     auto rest = literal[markLength .. $ - markLength];
-    if (rest.length == 0 || isLineEnd(rest[0]))
+    if (rest.length == 0 || lineEndLength(rest, /*position*/ 0) != 0)
         return Character(Finding.invalid);
     if (rest[0] == '\\') {
         const isWide = rest.length > 1 && rest[1] == 'u';
@@ -45,8 +46,8 @@ package Character characterOf(in char[] literal) @safe @nogc nothrow pure {
             ? Character(Finding.invalid)
             : Character(escape.finding, type, escape.value);
     }
-    const c = takeCharacter(rest);
-    if (c.isNull || rest.length != 0 || isUnicodeLineEnd(c.get))
+    const c = takeSourceCharacter(rest);
+    if (c.isNull || rest.length != 0)
         return Character(Finding.invalid);
     // As dmd, which takes a character from here on as a `dchar`.
     enum dchar firstWidest = 0xFFFE;
@@ -88,11 +89,10 @@ package StringLiteral readString(in char[] literal, ref Column!char text)
     auto rest = literal[start .. end];
     while (rest.length != 0) {
         const c = rest[0];
-        if (c == '\r') {
-            // Each end of a line is one character of the text.
-            const isTwo = rest.length > 1 && rest[1] == '\n';
-            const length = isTwo ? "\r\n".length : "\r".length;
-            rest = rest[length .. $];
+        if (c == '\r' && !isTokens) {
+            // Each end of a line is one character of the text, but the text of
+            // `q{...}` is that of the source.
+            rest = rest[lineEndLength(rest, /*position*/ 0) .. $];
             text.put('\n');
         } else if (hasEscapes && c == '\\') {
             const escape = takeEscape(rest);
@@ -106,10 +106,13 @@ package StringLiteral readString(in char[] literal, ref Column!char text)
             text.put(c);
             rest = rest[1 .. $];
         } else {
-            const wide = takeCharacter(rest);
+            // Only a literal with escapes has U+2028 as a line feed.
+            const isEnd = hasEscapes
+                && lineEndLength(rest, /*position*/ 0) != 0;
+            const wide = takeSourceCharacter(rest);
             if (wide.isNull)
                 return StringLiteral(Finding.invalid);
-            const character = isUnicodeLineEnd(wide.get) ? '\n' : wide.get;
+            const character = isEnd ? '\n' : wide.get;
             put(text, character);
         }
     }
@@ -130,17 +133,6 @@ private bool isAsciiCode(in dchar c) @safe @nogc nothrow pure {
     import std.ascii: isASCII;
 
     return isASCII(c);
-}
-
-
-private bool isLineEnd(in char c) @safe @nogc nothrow pure {
-    return c == '\n' || c == '\r';
-}
-
-
-// The line separator and the paragraph separator.
-private bool isUnicodeLineEnd(in dchar c) @safe @nogc nothrow pure {
-    return c == '\u2028' || c == '\u2029';
 }
 
 
@@ -173,12 +165,38 @@ private Nullable!dchar takeCharacter(ref const(char)[] rest)
     import std.typecons: Yes;
     import std.utf: decodeFront, replacementDchar;
 
-    enum numReplacementUnits = "\uFFFD".length;
-
+    const before = rest;
     size_t numUnits;
     const c = decodeFront!(Yes.useReplacementDchar)(rest, numUnits);
-    const isReplaced = c == replacementDchar && numUnits != numReplacementUnits;
+    // A text can have the replacement character itself.
+    const isReplaced = c == replacementDchar
+        && before[0 .. numUnits] != "\uFFFD";
     return isReplaced ? Nullable!dchar.init : Nullable!dchar(c);
+}
+
+
+// As `takeCharacter`, for a character that the source has as it is. It gives
+// null also for one that D does not permit there: one that changes the
+// direction of the text can hide what the source does.
+package Nullable!dchar takeSourceCharacter(ref const(char)[] rest)
+    @safe @nogc nothrow pure
+{
+    const result = takeCharacter(rest);
+    return !result.isNull && changesDirection(result.get)
+        ? Nullable!dchar.init
+        : result;
+}
+
+
+private bool changesDirection(in dchar c) @safe @nogc nothrow pure {
+    switch (c) {
+        case '\u061C', '\u200E', '\u200F':
+        case '\u202A': .. case '\u202E':
+        case '\u2066': .. case '\u2069':
+            return true;
+        default:
+            return false;
+    }
 }
 
 

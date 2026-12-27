@@ -5,11 +5,12 @@ private:
 
 
 import snakebite.frontends.rules.hashindex: HashIndex;
+import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: EnumTarget;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    ImportIndex, ModuleIndex, Number, TemplateIndex, TextIndex;
+    ModuleIndex, Number, TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.reals: RealBits;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
@@ -65,12 +66,11 @@ package(snakebite.frontends) struct Meaning {
         field,
         // A variable that is not in the frame of a function.
         variable,
+        // A module or a package: see `ofModule`.
+        module_,
         // As `runtime`, for an expression that D converts to an enum although
         // it has another type: see `EnumTarget`. It has no address.
         runtimeOfEnum,
-        module_,
-        // The start of the names of modules, such as `std`.
-        package_,
     }
 
     private enum Absence : uint {
@@ -162,11 +162,45 @@ package(snakebite.frontends) struct Meaning {
         return VariableIndex(index);
     }
 
+    // Some kinds have a flag in the lowest bit of `index`.
+    private enum numFlagBits = 1;
+    private enum uint flagBit = 1;
+
+    private static uint withFlag(in uint number, in bool flag)
+        @safe @nogc nothrow pure
+    {
+        return number << numFlagBits | flag;
+    }
+
+    // The module or the package with the name `path`. `isImported` says whether
+    // an import of it is visible, and not only one of something in it.
+    package static Meaning ofModule(in ModulePath path, in bool isImported)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.module_, withFlag(path.value, isImported));
+    }
+
+    package bool isModule() const @safe @nogc nothrow pure {
+        return kind == Kind.module_;
+    }
+
+    package ModulePath modulePath() const @safe @nogc nothrow pure
+    in (isModule)
+    {
+        return ModulePath(index >> numFlagBits);
+    }
+
+    package bool isImported() const @safe @nogc nothrow pure
+    in (isModule)
+    {
+        return (index & flagBit) != 0;
+    }
+
     pragma(inline, true)
     package static Meaning ofRuntime(in Type type, in bool hasAddress)
         @safe @nogc nothrow pure
     {
-        return Meaning(Kind.runtime, type.number << 1 | hasAddress);
+        return Meaning(Kind.runtime, withFlag(type.number, hasAddress));
     }
 
     package bool isFunction() const @safe @nogc nothrow pure {
@@ -198,22 +232,6 @@ package(snakebite.frontends) struct Meaning {
 
     private enum numQualifierBits = 4;
     static assert(Qualifiers.max < 1 << numQualifierBits);
-
-    package static Meaning ofModule(in ModuleIndex module_)
-        @safe @nogc nothrow pure
-    {
-        return Meaning(Kind.module_, module_.value);
-    }
-
-    package ModuleIndex module_() const @safe @nogc nothrow pure
-    in (kind == Kind.module_)
-    {
-        return ModuleIndex(index);
-    }
-
-    package bool isPackage() const @safe @nogc nothrow pure {
-        return kind == Kind.package_;
-    }
 
     package bool isField() const @safe @nogc nothrow pure {
         return kind == Kind.field;
@@ -257,13 +275,13 @@ package(snakebite.frontends) struct Meaning {
     package Type runtimeType() const @safe @nogc nothrow pure
     in (isRuntime)
     {
-        return Type.ofNumber(index >> 1);
+        return Type.ofNumber(index >> numFlagBits);
     }
 
     package bool hasAddress() const @safe @nogc nothrow pure
     in (isRuntime)
     {
-        return (index & 1) != 0;
+        return (index & flagBit) != 0;
     }
 
     package bool isValid() const @safe @nogc nothrow pure {
@@ -328,15 +346,6 @@ package struct Symbol {
 }
 
 
-// The first parts of the name of a module that a module imports.
-package struct PackageName {
-    // The module with the import.
-    package ModuleIndex module_;
-    package ImportIndex import_;
-    package uint numParts;
-}
-
-
 // The values, symbols and sequences of a compile, each of them one time, and
 // the types.
 package struct Meanings {
@@ -346,7 +355,6 @@ package struct Meanings {
     alias types this;
     private Table!TypedValue _values;
     private Table!Symbol _symbols;
-    private Table!PackageName _packages;
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
@@ -366,8 +374,6 @@ package struct Meanings {
         types = TypeTable(numExpected);
         _values = Table!TypedValue(numExpectedOthers);
         _symbols = Table!Symbol(numExpectedOthers);
-        // Few programs use such a name.
-        _packages = Table!PackageName(/*numExpected*/ 1);
         _sequences = Sequences!Meaning(numExpectedOthers);
         _texts = Sequences!char(numExpectedOthers);
         _reals = Table!RealBits(numExpectedOthers);
@@ -436,16 +442,6 @@ package struct Meanings {
         return bits == 0
             ? real.nan
             : _reals[cast(uint) ((bits >> 1) - 1)].value;
-    }
-
-    package Meaning ofPackage(in PackageName name) {
-        return Meaning(Meaning.Kind.package_, _packages.intern(name));
-    }
-
-    package PackageName packageOf(in Meaning meaning) const @nogc
-    in (meaning.isPackage)
-    {
-        return _packages[meaning.index];
     }
 
     // The place of the text of a string constant whose characters have the

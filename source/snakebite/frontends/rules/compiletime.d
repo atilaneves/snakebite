@@ -54,7 +54,7 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.names:
-        lateMeaning, moduleMeaning, slotMeaning;
+        globalMeaning, lateMeaning, moduleMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.mixins: ofPart;
@@ -82,11 +82,9 @@ private Meaning anyMeaningOf(Lookup)(
             return moduleMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
             const property = propertyOfModule(elaboration, scope_, node);
-            if (property != Meaning.unset)
-                return property;
-            const nameNode = scope_.firstChild(node);
-            const name = scope_.node(nameNode).name;
-            return moduleMeaning(elaboration, scope_, name, nameNode);
+            return property == Meaning.unset
+                ? globalMeaning(elaboration, scope_, scope_.firstChild(node))
+                : property;
         }
         case instance:
             return instanceMeaning(elaboration, scope_, node);
@@ -594,7 +592,7 @@ private Meaning typeOf(Lookup)(
         scope_.notImplemented(node, "the type of a function");
     const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
-        case none, type, module_, package_:
+        case none, type, module_:
             return Meaning.invalid;
         case value:
             return Meaning(elaboration.valueOf(meaning).type);

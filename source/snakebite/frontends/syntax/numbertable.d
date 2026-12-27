@@ -30,6 +30,10 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     private Slot[] _slots;
     private size_t _numKeys;
 
+    package(snakebite.frontends) NumberTable dup() const @safe nothrow pure {
+        return NumberTable(_slots.dup, _numKeys);
+    }
+
     // The value of `key`, or the number of no thing when the table does not
     // have the key.
     package(snakebite.frontends) Value find(in Key key) const
@@ -50,6 +54,16 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
             grow;
         _slots[slotOf(key)] = Slot(key, value);
         ++_numKeys;
+    }
+
+    // Gives `key` the value `value`, whether the table has the key or not.
+    package(snakebite.frontends) void set(in Key key, in Value value)
+        @safe nothrow pure
+    in (!value.isNone)
+    {
+        if (find(key).isNone)
+            return add(key, value);
+        _slots[slotOf(key)]._value = value;
     }
 
     // The slot that holds `key`, or the free one where it goes. At least half
