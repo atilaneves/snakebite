@@ -26,6 +26,12 @@ public bool catchMatches(
 }
 
 
+// Runs `cleanup` and throws `throwable` after it. When the cleanup throws too,
+// druntime joins the two exceptions. `throwable` is not in flight while the
+// cleanup runs: druntime takes two exceptions with a handler in the same host
+// function for one chain, also when the guest code of the cleanup catches the
+// second one itself.
+//
 // `throwable` is `null` while an exception that is no `Throwable` unwinds,
 // and then it is already in flight.
 public void unwindFinally(
@@ -37,11 +43,15 @@ public void unwindFinally(
         return;
     }
 
-    try {
-        throw throwable;
-    } finally {
+    try
         cleanup();
+    catch (Throwable second) {
+        try
+            throw throwable;
+        finally
+            throw second;
     }
+    throw throwable;
 }
 
 
