@@ -639,7 +639,7 @@ private Meaning attributes(Lookup)(
             scope_.notImplemented(node, "the attributes of a value");
         case sequence:
             scope_.notImplemented(node, "the attributes of a sequence");
-        case module_, package_:
+        case module_:
             scope_.notImplemented(node, "the attributes of a module");
         case none:
             return Meaning.invalid;
@@ -775,7 +775,7 @@ private Nullable!Type typeOfArgument(Lookup)(
                 elaboration.variableAt(meaning.variable).type,
             );
         case none, symbol, sequence, function_, runtimeOfEnum, container,
-                module_, package_:
+                module_:
             return Nullable!Type.init;
     }
 }

@@ -72,6 +72,39 @@ package(snakebite) struct Source {
         return mixedAt(position)._place;
     }
 
+    // The byte of the file at `position`, or the one of the mixin that is around
+    // all of the texts of mixins that have the byte.
+    package(snakebite.frontends) uint placeInFile(uint position) const
+        @safe @nogc nothrow pure
+    {
+        while (isMixed(position))
+            position = placeOfMixed(position);
+        return position;
+    }
+
+    // Whether dmd reads the byte `one` before the byte `other`: the text of a
+    // mixin is in the place of the mixin.
+    package(snakebite.frontends) bool isBefore(in uint one, in uint other) const
+        @safe nothrow pure
+    {
+        import std.algorithm.comparison: cmp;
+
+        return cmp(placesOf(one), placesOf(other)) < 0;
+    }
+
+    // The byte of the file at `position`, and then the byte of each text of a
+    // mixin that is in the one before it.
+    private uint[] placesOf(uint position) const @safe nothrow pure {
+        import std.algorithm.mutation: reverse;
+
+        uint[] places = [position];
+        while (isMixed(position)) {
+            position = placeOfMixed(position);
+            places ~= position;
+        }
+        return places.reverse;
+    }
+
     package bool areInOneText(in uint one, in uint other) const
         @safe @nogc nothrow pure
     {
@@ -101,18 +134,30 @@ package(snakebite) struct Source {
         return _text;
     }
 
-    // The line of the byte at `position`, counted now: only a message and an
-    // instruction that can fail need one. The first line of the text of a mixin
-    // has the number of the line that the mixin is in.
-    package(snakebite.frontends) size_t lineOf(in uint position) const
+    private size_t lineOf(in uint position) const @safe @nogc nothrow pure {
+        return placeOf(position).line;
+    }
+
+    // The place of the byte at `position` as dmd counts it, counted now. The
+    // first line of the text of a mixin has the number of the line that the
+    // mixin is in.
+    package TextPlace placeOf(in uint position) const
         @safe @nogc nothrow pure
     {
-        import std.algorithm.searching: count;
-        import std.utf: byCodeUnit;
+        import snakebite.frontends.syntax.lineends: eachLineStart;
 
-        const start = isMixed(position) ? mixedAt(position)._start : 0;
-        const first = start == 0 ? 1 : lineOf(placeOfMixed(position));
-        return first + _text[start .. position].byCodeUnit.count('\n');
+        const first = isMixed(position) ? mixedAt(position)._start : 0;
+        const numBefore =
+            first == 0 ? 0 : lineOf(placeOfMixed(position)) - 1;
+        // `auto`: each start of a line up to the position changes it.
+        auto place = TextPlace(numBefore);
+        _text[first .. $].eachLineStart!((start) {
+            if (first + start <= position) {
+                ++place.line;
+                place.column = position - first - start + 1;
+            }
+        });
+        return place;
     }
 
     // Ends the process with the message that the fused frontend does not have
@@ -139,6 +184,13 @@ package(snakebite) struct Source {
         const place = text(fileName, "(", lineOf(position), ")");
         endWith(text("snakebite: ", place, ": ", message));
     }
+}
+
+
+// The line and the column of a byte of a source file, from 1 on.
+package(snakebite.frontends) struct TextPlace {
+    package(snakebite.frontends) size_t line;
+    package(snakebite.frontends) size_t column;
 }
 
 

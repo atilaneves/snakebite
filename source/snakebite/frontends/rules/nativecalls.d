@@ -351,10 +351,27 @@ private const(CallPlan)* newPlan(Lookup)(
 ) {
     import snakebite.frontends.rules.mangling: symbolOf;
 
+    noteOutside(elaboration, function_);
     return elaboration.planOf(
         nativeSignatureOf(elaboration, function_, given),
         symbolOf(elaboration, function_),
         nameOf(elaboration, function_),
+    );
+}
+
+
+// Notes that the code takes `function_` from another object.
+private void noteOutside(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.rules.mangling: symbolOf;
+
+    const instance = elaboration.instance(function_.instance);
+    elaboration.noteOutside(
+        symbolOf(elaboration, function_),
+        instance.module_,
+        elaboration.templateOf(function_.instance).calledWith,
     );
 }
 
@@ -531,11 +548,13 @@ package Address addressOf(Lookup)(
     import snakebite.frontends.rules.mangling: symbolOf;
 
     const function_ = elaboration.functionAt(index);
-    if (function_.isCompiled)
+    if (function_.isCompiled) {
+        noteOutside(elaboration, function_);
         return elaboration.addressOfSymbol(
             symbolOf(elaboration, function_),
             nameOf(elaboration, function_),
         );
+    }
     return elaboration.addressOfGuest(
         function_.code,
         nativeSignatureOf(elaboration, function_),

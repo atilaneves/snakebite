@@ -10,7 +10,30 @@ import snakebite.frontends.syntax.mixins: startWaiting;
 import snakebite.frontends.syntax.numbers: ConditionIndex, NameIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation: Condition, Node, Template;
-import snakebite.frontends.syntax.token: Token;
+import snakebite.frontends.syntax.restored: setUntilEnd;
+import snakebite.frontends.syntax.token: Keyword, Token;
+import snakebite.frontends.syntax.versions: Versions;
+
+
+// `{ ... }` with declarations of the module.
+package void moduleBlock(ref Parser parser) @safe {
+    const braces = parser.enterBraces;
+    parser.advance;
+    declarationsUntilBrace(parser);
+    parser.expect(Token.Kind.braceClose);
+}
+
+
+// The declarations of the module up to the `}` or the end of the text, which
+// stays the token.
+private void declarationsUntilBrace(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.declarations: moduleDeclaration;
+
+    while (parser.token != Token.Kind.braceClose
+            && parser.token != Token.Kind.end)
+        if (!parser.accept(Token.Kind.semicolon))
+            moduleDeclaration(parser);
+}
 
 
 // The `static if` at the position. The module has the declarations of a branch
@@ -35,9 +58,11 @@ package void moduleStaticIf(ref Parser parser) @safe {
     }
     const first = add(/*isElse*/ false);
     const second = add(/*isElse*/ true);
-    parser.branches((in isElse) {
+    const hasElse = parser.branches((in isElse) {
         moduleBranch(parser, isElse ? second : first);
     });
+    if (!hasElse)
+        parser.absent;
     parser.close(staticIf);
     startWaiting(parser, /*isMixin*/ false);
 }
@@ -58,68 +83,76 @@ private void moduleBranch(ref Parser parser, in ConditionIndex condition)
 }
 
 
-// `{ ... }` or one declaration. The attributes with a `:` in it end with it.
+// `{ ... }`, one declaration, or those after a `:`. The attributes with a `:` in
+// it end with it.
 private void branchDeclarations(ref Parser parser) @safe {
     import snakebite.frontends.syntax.declarations:
-        conditionWithColon, IsBranch, moduleDeclaration;
+        IsBranch, moduleDeclaration;
 
-    if (parser.token == Token.Kind.colon)
-        parser.missing(conditionWithColon);
-    if (parser.token == Token.Kind.semicolon)
-        return parser.fail;
-    if (!parser.accept(Token.Kind.braceOpen))
-        return moduleDeclaration(parser, IsBranch.yes);
-    const outer = parser.outerAttributes;
-    const braces = parser.enterBraces;
-    while (parser.token != Token.Kind.braceClose
-            && parser.token != Token.Kind.end)
-        if (!parser.accept(Token.Kind.semicolon))
-            moduleDeclaration(parser);
-    parser.expect(Token.Kind.braceClose);
-    parser.outerAttributes = outer;
+    const attributes =
+        parser.outerAttributes.setUntilEnd(parser.outerAttributes);
+    const visibility =
+        parser.outerVisibility.setUntilEnd(parser.outerVisibility);
+    if (parser.token == Token.Kind.braceOpen)
+        moduleBlock(parser);
+    else if (parser.accept(Token.Kind.colon))
+        declarationsUntilBrace(parser);
+    else if (parser.token == Token.Kind.semicolon)
+        parser.fail;
+    else
+        moduleDeclaration(parser, IsBranch.yes);
 }
 
 
-// Goes over `version (name)`. The result says whether the program has it.
-package bool versionTruth(ref Parser parser) @safe {
-    parser.advance;
-    if (parser.token == Token.Kind.assign)
-        parser.missing("a `version` that the module sets");
-    parser.expect(Token.Kind.parenOpen);
-    if (!parser.token.isName && !parser.isInvalid)
-        parser.missing("this condition of a `version`");
-    const truth = parser.hasVersion(parser.identifier);
-    parser.expect(Token.Kind.parenClose);
-    return truth;
-}
-
-
-// The `version` at the position. D knows its condition before it reads a
-// declaration, so what is in the branch that it takes is as what is around it.
+// The `version` or the `debug` at the position: its definition, or a condition.
+// D knows the condition before it reads a declaration, so what is in the branch
+// that it takes is as what is around it.
 package void moduleVersion(ref Parser parser) @safe {
-    const start = parser.token.start;
-    const truth = versionTruth(parser);
+    import snakebite.frontends.syntax.declarations: versionCondition;
+
+    const isDebug = parser.token == Keyword.debug_;
+    parser.advance;
+    if (parser.accept(Token.Kind.assign))
+        return versionDefinition(parser, isDebug);
+    const isTaken = versionCondition(parser, isDebug);
     parser.branches((in isElse) {
-        if (truth != isElse)
+        if (isTaken != isElse)
             return branchDeclarations(parser);
-        // The conditions are in the order of their nodes, so this one comes
-        // after those in the first branch.
-        const Condition left = {
-            start: start,
-            state: Condition.State.left,
-            outer: parser.moduleCondition,
-            node: parser.nextNode,
-        };
-        moduleBranch(parser, parser.addCondition(left));
+        const isDiscarded = parser.isDiscarded.setUntilEnd(true);
+        // The rules do not look into this node.
+        const branch = parser.open(Node.Kind.compound);
+        branchDeclarations(parser);
+        parser.close(branch);
     });
 }
 
 
-// The import at the position.
-package void moduleImport(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.skimmer: readImport;
+// The rest of `version = identifier;`, from the identifier on.
+private void versionDefinition(ref Parser parser, in bool isDebug) @safe {
+    import snakebite.frontends.syntax.declarations: kindOf;
+    import snakebite.frontends.syntax.versions: isReservedVersion;
 
-    parser.readWith!readImport(parser.moduleCondition);
+    const name = parser.token;
+    if (!name.isName)
+        return parser.fail;
+    parser.advance;
+    parser.expect(Token.Kind.semicolon);
+    if (parser.isDiscarded || parser.isInvalid)
+        return;
+    // dmd reads it only when it takes the branch.
+    if (!parser.moduleCondition.isNone)
+        parser.missing("a definition of a `version` in a `static if`");
+    if (!isDebug && isReservedVersion(parser.textOf(name)))
+        return parser.fail;
+    final switch (parser.defineVersion(kindOf(isDebug), name.identifier))
+            with (Versions.Definition) {
+        case valid:
+            return;
+        case afterUse:
+            return parser.fail;
+        case afterUseInStaticIf:
+            parser.missing("a definition of a `version` after its use");
+    }
 }
 
 

@@ -260,7 +260,8 @@ private void functionOrFields(
     import snakebite.frontends.syntax.declarations:
         aggregate, missingInstead, startsAggregate;
     import snakebite.frontends.syntax.functions:
-        readAttributesOfMember, startsGroup;
+        readAttributesOfMember, startFunction, startsGroup, startsStartFunction;
+    import snakebite.frontends.syntax.templates: declaredSlot;
     import snakebite.frontends.syntax.types: functionTypeMessage, startsType;
     import snakebite.frontends.syntax.variables: variables;
 
@@ -287,22 +288,26 @@ private void functionOrFields(
             return aggregate(parser, head.attributes);
         }
     }
-    if (parser.token == Keyword.unittest_ && parser.isImported) {
-        parser.takeBack(node);
-        parser.advance;
-        parser.skipBlock;
-        return;
+    if (startsStartFunction(parser)) {
+        startFunction(parser, head);
+        parser.close(node);
+        if (parser.isInvalid)
+            return;
+        // Each has a name that nothing else has.
+        const name = parser.identifierOf(parser.node(head.nameNode).name);
+        return parser.setMemberSlot(node, declaredSlot(parser, name));
     }
     head.attributes.visibility = visibility.get(parser.memberVisibility);
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
             return missingInstead(parser, node, "an unknown member of a type");
+        // `static { this() {} }`, and forms like it.
         if (head.attributes.isStatic || parser.outerAttributes.isStatic)
             return missingInstead(
                 parser,
                 node,
-                "a static constructor or destructor",
+                "a static constructor or destructor in this form",
             );
         return lifetimeFunction(parser, node, head);
     }

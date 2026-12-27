@@ -8,6 +8,7 @@ import snakebite.ffi.argumentplan: Linkage;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.symbols: ownSymbolOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -28,20 +29,15 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
 
     // `auto`: it writes the symbol.
     auto writer = start(elaboration);
+    const own = ownSymbolOf(elaboration, function_);
+    if (!own.isNone)
+        return elaboration.spellingOf(own);
     const template_ = &elaboration.templateOf(function_.instance);
-    const attributes = template_.attributes;
-    if (!attributes.symbolName.isNone) {
-        const scope_ = elaboration.scopeOf(function_.instance);
-        const name = scope_.identifierOf(attributes.symbolName);
-        return elaboration.spellingOf(name);
-    }
     const isInModule = elaboration.instance(function_.instance).outer.isNone
         && template_.form == Template.Form.function_;
     if (isInModule) {
         const scope_ = elaboration.scopeOf(function_.instance);
         const name = scope_.identifierOf(template_.name);
-        if (hasPlainSymbol(attributes.linkage))
-            return elaboration.spellingOf(name);
         if (name == Identifiers.WellKnown.main_)
             return mainSymbol;
     }
@@ -58,18 +54,14 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredVariable variable,
 ) {
-    const scope_ = elaboration.scopeOf(variable);
-    const record = variable.record;
-    if (!record.symbolName.isNone)
-        return elaboration.spellingOf(scope_.identifierOf(record.symbolName));
-    const name = variable.name;
-    if (variable.instance.isNone && hasPlainSymbol(record.linkage))
-        return elaboration.spellingOf(name);
+    const own = ownSymbolOf(elaboration, variable);
+    if (!own.isNone)
+        return elaboration.spellingOf(own);
     // `auto`: it writes the symbol.
     auto writer = start(elaboration);
     writer.put("_D");
-    writer.around(variable.instance, scope_);
-    writer.identifier(name);
+    writer.around(variable.instance, elaboration.scopeOf(variable));
+    writer.identifier(variable.name);
     writer.type(variable.type, Qualifiers.none);
     return writer.text;
 }

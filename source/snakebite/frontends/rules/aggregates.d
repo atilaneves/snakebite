@@ -1106,8 +1106,40 @@ private bool demandBodiesIn(Lookup)(
         scope_,
         body_,
         (in Meaning symbol, in TemplateIndex template_) =>
-            demandPlain(elaboration, scope_, symbol, template_).isValid,
+            demandMember(elaboration, scope_, symbol, template_),
     );
+}
+
+
+// Asks for the body of `template_`, a function of the struct with the members
+// of `scope_`, which `symbol` can mean. False when it is not valid.
+private bool demandMember(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning symbol,
+    in TemplateIndex template_,
+) {
+    import snakebite.frontends.rules.requests: demandPlain;
+
+    const function_ = demandPlain(elaboration, scope_, symbol, template_);
+    if (!function_.isValid)
+        return false;
+    const record = scope_.template_(template_);
+    if (record.startRole.isNull)
+        return true;
+    if (!isInModule(elaboration, scope_))
+        scope_.notImplemented(
+            record.calledWith,
+            "this function in a struct of a template or of a function",
+        );
+    elaboration.addStart(
+        scope_.module_,
+        record.startRole.get,
+        function_.function_,
+        scope_.positionOf(record.calledWith),
+        /*isInStruct*/ true,
+    );
+    return true;
 }
 
 
@@ -1188,6 +1220,20 @@ private bool eachFunction(Lookup, Visit)(
             return false;
     }
     return true;
+}
+
+
+// Whether the struct with the members of `scope_` is one of a module, or in one
+// that is, and not in a template or a function.
+private bool isInModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex instance = scope_.instance;
+    while (!instance.isNone && elaboration.templateOf(instance).hasMembers)
+        instance = elaboration.instance(instance).outer;
+    return instance.isNone;
 }
 
 

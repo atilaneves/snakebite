@@ -31,6 +31,8 @@ package Meaning isMeaning(Lookup)(
     const meaning = testedMeaning(elaboration, scope_, parts.type);
     if (meaning.isSequence)
         return ofSequence(elaboration, scope_, node, meaning);
+    if (meaning.isModule)
+        return isMeaningOfModule(elaboration, scope_, node, meaning);
     if (!meaning.isType)
         return Meaning.ofBool(false);
     const type = meaning.type;
@@ -97,6 +99,37 @@ private Meaning namedMeaning(Lookup)(
     return base.isNull
         ? elaboration.ofSequence(/*items*/ null)
         : elaboration.ofSequence([Meaning(base.get)]);
+}
+
+
+// As `isMeaning`, where the tested name means the module or the package
+// `tested`, which has no type.
+private Meaning isMeaningOfModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning tested,
+) {
+    const parts = scope_.parts!IsParts(node);
+    const pattern = scope_.node(parts.pattern);
+    const isForModules = pattern.kind == Node.Kind.typeKeyword
+        && (pattern.typeKeyword == TypeKeyword.module_
+            || pattern.typeKeyword == TypeKeyword.package_);
+    if (!isForModules)
+        return Meaning.ofBool(false);
+    const path = tested.modulePath;
+    // dmd knows the `package.d` of a package also when only another module
+    // imports it.
+    if (!tested.isImported && elaboration.canHaveModule(path))
+        scope_.notImplemented(node, "a test of a package with a `package.d`");
+    const isPackage = !tested.isImported
+        || elaboration.isPackage(elaboration.moduleAt(path));
+    const isYes = pattern.typeKeyword == TypeKeyword.package_
+        ? isPackage
+        : tested.isImported;
+    if (isYes && !scope_.isAbsent(parts.name))
+        scope_.notImplemented(node, "a name for a module in an `is()`");
+    return Meaning.ofBool(isYes);
 }
 
 

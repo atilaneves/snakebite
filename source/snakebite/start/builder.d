@@ -8,7 +8,7 @@ import snakebite.frontend.dmd.functions: hasCLinkage;
 import snakebite.program: Program;
 import snakebite.start.data:
     dependencyModulesOf, FunctionHandle, GateStorage, MainStart, ModuleStart,
-    StartData;
+    StartData, StartRole;
 
 
 // What the builder asks of a backend.
@@ -57,6 +57,7 @@ private ModuleStart startOf(
 ) {
     import snakebite.frontend.dmd.functions:
         findFunction, findModuleFunctions, prettyNameOf;
+    import snakebite.frontend.ast: FuncDeclaration;
 
     ModuleStart start;
     start.name = prettyNameOf(module_);
@@ -70,23 +71,22 @@ private ModuleStart startOf(
         start.importNames ~= prettyNameOf(imported);
 
     auto functions = findModuleFunctions(module_);
-    start.independentConstructors =
-        compiled(compiledFunction, functions.independentConstructors);
-    start.sharedConstructors =
-        compiled(compiledFunction, functions.sharedConstructors);
-    start.threadConstructors =
-        compiled(compiledFunction, functions.threadConstructors);
-    start.sharedDestructors =
-        compiled(compiledFunction, functions.sharedDestructors);
-    start.threadDestructors =
-        compiled(compiledFunction, functions.threadDestructors);
+    void add(FuncDeclaration[] declared, in StartRole role) {
+        foreach (function_; declared)
+            start.add(role, compiledFunction(function_));
+    }
+    with (StartRole) {
+        add(functions.independentConstructors, independentConstructor);
+        add(functions.sharedConstructors, sharedConstructor);
+        add(functions.threadConstructors, threadConstructor);
+        add(functions.sharedDestructors, sharedDestructor);
+        add(functions.threadDestructors, threadDestructor);
+        add(functions.unittests, unitTest);
+        add(functions.crtConstructors, crtConstructor);
+        add(functions.crtDestructors, crtDestructor);
+    }
     start.sharedGates = gatesOf(staticStorage, functions.sharedDestructors);
     start.threadGates = gatesOf(staticStorage, functions.threadDestructors);
-    start.unitTests = compiled(compiledFunction, functions.unittests);
-    start.crtConstructors =
-        compiled(compiledFunction, functions.crtConstructors);
-    start.crtDestructors =
-        compiled(compiledFunction, functions.crtDestructors);
     return start;
 }
 
@@ -103,27 +103,8 @@ private MainStart mainStartOf(
     start.cLinkage = hasCLinkage(main_);
     start.returnsVoid = main_.type.nextOf.baseType.ty == Tvoid;
     start.parameterCount = typeFunctionOf(main_).parameterList.length;
-    start.function_ = compiled(compiledFunction, main_);
+    start.function_ = compiledFunction(main_);
     return start;
-}
-
-
-private FunctionHandle[] compiled(
-    CompiledFunction compiledFunction,
-    imported!"snakebite.frontend.ast".FuncDeclaration[] functions,
-) {
-    FunctionHandle[] result;
-    foreach (function_; functions)
-        result ~= compiled(compiledFunction, function_);
-    return result;
-}
-
-
-private FunctionHandle compiled(
-    CompiledFunction compiledFunction,
-    imported!"snakebite.frontend.ast".FuncDeclaration function_,
-) {
-    return compiledFunction(function_);
 }
 
 

@@ -56,6 +56,8 @@ package bool readsMixedText(ref Parser parser) @safe {
     checkAttributes(parser);
     if (!parser.isInTemplate) {
         startWaiting(parser, /*isMixin*/ true);
+        if (!parser.outerVisibility.isNull)
+            parser.setMixedVisibility(mixin_, parser.outerVisibility.get);
         return true;
     }
     const slot = newSlot(parser, IdentifierNumber.init);
@@ -78,7 +80,7 @@ private void checkAttributes(ref Parser parser) @safe {
 // The module has a mixin, or a block, that can declare names. The one in a
 // branch of a condition waits only when the rules come to the branch.
 package void startWaiting(ref Parser parser, in bool isMixin) @safe {
-    if (parser.moduleCondition.isNone)
+    if (parser.moduleCondition.isNone && !parser.isDiscarded)
         parser.syntax.startWaiting(isMixin);
 }
 
@@ -256,13 +258,16 @@ private void startMixed(
     in TemplateIndex around,
     in char[] text,
 ) @safe {
+    import snakebite.frontends.syntax.lineends: hasScriptLine;
+
     const place = parser.positionOf(mixin_);
-    if (Parser.hasForeignEnds(text))
-        parser.notImplementedAt(place, "a mixin of a text with a Unicode end");
+    if (text.hasScriptLine)
+        parser.notImplementedAt(place, "a mixin of a text that starts with `#!`");
     const start = parser.addMixedText(text, mixin_);
     parser.moveAroundMixin(around, place);
     // `checkAttributes` permits no others.
     parser.outerAttributes = FunctionAttributes.init;
+    parser.outerVisibility = parser.mixedVisibilityOf(mixin_);
     parser.startAt(start);
 }
 

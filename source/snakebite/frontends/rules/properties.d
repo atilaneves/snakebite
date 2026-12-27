@@ -27,7 +27,7 @@ package Meaning memberNamed(Lookup)(
 ) {
     import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
     import snakebite.frontends.rules.compiletime: ofSize;
-    import snakebite.frontends.rules.modulenames: partOfPackage;
+    import snakebite.frontends.rules.names: memberOfModule;
 
     if (name == WellKnown.mangleof_ && isMangled(base))
         return mangledText(elaboration, scope_, node, base);
@@ -72,17 +72,7 @@ package Meaning memberNamed(Lookup)(
         case field:
             return ofField(elaboration, scope_, node, base, name);
         case module_:
-            return ofModule(elaboration, scope_, node, base, name);
-        case package_:
-            if (isOfEachType(name))
-                scope_.notImplemented(node, "this property of a package");
-            return partOfPackage(
-                elaboration,
-                scope_,
-                node,
-                elaboration.packageOf(base),
-                name,
-            );
+            return memberOfModule(elaboration, scope_, node, base, name);
         case function_, local, runtime, runtimeOfEnum, variable:
             scope_.notImplemented(
                 node,
@@ -110,28 +100,6 @@ private Meaning mangledText(Lookup)(
 
     const text = mangledMeaning(elaboration, scope_, node, base);
     return text is null ? Meaning.invalid : textMeaning(elaboration, text);
-}
-
-
-// The member `name`, which the node `node` asks for, of a module.
-private Meaning ofModule(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Meaning module_,
-    in IdentifierNumber name,
-) {
-    import snakebite.frontends.rules.names: publicMeaning;
-
-    if (isOfType(name))
-        return Meaning.invalid;
-    if (isOfEachType(name))
-        scope_.notImplemented(node, "this property of a module");
-    return demanded(
-        scope_,
-        node,
-        publicMeaning(elaboration, scope_.module_, module_.module_, name),
-    );
 }
 
 

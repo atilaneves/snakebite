@@ -41,7 +41,8 @@ package(snakebite) struct Identifiers {
         // The languages that a function can have, and what a `pragma` says of
         // one.
         "C", "D", "System", "Windows", "Objective",
-        "mangle", "inline", "printf", "scanf",
+        "mangle", "inline", "printf", "scanf", "crt_constructor",
+        "crt_destructor",
         // The names that dmd gives to `this(...)`, `~this()` and `this(this)`.
         "__ctor", "__dtor", "__postblit",
         // Other members that dmd gives an object.
