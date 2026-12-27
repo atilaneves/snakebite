@@ -327,7 +327,8 @@ private void memberFunction(ref Parser parser) @safe {
 
     const node = parser.nextNode;
     functionOrVariables(parser, /*isKnownFunction*/ true);
-    if (parser.isInvalid)
+    // One that this frontend does not have gives no template.
+    if (parser.isInvalid || parser.node(node).kind == Node.Kind.missing)
         return;
     const template_ =
         parser.node(parser.parts!TemplateParts(node).record).template_;
