@@ -938,10 +938,16 @@ private void readPackage(ref Parser parser) @safe {
     // The skimmer has the visibility of a declaration of an imported module.
     if (parser.isImported)
         return parser.skipGroup;
-    parser.ownVisibility = parser.readNamedPackage;
+    const visibility = parser.readNamedPackage;
+    if (!visibility.isNull)
+        parser.ownVisibility = visibility;
+    // D checks the package only in a declaration that it analyses.
+    if (!visibility.isNull || parser.isInvalid || parser.isDiscarded)
+        return;
+    if (parser.isInTemplate || !parser.moduleCondition.isNone)
+        parser.missing("a package that is not around the module");
     // dmd: "does not bind to one of ancestor packages".
-    if (parser.ownVisibility.isNull)
-        parser.fail;
+    parser.fail;
 }
 
 
