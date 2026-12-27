@@ -80,3 +80,23 @@ private Value operandOf(Reading)(ref Reading reading, in Value value) {
             return each.operand;
     internalFailure("a cast to a derived class has no operand");
 }
+
+
+// Whether dmd converts each arm of a `?:` alone for the expression at `node`,
+// which is a cast of an object. The casts of the arms do not get a call of
+// druntime, so they do not test the object (`visitCond` of `dcast.d` and
+// `lowerCastExp` of `expressionsem.d`).
+package bool isCastOfArms(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.syntax.representation: CastParts, Node;
+
+    // `auto`: it goes to the operand of each cast.
+    auto kind = reading.node(node).kind;
+    // Not `auto`, which is `const` here.
+    NodeIndex each = node;
+    while (kind == Node.Kind.cast_) {
+        each = unmixed(reading, reading.parts!CastParts(each).operand);
+        kind = reading.node(each).kind;
+    }
+    return each != node && kind == Node.Kind.conditional;
+}

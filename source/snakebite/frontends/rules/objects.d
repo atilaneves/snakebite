@@ -172,7 +172,7 @@ package Value classCast(Reading)(
     in Type type,
 ) {
     import snakebite.frontends.rules.classes: isSameOrBase, stopAtInterface;
-    import snakebite.frontends.rules.downcasts: asObjectOf;
+    import snakebite.frontends.rules.downcasts: asObjectOf, isCastOfArms;
     import snakebite.frontends.rules.typeconversions:
         canQualify, conversionOf, isArithmetic, Match;
 
@@ -204,6 +204,8 @@ package Value classCast(Reading)(
         reading.findings.safe = Finding.broken;
     if (isSameOrBase(*elaboration, type, value.type))
         return asObjectOf(reading, value, type, node);
+    if (isCastOfArms(reading, node))
+        return value.reinterpreted(type);
     if (!isSameOrBase(*elaboration, value.type, type))
         reading.notImplemented(node, "a cast between classes that share none");
     stopNext(reading, node, StoppedOperation.objectMember);
