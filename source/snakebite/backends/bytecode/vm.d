@@ -26,7 +26,7 @@ import snakebite.builtin.call: BuiltinCall;
 import snakebite.stack.hostcall: HostCallLayout;
 import snakebite.failure.halt: HaltAction, isHalt;
 import snakebite.failure.inflight:
-    abortProcess, catchMatches, ExceptionsInFlight, InFlight, isLost, Taker;
+    catchMatches, ExceptionsInFlight, GuestCall, InFlight, isLost, Taker;
 import snakebite.native.arguments: CallArguments;
 import snakebite.ffi.load: callDirectWords, Load, loadWidth, loadWord;
 import snakebite.native.value: TypeFacts;
@@ -1103,7 +1103,8 @@ public struct Instruction {
 // VM never has to reach into dmd's own `Loc`. Assertions use all fields;
 // range checks only need the source location.
 package struct AssertSite {
-    @plain package Nullable!string message;
+    // Null for an `assert` with no message. An empty message is not null.
+    @plain package string message;
     @plain package string file;
     @plain package size_t line;
     // Not null for a check that halts rather than throws.
@@ -1322,8 +1323,25 @@ public struct Vm {
         return &_frames;
     }
 
-    private ref ExceptionsInFlight inFlight() return {
-        return _inFlight;
+    // `throwable` ends the code of `active`, as `Passing` says.
+    // `firstHandler` is the first handler of `active` that it can meet.
+    private Passing passing(
+        Throwable throwable,
+        Activation* active,
+        DispatchState* state,
+        in size_t firstHandler,
+    ) {
+        const isCatchable = throwable !is null
+            && !isHalt(throwable)
+            && !isLost(throwable);
+        // `auto`: a `const` pointer is no `InFlight*`.
+        auto flight = isCatchable
+            ? _inFlight.enter(
+                throwable,
+                classIn => takerOf(active, state, firstHandler, classIn),
+            )
+            : null;
+        return Passing(throwable, flight, &_inFlight);
     }
 
     // One argument the host hands a guest function: the callee frame
@@ -1491,8 +1509,26 @@ package struct Activation {
         return end is null;
     }
 
-    // Whether an exception at the position gets to `handler`.
-    bool isIn(in ref ExceptionHandler handler) const pure nothrow @nogc {
+    GuestCall call() const pure nothrow @nogc {
+        return GuestCall(function_, frame);
+    }
+
+    // The clause for exactly the class `type` of the `try` that has `handler`,
+    // or null.
+    const(ExceptionHandler)* clauseOf(
+        in ExceptionHandler* handler,
+        in TypeInfo_Class type,
+    ) const return {
+        foreach (ref clause; exceptionHandlers)
+            if (clause.isCatch && clause.type is type
+                    && clause.bodyStartIndex == handler.bodyStartIndex
+                    && clause.bodyEndIndex == handler.bodyEndIndex)
+                return &clause;
+        return null;
+    }
+
+    // Whether an exception at the position can get to `handler`.
+    bool canReach(in ref ExceptionHandler handler) const pure nothrow @nogc {
         const first = function_.instructions.ptr;
         const target = first + handler.handlerIndex;
         return pc >= first + handler.bodyStartIndex
@@ -1560,6 +1596,14 @@ package struct DispatchState {
         size_t observedEvents;
     }
 
+    // As `Vm.passing`, for an exception of the code that this dispatch runs.
+    private Passing passing(
+        Throwable throwable,
+        Activation* active,
+        in size_t firstHandler = 0,
+    ) {
+        return vm.passing(throwable, active, &this, firstHandler);
+    }
 }
 
 static if (observeGuestPaths)
@@ -1738,39 +1782,27 @@ private void dispatchLoop(
 
 // The exception that ends the code of an activation. An exception that is no
 // `Throwable`, such as one a C++ callee throws, has no `_throwable`. Only one
-// that guest code can catch is in flight.
+// that guest code can catch has a `_flight`.
 private struct Passing {
-    private bool _isAny;
     private Throwable _throwable;
     private InFlight* _flight;
+    private ExceptionsInFlight* _inFlight;
 
-    private static Passing of(
-        Throwable throwable,
-        Activation* active,
-        DispatchState* state,
-        in size_t firstHandler = 0,
-    ) {
-        const isCatchable = throwable !is null
-            && !isHalt(throwable)
-            && !isLost(throwable);
-        // `auto`: a `const` pointer is no `InFlight*`.
-        auto flight = !isCatchable
-            ? null
-            : state.vm.inFlight.enter(
-                throwable,
-                classIn => takerOf(active, state, firstHandler, classIn),
-            );
-        return Passing(true, throwable, flight);
+    // Whether it is no `Throwable`: only cleanups run for it.
+    private bool isForeign() const @safe @nogc nothrow pure {
+        return _throwable is null;
     }
 
-    private bool isHalting() const {
+    private bool isHalting() const @safe @nogc nothrow pure {
         return isHalt(_throwable);
     }
 
-    // The class that a `catch` in `function_` has to match, or null when no
-    // `catch` takes the exception.
-    private TypeInfo_Class classIn(Vm* vm, in Function* function_) {
-        return _flight is null ? null : vm.inFlight.classIn(_flight, function_);
+    // It gets to the code of `active`. The result is the class that a `catch`
+    // there has to match, or null when no `catch` takes it.
+    private TypeInfo_Class arrive(Activation* active) {
+        return _flight is null
+            ? null
+            : _inFlight.arrive(_flight, active.call);
     }
 
     // Runs `cleanup`, code of the function of `active`. An exception out of it
@@ -1780,29 +1812,38 @@ private struct Passing {
         DispatchState* state,
         scope Cleanup cleanup,
     ) {
-        auto next =
-            state.vm.inFlight.runCleanup(_flight, active.function_, cleanup);
+        // `auto`: a `const` object cannot be thrown.
+        auto next = _inFlight.runCleanup(_flight, active.call, cleanup);
         if (next !is null)
-            this = of(next, active, state);
+            this = state.passing(next, active);
     }
 
-    // The exception for a `throw` to the handlers of the same activation.
-    private Throwable rethrown(DispatchState* state) {
-        return _flight is null
-            ? _throwable
-            : state.vm.inFlight.leave(_flight, /*isOutermost*/ false);
+    // The clause that runs for it when `handler` of `active` takes it.
+    private const(ExceptionHandler)* clauseThatRuns(
+        Activation* active,
+        in ExceptionHandler* handler,
+    ) {
+        return _inFlight.clauseThatRuns(
+            _flight,
+            active.call,
+            cast(TypeInfo_Class) handler.type,
+            (in TypeInfo_Class type) => active.clauseOf(handler, type),
+        );
     }
 
-    // The exception that leaves the guest code, for a `throw`.
-    private Throwable leave(DispatchState* state) {
-        const isOutermost = state.parent is null;
-        if (_flight !is null)
-            return state.vm.inFlight.leave(_flight, isOutermost);
-        if (isOutermost && isLost(_throwable))
-            abortProcess;
-        if (isOutermost)
-            state.vm.inFlight.clear;
-        return _throwable;
+    // The object that the `catch` gets.
+    private Throwable take() {
+        return _inFlight.take(_flight);
+    }
+
+    // What to throw to the handlers of the same call.
+    private Throwable handOn() {
+        return _flight is null ? _throwable : _inFlight.handOn(_flight);
+    }
+
+    // What to throw to the host code that called the function.
+    private Throwable leave(in bool isOutermost) {
+        return _inFlight.leave(_throwable, _flight, isOutermost);
     }
 }
 
@@ -1822,11 +1863,10 @@ private Taker takerOf(
             // `auto`: a `const` class is no `TypeInfo_Class`.
             auto actual = classIn(active.function_);
             foreach (ref handler; active.exceptionHandlers[firstHandler .. $])
-                if (handler.isCatch && active.isIn(handler)
+                if (handler.isCatch && active.canReach(handler)
                         && catchMatches(handler.type, actual))
                     return Taker(
-                        active.function_,
-                        active.frame,
+                        active.call,
                         cast(TypeInfo_Class) handler.type,
                     );
         }
@@ -1854,9 +1894,8 @@ private Activation* handleException(
     Throwable throwable,
     size_t firstHandler = 0,
 ) {
-    // `auto`: the state changes.
-    auto state = stateOf(frames);
-    auto passing = Passing.of(throwable, active, state, firstHandler);
+    auto state = stateOf(frames); // Not `const`: it changes.
+    auto passing = state.passing(throwable, active, firstHandler);
     while (true) {
         // A halt that ends a cell is not an error guest code handles: no
         // temporary's destructor, `catch` or `finally` sees it.
@@ -1865,19 +1904,18 @@ private Activation* handleException(
         else
             active.cleanupThrown(frames, passing);
         // `auto`: a `const` class is no `TypeInfo_Class`.
-        auto actual = passing.classIn(state.vm, active.function_);
+        auto actual = passing.arrive(active);
         const handler = passing.isHalting
             ? null
             : handlerOf(active, firstHandler, actual);
         if (handler is null) {
-            if (passing._flight !is null && active.isWhole
-                    && passing._flight.isTakenIn(
-                        active.function_, active.frame))
-                abortProcess;
             if (active.parent is null) {
-                if (passing._throwable is null)
+                if (passing.isForeign)
                     return null;
-                throw passing.leave(state);
+                const isOutermost = state.parent is null;
+                throw active.isWhole
+                    ? passing.leave(isOutermost)
+                    : passing.handOn;
             }
             active = popActivation(active, frames);
             firstHandler = 0;
@@ -1889,49 +1927,30 @@ private Activation* handleException(
             state.nextHandler = handler - active.exceptionHandlers.ptr + 1;
             passing.run(active, state, () {
                 state.current = active;
-                dispatch(instructions + handler.handlerIndex, active.frame,
-                    active.returnPlace, active.function_, frames, state.vm,
-                    instructions + handler.cleanupEndIndex);
+                dispatch(
+                    instructions + handler.handlerIndex,
+                    active.frame,
+                    active.returnPlace,
+                    active.function_,
+                    frames,
+                    state.vm,
+                    instructions + handler.cleanupEndIndex,
+                );
             });
             firstHandler = state.nextHandler;
             state.nextHandler = 0;
             continue;
         }
 
-        const taken = takenBy(active, handler, state.vm, passing._flight);
-        auto object = state.vm.inFlight.take(passing._flight);
+        const taken = passing.clauseThatRuns(active, handler);
+        // Not `const`: the program can change it.
+        auto object = passing.take;
         if (taken.catchOffset != size_t.max)
             *cast(void**)(active.frame + taken.catchOffset) =
                 cast(void*) object;
         active.pc = instructions + taken.handlerIndex;
         return active;
     }
-}
-
-
-// The clause that runs when `flight` gets to `handler`. An exception that joins
-// another one runs the clause for the class that the other one was for. The
-// code of dmd compares the clauses of this `try` only, and it traps when there
-// is no such clause.
-private const(ExceptionHandler)* takenBy(
-    Activation* active,
-    in ExceptionHandler* handler,
-    Vm* vm,
-    InFlight* flight,
-) {
-    import snakebite.failure.halt: haltProcess;
-
-    // `auto`: a `const` class is no `TypeInfo_Class`.
-    auto own = cast(TypeInfo_Class) handler.type;
-    const type = vm.inFlight.land(flight, active.function_, own);
-    if (type is own)
-        return handler;
-    foreach (ref clause; active.exceptionHandlers)
-        if (clause.isCatch && clause.type is type
-                && clause.bodyStartIndex == handler.bodyStartIndex
-                && clause.bodyEndIndex == handler.bodyEndIndex)
-            return &clause;
-    haltProcess;
 }
 
 
@@ -1972,13 +1991,13 @@ private noreturn endWithThrow(
     FrameStack* frames,
 ) {
     // `auto`: a destructor that throws too changes it.
-    auto passing = Passing.of(thrown, active, stateOf(frames));
+    auto passing = stateOf(frames).passing(thrown, active);
     // `scope`: it lives as long as the frame.
     scope destroy = (in size_t siteIndex) {
         destroyThrown(&active.callSites[siteIndex], active, frames, passing);
     };
     frames.finishCleanups(mark, destroy);
-    throw passing.rethrown(stateOf(frames));
+    throw passing.handOn;
 }
 
 
@@ -2131,7 +2150,7 @@ private const(ExceptionHandler)* handlerOf(
     in TypeInfo_Class actual,
 ) {
     foreach (ref handler; active.exceptionHandlers[first .. $])
-        if (active.isIn(handler)
+        if (active.canReach(handler)
                 && (!handler.isCatch || catchMatches(handler.type, actual)))
             return &handler;
     return null;

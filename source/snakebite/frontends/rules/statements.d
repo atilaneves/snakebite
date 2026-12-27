@@ -1547,8 +1547,8 @@ private Flow expressionStatement(Reading)(
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.conditions: conditionAt;
     import snakebite.frontends.rules.value: Assignment;
+    import snakebite.failure.assertion: messageOf;
     import snakebite.language.call.druntimehook: defaultAssertMessage;
-    import std.typecons: nullable;
 
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
@@ -1560,7 +1560,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
         reading.notImplemented(node, "an `assert` of an assignment");
     const message = reading.isAbsent(parts.message)
         ? defaultAssertMessage(isInUnittest(reading))
-        : messageAt(reading, parts.message).nullable;
+        : messageAt(reading, parts.message).messageOf;
     if (reading.isInvalid)
         return Flow.init;
     static if (Reading.hasCode)

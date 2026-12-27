@@ -27,6 +27,14 @@ public noreturn haltProcess() nothrow @nogc @trusted {
     assert(0);
 }
 
+// What the unwinder of compiled D does when it cannot go on: the process dies of
+// SIGABRT and no guest code sees it.
+public noreturn abortProcess() @trusted @nogc nothrow {
+    import core.stdc.stdlib: abort;
+
+    abort;
+}
+
 // What a program does when a check fails under `-checkaction=halt`. The
 // process that owns the program decides, so the program carries the action
 // and no backend keeps a global one.

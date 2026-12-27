@@ -864,6 +864,21 @@ if (!isNullable!T) {
         archive.scalar(value);
     } else static if (is(T : real) || is(T == bool) || is(T : dchar)) {
         archive.scalar(value);
+    } else static if (is(T == string)) {
+        // Null and empty differ: see `AssertSite.message`.
+        bool isNull = value is null;
+        archive.scalar(isNull);
+        if (!archive.isWriting)
+            value = isNull ? null : "";
+        const count = archive.length(value.length);
+        if (archive.isWriting) {
+            archive.need!char(count);
+            archive.bytes(cast(void[]) value);
+        } else if (count > 0) {
+            auto fresh = archive.newArray!char(count);
+            archive.bytes(fresh);
+            value = cast(string) fresh;
+        }
     } else static if (is(T == E[], E)) {
         // A load needs the relocations only while it runs: it applies them,
         // and `Program.complete` the ones of names (`transferModule`).

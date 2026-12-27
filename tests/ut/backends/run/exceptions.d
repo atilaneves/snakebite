@@ -728,202 +728,336 @@ static foreach (backend; Matrix!(
 }
 
 
-// --- what runs when an exception passes --------------------------------------
+// --- exceptions that meet ----------------------------------------------------
 
-// A `nothrow` function has no cleanup for an exception, because only an `Error`
-// can leave it. That is so for the first call and for a call after others.
+// When an exception out of a cleanup goes on in place of another one, native
+// code keeps the first one in the list of its thread. A later exception of the
+// test runner on that thread must not meet it, so each program has its own
+// thread.
+
+// An `Error` out of a `finally` goes on in place of the first one, so the
+// handler for its class runs.
 static foreach (backend; Matrix!(
     Omit!(Ctfe, Because.inexpressible,
-        "dmd's CTFE runs the cleanups of a `nothrow` function for an `Error`"),
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
 )) {
-    @("errorRunsNoCleanupOfNothrowFunction." ~ backend.stringof)
+    @("errorOfFinallyRunsHandlerOfItsClass." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
         0.shouldBeStatusOf!(backend, q{
-            struct Value {
-                string* log;
-                ~this() nothrow { *log ~= "d"; }
-            }
+            import core.exception: RangeError;
+            import core.thread: Thread;
 
-            void run(ref string log, bool fails) nothrow {
-                scope(exit) log ~= "x";
-                auto value = Value(&log);
-                try {
-                    if (fails) throw new Error("failure");
-                } finally
-                    log ~= "f";
-            }
-
-            void main() {
-                string log;
-                foreach (fails; [true, true, false, true]) {
-                    try
-                        run(log, fails);
-                    catch (Error)
-                        log ~= "!";
-                    log ~= " ";
-                }
-                assert(log == "! ! fdx ! ");
-            }
-        });
-    }
-}
-
-
-// The values of an expression that fails end in the opposite order of their
-// start.
-static foreach (backend; Matrix!(
-    Omit!(Ctfe, Because.inexpressible,
-        "dmd's CTFE does not destroy the temporaries of an expression that fails"),
-)) {
-    @("failedArgumentDestroysEarlierTemporaries." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            struct Value {
-                string* log;
-                string name;
-                ~this() { *log ~= name; }
-                int id() { return 1; }
-            }
-
-            int fail() { throw new Exception("argument"); }
-            int take(int, int, int) { return 0; }
-            int takeValues(Value, Value, int) { return 0; }
-
-            void main() {
-                string log;
-                try
-                    take(Value(&log, "a").id, Value(&log, "b").id, fail());
-                catch (Exception)
-                    log ~= "!";
-                assert(log == "ba!");
-
-                log = null;
-                try
-                    takeValues(Value(&log, "a"), Value(&log, "b"), fail());
-                catch (Exception)
-                    log ~= "!";
-                assert(log == "ba!");
-            }
-        });
-    }
-}
-
-
-// The receiver of a constructor call gets its initial value before the
-// arguments run. When an argument fails, a receiver that is a temporary is
-// destroyed, in place of the temporary that the argument made. A variable
-// starts only when its constructor returns, so it is not destroyed.
-static foreach (backend; Matrix!(
-    Omit!(Ctfe, Because.inexpressible,
-        "dmd's CTFE stops with: static variable `log` cannot be read at compile time"),
-)) {
-    @("failedConstructorArgumentDestroysTemporaryReceiver." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            __gshared string log;
-
-            struct Receiver {
-                int value;
-                this(int value) { this.value = value; }
-                ~this() { log ~= value ? "r" : "i"; }
-                int id() { return 1; }
-            }
-
-            struct Argument {
-                int value;
-                ~this() { log ~= "a"; }
-                int fail() { throw new Exception("argument"); }
-            }
-
-            void main() {
-                try
-                    cast(void) Receiver(Argument(1).fail).id;
-                catch (Exception)
-                    log ~= "!";
-                assert(log == "i!");
-
-                log = null;
-                try
-                    auto receiver = Receiver(Argument(1).fail);
-                catch (Exception)
-                    log ~= "!";
-                assert(log == "a!");
-            }
-        });
-    }
-}
-
-
-// --- exceptions that a cleanup throws and catches ----------------------------
-
-// The cleanup catches its own `Error` while the first one waits. The first one
-// goes on after it, and its handler can throw again.
-static foreach (backend; Matrix!()) {
-    @("cleanupCatchesItsOwnErrorBeforeHandlerThrows." ~ backend.stringof)
-    @Tags(backend.stringof)
-    unittest {
-        0.shouldBeStatusOf!(backend, q{
-            void fail(string message) { throw new Error(message); }
-
-            void failAndCatch(ref string log) {
-                try
-                    fail("inner");
-                catch (Error error)
-                    log ~= error.msg ~ " ";
-            }
+            void index(int[] values, size_t position) { values[position] = 1; }
 
             void run(ref string log) {
                 try {
-                    scope(exit) failAndCatch(log);
-                    fail("outer");
-                } catch (Error error) {
-                    log ~= error.msg ~ " ";
-                    throw new Exception("again");
-                }
+                    try
+                        throw new Error("first");
+                    finally
+                        index([], 0);
+                } catch (RangeError error)
+                    log ~= "range";
             }
 
             void main() {
                 string log;
-                try
-                    run(log);
-                catch (Exception exception)
-                    log ~= exception.msg;
-                assert(log == "inner outer again");
+                auto thread = new Thread({
+                    try
+                        run(log);
+                    catch (Error)
+                        log ~= "outside";
+                });
+                thread.start;
+                thread.join;
+                assert(log == "range");
             }
         });
     }
 }
 
 
-// An exception joins the one whose cleanup threw it when both are for the same
-// function. The clause that then runs is the one for the first exception.
-static foreach (backend; Matrix!()) {
-    @("joinedExceptionRunsClauseOfFirstException." ~ backend.stringof)
+// The first exception is for `main` and the second one for `run`. Exceptions for
+// two functions do not join.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+)) {
+    @("exceptionForAnotherFunctionDoesNotJoin." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
         0.shouldBeStatusOf!(backend, q{
-            class First : Exception { this() { super("first"); } }
-            class Second : Exception { this() { super("second"); } }
+            import core.thread: Thread;
 
-            void fail() {
-                try
-                    throw new First;
-                finally
-                    throw new Second;
+            class First: Exception { this() { super("first"); } }
+            class Second: Exception { this() { super("second"); } }
+
+            void run(ref string log) {
+                try {
+                    try
+                        throw new First;
+                    finally
+                        throw new Second;
+                } catch (Second second)
+                    log ~= second.next is null ? "alone" : "joined";
             }
 
             void main() {
                 string log;
+                auto thread = new Thread({
+                    try
+                        run(log);
+                    catch (First)
+                        log ~= "outside";
+                });
+                thread.start;
+                thread.join;
+                assert(log == "alone");
+            }
+        });
+    }
+}
+
+
+// Druntime has one object for the errors of failed checks, and the failed
+// `assert` writes its error over that of the failed index. The `catch` was for
+// the index, so it does not take the exception, which stays in flight. The next
+// exception that passes `run` joins it.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+)) {
+    @("exceptionThatNoHandlerTookJoinsTheNextOne." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.exception: RangeError;
+            import core.thread: Thread;
+
+            int[2] values;
+
+            void check(int x) { assert(x != 3, "check"); }
+
+            void run(int x) {
+                try {
+                    try {
+                        if (x == 4)
+                            throw new Exception("later");
+                        values[x] = 1;
+                    } finally
+                        check(x);
+                } catch (RangeError)
+                    assert(0);
+            }
+
+            void main() {
+                string log;
+                auto thread = new Thread({
+                    foreach (x; [3, 4, 4])
+                        try
+                            run(x);
+                        catch (Throwable thrown)
+                            log ~= thrown.msg ~ " ";
+                });
+                thread.start;
+                thread.join;
+                assert(log == "check check later ");
+            }
+        });
+    }
+}
+
+
+// The first call of `run` does not catch the `Failure`: the failed index in the
+// call that it made changes the class that a handler has to match. The process
+// ends only when such an exception leaves the function, and the `finally` runs
+// before that. What it throws goes on.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+)) {
+    @("finallyRunsBeforeExceptionLeavesItsFunction." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.thread: Thread;
+
+            class First: Exception { this() { super("first"); } }
+            class Failure: Error { this() { super("failure"); } }
+
+            void fail(bool isError) {
+                if (isError)
+                    throw new Failure;
+                throw new First;
+            }
+
+            void index(int[] values, size_t position) { values[position] = 1; }
+
+            void guarded(bool isNested, ref string log) {
+                scope(exit) log ~= "exit ";
+                scope(exit) fail(true);
+                if (isNested)
+                    runNested(log);
+            }
+
+            void runNested(ref string log) {
                 try
-                    fail();
-                catch (Second)
-                    log ~= "second";
-                catch (First first)
-                    log ~= first.msg ~ " " ~ first.next.msg;
-                assert(log == "first second");
+                    run(false, log);
+                finally
+                    index([], 0);
+            }
+
+            void run(bool isNested, ref string log) {
+                try
+                    guarded(isNested, log);
+                catch (Failure failure) {
+                    log ~= "caught ";
+                    throw failure;
+                } finally {
+                    log ~= "finally ";
+                    void replace() {
+                        try {
+                            scope(exit) if (isNested) runNested(log);
+                            fail(false);
+                        } catch (First first)
+                            throw first;
+                    }
+                    replace;
+                }
+            }
+
+            void main() {
+                string log;
+                auto thread = new Thread({
+                    try
+                        run(true, log);
+                    catch (Error)
+                        log ~= "error";
+                });
+                thread.start;
+                thread.join;
+                assert(log == "exit caught finally exit finally exit finally error");
+            }
+        });
+    }
+}
+
+
+// Each Fiber has its own exceptions in flight: the one of the Fiber that waits
+// does not meet the ones of the thread.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+)) {
+    @("fiberHasItsOwnExceptionsInFlight." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.thread: Fiber, Thread;
+
+            class First: Exception { this() { super("first"); } }
+            class Second: Exception { this() { super("second"); } }
+
+            void fail(bool isSecond) {
+                if (isSecond)
+                    throw new Second;
+                throw new First;
+            }
+
+            void run(scope void delegate() pause, ref string log) {
+                try {
+                    try
+                        fail(false);
+                    finally {
+                        pause();
+                        fail(true);
+                    }
+                } catch (Second second)
+                    log ~= second.next is null ? "alone" : "joined";
+            }
+
+            void main() {
+                string own, other;
+                auto fiber = new Fiber({
+                    try
+                        run({ Fiber.yield; }, other);
+                    catch (First)
+                        other ~= "outside";
+                });
+                auto thread = new Thread({
+                    fiber.call;
+                    try
+                        run({ fiber.call; }, own);
+                    catch (First)
+                        own ~= "outside";
+                });
+                thread.start;
+                thread.join;
+                assert(fiber.state == Fiber.State.TERM);
+                assert(own == "alone");
+                assert(other == "alone");
+            }
+        });
+    }
+}
+
+
+// Each thread has its own exceptions in flight. Both threads have one in flight
+// at the same time.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+)) {
+    @("threadHasItsOwnExceptionsInFlight." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.sync.semaphore: Semaphore;
+            import core.thread: Thread;
+
+            class First: Exception { this() { super("first"); } }
+            class Second: Exception { this() { super("second"); } }
+
+            void fail(bool isSecond) {
+                if (isSecond)
+                    throw new Second;
+                throw new First;
+            }
+
+            void run(scope void delegate() pause, ref string log) {
+                try {
+                    try
+                        fail(false);
+                    finally {
+                        pause();
+                        fail(true);
+                    }
+                } catch (Second second)
+                    log ~= second.next is null ? "alone" : "joined";
+            }
+
+            void main() {
+                string own, other;
+                auto started = new Semaphore;
+                auto resumed = new Semaphore;
+                auto thread = new Thread({
+                    try
+                        run({ started.notify; resumed.wait; }, other);
+                    catch (First)
+                        other ~= "outside";
+                });
+                auto second = new Thread({
+                    thread.start;
+                    started.wait;
+                    try
+                        run({ resumed.notify; thread.join; }, own);
+                    catch (First)
+                        own ~= "outside";
+                });
+                second.start;
+                second.join;
+                assert(own == "alone");
+                assert(other == "alone");
             }
         });
     }

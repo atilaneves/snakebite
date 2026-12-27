@@ -156,7 +156,8 @@ private FailurePlan planFor(
 // fails: it is what `assert(c, m())` names and what `-checkaction=context`
 // makes of a plain `assert(a == b)`.
 public struct AssertFailure {
-    public imported!"std.typecons".Nullable!string message;
+    // Null for an `assert` with no message.
+    public string message;
     public string file;
     public size_t line;
     public imported!"snakebite.frontend.ast".Expression messageExpression;
@@ -167,16 +168,16 @@ public AssertFailure assertFailureOf(
     imported!"snakebite.frontend.ast".AssertExp expression,
     imported!"snakebite.frontend.ast".FuncDeclaration function_,
 ) {
+    import snakebite.failure.assertion: messageOf;
     import snakebite.language.call.druntimehook: defaultAssertMessage;
     import std.string: fromStringz;
-    import std.typecons: nullable;
 
     auto literal = expression.msg is null ? null : expression.msg.isStringExp;
     const inUnittest = function_ !is null
         && function_.isUnitTestDeclaration !is null;
     const message = literal is null
         ? defaultAssertMessage(inUnittest)
-        : literal.peekString.idup.nullable;
+        : literal.peekString.messageOf;
 
     return AssertFailure(
         message,

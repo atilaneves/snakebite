@@ -137,7 +137,16 @@ public struct TemporaryLifetime {
         Expression root,
         scope Action action,
     ) {
-        const opens = _expressions.opens(position);
+        // A part of an expression that runs already begins and ends nothing.
+        if (!_expressions.opens(position))
+            return _expressions.run(
+                position,
+                cast(const(void)*) root,
+                null,
+                action,
+                null,
+            );
+
         _expressions.run(
             position,
             cast(const(void)*) root,
@@ -146,8 +155,7 @@ public struct TemporaryLifetime {
                 try
                     action();
                 catch (Throwable thrown) {
-                    if (opens)
-                        _expressions.runEnd({ endThrown(root, thrown); });
+                    _expressions.runEnd({ endThrown(root, thrown); });
                     throw thrown;
                 }
             },

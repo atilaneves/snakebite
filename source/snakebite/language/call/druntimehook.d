@@ -147,15 +147,12 @@ private immutable Register[2] _arrayAppendRegisters = [
 ];
 
 // The message that druntime gets for an `assert` that has none and that fails:
-// only the hook for one directly in a `unittest` block has a text.
-public imported!"std.typecons".Nullable!string defaultAssertMessage(
-    in bool isInUnittest,
-) @safe @nogc nothrow pure {
-    import std.typecons: Nullable;
-
-    return isInUnittest
-        ? Nullable!string("unittest failure")
-        : Nullable!string.init;
+// only the hook for one directly in a `unittest` block has a text. Null is no
+// message.
+public string defaultAssertMessage(in bool isInUnittest)
+    @safe @nogc nothrow pure
+{
+    return isInUnittest ? "unittest failure" : null;
 }
 
 // `_d_assert_msg(string msg, string file, uint line)`: a D string is two

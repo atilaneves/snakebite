@@ -226,6 +226,15 @@ private final class GuestException: Exception {
             _d_delThrowable(_flight.object);
     }
 
+    // The unwinding gets to `call`. The result is the class that a `catch`
+    // there has to match.
+    private TypeInfo_Class arrive(
+        ref ExceptionsInFlight inFlight,
+        in GuestCall call,
+    ) {
+        return inFlight.arrive(_flight, call);
+    }
+
     private InFlight* take() {
         import snakebite.host.threads: heapDelete;
 
@@ -254,7 +263,7 @@ import snakebite.language.control.unwinding:
 import snakebite.ffi.names: Linked;
 import snakebite.language.storage.lifetime: AggregateInitPlan;
 import snakebite.failure.inflight:
-    abortProcess, catchMatches, ExceptionsInFlight, InFlight, isLost, Taker;
+    catchMatches, ExceptionsInFlight, GuestCall, InFlight, isLost, Taker;
 import snakebite.language.control.cases: SwitchPlan, switchPlan, selectCase,
     gotoCaseTarget, gotoDefaultTarget;
 import snakebite.backends.interpreter.temporarylifetime: TemporaryLifetime;
@@ -423,12 +432,21 @@ private struct Shared {
 }
 
 private struct TryCatchPlan {
+    import snakebite.frontend.ast: FuncDeclaration;
+
     CatchPlan!() catches;
     // The function that has the statement.
-    imported!"snakebite.frontend.ast".FuncDeclaration function_;
+    FuncDeclaration function_;
+
+    // The call of the function that has the frame `frame`.
+    GuestCall callIn(in ubyte* frame) const @safe @nogc nothrow pure {
+        return GuestCall(cast(const(void)*) function_, frame);
+    }
 
     // The first clause for a class that the actual one matches, or null.
-    const(CatchPlan!().Clause)* clauseFor(in TypeInfo_Class actual) const {
+    const(CatchPlan!().Clause)* clauseFor(in TypeInfo_Class actual) const
+        @nogc nothrow pure return
+    {
         foreach (ref clause; catches.clauses)
             if (catchMatches(clause.type, actual))
                 return &clause;
@@ -436,7 +454,9 @@ private struct TryCatchPlan {
     }
 
     // The clause for exactly the class `type`, or null.
-    const(CatchPlan!().Clause)* clauseOf(in TypeInfo_Class type) const {
+    const(CatchPlan!().Clause)* clauseOf(in TypeInfo_Class type) const
+        @nogc nothrow pure return
+    {
         foreach (ref clause; catches.clauses)
             if (clause.type is type)
                 return &clause;
@@ -448,11 +468,18 @@ private struct TryCatchPlan {
 // `finally` body runs when the body falls through, leaves with a jump other
 // than a `goto`, or throws.
 package struct FinallyPlan {
+    import snakebite.frontend.ast: FuncDeclaration;
+
     // The function that has the statement.
-    private imported!"snakebite.frontend.ast".FuncDeclaration function_;
+    private FuncDeclaration function_;
     private bool fallThroughRuns;
     private bool transferRuns;
     private bool throwRuns;
+
+    // As in `TryCatchPlan`.
+    private GuestCall callIn(in ubyte* frame) const @safe @nogc nothrow pure {
+        return GuestCall(cast(const(void)*) function_, frame);
+    }
 }
 
 // Whether a `finally` body runs depends on the statement, how control
@@ -594,6 +621,16 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     private struct ActiveTry {
         private const(TryCatchPlan)* _plan;
         private const(ubyte)* _frame;
+
+        private GuestCall call() const @safe @nogc nothrow pure {
+            return _plan.callIn(_frame);
+        }
+
+        private const(CatchPlan!().Clause)* clauseFor(
+            in TypeInfo_Class actual,
+        ) const @nogc nothrow pure {
+            return _plan.clauseFor(actual);
+        }
     }
 
     // Those a throw can reach, innermost last. They live on the C heap:
@@ -961,15 +998,8 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
                     );
                 });
             });
-        catch (GuestException exception)
-            throw _inFlight.leave(exception.take, isOutermost);
-        catch (Throwable thrown) {
-            if (isOutermost && isLost(thrown))
-                abortProcess;
-            if (isOutermost)
-                _inFlight.clear;
-            throw thrown;
-        }
+        catch (Throwable thrown)
+            throw _inFlight.leave(thrown, flightOf(thrown), isOutermost);
     }
 
     extern(D) private void bindHostArguments(
@@ -2023,30 +2053,35 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         scope TypeInfo_Class delegate(in void* function_) classIn,
     ) {
         foreach_reverse (each; _activeTries[]) {
-            const function_ = cast(const(void)*) each._plan.function_;
-            if (const clause = each._plan.clauseFor(classIn(function_)))
-                return Taker(
-                    function_,
-                    each._frame,
-                    cast(TypeInfo_Class) clause.type,
-                );
+            const call = each.call;
+            if (const clause = each.clauseFor(classIn(call.function_)))
+                return Taker(call, cast(TypeInfo_Class) clause.type);
         }
         return Taker.init;
     }
 
-    // Runs `cleanup`, code of `function_`, while the exception `pending` ends
-    // its scope, or null. An exception out of it takes the place of `pending`.
+    // Takes the entry in the list out of `thrown`, or null when it has none.
+    // Host code between two parts of guest code passes each exception on as a
+    // `Throwable`, so its class says which one is of the guest.
+    extern(D) private static InFlight* flightOf(Throwable thrown) {
+        // `auto`: `take` changes it.
+        auto guest = cast(GuestException) thrown;
+        return guest is null ? null : guest.take;
+    }
+
+    // Runs `cleanup`, code of `call`, while the exception `pending` ends its
+    // scope, or null. An exception out of it takes the place of `pending`.
     extern(D) private void runCleanup(Cleanup)(
         ref Throwable pending,
-        in FuncDeclaration function_,
+        in GuestCall call,
         scope Cleanup cleanup,
     ) {
-        auto guest = cast(GuestException) pending;
-        auto flight = guest is null ? null : guest.take;
+        // `auto`: a `const` pointer is no `InFlight*`.
+        auto flight = flightOf(pending);
         // `auto`: it puts the state of the evaluator back.
         auto running = RunningCall(this);
-        auto next = _inFlight.runCleanup(
-            flight, cast(const(void)*) function_, cleanup);
+        // `auto`: a `const` object cannot be thrown.
+        auto next = _inFlight.runCleanup(flight, call, cleanup);
         if (next !is null) {
             running.restore(this);
             pending = next;
@@ -2394,7 +2429,11 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         ref Throwable pending,
     ) {
         if (!_halted)
-            runCleanup(pending, _function, { runForEffect(expression); });
+            runCleanup(
+                pending,
+                GuestCall(cast(const(void)*) _function, _faultFrame),
+                { runForEffect(expression); },
+            );
     }
 
     // The plan of a call site, made when execution reaches the call or when
@@ -2674,60 +2713,21 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             running.restore(this);
             _activeTries.pop;
             isActive = false;
-            const clause = clauseFor(exception, plan, frame);
+            const call = plan.callIn(frame);
+            const clause = plan.clauseFor(exception.arrive(_inFlight, call));
             if (clause is null)
                 throw exception;
+            // `auto`: a `const` pointer is no `InFlight*`.
+            auto flight = exception.take;
+            const taken = _inFlight.clauseThatRuns(
+                flight,
+                call,
+                cast(TypeInfo_Class) clause.type,
+                (in TypeInfo_Class type) => plan.clauseOf(type),
+            );
             // Binding and visiting the handler mutate dmd's Catch node.
-            return handler(
-                cast(Catch) clause.syntax, _inFlight.take(exception.take));
+            return handler(cast(Catch) taken.syntax, _inFlight.take(flight));
         }
-    }
-
-    // The clause of `plan` that takes `exception`, or null. An exception that
-    // joins another one runs the clause for the class that the other one was
-    // for. The code of dmd compares the clauses of this `try` only, and it
-    // traps when there is no such clause.
-    extern(D) private const(CatchPlan!().Clause)* clauseFor(
-        GuestException exception,
-        const(TryCatchPlan)* plan,
-        const(ubyte)* frame,
-    ) {
-        import snakebite.failure.halt: haltProcess;
-
-        auto flight = exception._flight;
-        const function_ = cast(const(void)*) plan.function_;
-        const actual = _inFlight.classIn(flight, function_);
-        const clause = plan.clauseFor(actual);
-        if (clause is null) {
-            if (flight.isTakenIn(function_, frame)
-                    && !isCaughtIn(function_, frame, actual))
-                abortProcess;
-            return null;
-        }
-        auto own = cast(TypeInfo_Class) clause.type;
-        const type = _inFlight.land(flight, function_, own);
-        if (type is own)
-            return clause;
-        if (const other = plan.clauseOf(type))
-            return other;
-        haltProcess;
-    }
-
-    // Whether another active `try` of the call takes an exception that counts
-    // as `actual`.
-    extern(D) private bool isCaughtIn(
-        const(void)* function_,
-        const(ubyte)* frame,
-        in TypeInfo_Class actual,
-    ) {
-        foreach_reverse (each; _activeTries[]) {
-            if (each._frame !is frame
-                    || cast(const(void)*) each._plan.function_ !is function_)
-                return false;
-            if (each._plan.clauseFor(actual) !is null)
-                return true;
-        }
-        return false;
     }
 
     extern(D) private TryCatchPlan* tryCatchPlanOf(
@@ -2905,14 +2905,17 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             if (runFinalizer && !_halted) {
                 running.restore(this);
                 _controlFlow.withCleanup({
-                    TreeFlow own;
+                    TreeFlow cleanupFlow;
                     if (pending is null)
-                        own = cleanup();
+                        cleanupFlow = cleanup();
                     else
                         runCleanup(
-                            pending, plan.function_, { own = cleanup(); });
-                    if (own != TreeFlow.normal)
-                        flow = own;
+                            pending,
+                            plan.callIn(_faultFrame),
+                            { cleanupFlow = cleanup(); },
+                        );
+                    if (cleanupFlow != TreeFlow.normal)
+                        flow = cleanupFlow;
                 });
             }
         }
@@ -3153,9 +3156,11 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         scope void delegate() evaluate,
     ) {
         _temporaries.withExpression(position, root, {
-            scope (failure)
+            scope (failure) {
                 while (_innermostFrame !is frame)
                     releaseClaim;
+                _faultFrame = frame;
+            }
             evaluate();
         });
     }
@@ -6244,7 +6249,6 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         import snakebite.language.checks:
             assertFailureOf, assertPlanOf, cAssertCallOf, cAssertionOf;
         import std.string: toStringz;
-        import std.typecons: nullable;
 
         const plan = assertPlanOf(_program.checks);
         // `auto`: dmd's nodes are not `const`, and `messageExpression` would
@@ -6266,21 +6270,35 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
                 break;
         }
 
-        const message = failure.messageExpression is null
-            ? failure.message
-            : evaluateMessage(failure.messageExpression).nullable;
-        reportAssertion(message, failure.file, failure.line);
+        if (failure.messageExpression is null)
+            return reportAssertion(
+                failure.message,
+                failure.file,
+                failure.line,
+            );
+
+        import core.exception: onAssertErrorMsg;
+
+        // A message that the program computes is one also when it is null.
+        const message = evaluateMessage(failure.messageExpression);
+        throwAssertion({
+            onAssertErrorMsg(failure.file, failure.line, message);
+        });
     }
 
     extern(D) private void reportAssertion(
-        in imported!"std.typecons".Nullable!string message,
+        in string message,
         in string file,
         in size_t line,
     ) {
         import snakebite.failure.assertion: failAssertion;
 
+        throwAssertion({ failAssertion(message, file, line); });
+    }
+
+    extern(D) private void throwAssertion(scope void delegate() report) {
         try
-            failAssertion(message, file, line);
+            report();
         catch (Throwable thrown)
             rethrowFromNative(thrown);
     }
@@ -6289,6 +6307,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     // then. `core.exception.AssertError` keeps its message, so it is copied
     // out of the guest's memory.
     extern(D) private string evaluateMessage(Expression message) {
+        import snakebite.failure.assertion: messageOf;
         import snakebite.native.value: arrayValueSize;
 
         align(size_t.sizeof) ubyte[arrayValueSize] buffer = void;
@@ -6300,15 +6319,14 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
                 buffer[] = (cast(const(ubyte)*) address)[0 .. arrayValueSize];
             });
 
-        return (*cast(const(char)[]*) buffer.ptr).idup;
+        const text = *cast(const(char)[]*) buffer.ptr;
+        return text is null ? null : messageOf(text);
     }
 
     extern(D) protected override void visitCtfeBlockError(
         string message, string file, size_t line,
     ) {
-        import std.typecons: nullable;
-
-        reportAssertion(message.nullable, file, line);
+        reportAssertion(message, file, line);
     }
 
     // dmd makes one for a `switch` default under `-release` or
