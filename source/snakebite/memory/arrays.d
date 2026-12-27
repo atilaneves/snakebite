@@ -4,6 +4,9 @@ module snakebite.memory.arrays;
 private:
 
 
+import std.array: minimallyInitializedArray;
+
+
 // An array of `numItems` items with their initial value, as `new T[numItems]`.
 // When that value is not zero, druntime copies it with a call of `memcpy` for
 // each item; the loop here has no call.
@@ -13,8 +16,6 @@ package(snakebite) T[] initialItems(T)(in size_t numItems)
     static if (__traits(isZeroInit, T))
         return new T[numItems];
     else {
-        import std.array: minimallyInitializedArray;
-
         // `auto`: it gets the items.
         auto items = minimallyInitializedArray!(T[])(numItems);
         foreach (ref item; items)
@@ -24,37 +25,59 @@ package(snakebite) T[] initialItems(T)(in size_t numItems)
 }
 
 
-// Appends `item` to `items`, which has room for `capacity` items. When it is
-// full, the items move to a new array from `newArray`, which gets its length.
-// `~=` on a GC array looks for the block of the array in the GC at each append.
-package(snakebite) void appendWithin(alias newArray, T)(
-    ref T[] items,
-    ref size_t capacity,
-    T item,
-) @trusted {
-    if (items.length == capacity) {
-        capacity = grownCapacity(capacity);
-        // `auto`: the items go into it.
-        auto grown = newArray(capacity);
-        grown[0 .. items.length] = items[];
-        items = grown[0 .. items.length];
+// An array that grows at its end. Its capacity is the number of items that it
+// can hold before they move to a new array. `~=` on a GC array looks for the
+// block of the array in the GC at each append; this does not.
+public struct GrowingArray(T) {
+    // A copy would write its items over those of the original.
+    @disable this(this);
+
+    // Its length is the capacity.
+    private T[] _storage;
+    private size_t _numItems;
+
+    // Has `items`, and no capacity for more of them.
+    public this(T[] items) @safe @nogc nothrow pure {
+        _storage = items;
+        _numItems = items.length;
     }
-    items = items.ptr[0 .. items.length + 1];
-    items[$ - 1] = item;
+
+    public inout(T)[] items() inout @safe @nogc nothrow pure {
+        return _storage[0 .. _numItems];
+    }
+
+    // Appends `item`, with storage from the GC heap.
+    public void append(T item) @safe nothrow pure {
+        append(item, (in size_t capacity) => new T[capacity]);
+    }
+
+    // Appends `item`. `newStorage` makes an array of a given length, for when
+    // the items have to move.
+    public void append(NewStorage)(
+        T item,
+        scope NewStorage newStorage,
+    ) {
+        if (_numItems == _storage.length) {
+            // `auto`: the items go into it.
+            auto grown = newStorage(grownCapacity(_storage.length));
+            grown[0 .. _numItems] = items;
+            _storage = grown;
+        }
+        _storage[_numItems++] = item;
+    }
+
+    // Takes out the item at `index`. The items after it keep their order.
+    public void removeAt(in size_t index) @safe @nogc nothrow pure {
+        foreach (i; index + 1 .. _numItems)
+            _storage[i - 1] = _storage[i];
+        // The GC would find what it points to.
+        items[$ - 1] = T.init;
+        --_numItems;
+    }
 }
 
 
-// As above, with an array from the GC heap.
-package(snakebite) void appendWithin(T)(
-    ref T[] items,
-    ref size_t capacity,
-    T item,
-) @safe nothrow pure {
-    items.appendWithin!(length => new T[length])(capacity, item);
-}
-
-
-// The room that an array of `appendWithin` with the room `capacity` gets next.
+// The capacity that a `GrowingArray` with the capacity `capacity` gets next.
 package(snakebite) size_t grownCapacity(in size_t capacity)
     @safe pure nothrow @nogc
 {
