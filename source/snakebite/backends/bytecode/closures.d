@@ -104,16 +104,21 @@ package void skipOuterFrame(ref EmittedCode code, in size_t[] contexts) {
 
 
 // Gives `change` each storage operand of `code` that is behind an address in
-// one of the frame slots `slots`.
+// one of the frame slots `slots`, the first one first.
 private void eachPlaceBehind(Change)(
     ref EmittedCode code,
     in size_t[] slots,
     scope Change change,
 ) {
-    import std.algorithm.searching: canFind;
+    import std.range: assumeSorted;
 
+    // Most functions use only one of the functions around them.
+    if (slots.length == 0)
+        return;
+    // `auto`: a search is not `const`.
+    auto sorted = slots.assumeSorted;
     void changeIfBehind(ref size_t place) {
-        if (!place.isFrameOperand && slots.canFind(place.addressSlotOf))
+        if (!place.isFrameOperand && sorted.contains(place.addressSlotOf))
             change(place);
     }
 

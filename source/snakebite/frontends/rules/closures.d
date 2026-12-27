@@ -685,14 +685,19 @@ private void addVariables(ref OpenFunction open, in OuterUse[] uses) {
 }
 
 
-// The frame slots of `open` with the address of the variables of `owner`.
+// The frame slots of `open` with the address of the variables of `owner`, the
+// first one first.
 private size_t[] slotsFor(ref OpenFunction open, in FunctionIndex owner) {
-    import std.algorithm.iteration: filter, map;
+    import std.algorithm.iteration: filter, map, uniq;
+    import std.algorithm.sorting: sort;
     import std.array: array;
 
     return open._contexts
         .filter!(context => context._owner == owner)
         .map!(context => context._slot)
+        .array
+        .sort
+        .uniq
         .array;
 }
 

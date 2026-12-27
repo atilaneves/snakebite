@@ -517,7 +517,7 @@ private Value outerValue(Reading)(
 
 // The value of `local`, whose storage is at `place` and has the owner `owner`.
 private Value valueAt(
-    in imported!"snakebite.frontends.rules.elaboration".Local local,
+    ref const imported!"snakebite.frontends.rules.elaboration".Local local,
     in size_t place,
     in Owner owner,
 ) @safe @nogc nothrow pure {

@@ -847,8 +847,8 @@ private void compileWith(Lookup, Writer)(
             );
         return;
     }
-    const attributes = attributesOf(elaboration, index);
-    if (!reading.findings.keeps(attributes))
+    const attributes = &reading.promises;
+    if (!reading.findings.keeps(*attributes))
         scope_.notImplemented(
             start,
             "a function whose attributes are not certain",
@@ -859,7 +859,7 @@ private void compileWith(Lookup, Writer)(
         // calls asks for it before the end of the body.
         if (function_.isAskedInProgress)
             reading.findings.addIncompleteCall;
-        function_.findings = withPromises(reading.findings, attributes);
+        function_.findings = withPromises(reading.findings, *attributes);
     }
     static if (reading.hasCode)
         completeCode(elaboration, index, reading.writer, uses);
@@ -882,7 +882,7 @@ package FunctionAttributes attributesOf(Lookup)(
 
 private Findings withPromises(
     Findings findings,
-    in FunctionAttributes attributes,
+    ref const FunctionAttributes attributes,
 ) @safe @nogc nothrow pure {
     final switch (attributes.safety) with (Safety) {
         case inferred:
@@ -914,7 +914,8 @@ private auto readingOf(Lookup, Writer)(
 }
 
 
-// Reads the body of the function `index`, whose instance is the source of
+// Reads the body of the function `index`, whose attributes are the promises of
+// the rules now and whose instance is the source of
 // `reading`. `uses` is from before it. The result says whether it is valid.
 private bool readBody(Reading)(
     ref Reading reading,
@@ -937,7 +938,7 @@ private bool readBody(Reading)(
     reading.function_ = index;
     reading.returnsPlace = function_.returnsPlace;
     reading.findings.returnType = function_.findings.returnType;
-    reading.promises = attributesOf(*elaboration, index);
+    reading.promises = elaboration.promises;
     reading.needsAttributes =
         reading.promises.hasPromise || isInferred(*elaboration, index);
     elaboration.demandBody(reading.source.module_, template_);
