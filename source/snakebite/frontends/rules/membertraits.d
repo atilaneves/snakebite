@@ -150,7 +150,7 @@ package Meaning declaredName(Lookup)(
             return nameMeaning(elaboration, own.name);
         }
         case value, sequence, function_, local, runtime, runtimeOfEnum,
-                container, module_, package_:
+                container, module_:
             scope_.notImplemented(node, "the name of this");
     }
 }
