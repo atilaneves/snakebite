@@ -9,8 +9,8 @@ module snakebite.frontends.rules.unwinding;
 // a program pays nothing for one that does not come. The destructor of a value
 // runs the code that a path with no exception has for it. When no such path
 // destroys the value, the function has a copy of the destructor at its end. The
-// statement of a guard is read one time: each path to it is a jump, and after it
-// the code goes on in the way that the path asked for.
+// statement of a guard is read one time: each path to it is a jump, and after
+// it the code goes on in the way that the path asked for.
 private:
 
 

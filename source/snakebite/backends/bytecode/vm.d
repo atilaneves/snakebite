@@ -2111,9 +2111,9 @@ private const(Instruction)* runTlsAddress(Decoded)(
 // `assert(cond)`: when the `execution.width` bytes at
 // `execution.destination` are
 // nonzero, execution just continues. Otherwise druntime reports the failure
-// that `assertSites[execution.source]` describes, as it does for compiled D: its
-// `AssertError` is one object for each thread, so a second failure changes the
-// message of the first one. Each `opCall` this throw unwinds through pops
+// that `assertSites[execution.source]` describes, as it does for compiled D:
+// its `AssertError` is one object for each thread, so a second failure changes
+// the message of the first one. Each `opCall` this throw unwinds through pops
 // its own callee `Frame` via that struct's destructor (see
 // `snakebite.stack.frames`), so no explicit cleanup is needed here.
 package alias opAssert =

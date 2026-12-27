@@ -367,8 +367,7 @@ public struct TemporaryStack {
             if (_orders.length == 0)
                 trackOrder;
             const made = latestArmed(mark_);
-            if (made == noEntry
-                    || _orders[made].order < _orders[unmade].order)
+            if (made == noEntry || _orders[made].order < _orders[unmade].order)
                 return;
             remove(made);
             _entries[made].armed = false;

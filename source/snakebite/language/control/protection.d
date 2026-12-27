@@ -98,13 +98,13 @@ public struct StatementExits {
 }
 
 
-// The values that a full expression made and destroys, for an exception that ends
-// it. The glue code of dmd writes a mark where each value is complete and one
-// where its end is, and `genDwarfEh` in `dwarfeh.d` pairs the marks as brackets,
-// not by their value. So after `n` complete values, an exception runs the ends
-// of the `n` values that *started* first, the last one of them first. The two
-// orders differ for a constructor: its value starts before those that its
-// arguments make, and is complete after them. An exception in the arguments
+// The values that a full expression made and destroys, for an exception that
+// ends it. The glue code of dmd writes a mark where each value is complete and
+// one where its end is, and `genDwarfEh` in `dwarfeh.d` pairs the marks as
+// brackets, not by their value. So after `n` complete values, an exception runs
+// the ends of the `n` values that *started* first, the last one of them first.
+// The two orders differ for a constructor: its value starts before those that
+// its arguments make, and is complete after them. An exception in the arguments
 // then destroys the value that still waits for its constructor, in place of a
 // complete one.
 //
