@@ -27,6 +27,7 @@ private:
 
 
 import snakebite.failure.report: internalFailure;
+import snakebite.memory.arrays: grownCapacity;
 
 
 // Enough for any type that a program holds.
@@ -49,7 +50,7 @@ public size_t bytesFor(in size_t size) @safe pure nothrow @nogc {
 }
 
 
-// The bytes that `Region.append` takes from a region to make an array of
+// The bytes that a `GrowingArray` with storage from a region takes from it for
 // `length` elements of `T`, one append after the other.
 public size_t appendedBytes(T)(in size_t length) @safe pure nothrow @nogc {
     size_t total, capacity;
@@ -59,11 +60,6 @@ public size_t appendedBytes(T)(in size_t length) @safe pure nothrow @nogc {
             total += bytesFor(capacity * T.sizeof);
         }
     return total;
-}
-
-
-private size_t grownCapacity(in size_t capacity) @safe pure nothrow @nogc {
-    return capacity == 0 ? 16 : capacity * 2;
 }
 
 
@@ -224,19 +220,5 @@ public struct Region {
             foreach (ref element; elements)
                 emplace(&element);
         return elements;
-    }
-
-    // Appends `value` to `elements`, which has room for `capacity` elements.
-    // When it is full, the elements move to a new array twice as large
-    // (`appendedBytes`).
-    public void append(T)(ref T[] elements, ref size_t capacity, T value) {
-        if (elements.length == capacity) {
-            capacity = grownCapacity(capacity);
-            auto grown = array!T(capacity);
-            grown[0 .. elements.length] = elements[];
-            elements = grown[0 .. elements.length];
-        }
-        elements = elements.ptr[0 .. elements.length + 1];
-        elements[$ - 1] = value;
     }
 }
