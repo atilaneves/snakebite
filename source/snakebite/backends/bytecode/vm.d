@@ -18,6 +18,7 @@ import snakebite.ffi.callplan:
     CallPlan, directWordCallTarget, executeCallPlan, executeHostCallPlan,
     executeIndirectCallPlan, guestWordOf;
 import snakebite.native.signature: ArgumentFlow, Shape, Signature;
+import snakebite.backends.bytecode.handlertable: HandlerTable;
 import snakebite.backends.bytecode.relocation:
     hostCode, Place, plain, Reloc, relocated, setBy, unsaved;
 import snakebite.native.address: Address, Target;
@@ -33,7 +34,6 @@ import snakebite.native.value:
     CastKind, ComplexOperation, floatingToBool, loadFloating, loadSigned,
     loadUnsigned, shiftCount, storeFloating, storeIntegral;
 import object: Throwable, TypeInfo_Class;
-import core.bitop: bsf;
 import std.meta: AliasSeq, staticIndexOf;
 import std.algorithm.searching: canFind;
 import std.traits: EnumMembers, TemplateArgsOf, TemplateOf;
@@ -3810,8 +3810,8 @@ private enum checkedIndexElementSizes = [1UL, 2UL, 4UL, 8UL];
 private immutable CheckedInstance[] checkedInstances =
     allCheckedInstances();
 
-// Twice as many places as there are instances, so that the table does not grow.
-private alias CheckedTable = HandlerTable!(CheckedInstance, 512);
+private alias CheckedTable =
+    HandlerTable!(CheckedInstance, checkedInstances.length);
 
 private immutable CheckedTable checkedTable;
 
@@ -3841,7 +3841,7 @@ private CheckedInstance[] allCheckedInstances() {
 shared static this() {
     CheckedTable table;
     foreach (instance; checkedInstances)
-        table.add(instance);
+        table.addOnly(instance);
     checkedTable = cast(immutable) table;
 }
 
@@ -5494,64 +5494,14 @@ private Facts factsOfChecked(in CheckedInstance instance)
     return facts;
 }
 
-// Entries that a handler finds by its address, with open addressing: the
-// address is known only at load time, so the program fills the table when it
-// runs. An `Entry` names its handler `handler`, which is null in a free place.
-private struct HandlerTable(Entry, size_t firstCapacity) {
-    private Entry[] entries;
-    private size_t numEntries;
-    private size_t shift;
-
-    private size_t slotOf(in Instruction.Handler handler) const @nogc nothrow {
-        return (cast(size_t) handler * 0x9E37_79B9_7F4A_7C15UL) >> shift;
-    }
-
-    package inout(Entry)* find(in Instruction.Handler handler) inout
-        @nogc nothrow
-    {
-        if (entries.length == 0)
-            return null;
-        auto slot = slotOf(handler);
-        while (entries[slot].handler !is null) {
-            if (entries[slot].handler is handler)
-                return &entries[slot];
-            slot = (slot + 1) & (entries.length - 1);
-        }
-        return null;
-    }
-
-    // Adds `entry`, unless the table has one for its handler.
-    private void add(Entry entry) nothrow {
-        if ((numEntries + 1) * 2 > entries.length)
-            grow;
-        auto slot = slotOf(entry.handler);
-        while (entries[slot].handler !is null) {
-            if (entries[slot].handler is entry.handler)
-                return;
-            slot = (slot + 1) & (entries.length - 1);
-        }
-        entries[slot] = entry;
-        ++numEntries;
-    }
-
-    private void grow() nothrow {
-        auto old = entries;
-        const capacity = old.length == 0 ? firstCapacity : old.length * 2;
-        entries = new Entry[capacity];
-        shift = size_t.sizeof * 8 - bsf(capacity);
-        numEntries = 0;
-        foreach (ref previous; old)
-            if (previous.handler !is null)
-                add(previous);
-    }
-}
-
 private struct RoleEntry {
     Instruction.Handler handler;
     Roles roles;
 }
 
-private alias RoleTable = HandlerTable!(RoleEntry, 2048);
+private enum maxRoles = 4096;
+
+private alias RoleTable = HandlerTable!(RoleEntry, maxRoles);
 
 private immutable RoleTable roleTable;
 
@@ -5728,10 +5678,11 @@ package void recordLocalReferences(Targets, Counting)(
                 : *target <= index;
             // A handler with no twin stays: that instruction does not count.
             if (counts) {
-                const twin = _countingTwins.countedOf.find(instruction.handler);
-                if (twin !is null)
+                const counted =
+                    _countingTwins.countedOf.find(instruction.handler);
+                if (counted !is null)
                     counting ~= CountingSite(cast(uint) index,
-                        cast(Instruction.Handler) twin.other);
+                        cast(Instruction.Handler) counted.twin);
             }
         }
     }
@@ -5759,8 +5710,8 @@ package size_t* branchTargetField(ref Instruction instruction) @nogc nothrow {
 version (unittest)
 public size_t specialisedHandlersWithoutRoles() {
     size_t missing;
-    foreach (entry; specialisationTable.entries) {
-        if (entry.general is null || entry.facts.roles == Roles.init)
+    foreach (ref entry; specialisationTable.byEntry) {
+        if (entry.facts.roles == Roles.init)
             continue;
         foreach (frame; entry.handlers)
             foreach (handler; frame)
@@ -5866,23 +5817,33 @@ private struct Specialisation {
     Instruction.Handler withReturn;
 }
 
-private alias SpecialisationTable = HandlerTable!(Specialisation, 1024);
+private enum maxSpecialisations = 512;
+
+private alias SpecialisationTable =
+    HandlerTable!(Specialisation, maxSpecialisations);
 
 private immutable SpecialisationTable specialisationTable;
 
 // An instruction that counts its event, by its handler; and back.
 private struct CountingTwins {
-    HandlerTable!(Twin, numTwinSlots) countedOf;
-    HandlerTable!(Twin, numTwinSlots) uncountedOf;
+    HandlerTable!(Counted, maxTwins) countedOf;
+    HandlerTable!(Uncounted, maxTwins) uncountedOf;
 }
 
-private struct Twin {
+private enum maxTwins = 2048;
+
+// The handler `twin` runs the instruction of `handler` and also counts an event
+// of the function for the JIT.
+private struct Counted {
     Instruction.Handler handler;
-    Instruction.Handler other;
+    Instruction.Handler twin;
 }
 
-// Enough for the twins of all the handlers, so that a table does not grow.
-private enum numTwinSlots = 4096;
+// As `Counted`, found by the handler that counts: `plain` does not count.
+private struct Uncounted {
+    Instruction.Handler handler;
+    Instruction.Handler plain;
+}
 
 // What the module constructor fills, before it makes the tables immutable.
 private struct Tables {
@@ -6338,10 +6299,9 @@ package struct HandlerForm {
     package bool isAmbiguous;
 }
 
-// Enough for the forms of all the handlers, so that the table does not grow.
-private enum numFormSlots = 8192;
+private enum maxForms = 8192;
 
-private alias HandlerForms = HandlerTable!(HandlerForm, numFormSlots);
+private alias HandlerForms = HandlerTable!(HandlerForm, maxForms);
 
 private shared(immutable(HandlerForms)*) _handlerForms;
 
@@ -6355,20 +6315,16 @@ package immutable(HandlerForms)* handlerForms() nothrow {
         return made;
     // `auto`: it gets the forms.
     auto fresh = new HandlerForms;
-    foreach (ref entry; specialisationTable.entries)
-        if (entry.general !is null)
-            addForms(*fresh, entry);
+    foreach (ref entry; specialisationTable.byEntry)
+        addForms(*fresh, entry);
     static if (jitSupported)
-        foreach (twin; _countingTwins.countedOf.entries) {
-            if (twin.handler is null)
-                continue;
-            if (const known = fresh.find(twin.handler)) {
+        foreach (ref counted; _countingTwins.countedOf.byEntry)
+            if (const known = fresh.find(counted.handler)) {
                 // Not `auto`, which is `const` here: it gets the handler.
                 HandlerForm form = *known;
-                form.handler = cast(Instruction.Handler) twin.other;
+                form.handler = cast(Instruction.Handler) counted.twin;
                 fresh.add(form);
             }
-        }
     const frozen = cast(immutable(HandlerForms)*) fresh;
     if (cas(&_handlerForms, cast(immutable(HandlerForms)*) null, frozen))
         return frozen;
@@ -6618,8 +6574,8 @@ static if (jitSupported) {
     private void addCounted(ref Tables tables, Instruction.Handler original,
         Instruction.Handler counted)
     {
-        tables.twins.countedOf.add(Twin(original, counted));
-        tables.twins.uncountedOf.add(Twin(counted, original));
+        tables.twins.countedOf.addOnly(Counted(original, counted));
+        tables.twins.uncountedOf.addOnly(Uncounted(counted, original));
     }
 
     // What a function is in: `compiling` while one thread makes its code, and
@@ -6769,9 +6725,9 @@ static if (jitSupported) {
         in Instruction.Handler handler,
     ) nothrow @nogc {
         if (handler !is null)
-            if (const twin = _countingTwins.uncountedOf.find(handler))
-                if (!isCountedCall(twin.other))
-                    return twin.other;
+            if (const found = _countingTwins.uncountedOf.find(handler))
+                if (!isCountedCall(found.plain))
+                    return found.plain;
         return handler;
     }
 
