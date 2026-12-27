@@ -173,7 +173,7 @@ private Value constructedWith(Reading, PutArguments)(
     scope PutArguments putArguments,
 ) {
     import snakebite.frontends.rules.contexts: giveContexts;
-    import snakebite.frontends.rules.lifetimes: StoredValue;
+    import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
     // `auto`: the rules change it.
@@ -198,6 +198,9 @@ private Value constructedWith(Reading, PutArguments)(
         if (argument.value.points != Owner.other)
             result.points = Owner.unknown;
     callOf(reading, node, called, elaboration.numHeld, firstCalled);
+    // dmd gives the value a variable before it calls the constructor, and
+    // checks the destructor of that also when something takes the value.
+    checkEnd(reading, StoredValue(type, place, node));
     return reading.isInvalid ? Value.init : result;
 }
 
