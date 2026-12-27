@@ -81,21 +81,32 @@ package struct HashIndex(Index) {
 
 
 // The hash of the fields of `item`. Each is an integer, an enum, or a struct
-// with one integer.
-package uint hashOf(T)(in T item) @safe @nogc nothrow pure {
+// with one integer. `before` is the hash of what is before the item.
+//
+// The rules ask for it at each type, so the fields share words of 64 bits: one
+// step for each word costs less than one for each field.
+package uint hashOf(T)(in T item, in uint before = 0)
+    @safe @nogc nothrow pure
+{
     import core.stdc.limits: CHAR_BIT;
     import snakebite.frontends.syntax.numbertable: mixed;
 
-    uint hash;
+    uint hash = before;
+    ulong word;
+    uint numBits;
     foreach (field; item.tupleof) {
         static if (is(typeof(field) == struct))
-            hash = mixed(hash, hashOf(field));
-        else {
-            hash = mixed(hash, cast(uint) field);
-            enum numLowBits = CHAR_BIT * uint.sizeof;
-            static if (field.sizeof > uint.sizeof)
-                hash = mixed(hash, cast(uint) (field >> numLowBits));
+            const ulong bits = field.tupleof[0];
+        else
+            const ulong bits = field;
+        enum numOwnBits = CHAR_BIT * field.sizeof;
+        if (numBits + numOwnBits > CHAR_BIT * word.sizeof) {
+            hash = mixed(hash, word);
+            word = 0;
+            numBits = 0;
         }
+        word |= bits << numBits;
+        numBits += numOwnBits;
     }
-    return hash;
+    return mixed(hash, word);
 }
