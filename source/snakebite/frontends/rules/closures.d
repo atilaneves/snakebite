@@ -264,14 +264,36 @@ package bool reachesFunction(Reading)(
     const start = elaboration.functionAt(reading.function_).instance;
     if (start == owner)
         return true;
-    if (!hasPath(reading, start, owner, node))
+    if (!hasPath(reading, start, owner, node)) {
+        // dmd finds this one only when it makes the machine code
+        // (`getEthis` of `toir.d`), so its frontend has no error to print.
+        if (!isWithin(*elaboration, start, owner))
+            reading.notImplemented(
+                node,
+                "a function in a function that an argument of a template gives",
+            );
         return false;
+    }
     const OuterUse use = {
         _user: reading.function_,
         _owner: indexOf(*elaboration, owner),
     };
     elaboration.outerUses.put(use);
     return true;
+}
+
+
+// Whether the source of `inner` is in `outer`.
+private bool isWithin(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex inner,
+    in InstanceIndex outer,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = inner;
+    while (!around.isNone && around != outer)
+        around = elaboration.instance(around).outer;
+    return !around.isNone;
 }
 
 
