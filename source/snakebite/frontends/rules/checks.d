@@ -517,6 +517,7 @@ private bool isValid(Lookup)(
     in Scope scope_,
     in Declaration declaration,
 ) {
+    import snakebite.frontends.rules.declarations: errorBefore;
     import snakebite.frontends.rules.meanings: Meaning;
 
     const before = elaboration.meaningOfName(scope_.module_, declaration.name);
@@ -525,7 +526,7 @@ private bool isValid(Lookup)(
     if (before != Meaning.unset)
         scope_.notImplementedAt(
             declaration.start,
-            "an error in a declaration that something used before it",
+            errorBefore,
         );
     return false;
 }

@@ -114,6 +114,9 @@ package void moduleDeclaration(
         return moduleStaticForeach(parser);
     if (readsMixedText(parser))
         return;
+    // D refuses it only when it analyses it.
+    if (parser.token.isName && parser.peek == Token.Kind.assign)
+        parser.missing("an assignment to a name of the module");
     const start = parser.token.start;
     const node = parser.nextNode;
     if (startsTemplateMixin(parser)) {
@@ -358,9 +361,20 @@ private void blockOrDeclaration(ref Parser parser) @safe {
     const block = parser.open(Node.Kind.compound);
     if (parser.accept(Token.Kind.braceOpen)) {
         const braces = parser.enterBraces;
+        // The attributes with a `:` in it end with it.
+        const attributes = parser.outerAttributes;
+        const arePrivate = parser.areMembersPrivate;
         declarationsUntilClose(parser);
-    } else
+        parser.outerAttributes = attributes;
+        parser.areMembersPrivate = arePrivate;
+    } else {
+        const first = parser.nextNode;
         someDeclaration(parser);
+        // Attributes with a `:` declare nothing: for D, all that follows is in
+        // the branch.
+        if (parser.nextNode == first && !parser.isInvalid)
+            parser.missing(conditionWithColon);
+    }
     parser.close(block);
 }
 

@@ -161,7 +161,8 @@ private Node boundUse(
     const name = parser.templateNameOf(identifier).get;
     const isAhead = name.kind == TemplateName.Kind.conditional
         && !parser.templatePosition.isFunction
-        && name.isDeclaredAfter(parser.syntax.positionOf(node));
+        && (name.isAhead
+            || name.isDeclaredAfter(parser.syntax.positionOf(node)));
     return isAhead
         ? Node.ofLateName(use.name)
         : useOf(SlotUse(depth, slot), use.name);
@@ -284,7 +285,7 @@ package void addThis(ref Parser parser) @safe {
 }
 
 
-package enum thisIdentifier = IdentifierNumber(Keyword.this_);
+package(snakebite.frontends) enum thisIdentifier = IdentifierNumber(Keyword.this_);
 
 
 // The slot of `identifier`, which the text declares at the position. Two

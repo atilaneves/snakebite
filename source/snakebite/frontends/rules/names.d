@@ -128,6 +128,8 @@ private Meaning meaningOutside(Lookup)(
                 scope_.notImplemented(node, variableInStruct);
             if (!isReadLater(elaboration, scope_, node, innermost, outer))
                 checkOrder(elaboration, outer, identifier, position);
+            if (elaboration.templateOf(place.instance).hasMembers)
+                checkHeaders(elaboration, scope_, node, innermost, outer);
             return meaning;
         }
         noteMissing(elaboration, outer, identifier);
@@ -290,10 +292,58 @@ private void checkOrder(Lookup)(
         isAfter = true;
     }
     if (isAfter || !isMixedBefore(elaboration, scope_, identifier, position))
-        scope_.notImplementedAt(
-            position,
-            "a use of a name that a later mixin or `static if` declares",
-        );
+        scope_.notImplementedAt(position, laterDeclared);
+}
+
+
+private enum laterDeclared =
+    "a use of a name that a later mixin or `static if` declares";
+
+
+// Stops when the name that `node` uses has its meaning from a mixin or a
+// `static if` of the struct of `outer`, and D can read the use before it comes
+// to that: a header before it can ask for the member that has the use. The use
+// is in the instance `innermost`.
+private void checkHeaders(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex innermost,
+    in Scope outer,
+) {
+    // The rules that call it for each node stay small without its code.
+    pragma(inline, false);
+
+    import snakebite.frontends.rules.headers: canNeedBefore, memberWith;
+    import std.algorithm.comparison: max;
+
+    const identifier = scope_.identifierOf(scope_.node(node).name);
+    // `auto`: each declaration can change it.
+    auto end = uint.min;
+    foreach (name; elaboration.namesWith(outer, identifier)) {
+        if (name.isParameter
+                || elaboration.meaningIn(outer, name.slot) == Meaning.unset)
+            continue;
+        if (name.kind != TemplateName.Kind.conditional)
+            return;
+        end = max(end, name.last);
+    }
+    // A mixin has it.
+    if (end == uint.min)
+        end = uint.max;
+    // `auto`: it goes out to the first struct.
+    auto place = UsePlace(innermost, scope_.module_, scope_.positionOf(node));
+    while (!elaboration.templateOf(place.instance).hasMembers)
+        place.goOut(elaboration);
+    const member = memberWith(
+        elaboration,
+        elaboration.scopeOf(place.instance),
+        place.positionIn(elaboration),
+    );
+    if (member.isNone)
+        return;
+    if (canNeedBefore(elaboration, outer, member, end))
+        scope_.notImplemented(node, laterDeclared);
 }
 
 
@@ -304,7 +354,8 @@ private void noteMissing(Lookup)(
     in Scope scope_,
     in IdentifierNumber identifier,
 ) {
-    if (!elaboration.readsInOrder && elaboration.hasLaterBlock(scope_))
+    if (!elaboration.readsInOrder(scope_.instance)
+            && elaboration.hasLaterBlock(scope_))
         elaboration.noteUse(scope_, identifier);
 }
 
@@ -322,16 +373,18 @@ private void stopAtLaterName(Lookup)(
 ) {
     import snakebite.frontends.rules.mixins: hasWaitingMixin;
 
-    const isInOrder = elaboration.readsInOrder;
-    if (isInOrder && elaboration.isInOperand)
-        return;
+    // Whether a mixin that D runs now can declare the name.
+    bool runsMixin(in InstanceIndex instance) {
+        return elaboration.readsInOrder(instance) && !elaboration.isInOperand;
+    }
+
     // Not `auto`, which is `const` here: they go out.
     InstanceIndex around = scope_.instance;
     ModuleIndex module_ = scope_.module_;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
         const outer = elaboration.scopeOf(around);
-        const canGet = isInOrder
-            ? elaboration.isOpen(around)
+        const canGet = elaboration.readsInOrder(around)
+            ? runsMixin(around) && elaboration.isOpen(around)
                 && hasWaitingMixin(elaboration, outer)
             : elaboration.hasLaterBlock(outer);
         if (canGet)
@@ -340,7 +393,10 @@ private void stopAtLaterName(Lookup)(
             module_ = elaboration.mixinOf(around).module_;
     }
     const outermost = elaboration.scopeOf(module_);
-    if (isInOrder ? outermost.hasWaitingMixin : outermost.isWaiting)
+    const canGet = elaboration.readsInOrder(InstanceIndex.init)
+        ? runsMixin(InstanceIndex.init) && outermost.hasWaitingMixin
+        : outermost.isWaiting;
+    if (canGet)
         scope_.notImplementedAt(position, laterName);
 }
 

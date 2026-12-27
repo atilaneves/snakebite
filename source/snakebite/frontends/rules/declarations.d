@@ -406,6 +406,8 @@ private bool declareMember(Lookup)(
     if (canBeUsed)
         checkUses(elaboration, scope_, node);
     if (!isSecond) {
+        if (isKnown && !known.isValid)
+            scope_.notImplemented(node, errorBefore);
         const isValid = isKnown || declareName(
             elaboration,
             scope_,
@@ -433,6 +435,11 @@ private bool declareMember(Lookup)(
     return item.kind == Node.Kind.alias_
         && isSameAlias(elaboration, scope_, node, first);
 }
+
+
+// An error is no error of the program for dmd when a test found it before.
+package enum errorBefore =
+    "an error in a declaration that something used before it";
 
 
 // Whether D permits the alias at `node` after another declaration of its name,

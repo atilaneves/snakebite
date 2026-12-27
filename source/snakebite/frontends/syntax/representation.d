@@ -1458,11 +1458,13 @@ package(snakebite.frontends) struct TemplateName {
     // The byte of the last declaration of the name in the text of the template,
     // or of the end of the `static foreach` that this is in: another element
     // of the loop can declare the name again.
-    package uint last;
+    package(snakebite.frontends) uint last;
     // Whether another module cannot use it as a member of an instance.
     package(snakebite.frontends) bool isPrivate;
-    // Whether the text that sees the name can be before its declaration in a
-    // `static if`: D may not have the name yet there, and only the rules know.
+    // Whether D may not have the name yet when it reads the text that sees it,
+    // and only the rules know: the text can be before the declaration in a
+    // `static if`, or D can need the member of a struct that has the text
+    // before it comes to the `static if`.
     package bool isAhead;
 
     // Whether the text at the byte `position` is after the declaration and can

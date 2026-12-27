@@ -700,10 +700,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _openBlocks.items[$ - 1].reached = node;
     }
 
-    // Whether D reads now what the rules read. Something that does not say so
-    // is not in order.
-    package bool readsInOrder() const @safe @nogc nothrow pure {
-        return _openBlocks.length > _numBlocksOutside;
+    // Whether D reads the block of `instance`, or the declarations of the module
+    // when it is none, at the same time as the rules read something in it.
+    // Something that does not say so is not in order.
+    package bool readsInOrder(in InstanceIndex instance) const
+        @safe @nogc nothrow pure
+    {
+        const index = instance.isNone ? 0 : openIndex(instance);
+        return _openBlocks.length > _numBlocksOutside
+            && index >= _numBlocksOutside;
     }
 
     // Whether the innermost open block is that of `instance`.

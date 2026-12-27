@@ -212,9 +212,10 @@ package struct TemplateScope {
         in Template template_,
         in uint position,
     ) const @nogc {
-        name.isAhead = name.kind == TemplateName.Kind.conditional
+        const isAfter = name.kind == TemplateName.Kind.conditional
             && !template_.isFunction && _isMixedText
             && name.isDeclaredAfter(position);
+        name.isAhead = name.isAhead || isAfter;
         return name;
     }
 
@@ -391,6 +392,8 @@ package struct TemplateScope {
             kind: kind,
             start: start,
             last: start,
+            isAhead: kind == TemplateName.Kind.conditional
+                && _syntax.template_(_position.template_).hasMembers,
         };
         put(name);
         return slot;
