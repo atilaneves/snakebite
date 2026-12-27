@@ -108,3 +108,28 @@ public UnwindPlan unwindPlanOf(
 ) @safe {
     return unwindPlanOf(source, null);
 }
+
+
+// Whether an exception that passes `function_` runs its cleanups: the bodies of
+// its `finally` statements and the ends of its values. dmd decides it with its
+// semantic analysis (`hasNoEH` in `semantic3.d`), and
+// `snakebite.language.control.protection.runsCleanups` has the rule for a
+// frontend that does not have dmd. An initializer has no function.
+public bool runsCleanups(
+    in imported!"snakebite.frontend.ast".FuncDeclaration function_,
+) @safe @nogc nothrow pure {
+    return function_ is null || !function_.hasNoEH;
+}
+
+// Whether an exception in the full expression `root` of `function_` runs the
+// destructors of the values that the expression made before. The glue code of
+// dmd protects them only when the expression has a call that can throw
+// (`toElemDtor` in `e2ir.d`): a check of an index does not count.
+public bool endsTemporaries(
+    imported!"snakebite.frontend.ast".FuncDeclaration function_,
+    imported!"snakebite.frontend.ast".Expression root,
+) {
+    import snakebite.frontend.compiler: canThrow;
+
+    return runsCleanups(function_) && canThrow(root, function_);
+}

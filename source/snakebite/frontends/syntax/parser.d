@@ -13,7 +13,7 @@ import snakebite.frontends.syntax.numbers:
     NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Block, Extent, FunctionAttributes, IsSyntaxKnown, Node, Operator,
-    Qualifiers, Representation, Template, TemplateName, Visibility;
+    Qualifiers, Representation, ScopeGuard, Template, TemplateName, Visibility;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -722,6 +722,11 @@ package(snakebite.frontends) struct Parser {
             case if_: return ifStatement;
             case while_: return whileStatement;
             case with_: return withStatement;
+            case try_: return tryStatement;
+            case scope_:
+                if (peek == Token.Kind.parenOpen)
+                    return scopeGuardStatement(place);
+                break;
             case do_: return doStatement;
             case for_: return forStatement;
             case return_: return returnStatement;
@@ -1264,6 +1269,63 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.parenClose);
         scopedStatement;
         _nodes.close(with_);
+    }
+
+    // `scope(exit) a;`
+    private void scopeGuardStatement(in Place place) {
+        const outer = openFor(place);
+        const start = token.start;
+        advance;
+        expect(Token.Kind.parenOpen);
+        const guard = guardNamed(_syntax.textOf(token));
+        if (guard.isNull)
+            return fail;
+        advance;
+        expect(Token.Kind.parenClose);
+        const node = _nodes.add(Node.ofGuard(guard.get), start);
+        scopedStatement;
+        _nodes.close(node);
+        closeFor(outer);
+    }
+
+    private static Nullable!ScopeGuard guardNamed(in char[] name)
+        @safe @nogc nothrow pure
+    {
+        import std.conv: text;
+        import std.traits: EnumMembers;
+
+        enum nameOf(ScopeGuard guard) = guard.text;
+        static foreach (guard; EnumMembers!ScopeGuard)
+            if (name == nameOf!guard)
+                return Nullable!ScopeGuard(guard);
+        return Nullable!ScopeGuard.init;
+    }
+
+    private void tryStatement() {
+        const try_ = open(Node.Kind.tryFinally);
+        advance;
+        scopedStatement;
+        if (token == Keyword.catch_) {
+            addMissing("`catch`", token.start, IsSyntaxKnown.no);
+            skipHandlers;
+        } else if (accept(Keyword.finally_))
+            scopedStatement;
+        else
+            return fail;
+        _nodes.close(try_);
+    }
+
+    // Goes over the `catch` and the `finally` parts of a `try`, which nothing
+    // reads.
+    private void skipHandlers() {
+        while (token == Keyword.catch_ || token == Keyword.finally_) {
+            advance;
+            if (token == Token.Kind.parenOpen)
+                skipGroup;
+            if (token != Token.Kind.braceOpen)
+                missingAtToken("a `catch` with no `{`");
+            skipBlock;
+        }
     }
 
     private void doStatement() {

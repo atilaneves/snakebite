@@ -580,6 +580,8 @@ package(snakebite) struct GuardedFunction {
         _host = host;
         // The JIT makes code from the instructions, with no checks.
         _function.keepInterpreted;
+        // A check that fails ends the run, so no exception passes the code.
+        _function.exceptionHandlers = null;
         _callees = new GuardedFunction*[_function.callSites.length];
         orderAsSource;
         ownResult;
